@@ -4674,6 +4674,59 @@
         ]
       }
     },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider": {
+      "identifier": [
+        "CredentialProviderArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateApiKeyCredentialProvider",
+            "call": "bedrock-agentcore:CreateApiKeyCredentialProvider",
+            "members": {
+              "name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "bedrock-agentcore:UpdateApiKeyCredentialProvider",
+            "call": "bedrock-agentcore:UpdateApiKeyCredentialProvider",
+            "members": {
+              "name": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteApiKeyCredentialProvider",
+            "call": "bedrock-agentcore:DeleteApiKeyCredentialProvider",
+            "members": {
+              "name": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bedrock-agentcore:TagResource",
+            "call": "bedrock-agentcore:TagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bedrock-agentcore:UntagResource",
+            "call": "bedrock-agentcore:UntagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
+        ]
+      }
+    },
     "AWS::BedrockAgentCore::BrowserCustom": {
       "identifier": [
         "BrowserId"
@@ -4918,6 +4971,56 @@
         ]
       }
     },
+    "AWS::BedrockAgentCore::Harness": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateHarness",
+            "call": "bedrock-agentcore:CreateHarness",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "bedrock-agentcore:UpdateHarness",
+            "call": "bedrock-agentcore:UpdateHarness",
+            "members": {
+              "harnessId": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteHarness",
+            "call": "bedrock-agentcore:DeleteHarness",
+            "members": {
+              "harnessId": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bedrock-agentcore:TagResource",
+            "call": "bedrock-agentcore:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bedrock-agentcore:UntagResource",
+            "call": "bedrock-agentcore:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::BedrockAgentCore::Memory": {
       "identifier": [
         "MemoryArn"
@@ -4979,6 +5082,59 @@
           "MemoryStrategies",
           "NamespaceKeys",
           "StreamDeliveryResources"
+        ]
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider": {
+      "identifier": [
+        "CredentialProviderArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateOauth2CredentialProvider",
+            "call": "bedrock-agentcore:CreateOauth2CredentialProvider",
+            "members": {
+              "name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "bedrock-agentcore:UpdateOauth2CredentialProvider",
+            "call": "bedrock-agentcore:UpdateOauth2CredentialProvider",
+            "members": {
+              "name": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteOauth2CredentialProvider",
+            "call": "bedrock-agentcore:DeleteOauth2CredentialProvider",
+            "members": {
+              "name": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bedrock-agentcore:TagResource",
+            "call": "bedrock-agentcore:TagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bedrock-agentcore:UntagResource",
+            "call": "bedrock-agentcore:UntagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
         ]
       }
     },

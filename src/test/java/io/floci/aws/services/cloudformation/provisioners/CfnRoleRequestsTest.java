@@ -93,6 +93,7 @@ class CfnRoleRequestsTest {
             AWS::BedrockAgentCore::BrowserCustom | {"ExecutionRoleArn":"@a"} | a>bedrock-agentcore
             AWS::BedrockAgentCore::CodeInterpreterCustom | {"ExecutionRoleArn":"@a"} | a>bedrock-agentcore
             AWS::BedrockAgentCore::Gateway | {"RoleArn":"@a"} | a>bedrock-agentcore
+            AWS::BedrockAgentCore::Harness | {"ExecutionRoleArn":"@a"} | a>bedrock-agentcore
             AWS::BedrockAgentCore::Memory | {"MemoryExecutionRoleArn":"@a"} | a>bedrock-agentcore
             AWS::BedrockAgentCore::Runtime | {"RoleArn":"@a"} | a>bedrock-agentcore
             AWS::Budgets::BudgetsAction | {"ExecutionRoleArn":"@a"} | a>budgets

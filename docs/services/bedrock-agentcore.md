@@ -292,6 +292,8 @@ Floci provisions these resource types:
   `AWS::BedrockAgentCore::CodeInterpreterCustom`
 - `AWS::BedrockAgentCore::Gateway`, `AWS::BedrockAgentCore::GatewayTarget` and
   `AWS::BedrockAgentCore::GatewayRule`
+- `AWS::BedrockAgentCore::ApiKeyCredentialProvider`, `AWS::BedrockAgentCore::OAuth2CredentialProvider` and
+  `AWS::BedrockAgentCore::Harness`
 - [`AWS::BedrockAgentCore::ResourcePolicy`](cloudformation.md#resource-policy-types)
 
 `Ref` follows each registry schema's `primaryIdentifier`: the runtime's `AgentRuntimeId`, the
@@ -350,6 +352,14 @@ the template reference shows it, and of a rule `<gateway ID>|<rule ID>`, which i
 target needs a `GatewayIdentifier`: Floci makes no default gateway. A create refuses a gateway or
 target name that is taken. The calls on a gateway, its targets and its rules are checked on the
 gateway's ARN (`CreateGateway` on `*`), and its `RoleArn` needs `iam:PassRole`.
+
+`Ref` of a credential provider and of a harness is the ARN, the schema's `primaryIdentifier`; their
+template references do not say. A create refuses a name that is taken, a new name replaces the
+resource, and a dropped property stays. A changed harness gets a new version, and so does one an
+update's rollback puts back; a change of its tags alone makes none. Its `ExecutionRoleArn` needs
+`iam:PassRole`. The calls on a credential provider are checked on its `bedrock-agentcore` ARN.
+Floci makes no managed memory, so `Memory.ManagedMemoryConfiguration.Arn` is empty. The secrets,
+KMS keys, functions and private endpoints a template names are stored as given.
 
 ## Examples
 

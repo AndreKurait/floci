@@ -1,9 +1,12 @@
 AWS::AppConfig::ConfigurationProfile	KmsKeyArn	Floci's AppConfig keeps the KmsKeyIdentifier a profile is given as written and does not resolve it to a key ARN
 AWS::Bedrock::Guardrail	FailureRecommendations	AWS gives it only for a guardrail whose status is FAILED, which none of Floci's is
 AWS::Bedrock::Guardrail	StatusReasons	AWS gives it only for a guardrail whose status is FAILED, which none of Floci's is
+AWS::BedrockAgentCore::ApiKeyCredentialProvider	ApiKeySecretArn	the dotted ApiKeySecretArn.SecretArn is set instead, the form AWS's GetAtt exposes for the nested object
 AWS::BedrockAgentCore::Gateway	WorkloadIdentityDetails	the dotted WorkloadIdentityDetails.WorkloadIdentityArn is set instead, the form AWS's GetAtt exposes for the nested object
 AWS::BedrockAgentCore::GatewayRule	System	AgentCore makes no rule of its own here, so nothing manages one
 AWS::BedrockAgentCore::GatewayTarget	AuthorizationData	a target never waits for an authorization, so there is no URL to give it at
+AWS::BedrockAgentCore::OAuth2CredentialProvider	ClientSecretArn	the dotted ClientSecretArn.SecretArn is set instead, the form AWS's GetAtt exposes for the nested object
+AWS::BedrockAgentCore::OAuth2CredentialProvider	Oauth2ProviderConfigOutput	a structure, and AWS's template reference lists no attribute of it
 AWS::BedrockAgentCore::Runtime	WorkloadIdentityDetails	the dotted WorkloadIdentityDetails.WorkloadIdentityArn is set instead, the form AWS's GetAtt exposes for the nested object
 AWS::CE::AnomalyMonitor	DimensionalValueCount	not returned: Floci does not evaluate a monitor
 AWS::CE::AnomalyMonitor	LastEvaluatedDate	not returned: Floci does not evaluate a monitor

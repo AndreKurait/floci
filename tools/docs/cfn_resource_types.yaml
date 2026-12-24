@@ -176,7 +176,7 @@ type_order:
   AWS::Events: [Rule, EventBus, EventBusPolicy]
   AWS::EventsV2: [EventBus, ResourcePolicy, Subscriber]
   AWS::CloudFormation: [CustomResource, WaitCondition, WaitConditionHandle]
-  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory, BrowserCustom, BrowserProfile, CodeInterpreterCustom, Gateway, GatewayTarget, GatewayRule, ResourcePolicy]
+  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory, BrowserCustom, BrowserProfile, CodeInterpreterCustom, Gateway, GatewayTarget, GatewayRule, ApiKeyCredentialProvider, OAuth2CredentialProvider, Harness, ResourcePolicy]
 
 # Namespace -> the service name shown in the Service column.
 service_labels:
@@ -695,6 +695,9 @@ notes:
   AWS::BedrockAgentCore::Gateway: '`Ref` returns the `GatewayIdentifier`; an update replaces the whole configuration in place, so a dropped property is reset, and a changed `Name` fails as in the API; no traffic is routed, and no web ACL is associated'
   AWS::BedrockAgentCore::GatewayRule: '`Ref` returns `<gateway ID>|<rule ID>`, the identifier of the schema; an update changes the rule in place, a new gateway replaces it, and a dropped property stays; no request is ever matched against it'
   AWS::BedrockAgentCore::GatewayTarget: '`Ref` returns `<gateway ID>|<target ID>`; an update changes the target in place, a new gateway replaces it, and a dropped property stays; its tools are not fetched'
+  AWS::BedrockAgentCore::ApiKeyCredentialProvider: '`Ref` returns the ARN; the key, its source and the tags change in place, a new name replaces it, and a dropped property stays; no secret is made in or read from Secrets Manager'
+  AWS::BedrockAgentCore::Harness: '`Ref` returns the ARN; an update makes a new version, a change of the tags alone makes none, a new name replaces it, and a dropped property stays; no agent runtime is started and no managed memory is made'
+  AWS::BedrockAgentCore::OAuth2CredentialProvider: '`Ref` returns the ARN; the configuration and the tags change in place, a new name or vendor replaces it, and a dropped configuration stays; no secret is made in or read from Secrets Manager'
   AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; LifecycleConfiguration, RequestHeaderConfiguration, FilesystemConfigurations, PlatformVersion and CapacityProviderConfiguration are stored and returned by GetAgentRuntime'
   AWS::BedrockAgentCore::RuntimeEndpoint: 'Ref returns the endpoint ARN'
   AWS::BedrockAgentCore::Memory: 'Ref returns the memory ARN; MemoryStrategies is accepted and not stored; IndexedKeys, NamespaceKeys and StreamDeliveryResources are stored and returned by GetMemory'

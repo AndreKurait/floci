@@ -81,13 +81,16 @@ AWS::Bedrock::ApplicationInferenceProfile	own
 AWS::Bedrock::Guardrail	own
 AWS::Bedrock::GuardrailVersion	none:no property is updated in place
 AWS::Bedrock::ResourcePolicy	own
+AWS::BedrockAgentCore::ApiKeyCredentialProvider	own
 AWS::BedrockAgentCore::BrowserCustom	own
 AWS::BedrockAgentCore::BrowserProfile	own
 AWS::BedrockAgentCore::CodeInterpreterCustom	own
 AWS::BedrockAgentCore::Gateway	own
 AWS::BedrockAgentCore::GatewayRule	own
 AWS::BedrockAgentCore::GatewayTarget	own
+AWS::BedrockAgentCore::Harness	own
 AWS::BedrockAgentCore::Memory	own
+AWS::BedrockAgentCore::OAuth2CredentialProvider	own
 AWS::BedrockAgentCore::ResourcePolicy	own
 AWS::BedrockAgentCore::Runtime	own
 AWS::BedrockAgentCore::RuntimeEndpoint	own

@@ -81,13 +81,16 @@ AWS::Bedrock::ApplicationInferenceProfile	BedrockCfnProvisioner
 AWS::Bedrock::Guardrail	BedrockGuardrailCfnProvisioner
 AWS::Bedrock::GuardrailVersion	BedrockGuardrailCfnProvisioner
 AWS::Bedrock::ResourcePolicy	ResourcePolicyCfnProvisioner
+AWS::BedrockAgentCore::ApiKeyCredentialProvider	BedrockAgentCoreCredentialProviderCfnProvisioner
 AWS::BedrockAgentCore::BrowserCustom	BedrockAgentCoreToolCfnProvisioner
 AWS::BedrockAgentCore::BrowserProfile	BedrockAgentCoreToolCfnProvisioner
 AWS::BedrockAgentCore::CodeInterpreterCustom	BedrockAgentCoreToolCfnProvisioner
 AWS::BedrockAgentCore::Gateway	BedrockAgentCoreGatewayCfnProvisioner
 AWS::BedrockAgentCore::GatewayRule	BedrockAgentCoreGatewayCfnProvisioner
 AWS::BedrockAgentCore::GatewayTarget	BedrockAgentCoreGatewayCfnProvisioner
+AWS::BedrockAgentCore::Harness	BedrockAgentCoreHarnessCfnProvisioner
 AWS::BedrockAgentCore::Memory	BedrockAgentCoreCfnProvisioner
+AWS::BedrockAgentCore::OAuth2CredentialProvider	BedrockAgentCoreCredentialProviderCfnProvisioner
 AWS::BedrockAgentCore::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::BedrockAgentCore::Runtime	BedrockAgentCoreCfnProvisioner
 AWS::BedrockAgentCore::RuntimeEndpoint	BedrockAgentCoreCfnProvisioner

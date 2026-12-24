@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -288,7 +289,7 @@ public final class CfnHandlerAccess {
                                      List<String> arns, String region) {
         String on = on(need, known).orElse(null);
         List<Need> deletes = CfnHandlerRequests.needs(resourceType, Work.DELETE);
-        if (on == null && deletes.size() == 1 && takesArnOfNamed(need, resourceType, known)
+        if (on == null && deletes.size() == 1 && takesArnOfNamed(need, resourceType, deletes.getFirst(), known)
                 && arns.stream().noneMatch(arn -> AwsArnUtils.isArnFor(arn, service(need.action())))) {
             // The request deleting the resource takes the name it is known by.
             Need delete = deletes.getFirst();
@@ -299,12 +300,17 @@ public final class CfnHandlerAccess {
                 ANY_TAGS), bodiesOfHeld(need, known), region);
     }
 
-    /** Whether the request of {@code need} names the resource by its ARN, and only the name in that is known. */
-    private static boolean takesArnOfNamed(Need need, String resourceType, Function<String, JsonNode> known) {
-        List<String> identifier = CfnHandlerRequests.identifier(resourceType);
+    /**
+     * Whether the request of {@code need} names the resource by its ARN, and only the name in that is known, as the
+     * type's identifier or as what {@code delete} names the resource by.
+     */
+    private static boolean takesArnOfNamed(Need need, String resourceType, Need delete,
+                                           Function<String, JsonNode> known) {
+        Set<String> names = new HashSet<>(CfnHandlerRequests.identifier(resourceType));
+        names.addAll(delete.members().values());
         return !need.apart() && need.members().entrySet().stream().anyMatch(member -> {
             JsonNode value = known.apply(member.getValue());
-            return member.getKey().toLowerCase(Locale.ROOT).endsWith("arn") && identifier.contains(member.getValue())
+            return member.getKey().toLowerCase(Locale.ROOT).endsWith("arn") && names.contains(member.getValue())
                     && value != null && !AwsArnUtils.isArn(value.asString(""));
         });
     }

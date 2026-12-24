@@ -34,12 +34,15 @@
     "AWS::Backup::LogicallyAirGappedBackupVault": "AWS::Backup::LogicallyAirGappedBackupVault",
     "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
     "AWS::Batch::SchedulingPolicy": "AWS::Batch::SchedulingPolicy",
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider": "AWS::BedrockAgentCore::ApiKeyCredentialProvider",
     "AWS::BedrockAgentCore::BrowserCustom": "AWS::BedrockAgentCore::BrowserCustom",
     "AWS::BedrockAgentCore::BrowserProfile": "AWS::BedrockAgentCore::BrowserProfile",
     "AWS::BedrockAgentCore::CodeInterpreterCustom": "AWS::BedrockAgentCore::CodeInterpreterCustom",
     "AWS::BedrockAgentCore::Gateway": "AWS::BedrockAgentCore::Gateway",
     "AWS::BedrockAgentCore::GatewayRule": "AWS::BedrockAgentCore::GatewayRule",
     "AWS::BedrockAgentCore::GatewayTarget": "AWS::BedrockAgentCore::GatewayTarget",
+    "AWS::BedrockAgentCore::Harness": "AWS::BedrockAgentCore::Harness",
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider": "AWS::BedrockAgentCore::OAuth2CredentialProvider",
     "AWS::Budgets::Budget": "AWS::Budgets::Budget",
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
@@ -3034,6 +3037,106 @@
         "WeightFactor": "Double"
       }
     },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::BedrockAgentCore::ApiKeyCredentialProvider.Name",
+        "ApiKey": "AWS::BedrockAgentCore::ApiKeyCredentialProvider.ApiKey",
+        "CredentialProviderArn": "AWS::BedrockAgentCore::ApiKeyCredentialProvider.CredentialProviderArn",
+        "ApiKeySecretConfig": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/SecretReference",
+        "ApiKeySecretSource": "String",
+        "ApiKeySecretArn": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/ApiKeySecretArn",
+        "ApiKeySecretJsonKey": "AWS::BedrockAgentCore::ApiKeyCredentialProvider.ApiKeySecretJsonKey",
+        "CreatedTime": "String",
+        "LastUpdatedTime": "String",
+        "Tags": "AWS::BedrockAgentCore::ApiKeyCredentialProvider.Tags"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider.ApiKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider.ApiKeySecretJsonKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider.CredentialProviderArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-cn|-us-gov)?:bedrock-agentcore:[A-Za-z0-9-]{1,64}:[0-9]{12}:token-vault/[a-zA-Z0-9-.]+/apikeycredentialprovider/[a-zA-Z0-9-]+$"
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9\\-_]+$"
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider.Tags": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/Tag",
+      "maxItems": 50
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/ApiKeySecretArn": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/ApiKeySecretArn.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/ApiKeySecretArn.SecretArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-cn|-us-gov)?:secretsmanager:[A-Za-z0-9-]{1,64}:[0-9]{12}:secret:[a-zA-Z0-9-_/+=.@!]+$"
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/SecretReference": {
+      "type": "structure",
+      "members": {
+        "SecretId": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/SecretReference.SecretId",
+        "JsonKey": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/SecretReference.JsonKey"
+      },
+      "required": [
+        "SecretId",
+        "JsonKey"
+      ]
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/SecretReference.JsonKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/SecretReference.SecretId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/Tag.Key",
+        "Value": "AWS::BedrockAgentCore::ApiKeyCredentialProvider/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::ApiKeyCredentialProvider/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
     "AWS::BedrockAgentCore::BrowserCustom": {
       "type": "structure",
       "members": {
@@ -3883,6 +3986,1692 @@
     },
     "AWS::BedrockAgentCore::GatewayTarget/TargetStatus": {
       "type": "string"
+    },
+    "AWS::BedrockAgentCore::Harness": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Harness.Arn",
+        "HarnessId": "AWS::BedrockAgentCore::Harness.HarnessId",
+        "HarnessName": "AWS::BedrockAgentCore::Harness.HarnessName",
+        "Status": "AWS::BedrockAgentCore::Harness/HarnessStatus",
+        "Version": "AWS::BedrockAgentCore::Harness.Version",
+        "ExecutionRoleArn": "AWS::BedrockAgentCore::Harness.ExecutionRoleArn",
+        "Environment": "AWS::BedrockAgentCore::Harness/HarnessEnvironmentProvider",
+        "EnvironmentArtifact": "AWS::BedrockAgentCore::Harness/HarnessEnvironmentArtifact",
+        "EnvironmentVariables": "AWS::BedrockAgentCore::Harness.EnvironmentVariables",
+        "AuthorizerConfiguration": "AWS::BedrockAgentCore::Harness/AuthorizerConfiguration",
+        "Model": "AWS::BedrockAgentCore::Harness/HarnessModelConfiguration",
+        "SystemPrompt": "AWS::BedrockAgentCore::Harness.SystemPrompt",
+        "Tools": "AWS::BedrockAgentCore::Harness.Tools",
+        "Skills": "AWS::BedrockAgentCore::Harness.Skills",
+        "AllowedTools": "AWS::BedrockAgentCore::Harness.AllowedTools",
+        "Hooks": "AWS::BedrockAgentCore::Harness.Hooks",
+        "Memory": "AWS::BedrockAgentCore::Harness/HarnessMemoryConfiguration",
+        "Truncation": "AWS::BedrockAgentCore::Harness/HarnessTruncationConfiguration",
+        "MaxIterations": "Integer",
+        "MaxTokens": "Integer",
+        "TimeoutSeconds": "Integer",
+        "CreatedAt": "String",
+        "UpdatedAt": "String",
+        "Tags": "AWS::BedrockAgentCore::Harness.Tags"
+      },
+      "required": [
+        "HarnessName",
+        "ExecutionRoleArn",
+        "Model"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness.AllowedTools": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness.AllowedTools[]"
+    },
+    "AWS::BedrockAgentCore::Harness.AllowedTools[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^(\\*|@?[^/]+(/[^/]+)?)$"
+    },
+    "AWS::BedrockAgentCore::Harness.Arn": {
+      "type": "string",
+      "pattern": "^arn:([^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:harness/[a-zA-Z][a-zA-Z0-9_]{0,39}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Harness.EnvironmentVariables": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Harness.EnvironmentVariables.*"
+    },
+    "AWS::BedrockAgentCore::Harness.EnvironmentVariables.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 5000
+    },
+    "AWS::BedrockAgentCore::Harness.ExecutionRoleArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:aws(-[^:]+)?:iam::[0-9]{12}:role/.+$"
+    },
+    "AWS::BedrockAgentCore::Harness.HarnessId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,39}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Harness.HarnessName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,39}$"
+    },
+    "AWS::BedrockAgentCore::Harness.Hooks": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/HarnessHook",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::Harness.Skills": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/HarnessSkill"
+    },
+    "AWS::BedrockAgentCore::Harness.SystemPrompt": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/HarnessSystemContentBlock"
+    },
+    "AWS::BedrockAgentCore::Harness.Tags": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/Tag",
+      "maxItems": 50
+    },
+    "AWS::BedrockAgentCore::Harness.Tools": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/HarnessTool"
+    },
+    "AWS::BedrockAgentCore::Harness.Version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 5,
+      "pattern": "^([1-9][0-9]{0,4})$"
+    },
+    "AWS::BedrockAgentCore::Harness/AuthorizerConfiguration": {
+      "type": "structure",
+      "members": {
+        "CustomJWTAuthorizer": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/AuthorizingClaimMatchValueType": {
+      "type": "structure",
+      "members": {
+        "ClaimMatchValue": "AWS::BedrockAgentCore::Harness/ClaimMatchValueType",
+        "ClaimMatchOperator": "String"
+      },
+      "required": [
+        "ClaimMatchValue",
+        "ClaimMatchOperator"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/ClaimMatchValueType": {
+      "type": "structure",
+      "members": {
+        "MatchValueString": "AWS::BedrockAgentCore::Harness/ClaimMatchValueType.MatchValueString",
+        "MatchValueStringList": "AWS::BedrockAgentCore::Harness/ClaimMatchValueType.MatchValueStringList"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/ClaimMatchValueType.MatchValueString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/ClaimMatchValueType.MatchValueStringList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/ClaimMatchValueType.MatchValueStringList[]",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Harness/ClaimMatchValueType.MatchValueStringList[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/ContainerConfiguration": {
+      "type": "structure",
+      "members": {
+        "ContainerUri": "AWS::BedrockAgentCore::Harness/ContainerConfiguration.ContainerUri"
+      },
+      "required": [
+        "ContainerUri"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/ContainerConfiguration.ContainerUri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.amazonaws\\.com(\\.cn)?|public\\.ecr\\.aws)/((?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*)(?::([^:@]{1,300}))?(?:@(.+))?$"
+    },
+    "AWS::BedrockAgentCore::Harness/CustomClaimValidationType": {
+      "type": "structure",
+      "members": {
+        "InboundTokenClaimName": "AWS::BedrockAgentCore::Harness/CustomClaimValidationType.InboundTokenClaimName",
+        "InboundTokenClaimValueType": "String",
+        "AuthorizingClaimMatchValue": "AWS::BedrockAgentCore::Harness/AuthorizingClaimMatchValueType"
+      },
+      "required": [
+        "InboundTokenClaimName",
+        "InboundTokenClaimValueType",
+        "AuthorizingClaimMatchValue"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/CustomClaimValidationType.InboundTokenClaimName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9_.-:]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration": {
+      "type": "structure",
+      "members": {
+        "DiscoveryUrl": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.DiscoveryUrl",
+        "AllowedAudience": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedAudience",
+        "AllowedClients": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedClients",
+        "AllowedScopes": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedScopes",
+        "AdvertisedScopeMapping": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AdvertisedScopeMapping",
+        "CustomClaims": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.CustomClaims",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::Harness/PrivateEndpoint",
+        "PrivateEndpointOverrides": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.PrivateEndpointOverrides"
+      },
+      "required": [
+        "DiscoveryUrl"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AdvertisedScopeMapping": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AdvertisedScopeMapping.*"
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AdvertisedScopeMapping.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedAudience": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedClients": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedScopes": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedScopes[]",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.AllowedScopes[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.CustomClaims": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/CustomClaimValidationType",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.DiscoveryUrl": {
+      "type": "string",
+      "pattern": "^.+/\\.well-known/openid-configuration$"
+    },
+    "AWS::BedrockAgentCore::Harness/CustomJWTAuthorizerConfiguration.PrivateEndpointOverrides": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/PrivateEndpointOverride",
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::Harness/EfsAccessPointConfiguration": {
+      "type": "structure",
+      "members": {
+        "AccessPointArn": "AWS::BedrockAgentCore::Harness/EfsAccessPointConfiguration.AccessPointArn",
+        "MountPath": "AWS::BedrockAgentCore::Harness/EfsAccessPointConfiguration.MountPath"
+      },
+      "required": [
+        "AccessPointArn",
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/EfsAccessPointConfiguration.AccessPointArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:aws[-a-z]*:elasticfilesystem:[0-9a-z-:]+:access-point/fsap-[0-9a-f]{8,40}$"
+    },
+    "AWS::BedrockAgentCore::Harness/EfsAccessPointConfiguration.MountPath": {
+      "type": "string",
+      "minLength": 6,
+      "maxLength": 200,
+      "pattern": "^/mnt/[a-zA-Z0-9._-]+/?$"
+    },
+    "AWS::BedrockAgentCore::Harness/FilesystemConfiguration": {
+      "type": "structure",
+      "members": {
+        "SessionStorage": "AWS::BedrockAgentCore::Harness/SessionStorageConfiguration",
+        "S3FilesAccessPoint": "AWS::BedrockAgentCore::Harness/S3FilesAccessPointConfiguration",
+        "EfsAccessPoint": "AWS::BedrockAgentCore::Harness/EfsAccessPointConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAfterInvocationHook": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::BedrockAgentCore::Harness/HarnessAfterInvocationHook.Name",
+        "Target": "AWS::BedrockAgentCore::Harness/HarnessHookTarget"
+      },
+      "required": [
+        "Name",
+        "Target"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAfterInvocationHook.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAfterToolCallHook": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::BedrockAgentCore::Harness/HarnessAfterToolCallHook.Name",
+        "Target": "AWS::BedrockAgentCore::Harness/HarnessHookTarget"
+      },
+      "required": [
+        "Name",
+        "Target"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAfterToolCallHook.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreBrowserConfig": {
+      "type": "structure",
+      "members": {
+        "BrowserArn": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreBrowserConfig.BrowserArn"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreBrowserConfig.BrowserArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:(aws|[0-9]{12}):browser(-custom)?/(aws\\.browser\\.v1|[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10})$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreCodeInterpreterConfig": {
+      "type": "structure",
+      "members": {
+        "CodeInterpreterArn": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreCodeInterpreterConfig.CodeInterpreterArn"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreCodeInterpreterConfig.CodeInterpreterArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:(aws|[0-9]{12}):code-interpreter(-custom)?/(aws\\.codeinterpreter\\.v1|[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10})$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreGatewayConfig": {
+      "type": "structure",
+      "members": {
+        "GatewayArn": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreGatewayConfig.GatewayArn",
+        "OutboundAuth": "AWS::BedrockAgentCore::Harness/HarnessGatewayOutboundAuth"
+      },
+      "required": [
+        "GatewayArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreGatewayConfig.GatewayArn": {
+      "type": "string",
+      "pattern": "^arn:aws(|-cn|-us-gov):bedrock-agentcore:[a-z0-9-]{1,20}:[0-9]{12}:gateway/([0-9a-z][-]?){1,48}-[a-z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryConfiguration": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryConfiguration.Arn",
+        "ActorId": "String",
+        "MessagesCount": "Integer",
+        "RetrievalConfig": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryConfiguration.RetrievalConfig"
+      },
+      "required": [
+        "Arn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryConfiguration.Arn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:memory/[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryConfiguration.RetrievalConfig": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryRetrievalConfig"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryRetrievalConfig": {
+      "type": "structure",
+      "members": {
+        "TopK": "Integer",
+        "RelevanceScore": "Double",
+        "StrategyId": "String"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreRuntimeEnvironment": {
+      "type": "structure",
+      "members": {
+        "AgentRuntimeArn": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreRuntimeEnvironment.AgentRuntimeArn",
+        "AgentRuntimeName": "String",
+        "AgentRuntimeId": "String",
+        "LifecycleConfiguration": "AWS::BedrockAgentCore::Harness/LifecycleConfiguration",
+        "NetworkConfiguration": "AWS::BedrockAgentCore::Harness/NetworkConfiguration",
+        "FilesystemConfigurations": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreRuntimeEnvironment.FilesystemConfigurations"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreRuntimeEnvironment.AgentRuntimeArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 1011
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessAgentCoreRuntimeEnvironment.FilesystemConfigurations": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/FilesystemConfiguration",
+      "minItems": 0,
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessBedrockModelConfig": {
+      "type": "structure",
+      "members": {
+        "ModelId": "String",
+        "MaxTokens": "Integer",
+        "Temperature": "Double",
+        "TopP": "Double",
+        "ApiFormat": "String",
+        "AdditionalParams": "Json"
+      },
+      "required": [
+        "ModelId"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessBeforeInvocationHook": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::BedrockAgentCore::Harness/HarnessBeforeInvocationHook.Name",
+        "Target": "AWS::BedrockAgentCore::Harness/HarnessHookTarget"
+      },
+      "required": [
+        "Name",
+        "Target"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessBeforeInvocationHook.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessBeforeToolCallHook": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::BedrockAgentCore::Harness/HarnessBeforeToolCallHook.Name",
+        "Target": "AWS::BedrockAgentCore::Harness/HarnessHookTarget"
+      },
+      "required": [
+        "Name",
+        "Target"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessBeforeToolCallHook.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessDisabledMemoryConfiguration": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessEnvironmentArtifact": {
+      "type": "structure",
+      "members": {
+        "ContainerConfiguration": "AWS::BedrockAgentCore::Harness/ContainerConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessEnvironmentProvider": {
+      "type": "structure",
+      "members": {
+        "AgentCoreRuntimeEnvironment": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreRuntimeEnvironment"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessGatewayOutboundAuth": {
+      "type": "structure",
+      "members": {
+        "AwsIam": "Json",
+        "None": "Json",
+        "Oauth": "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessGeminiModelConfig": {
+      "type": "structure",
+      "members": {
+        "ModelId": "String",
+        "ApiKeyArn": "AWS::BedrockAgentCore::Harness/HarnessGeminiModelConfig.ApiKeyArn",
+        "MaxTokens": "Integer",
+        "Temperature": "Double",
+        "TopP": "Double",
+        "TopK": "Integer",
+        "AdditionalParams": "Json"
+      },
+      "required": [
+        "ModelId",
+        "ApiKeyArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessGeminiModelConfig.ApiKeyArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:token-vault/[a-zA-Z0-9-.]+/apikeycredentialprovider/[a-zA-Z0-9-.]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHook": {
+      "type": "structure",
+      "members": {
+        "BeforeInvocation": "AWS::BedrockAgentCore::Harness/HarnessBeforeInvocationHook",
+        "AfterInvocation": "AWS::BedrockAgentCore::Harness/HarnessAfterInvocationHook",
+        "BeforeToolCall": "AWS::BedrockAgentCore::Harness/HarnessBeforeToolCallHook",
+        "AfterToolCall": "AWS::BedrockAgentCore::Harness/HarnessAfterToolCallHook"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHookEventBridgeTarget": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Harness/HarnessHookEventBridgeTarget.Arn"
+      },
+      "required": [
+        "Arn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHookEventBridgeTarget.Arn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws(-[^:]+)?:events:[a-z0-9-]+:[0-9]{12}:event-bus/.+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHookLambdaTarget": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Harness/HarnessHookLambdaTarget.Arn",
+        "TimeoutSeconds": "Integer",
+        "FailureMode": "String"
+      },
+      "required": [
+        "Arn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHookLambdaTarget.Arn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws(-[^:]+)?:lambda:[a-z0-9-]+:[0-9]{12}:function:.+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHookSnsTarget": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Harness/HarnessHookSnsTarget.Arn"
+      },
+      "required": [
+        "Arn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHookSnsTarget.Arn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws(-[^:]+)?:sns:[a-z0-9-]+:[0-9]{12}:.+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessHookTarget": {
+      "type": "structure",
+      "members": {
+        "Lambda": "AWS::BedrockAgentCore::Harness/HarnessHookLambdaTarget",
+        "Sns": "AWS::BedrockAgentCore::Harness/HarnessHookSnsTarget",
+        "EventBridge": "AWS::BedrockAgentCore::Harness/HarnessHookEventBridgeTarget"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessInlineFunctionConfig": {
+      "type": "structure",
+      "members": {
+        "Description": "AWS::BedrockAgentCore::Harness/HarnessInlineFunctionConfig.Description",
+        "InputSchema": "Json"
+      },
+      "required": [
+        "Description",
+        "InputSchema"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessInlineFunctionConfig.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessLiteLlmModelConfig": {
+      "type": "structure",
+      "members": {
+        "ModelId": "String",
+        "ApiKeyArn": "AWS::BedrockAgentCore::Harness/HarnessLiteLlmModelConfig.ApiKeyArn",
+        "ApiBase": "AWS::BedrockAgentCore::Harness/HarnessLiteLlmModelConfig.ApiBase",
+        "MaxTokens": "Integer",
+        "Temperature": "Double",
+        "TopP": "Double",
+        "AdditionalParams": "Json"
+      },
+      "required": [
+        "ModelId"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessLiteLlmModelConfig.ApiBase": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16383
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessLiteLlmModelConfig.ApiKeyArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:token-vault/[a-zA-Z0-9-.]+/apikeycredentialprovider/[a-zA-Z0-9-.]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessManagedMemoryConfiguration": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Harness/HarnessManagedMemoryConfiguration.Arn",
+        "Strategies": "AWS::BedrockAgentCore::Harness/HarnessManagedMemoryConfiguration.Strategies",
+        "EventExpiryDuration": "Integer",
+        "EncryptionKeyArn": "String"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessManagedMemoryConfiguration.Arn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:memory/[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessManagedMemoryConfiguration.Strategies": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessMemoryConfiguration": {
+      "type": "structure",
+      "members": {
+        "AgentCoreMemoryConfiguration": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreMemoryConfiguration",
+        "ManagedMemoryConfiguration": "AWS::BedrockAgentCore::Harness/HarnessManagedMemoryConfiguration",
+        "Disabled": "AWS::BedrockAgentCore::Harness/HarnessDisabledMemoryConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessModelConfiguration": {
+      "type": "structure",
+      "members": {
+        "BedrockModelConfig": "AWS::BedrockAgentCore::Harness/HarnessBedrockModelConfig",
+        "OpenAiModelConfig": "AWS::BedrockAgentCore::Harness/HarnessOpenAiModelConfig",
+        "GeminiModelConfig": "AWS::BedrockAgentCore::Harness/HarnessGeminiModelConfig",
+        "LiteLlmModelConfig": "AWS::BedrockAgentCore::Harness/HarnessLiteLlmModelConfig"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessOpenAiModelConfig": {
+      "type": "structure",
+      "members": {
+        "ModelId": "String",
+        "ApiKeyArn": "AWS::BedrockAgentCore::Harness/HarnessOpenAiModelConfig.ApiKeyArn",
+        "ApiBase": "AWS::BedrockAgentCore::Harness/HarnessOpenAiModelConfig.ApiBase",
+        "MaxTokens": "Integer",
+        "Temperature": "Double",
+        "TopP": "Double",
+        "ApiFormat": "String",
+        "AdditionalParams": "Json"
+      },
+      "required": [
+        "ModelId",
+        "ApiKeyArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessOpenAiModelConfig.ApiBase": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16383
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessOpenAiModelConfig.ApiKeyArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:token-vault/[a-zA-Z0-9-.]+/apikeycredentialprovider/[a-zA-Z0-9-.]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig": {
+      "type": "structure",
+      "members": {
+        "Url": "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig.Url",
+        "Headers": "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig.Headers",
+        "OutboundAuth": "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpOutboundAuth"
+      },
+      "required": [
+        "Url"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig.Headers": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig.Headers.*"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig.Headers.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16383
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig.Url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16383
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpOutboundAuth": {
+      "type": "structure",
+      "members": {
+        "AwsIam": "AWS::BedrockAgentCore::Harness/IamCredentialProvider",
+        "None": "Json"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkill": {
+      "type": "structure",
+      "members": {
+        "Path": "AWS::BedrockAgentCore::Harness/HarnessSkill.Path",
+        "S3": "AWS::BedrockAgentCore::Harness/HarnessSkillS3Source",
+        "Git": "AWS::BedrockAgentCore::Harness/HarnessSkillGitSource",
+        "AwsSkills": "AWS::BedrockAgentCore::Harness/HarnessSkillAwsSkillsSource"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkill.Path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillAwsSkillsSource": {
+      "type": "structure",
+      "members": {
+        "Paths": "AWS::BedrockAgentCore::Harness/HarnessSkillAwsSkillsSource.Paths"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillAwsSkillsSource.Paths": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/HarnessSkillAwsSkillsSource.Paths[]"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillAwsSkillsSource.Paths[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^([^*?\\[\\]]|\\*)+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillGitAuth": {
+      "type": "structure",
+      "members": {
+        "CredentialArn": "AWS::BedrockAgentCore::Harness/HarnessSkillGitAuth.CredentialArn",
+        "Username": "String"
+      },
+      "required": [
+        "CredentialArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillGitAuth.CredentialArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:token-vault/[a-zA-Z0-9-.]+/apikeycredentialprovider/[a-zA-Z0-9-.]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillGitSource": {
+      "type": "structure",
+      "members": {
+        "Url": "AWS::BedrockAgentCore::Harness/HarnessSkillGitSource.Url",
+        "Path": "String",
+        "Auth": "AWS::BedrockAgentCore::Harness/HarnessSkillGitAuth"
+      },
+      "required": [
+        "Url"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillGitSource.Url": {
+      "type": "string",
+      "minLength": 8,
+      "pattern": "^https://"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillS3Source": {
+      "type": "structure",
+      "members": {
+        "Uri": "AWS::BedrockAgentCore::Harness/HarnessSkillS3Source.Uri"
+      },
+      "required": [
+        "Uri"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSkillS3Source.Uri": {
+      "type": "string",
+      "minLength": 5,
+      "pattern": "^s3://"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSlidingWindowConfiguration": {
+      "type": "structure",
+      "members": {
+        "MessagesCount": "Integer"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessStatus": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSummarizationConfiguration": {
+      "type": "structure",
+      "members": {
+        "SummaryRatio": "Double",
+        "PreserveRecentMessages": "Integer",
+        "SummarizationSystemPrompt": "String"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSystemContentBlock": {
+      "type": "structure",
+      "members": {
+        "Text": "AWS::BedrockAgentCore::Harness/HarnessSystemContentBlock.Text"
+      },
+      "required": [
+        "Text"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessSystemContentBlock.Text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessTool": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Name": "AWS::BedrockAgentCore::Harness/HarnessTool.Name",
+        "Config": "AWS::BedrockAgentCore::Harness/HarnessToolConfiguration"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessTool.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessToolConfiguration": {
+      "type": "structure",
+      "members": {
+        "RemoteMcp": "AWS::BedrockAgentCore::Harness/HarnessRemoteMcpConfig",
+        "AgentCoreBrowser": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreBrowserConfig",
+        "AgentCoreGateway": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreGatewayConfig",
+        "InlineFunction": "AWS::BedrockAgentCore::Harness/HarnessInlineFunctionConfig",
+        "AgentCoreCodeInterpreter": "AWS::BedrockAgentCore::Harness/HarnessAgentCoreCodeInterpreterConfig"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessTruncationConfiguration": {
+      "type": "structure",
+      "members": {
+        "Strategy": "String",
+        "Config": "AWS::BedrockAgentCore::Harness/HarnessTruncationStrategyConfiguration"
+      },
+      "required": [
+        "Strategy"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/HarnessTruncationStrategyConfiguration": {
+      "type": "structure",
+      "members": {
+        "SlidingWindow": "AWS::BedrockAgentCore::Harness/HarnessSlidingWindowConfiguration",
+        "Summarization": "AWS::BedrockAgentCore::Harness/HarnessSummarizationConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/IamCredentialProvider": {
+      "type": "structure",
+      "members": {
+        "Service": "AWS::BedrockAgentCore::Harness/IamCredentialProvider.Service",
+        "Region": "AWS::BedrockAgentCore::Harness/IamCredentialProvider.Region"
+      },
+      "required": [
+        "Service"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/IamCredentialProvider.Region": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[a-zA-Z0-9-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/IamCredentialProvider.Service": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9._-]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/LifecycleConfiguration": {
+      "type": "structure",
+      "members": {
+        "IdleRuntimeSessionTimeout": "Integer",
+        "MaxLifetime": "Integer"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource": {
+      "type": "structure",
+      "members": {
+        "VpcIdentifier": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.VpcIdentifier",
+        "SubnetIds": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SubnetIds",
+        "EndpointIpAddressType": "String",
+        "SecurityGroupIds": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SecurityGroupIds",
+        "Tags": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.Tags",
+        "RoutingDomain": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.RoutingDomain"
+      },
+      "required": [
+        "VpcIdentifier",
+        "SubnetIds",
+        "EndpointIpAddressType"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.RoutingDomain": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SecurityGroupIds[]",
+      "minItems": 0,
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SecurityGroupIds[]": {
+      "type": "string",
+      "pattern": "^sg-(([0-9a-z]{8})|([0-9a-z]{17}))$"
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SubnetIds": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SubnetIds[]"
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.SubnetIds[]": {
+      "type": "string",
+      "pattern": "^subnet-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.Tags": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Harness/ManagedVpcResource.Tags.*"
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.Tags.*": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s_.:/=+\\-@]*$"
+    },
+    "AWS::BedrockAgentCore::Harness/ManagedVpcResource.VpcIdentifier": {
+      "type": "string",
+      "pattern": "^vpc-(([0-9a-z]{8})|([0-9a-z]{17}))$"
+    },
+    "AWS::BedrockAgentCore::Harness/NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "NetworkMode": "String",
+        "NetworkModeConfig": "AWS::BedrockAgentCore::Harness/VpcConfig"
+      },
+      "required": [
+        "NetworkMode"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider": {
+      "type": "structure",
+      "members": {
+        "ProviderArn": "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.ProviderArn",
+        "Scopes": "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.Scopes",
+        "CustomParameters": "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.CustomParameters",
+        "GrantType": "String",
+        "DefaultReturnUrl": "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.DefaultReturnUrl"
+      },
+      "required": [
+        "ProviderArn",
+        "Scopes"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.CustomParameters": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.CustomParameters.*"
+    },
+    "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.CustomParameters.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.DefaultReturnUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^\\w+:(\\/?\\/?)[^\\s]+$"
+    },
+    "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.ProviderArn": {
+      "type": "string",
+      "pattern": "^arn:([^:]*):([^:]*):([^:]*):([0-9]{12})?:(.+)$"
+    },
+    "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.Scopes": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.Scopes[]",
+      "maxItems": 100
+    },
+    "AWS::BedrockAgentCore::Harness/OAuthCredentialProvider.Scopes[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::BedrockAgentCore::Harness/PrivateEndpoint": {
+      "type": "structure",
+      "members": {
+        "SelfManagedLatticeResource": "AWS::BedrockAgentCore::Harness/SelfManagedLatticeResource",
+        "ManagedVpcResource": "AWS::BedrockAgentCore::Harness/ManagedVpcResource"
+      }
+    },
+    "AWS::BedrockAgentCore::Harness/PrivateEndpointOverride": {
+      "type": "structure",
+      "members": {
+        "Domain": "AWS::BedrockAgentCore::Harness/PrivateEndpointOverride.Domain",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::Harness/PrivateEndpoint"
+      },
+      "required": [
+        "Domain",
+        "PrivateEndpoint"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/PrivateEndpointOverride.Domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253
+    },
+    "AWS::BedrockAgentCore::Harness/S3FilesAccessPointConfiguration": {
+      "type": "structure",
+      "members": {
+        "AccessPointArn": "AWS::BedrockAgentCore::Harness/S3FilesAccessPointConfiguration.AccessPointArn",
+        "MountPath": "AWS::BedrockAgentCore::Harness/S3FilesAccessPointConfiguration.MountPath"
+      },
+      "required": [
+        "AccessPointArn",
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/S3FilesAccessPointConfiguration.AccessPointArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^arn:aws[-a-z]*:s3files:[0-9a-z-:]+:file-system/fs-[0-9a-f]{17,40}/access-point/fsap-[0-9a-f]{17,40}$"
+    },
+    "AWS::BedrockAgentCore::Harness/S3FilesAccessPointConfiguration.MountPath": {
+      "type": "string",
+      "minLength": 6,
+      "maxLength": 200,
+      "pattern": "^/mnt/[a-zA-Z0-9._-]+/?$"
+    },
+    "AWS::BedrockAgentCore::Harness/SelfManagedLatticeResource": {
+      "type": "structure",
+      "members": {
+        "ResourceConfigurationIdentifier": "AWS::BedrockAgentCore::Harness/SelfManagedLatticeResource.ResourceConfigurationIdentifier"
+      },
+      "required": [
+        "ResourceConfigurationIdentifier"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/SelfManagedLatticeResource.ResourceConfigurationIdentifier": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^((rcfg-[0-9a-z]{17})|(arn:[a-z0-9\\-]+:vpc-lattice:[a-zA-Z0-9\\-]+:\\d{12}:resourceconfiguration/rcfg-[0-9a-z]{17}))$"
+    },
+    "AWS::BedrockAgentCore::Harness/SessionStorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "MountPath": "AWS::BedrockAgentCore::Harness/SessionStorageConfiguration.MountPath"
+      },
+      "required": [
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/SessionStorageConfiguration.MountPath": {
+      "type": "string",
+      "minLength": 6,
+      "maxLength": 200,
+      "pattern": "^/mnt/[a-zA-Z0-9._-]+/?$"
+    },
+    "AWS::BedrockAgentCore::Harness/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::BedrockAgentCore::Harness/Tag.Key",
+        "Value": "AWS::BedrockAgentCore::Harness/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9\\s_.:/=+\\-@]*$"
+    },
+    "AWS::BedrockAgentCore::Harness/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s_.:/=+\\-@]*$"
+    },
+    "AWS::BedrockAgentCore::Harness/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::BedrockAgentCore::Harness/VpcConfig.SecurityGroups",
+        "Subnets": "AWS::BedrockAgentCore::Harness/VpcConfig.Subnets"
+      },
+      "required": [
+        "SecurityGroups",
+        "Subnets"
+      ]
+    },
+    "AWS::BedrockAgentCore::Harness/VpcConfig.SecurityGroups": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/VpcConfig.SecurityGroups[]",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::Harness/VpcConfig.SecurityGroups[]": {
+      "type": "string",
+      "pattern": "^sg-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::Harness/VpcConfig.Subnets": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Harness/VpcConfig.Subnets[]",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::Harness/VpcConfig.Subnets[]": {
+      "type": "string",
+      "pattern": "^subnet-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::BedrockAgentCore::OAuth2CredentialProvider.Name",
+        "CredentialProviderVendor": "String",
+        "Oauth2ProviderConfigInput": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigInput",
+        "CredentialProviderArn": "AWS::BedrockAgentCore::OAuth2CredentialProvider.CredentialProviderArn",
+        "ClientSecretArn": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ClientSecretArn",
+        "ClientSecretJsonKey": "AWS::BedrockAgentCore::OAuth2CredentialProvider.ClientSecretJsonKey",
+        "ClientSecretSource": "String",
+        "CallbackUrl": "String",
+        "Oauth2ProviderConfigOutput": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigOutput",
+        "CreatedTime": "String",
+        "LastUpdatedTime": "String",
+        "Status": "String",
+        "Tags": "AWS::BedrockAgentCore::OAuth2CredentialProvider.Tags"
+      },
+      "required": [
+        "Name",
+        "CredentialProviderVendor"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider.ClientSecretJsonKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider.CredentialProviderArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-cn|-us-gov)?:bedrock-agentcore:[A-Za-z0-9-]{1,64}:[0-9]{12}:token-vault/[a-zA-Z0-9-.]+/oauth2credentialprovider/[a-zA-Z0-9\\-_]+$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9\\-_]+$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider.Tags": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Tag",
+      "maxItems": 50
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/AdditionalClaims": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::OAuth2CredentialProvider/AdditionalClaims.*"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/AdditionalClaims.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/AtlassianOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/AtlassianOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/AtlassianOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/AtlassianOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/AtlassianOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/CertificateConfiguration": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::BedrockAgentCore::OAuth2CredentialProvider/S3CertificateConfiguration",
+        "SecretsManager": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretsManagerCertificateConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/CertificateConfigurationsList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::OAuth2CredentialProvider/CertificateConfiguration",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ClientSecretArn": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ClientSecretArn.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ClientSecretArn.SecretArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-cn|-us-gov)?:secretsmanager:[A-Za-z0-9-]{1,64}:[0-9]{12}:secret:[a-zA-Z0-9-_/+=.@!]+$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "OauthDiscovery": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2Discovery",
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String",
+        "OnBehalfOfTokenExchangeConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/OnBehalfOfTokenExchangeConfig",
+        "TokenRefreshConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/TokenRefreshConfig",
+        "ClientAuthenticationMethod": "String",
+        "PrivateKeyJwtConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateKeyJwtConfig",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpoint",
+        "PrivateEndpointOverrides": "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput.PrivateEndpointOverrides",
+        "CertificateConfigurations": "AWS::BedrockAgentCore::OAuth2CredentialProvider/CertificateConfigurationsList"
+      },
+      "required": [
+        "OauthDiscovery"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput.PrivateEndpointOverrides": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpointOverride",
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/GithubOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/GithubOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/GithubOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/GithubOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/GithubOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/GoogleOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/GoogleOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/GoogleOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/GoogleOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/GoogleOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/IncludedOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/IncludedOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/IncludedOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String",
+        "Issuer": "String",
+        "AuthorizationEndpoint": "String",
+        "TokenEndpoint": "String"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/IncludedOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/IncludedOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/KmsKeySourceType": {
+      "type": "structure",
+      "members": {
+        "KmsKeyArn": "AWS::BedrockAgentCore::OAuth2CredentialProvider/KmsKeySourceType.KmsKeyArn"
+      },
+      "required": [
+        "KmsKeyArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/KmsKeySourceType.KmsKeyArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:aws(|-cn|-us-gov):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/LinkedinOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/LinkedinOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/LinkedinOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/LinkedinOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/LinkedinOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource": {
+      "type": "structure",
+      "members": {
+        "VpcIdentifier": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.VpcIdentifier",
+        "SubnetIds": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SubnetIds",
+        "EndpointIpAddressType": "String",
+        "SecurityGroupIds": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SecurityGroupIds",
+        "RoutingDomain": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.RoutingDomain",
+        "Tags": "AWS::BedrockAgentCore::OAuth2CredentialProvider/TagsMap"
+      },
+      "required": [
+        "VpcIdentifier",
+        "SubnetIds",
+        "EndpointIpAddressType"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.RoutingDomain": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SecurityGroupIds[]",
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SecurityGroupIds[]": {
+      "type": "string",
+      "pattern": "^sg-(([0-9a-z]{8})|([0-9a-z]{17}))$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SubnetIds": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SubnetIds[]"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.SubnetIds[]": {
+      "type": "string",
+      "pattern": "^subnet-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource.VpcIdentifier": {
+      "type": "string",
+      "pattern": "^vpc-(([0-9a-z]{8})|([0-9a-z]{17}))$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String",
+        "TenantId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput.TenantId"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput.TenantId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2AuthorizationServerMetadata": {
+      "type": "structure",
+      "members": {
+        "Issuer": "String",
+        "AuthorizationEndpoint": "String",
+        "TokenEndpoint": "String",
+        "ResponseTypes": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2AuthorizationServerMetadata.ResponseTypes"
+      },
+      "required": [
+        "Issuer",
+        "AuthorizationEndpoint",
+        "TokenEndpoint"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2AuthorizationServerMetadata.ResponseTypes": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2Discovery": {
+      "type": "structure",
+      "members": {
+        "DiscoveryUrl": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2Discovery.DiscoveryUrl",
+        "AuthorizationServerMetadata": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2AuthorizationServerMetadata"
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2Discovery.DiscoveryUrl": {
+      "type": "string",
+      "pattern": "^[^\\s?#]+/\\.well-known/(openid-configuration|oauth-authorization-server)(/[^\\s?#]+)?$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "CustomOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/CustomOauth2ProviderConfigInput",
+        "GoogleOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/GoogleOauth2ProviderConfigInput",
+        "GithubOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/GithubOauth2ProviderConfigInput",
+        "SlackOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SlackOauth2ProviderConfigInput",
+        "SalesforceOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SalesforceOauth2ProviderConfigInput",
+        "MicrosoftOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/MicrosoftOauth2ProviderConfigInput",
+        "AtlassianOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/AtlassianOauth2ProviderConfigInput",
+        "LinkedinOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/LinkedinOauth2ProviderConfigInput",
+        "IncludedOauth2ProviderConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/IncludedOauth2ProviderConfigInput"
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigOutput": {
+      "type": "structure",
+      "members": {
+        "OauthDiscovery": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2Discovery",
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigOutput.ClientId",
+        "OnBehalfOfTokenExchangeConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/OnBehalfOfTokenExchangeConfig",
+        "TokenRefreshConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/TokenRefreshConfig",
+        "ClientAuthenticationMethod": "String",
+        "PrivateKeyJwtConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateKeyJwtConfig",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpoint",
+        "PrivateEndpointOverrides": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigOutput.PrivateEndpointOverrides",
+        "CertificateConfigurations": "AWS::BedrockAgentCore::OAuth2CredentialProvider/CertificateConfigurationsList"
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigOutput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Oauth2ProviderConfigOutput.PrivateEndpointOverrides": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpointOverride",
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/OnBehalfOfAuthenticationConfig": {
+      "type": "structure",
+      "members": {
+        "ClientAuthenticationMethod": "String"
+      },
+      "required": [
+        "ClientAuthenticationMethod"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/OnBehalfOfTokenExchangeConfig": {
+      "type": "structure",
+      "members": {
+        "GrantType": "String",
+        "TokenExchangeGrantTypeConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/TokenExchangeGrantTypeConfig",
+        "OnBehalfOfAuthenticationConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/OnBehalfOfAuthenticationConfig"
+      },
+      "required": [
+        "GrantType"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpoint": {
+      "type": "structure",
+      "members": {
+        "SelfManagedLatticeResource": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SelfManagedLatticeResource",
+        "ManagedVpcResource": "AWS::BedrockAgentCore::OAuth2CredentialProvider/ManagedVpcResource"
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpointOverride": {
+      "type": "structure",
+      "members": {
+        "Domain": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpointOverride.Domain",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpoint"
+      },
+      "required": [
+        "Domain",
+        "PrivateEndpoint"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateEndpointOverride.Domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateKeyJwtConfig": {
+      "type": "structure",
+      "members": {
+        "PrivateKeySource": "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateKeySource",
+        "SigningAlgorithm": "String",
+        "AdditionalHeaderClaims": "AWS::BedrockAgentCore::OAuth2CredentialProvider/AdditionalClaims",
+        "AdditionalPayloadClaims": "AWS::BedrockAgentCore::OAuth2CredentialProvider/AdditionalClaims"
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/PrivateKeySource": {
+      "type": "structure",
+      "members": {
+        "KmsKeySource": "AWS::BedrockAgentCore::OAuth2CredentialProvider/KmsKeySourceType"
+      }
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/S3CertificateConfiguration": {
+      "type": "structure",
+      "members": {
+        "Uri": "AWS::BedrockAgentCore::OAuth2CredentialProvider/S3CertificateConfiguration.Uri",
+        "BucketOwnerAccountId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/S3CertificateConfiguration.BucketOwnerAccountId"
+      },
+      "required": [
+        "Uri"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/S3CertificateConfiguration.BucketOwnerAccountId": {
+      "type": "string",
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/S3CertificateConfiguration.Uri": {
+      "type": "string",
+      "pattern": "^s3://.{1,2043}$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SalesforceOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SalesforceOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SalesforceOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SalesforceOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SalesforceOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference": {
+      "type": "structure",
+      "members": {
+        "SecretId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference.SecretId",
+        "JsonKey": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference.JsonKey"
+      },
+      "required": [
+        "SecretId",
+        "JsonKey"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference.JsonKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference.SecretId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretsManagerCertificateConfiguration": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretsManagerCertificateConfiguration.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretsManagerCertificateConfiguration.SecretArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SelfManagedLatticeResource": {
+      "type": "structure",
+      "members": {
+        "ResourceConfigurationIdentifier": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SelfManagedLatticeResource.ResourceConfigurationIdentifier"
+      },
+      "required": [
+        "ResourceConfigurationIdentifier"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SelfManagedLatticeResource.ResourceConfigurationIdentifier": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^((rcfg-[0-9a-z]{17})|(arn:[a-z0-9\\-]+:vpc-lattice:[a-zA-Z0-9\\-]+:\\d{12}:resourceconfiguration/rcfg-[0-9a-z]{17}))$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SlackOauth2ProviderConfigInput": {
+      "type": "structure",
+      "members": {
+        "ClientId": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SlackOauth2ProviderConfigInput.ClientId",
+        "ClientSecret": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SlackOauth2ProviderConfigInput.ClientSecret",
+        "ClientSecretConfig": "AWS::BedrockAgentCore::OAuth2CredentialProvider/SecretReference",
+        "ClientSecretSource": "String"
+      },
+      "required": [
+        "ClientId"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SlackOauth2ProviderConfigInput.ClientId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/SlackOauth2ProviderConfigInput.ClientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Tag.Key",
+        "Value": "AWS::BedrockAgentCore::OAuth2CredentialProvider/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/TagsMap": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::OAuth2CredentialProvider/TagsMap.*"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/TagsMap.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/TokenExchangeGrantTypeConfig": {
+      "type": "structure",
+      "members": {
+        "ActorTokenContent": "String",
+        "ActorTokenScopes": "AWS::BedrockAgentCore::OAuth2CredentialProvider/TokenExchangeGrantTypeConfig.ActorTokenScopes"
+      },
+      "required": [
+        "ActorTokenContent"
+      ]
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/TokenExchangeGrantTypeConfig.ActorTokenScopes": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::BedrockAgentCore::OAuth2CredentialProvider/TokenRefreshConfig": {
+      "type": "structure",
+      "members": {
+        "RefreshBeforeExpirySeconds": "Integer"
+      },
+      "required": [
+        "RefreshBeforeExpirySeconds"
+      ]
     },
     "AWS::Budgets::Budget": {
       "type": "structure",

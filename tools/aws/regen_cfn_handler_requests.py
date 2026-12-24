@@ -325,7 +325,8 @@ TRANSIT_GATEWAY_ATTACHMENT = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-ec2-transitgatewayvpcattachment.html",
     "members": {"TransitGatewayAttachmentId": "Id"}}
-RUNTIME = "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_{}AgentRuntime.html"
+AGENT_CORE = "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_{}.html"
+RUNTIME = AGENT_CORE.format("{}AgentRuntime")
 DOMAIN_POLICY = {
     # "Sets a resource policy on a domain that specifies permissions to access it."
     "page": "https://docs.aws.amazon.com/codeartifact/latest/APIReference/API_PutDomainPermissionsPolicy.html",
@@ -699,8 +700,20 @@ PAGES = {
     ("AWS::EC2::EIP", DELETE): ADDRESS | {"needs": "ec2:ReleaseAddress"},
     # "Updates an existing gateway target", where the handler's access tokens are those the gateway gets for the target.
     ("AWS::BedrockAgentCore::GatewayTarget", UPDATE): {
-        "page": "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_UpdateGatewayTarget.html",
-        "needs": "bedrock-agentcore:UpdateGatewayTarget"},
+        "page": AGENT_CORE.format("UpdateGatewayTarget"), "needs": "bedrock-agentcore:UpdateGatewayTarget"},
+    # "Operation to update a harness", where the schema lists the actions that make its runtime and memory too.
+    ("AWS::BedrockAgentCore::Harness", UPDATE): {
+        "page": AGENT_CORE.format("UpdateHarness"), "needs": "bedrock-agentcore:UpdateHarness",
+        "members": {"harnessId": "Arn"}},
+    # "The name of the API key credential provider to update", "The name of the OAuth2 credential provider to delete":
+    # the ARN that identifies a provider is of acps. With the name here, a request on its tags is taken to be on what
+    # the one deleting it names.
+    **{(f"AWS::BedrockAgentCore::{kind}", work): {"page": AGENT_CORE.format(request), "members": {member: "Name"}}
+       for kind in ("ApiKeyCredentialProvider", "OAuth2CredentialProvider")
+       for work, request, member in ((UPDATE, f"Update{kind.replace('OA', 'Oa')}", "name"),
+                                     (DELETE, f"Delete{kind.replace('OA', 'Oa')}", "name"),
+                                     ("tag", "TagResource", "resourceArn"),
+                                     ("untag", "UntagResource", "resourceArn"))},
     # "create or update the customer managed configuration recorder", which "CloudFormation starts" besides.
     ("AWS::Config::ConfigurationRecorder", CREATE): {
         "page": REFERENCE.format("config"), "needs": "config:PutConfigurationRecorder"},

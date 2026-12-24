@@ -80,6 +80,7 @@ final class CfnRoleRequests {
             entry("AWS::BedrockAgentCore::CodeInterpreterCustom",
                     lower("bedrock-agentcore:CreateCodeInterpreter", "ExecutionRoleArn")),
             entry("AWS::BedrockAgentCore::Gateway", lower("bedrock-agentcore:CreateGateway", "RoleArn")),
+            entry("AWS::BedrockAgentCore::Harness", lower("bedrock-agentcore:CreateHarness", "ExecutionRoleArn")),
             entry("AWS::BedrockAgentCore::Memory", lower("bedrock-agentcore:CreateMemory", "MemoryExecutionRoleArn")),
             entry("AWS::BedrockAgentCore::Runtime", lower("bedrock-agentcore:CreateAgentRuntime", "RoleArn")),
             entry("AWS::Budgets::BudgetsAction", same("budgets:CreateBudgetAction", "ExecutionRoleArn")),

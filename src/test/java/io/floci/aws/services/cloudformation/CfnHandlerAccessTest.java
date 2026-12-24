@@ -2,8 +2,11 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsStoredResourceArns;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreStoredResourceArns;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagHandler;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
@@ -20,6 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -95,6 +99,30 @@ class CfnHandlerAccessTest {
 
         assertDoesNotThrow(() -> deleteCluster(on("Allow", "memorydb:DeleteCluster", arn + "orders"), arn + "orders"));
         assertRefused(() -> deleteCluster(on("Allow", "memorydb:DeleteCluster", arn + "other"), arn + "orders"));
+    }
+
+    /** Another service's ARN identifies a credential provider, so the name its template gave says which one it is. */
+    @ParameterizedTest
+    @CsvSource({"ApiKeyCredentialProvider, ApiKeyCredentialProvider",
+            "OAuth2CredentialProvider, Oauth2CredentialProvider"})
+    void aCredentialProviderIsChangedOnlyByWhoMayChangeThatOne(String name, String api) {
+        String type = "AWS::BedrockAgentCore::" + name;
+        String path = CfnResourceAccesses.ACCOUNT + ":token-vault/default/" + name.toLowerCase(Locale.ROOT) + "/";
+        String id = "arn:aws:acps:us-east-1:" + path + "crm";
+        BedrockAgentCoreStoredResourceArns stored = new BedrockAgentCoreStoredResourceArns(
+                mock(BedrockAgentCoreTagHandler.class), new RegionResolver(REGION, CfnResourceAccesses.ACCOUNT));
+        String arn = "arn:aws:bedrock-agentcore:us-east-1:" + path;
+        Map<String, String> held = held(type, id, Map.of("CredentialProviderArn", id),
+                JacksonConfig.jsonMapper().createObjectNode().put("Name", "crm"));
+        Map.of(Work.UPDATE, "Update" + api, Work.DELETE, "Delete" + api, Work.TAG, "TagResource",
+                Work.UNTAG, "UntagResource").forEach((work, operation) -> {
+            Function<String, Optional<String>> refusal = resource -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                    policy(on("Allow", "bedrock-agentcore:" + operation, resource)), stored))
+                    .refusal(type, work, id, held, REGION);
+
+            assertEquals(Optional.empty(), refusal.apply(arn + "crm"), operation);
+            assertTrue(refusal.apply(arn + "other").orElse("").contains(arn + "crm"), operation);
+        });
     }
 
     private static void deleteCluster(String statements, String arn) {

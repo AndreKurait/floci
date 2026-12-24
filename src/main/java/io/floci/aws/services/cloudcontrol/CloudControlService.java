@@ -899,6 +899,9 @@ public class CloudControlService {
             case "AWS::BedrockAgentCore::Gateway" -> "GatewayIdentifier";
             case "AWS::BedrockAgentCore::GatewayRule" -> "RuleId";
             case "AWS::BedrockAgentCore::GatewayTarget" -> "TargetId";
+            case "AWS::BedrockAgentCore::Harness" -> "Arn";
+            case "AWS::BedrockAgentCore::ApiKeyCredentialProvider",
+                 "AWS::BedrockAgentCore::OAuth2CredentialProvider" -> "CredentialProviderArn";
             default -> "Id";
         };
     }

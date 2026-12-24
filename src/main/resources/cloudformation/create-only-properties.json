@@ -349,6 +349,9 @@
   "AWS::Bedrock::ResourcePolicy": [
     "ResourceArn"
   ],
+  "AWS::BedrockAgentCore::ApiKeyCredentialProvider": [
+    "Name"
+  ],
   "AWS::BedrockAgentCore::BrowserCustom": [
     "BrowserSigning",
     "Certificates",
@@ -377,9 +380,17 @@
   "AWS::BedrockAgentCore::GatewayTarget": [
     "GatewayIdentifier"
   ],
+  "AWS::BedrockAgentCore::Harness": [
+    "HarnessName",
+    "Memory/ManagedMemoryConfiguration/EncryptionKeyArn"
+  ],
   "AWS::BedrockAgentCore::Memory": [
     "Name",
     "EncryptionKeyArn"
+  ],
+  "AWS::BedrockAgentCore::OAuth2CredentialProvider": [
+    "CredentialProviderVendor",
+    "Name"
   ],
   "AWS::BedrockAgentCore::ResourcePolicy": [
     "ResourceArn"
