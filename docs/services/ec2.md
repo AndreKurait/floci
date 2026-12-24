@@ -265,6 +265,24 @@ By default, Docker containers launched for EC2 instances are bounded to the CPU 
 - **Types outside the full catalog**: Docker CPU and memory limits are not applied when the full catalog lacks a type. When opted in, Standard On-Demand admission requires a known default vCPU count, as described below.
 - **Configuration knob**: To disable container resource limits (for example, running a large instance type on a developer machine with limited resources), set `floci.services.ec2.instance-resource-limits: false` (or environment variable `FLOCI_SERVICES_EC2_INSTANCE_RESOURCE_LIMITS=false`).
 
+### What an instance sees of its own usage
+
+In a container, the kernel's `/proc/stat`, `/proc/loadavg` and `/proc/meminfo` are those of the whole Docker host, so
+`top`, `free` or a monitoring agent on an instance would take what all containers use for the instance's own. Docker
+therefore mounts files of the instance's own over these three. One helper container for all instances, from the network
+helper image and without a network or any capability, keeps them current from the cgroups of the instances' containers:
+
+- `/proc/stat` has as many CPUs as the instance, with its user, system and idle time. Interrupts and context switches
+  are 0. It is written ten times a second, the other two once.
+- `/proc/loadavg` averages how many CPUs are in use. The kernel averages how many tasks run or wait, which no cgroup
+  counts, so an instance's load does not exceed its number of CPUs.
+- `/proc/meminfo` has the instance's memory limit and what it uses of it.
+
+An instance without resource limits sees its own use of the Docker host's CPUs and memory. `nproc`, `/proc/cpuinfo`,
+`/proc/uptime` and `sysinfo(2)` still show the Docker host. So do all files where the Docker host does not run cgroup v2
+alone, which Floci logs once. A file that `floci.services.ec2.read-only-binds` mounts over one of the three is kept. A
+guest VM has a kernel of its own and is left as it is.
+
 The full catalog includes `r5.large` with 2 vCPUs, 16 GiB of memory, x86_64 processors,
 EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addresses per
 interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).

@@ -254,6 +254,8 @@ public class Ec2ContainerManager {
     private final Ec2Ipv6VpcRouter ipv6Router;
     private final Ec2GpuResolver gpuResolver;
     private SecurityGroupFirewallManager firewallManager;
+    /** Null in a manager made without CDI, whose instances see the usage of the whole Docker host. */
+    private Ec2OwnUsage ownUsage;
     private final ExecutorService executor;
     private final Semaphore guestSetupSlots = new Semaphore(GUEST_SETUP_CONCURRENCY);
     private final Map<String, CompletableFuture<Void>> lifecycleOperations = new ConcurrentHashMap<>();
@@ -1453,6 +1455,7 @@ public class Ec2ContainerManager {
                     // They have learned the instance meanwhile.
                     firewallManager.awaitPeers(eniId);
                 }
+                followUsage(instance, containerId);
                 lifecycleManager.startCreated(containerId, spec);
                 if (image.systemdV1()) {
                     networkReady(instance, false);
@@ -1677,6 +1680,13 @@ public class Ec2ContainerManager {
                 : WorkloadEndpointEnvironment.noResolverOn(containerBuilder.resolveDockerNetwork(network));
     }
 
+    /** A guest VM has a kernel of its own, which counts for itself. */
+    private void followUsage(Instance instance, String containerId) {
+        if (ownUsage != null && !instance.isGuestVm()) {
+            ownUsage.follow(instance.getInstanceId(), containerId, systemdV1.hasGuest(instance));
+        }
+    }
+
     private ContainerSpec buildContainerSpec(String containerName, ResolvedAmiImage image, String region,
                                              String serviceEndpoint, String instanceId, String accountId,
                                              String helperId, boolean enforceSecurityGroups,
@@ -1743,6 +1753,7 @@ public class Ec2ContainerManager {
         if (!image.imageRuntime()) {
             specBuilder.withCmd(image.systemd() ? SYSTEMD_INIT_COMMAND : List.of("tail", "-f", "/dev/null"));
         }
+        CatalogInstanceType limits = null;
         if (guestVmType != null) {
             if (config.services().ec2().instanceResourceLimits()) {
                 // The guest has the instance type's memory and vCPUs; its emulator gets the image's memory overhead
@@ -1753,13 +1764,21 @@ public class Ec2ContainerManager {
         } else if (config.services().ec2().instanceResourceLimits() && instanceType != null && !instanceType.isBlank()) {
             Optional<CatalogInstanceType> catalogType = instanceTypeCatalog.find(instanceType);
             if (catalogType.isPresent()) {
-                CatalogInstanceType type = catalogType.get();
-                specBuilder.withMemoryMb(type.memoryMib);
-                specBuilder.withCpuUnits(type.vcpu * 1024);
+                limits = catalogType.get();
+                specBuilder.withMemoryMb(limits.memoryMib);
+                specBuilder.withCpuUnits(limits.vcpu * 1024);
             } else {
                 LOG.debugv("EC2 instance {0} has unknown instance type {1}; launching without resource limits",
                         instanceId, instanceType);
             }
+        }
+        if (ownUsage != null && guestVmType == null) {
+            Set<String> mounted = options.mounts().stream().map(Mount::getTarget).collect(Collectors.toSet());
+            ownUsage.files(instanceId, limits).forEach((file, hidden) -> {
+                if (!mounted.contains(hidden)) {
+                    specBuilder.withReadOnlyBind(file, hidden);
+                }
+            });
         }
         gpuResolver.applyTo(specBuilder, instanceType, gpuDevices);
         if (enforceSecurityGroups) {
@@ -2080,6 +2099,11 @@ public class Ec2ContainerManager {
     @Inject
     void controlNetwork(Ec2ControlNetwork controlNetwork) {
         this.controlNetwork = controlNetwork;
+    }
+
+    @Inject
+    void ownUsage(Ec2OwnUsage ownUsage) {
+        this.ownUsage = ownUsage;
     }
 
     /** Null outside CDI, as in tests that do not set it, where no instance is placed on a control network. */
@@ -2574,6 +2598,9 @@ public class Ec2ContainerManager {
             cleanup.firewallCleanup().run();
         }
         removeNetworkHelper(instance, cleanup.helperId());
+        if (ownUsage != null) {
+            ownUsage.forget(instance.getInstanceId());
+        }
         try {
             vpcNetworkManager.detach(cleanup.accountId(), cleanup.region(), cleanup.vpcId(), containerId);
             vpcNetworkManager.releasePrivateIp(cleanup.accountId(), cleanup.region(), cleanup.subnetId(), cleanup.leasedPrivateIp());
@@ -3450,6 +3477,9 @@ public class Ec2ContainerManager {
                         exposeReachablePublicAddress(instance);
                     }
                 }
+                if (ownUsage != null) {
+                    ownUsage.resume();
+                }
                 dockerClient.startContainerCmd(containerId).exec();
                 releaseNativeGuest(instance, containerId);
                 boolean running = false;
@@ -3745,6 +3775,9 @@ public class Ec2ContainerManager {
                         container.getId(), String.valueOf(instanceId));
             }
             systemdV1.reconcileOrphans(stillDeclared);
+            if (ownUsage != null) {
+                ownUsage.reconcile();
+            }
         } catch (Exception e) {
             LOG.warnv("Could not reconcile orphaned EC2 containers: {0}", e.getMessage());
         }
@@ -4457,6 +4490,11 @@ public class Ec2ContainerManager {
                     }
                     task.completedSteps.add("GPU devices");
                 }
+                cleanupStep(task, "own usage", () -> {
+                    if (ownUsage != null) {
+                        ownUsage.forget(instance.getInstanceId());
+                    }
+                });
                 cleanupStep(task, "SSH host port", () -> {
                     if (sshHostPort > 0) {
                         portAllocator.release(sshHostPort);
@@ -4467,7 +4505,7 @@ public class Ec2ContainerManager {
                 cleanupStep(task, "instance metadata", () -> metadataServer.unregisterInstance(instance));
                 cleanupStep(task, "private address", () -> vpcNetworkManager.releasePrivateIp(
                         accountId, region, subnetId, privateIp));
-                task.complete = containerGone && task.completedSteps.size() == 8;
+                task.complete = containerGone && task.completedSteps.size() == 9;
             } finally {
                 // API termination and physical cleanup completion are independent.
                 boolean terminalChanged = !helperCleanupPending && !task.terminalMarked;
@@ -4953,6 +4991,7 @@ public class Ec2ContainerManager {
                 stageGuestVmTrustAnchor(newId, instanceId);
                 stageGuestVmFiles(newId, instance);
             }
+            followUsage(instance, newId);
             lifecycleManager.startCreated(newId, spec);
             releaseNativeGuest(instance, newId);
             boolean running = false;
@@ -5047,6 +5086,7 @@ public class Ec2ContainerManager {
                 LOG.warnv("Could not restore the name of EC2 guest {0}: {1}", oldId, e.getMessage());
             }
         }
+        followUsage(instance, oldId);
         if (oldStopped && !lifecycleManager.isContainerRunning(oldId)) {
             try {
                 dockerClient.startContainerCmd(oldId).exec();
