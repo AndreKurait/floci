@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -353,7 +354,8 @@ class SecretsManagerWriteLockTest {
         ok.setStatusCode(200);
         when(lambda.invoke(anyString(), anyString(), any(byte[].class), any())).thenReturn(ok);
         SecretsManagerService rotating = new SecretsManagerService(
-                storage, 30, new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper());
+                storage, 30, new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(lambda, allowServiceCalls()), JacksonConfig.jsonMapper());
         try {
             // The rotation's last write is the one that records LastRotatedDate.
             storage.parkOn((key, secret) -> secret.getLastRotatedDate() != null);

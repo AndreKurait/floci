@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.secretsmanager.RotationFunctions;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.Secret.RotationRules;
@@ -30,6 +31,7 @@ import java.util.List;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.provisionUpdate;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -73,7 +75,8 @@ class SecretRotationScheduleCfnProvisionerTest {
         InvokeResult succeeded = new InvokeResult();
         succeeded.setStatusCode(200);
         when(lambda.invoke(any(), any(), any(), any())).thenReturn(succeeded);
-        secrets = new SecretsManagerService(storage, config, new RegionResolver(REGION, "000000000000"), lambda,
+        secrets = new SecretsManagerService(storage, config, new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(lambda, allowServiceCalls()),
                 JacksonConfig.jsonMapper(), null);
         provisioner = new SecretRotationScheduleCfnProvisioner(secrets, CfnResourceAccesses.unchecked());
         arn = secrets.createSecret("app", "value", null, null, null, List.of(), REGION).getArn();

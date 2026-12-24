@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -58,7 +59,8 @@ class SecretsManagerRotationInvokeAuthorizationTest {
         lambda = mock(LambdaService.class);
         when(lambda.getFunctionByArn(anyString())).thenReturn(new LambdaFunction());
         when(lambda.invoke(anyString(), anyString(), any(byte[].class), any())).thenReturn(new InvokeResult());
-        service = new SecretsManagerService(store, 30, new RegionResolver(REGION, ACCOUNT), lambda, JacksonConfig.jsonMapper());
+        service = new SecretsManagerService(store, 30, new RegionResolver(REGION, ACCOUNT),
+                new RotationFunctions(lambda, allowServiceCalls()), JacksonConfig.jsonMapper());
         service.createSecret("my-secret", "v1", null, null, null, null, REGION);
     }
 

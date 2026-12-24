@@ -4,6 +4,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.ServiceInvokedFunctions;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -39,6 +40,8 @@ class CloudFormationRotationScheduleIntegrationTest extends CloudFormationEnforc
     @BeforeEach
     void createSecret() {
         Mockito.when(lambda.getFunctionByArn(anyString())).thenReturn(new LambdaFunction());
+        Mockito.when(lambda.policyStatements(any(), any(), any()))
+                .thenReturn(ServiceInvokedFunctions.statements("secretsmanager.amazonaws.com"));
         InvokeResult succeeded = new InvokeResult();
         succeeded.setStatusCode(200);
         Mockito.when(lambda.invoke(any(), any(), any(), any())).thenReturn(succeeded);

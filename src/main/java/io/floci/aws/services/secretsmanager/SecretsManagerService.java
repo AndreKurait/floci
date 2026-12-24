@@ -7,7 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -19,7 +19,6 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
 import io.floci.aws.services.secretsmanager.SecretKeyAccess.EncryptedValue;
@@ -95,7 +94,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private final StorageBackend<String, Secret> store;
     private final int defaultRecoveryWindowDays;
     private final RegionResolver regionResolver;
-    private final LambdaService lambdaService;
+    /** Null where a test builds the service without functions, so that a rotation invokes none. */
+    private final RotationFunctions rotationFunctions;
     private final ObjectMapper objectMapper;
     private final KmsService kmsService;
     private final List<ManagedSecretRotator> managedSecretRotators;
@@ -153,26 +153,28 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     @Inject
     public SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                                  LambdaService lambdaService, ObjectMapper objectMapper,
-                                 KmsService kmsService, Instance<ManagedSecretRotator> managedSecretRotators) {
+                                 KmsService kmsService, Instance<ManagedSecretRotator> managedSecretRotators,
+                                 ServiceCallAuthorizer serviceCalls) {
         this(factory.create("secretsmanager", "secretsmanager-secrets.json",
                         new TypeReference<Map<String, Secret>>() {}),
                 config.services().secretsmanager().defaultRecoveryWindowDays(),
-                regionResolver, lambdaService, objectMapper, kmsService, managedSecretRotators.stream().toList());
+                regionResolver, new RotationFunctions(lambdaService, serviceCalls), objectMapper, kmsService,
+                managedSecretRotators.stream().toList());
     }
 
     public SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
-                                 LambdaService lambdaService, ObjectMapper objectMapper,
+                                 RotationFunctions rotationFunctions, ObjectMapper objectMapper,
                                  KmsService kmsService) {
-        this(factory, config, regionResolver, lambdaService, objectMapper, kmsService, List.of());
+        this(factory, config, regionResolver, rotationFunctions, objectMapper, kmsService, List.of());
     }
 
     private SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
-                                  LambdaService lambdaService, ObjectMapper objectMapper,
+                                  RotationFunctions rotationFunctions, ObjectMapper objectMapper,
                                   KmsService kmsService, List<ManagedSecretRotator> managedSecretRotators) {
         this(factory.create("secretsmanager", "secretsmanager-secrets.json",
                         new TypeReference<Map<String, Secret>>() {}),
                 config.services().secretsmanager().defaultRecoveryWindowDays(),
-                regionResolver, lambdaService, objectMapper, kmsService, managedSecretRotators);
+                regionResolver, rotationFunctions, objectMapper, kmsService, managedSecretRotators);
     }
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays) {
@@ -181,27 +183,27 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
-                          RegionResolver regionResolver, LambdaService lambdaService, ObjectMapper objectMapper) {
-        this(store, defaultRecoveryWindowDays, regionResolver, lambdaService, objectMapper, null);
+                          RegionResolver regionResolver, RotationFunctions rotationFunctions, ObjectMapper objectMapper) {
+        this(store, defaultRecoveryWindowDays, regionResolver, rotationFunctions, objectMapper, null);
     }
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
-                          RegionResolver regionResolver, LambdaService lambdaService,
+                          RegionResolver regionResolver, RotationFunctions rotationFunctions,
                           ObjectMapper objectMapper, KmsService kmsService) {
-        this(store, defaultRecoveryWindowDays, regionResolver, lambdaService, objectMapper, kmsService, List.of());
+        this(store, defaultRecoveryWindowDays, regionResolver, rotationFunctions, objectMapper, kmsService, List.of());
     }
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
-                          RegionResolver regionResolver, LambdaService lambdaService,
+                          RegionResolver regionResolver, RotationFunctions rotationFunctions,
                           ObjectMapper objectMapper, KmsService kmsService,
                           List<ManagedSecretRotator> managedSecretRotators) {
-        this(store, defaultRecoveryWindowDays, regionResolver, lambdaService, objectMapper, kmsService,
+        this(store, defaultRecoveryWindowDays, regionResolver, rotationFunctions, objectMapper, kmsService,
                 managedSecretRotators, Clock.systemUTC());
     }
 
     /** Package-private so tests can stamp and schedule secrets on a clock they control. */
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
-                          RegionResolver regionResolver, LambdaService lambdaService,
+                          RegionResolver regionResolver, RotationFunctions rotationFunctions,
                           ObjectMapper objectMapper, KmsService kmsService,
                           List<ManagedSecretRotator> managedSecretRotators, Clock clock) {
         this.clock = clock;
@@ -210,7 +212,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 secret -> AwsArnUtils.accountOrDefault(secret.getArn(), null));
         this.defaultRecoveryWindowDays = defaultRecoveryWindowDays;
         this.regionResolver = regionResolver;
-        this.lambdaService = lambdaService;
+        this.rotationFunctions = rotationFunctions;
         this.objectMapper = objectMapper;
         this.kmsService = kmsService;
         this.managedSecretRotators = List.copyOf(managedSecretRotators);
@@ -1886,21 +1888,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             authorizeInvoke.accept(functionArn);
         }
 
-        // A function that cannot be found is reported the way AWS reports it, AccessDeniedException with
-        // HTTP 400; any other reference Lambda refuses is an invalid RotationLambdaARN. Either way the
-        // secret is left as it was. The function is looked up where the rotation will invoke it: in the
-        // ARN's account, and as the version or alias the ARN names.
-        if (!serviceManaged && lambdaService != null) {
+        // A function that cannot be found, or whose policy does not let Secrets Manager invoke it, is reported
+        // the way AWS reports it, AccessDeniedException with HTTP 400; any other reference Lambda refuses is
+        // an invalid RotationLambdaARN. Either way the secret is left as it was. The function is looked up
+        // where the rotation will invoke it: in the ARN's account, and as the version or alias the ARN names.
+        if (!serviceManaged && rotationFunctions != null) {
             try {
-                lambdaService.getFunctionByArn(functionArn);
+                rotationFunctions.requireInvocable(functionArn, secretArn);
             } catch (AwsException e) {
-                if (e.getHttpStatus() == 404) {
-                    throw new AwsException("AccessDeniedException",
-                            "Secrets Manager cannot invoke the specified Lambda function. Ensure that the function "
-                                    + "policy grants access to the principal " + ServicePrincipals.of("secretsmanager")
-                                    + ".", 400);
-                }
-                if (e.getHttpStatus() == 400) {
+                if (e.getHttpStatus() == 400 && !"AccessDeniedException".equals(e.getErrorCode())) {
                     throw invalidRotationFunction(e.getMessage());
                 }
                 throw e;
@@ -2242,7 +2238,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         if (!rotateImmediately) {
             // AWS tests the configuration against an AWSPENDING version it creates and then removes.
             // Without a Lambda there is no test step, so there is nothing to stage.
-            boolean staged = lambdaService != null && !isExistingVersion
+            boolean staged = rotationFunctions != null && !isExistingVersion
                     && stagePendingVersion(secretArn, clientRequestToken, region);
             try {
                 invokeRotationLambda(secretArn, clientRequestToken, lambdaArn, "testSecret", region);
@@ -2340,7 +2336,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     private void invokeRotationLambda(String secretArn, String clientRequestToken, String lambdaArn, String step, String region) {
-        if (lambdaService == null) {
+        if (rotationFunctions == null) {
             LOG.warnv("LambdaService is not available; skipping rotation lambda invocation for step {0}", step);
             return;
         }
@@ -2353,7 +2349,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
             String payloadStr = objectMapper.writeValueAsString(payload);
 
-            InvokeResult result = lambdaService.invoke(region, lambdaArn, payloadStr.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+            InvokeResult result = rotationFunctions.invoke(lambdaArn, secretArn, region,
+                    payloadStr.getBytes(StandardCharsets.UTF_8));
             if (result.getFunctionError() != null) {
                 throw new AwsException("InternalServiceError",
                         "Rotation lambda returned an error during " + step + ": " + result.getFunctionError(), 500);

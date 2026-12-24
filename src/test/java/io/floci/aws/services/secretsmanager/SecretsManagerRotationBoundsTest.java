@@ -17,6 +17,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -54,7 +55,8 @@ class SecretsManagerRotationBoundsTest {
                 });
 
         SecretsManagerService svc = new SecretsManagerService(new InMemoryStorage<String, Secret>(), 30,
-                new RegionResolver(REGION, "000000000000"), mockLambda, JacksonConfig.jsonMapper());
+                new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper());
         try {
             for (int i = 0; i < secretCount; i++) {
                 String name = "thread-bound-" + i;
@@ -98,7 +100,8 @@ class SecretsManagerRotationBoundsTest {
                 });
 
         SecretsManagerService svc = new SecretsManagerService(new InMemoryStorage<String, Secret>(), 30,
-                new RegionResolver(REGION, "000000000000"), mockLambda, JacksonConfig.jsonMapper());
+                new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper());
 
         try {
             int secretCount = 300;

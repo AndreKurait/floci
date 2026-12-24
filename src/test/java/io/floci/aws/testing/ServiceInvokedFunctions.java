@@ -2,6 +2,7 @@ package io.floci.aws.testing;
 
 import io.restassured.specification.RequestSpecification;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -41,6 +42,12 @@ public final class ServiceInvokedFunctions {
     /** Takes away what {@link #allow} granted. */
     public static void revoke(int port, String functionArn) {
         lambda(port).delete(policy(functionArn) + "/" + STATEMENT).then().statusCode(204);
+    }
+
+    /** The statements of a function's policy that lets {@code principal} invoke it, for a mocked Lambda to answer with. */
+    public static List<Map<String, Object>> statements(String principal) {
+        return List.of(Map.of("Effect", "Allow", "Principal", Map.of("Service", principal),
+                "Action", "lambda:InvokeFunction", "Resource", "*"));
     }
 
     private static String policy(String functionArn) {

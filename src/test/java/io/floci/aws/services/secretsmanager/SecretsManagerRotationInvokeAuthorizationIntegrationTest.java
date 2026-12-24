@@ -7,6 +7,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.ServiceInvokedFunctions;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -70,6 +71,8 @@ class SecretsManagerRotationInvokeAuthorizationIntegrationTest {
     @BeforeEach
     void stubLambda() {
         Mockito.when(lambdaService.getFunctionByArn(anyString())).thenReturn(new LambdaFunction());
+        Mockito.when(lambdaService.policyStatements(any(), any(), any()))
+                .thenReturn(ServiceInvokedFunctions.statements("secretsmanager.amazonaws.com"));
         InvokeResult ok = new InvokeResult();
         ok.setStatusCode(200);
         Mockito.when(lambdaService.invoke(any(), any(), any(), any())).thenReturn(ok);

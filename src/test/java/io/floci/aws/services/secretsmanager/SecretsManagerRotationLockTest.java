@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -70,7 +71,8 @@ class SecretsManagerRotationLockTest {
     @BeforeEach
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), mock(LambdaService.class), JacksonConfig.jsonMapper());
+                new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(mock(LambdaService.class), allowServiceCalls()), JacksonConfig.jsonMapper());
         service.createSecret(SECRET_NAME, "current-value", null, null, null, null, REGION);
         // The version a rotation registers before it invokes the Lambda: staged AWSPENDING, no value yet.
         service.putSecretValue(SECRET_NAME, null, null, PENDING_TOKEN, REGION, List.of("AWSPENDING"));

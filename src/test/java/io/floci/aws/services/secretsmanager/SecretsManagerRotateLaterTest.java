@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -43,7 +44,7 @@ class SecretsManagerRotateLaterTest {
 
     private final LambdaService lambda = mock(LambdaService.class);
     private final SecretsManagerService service = new SecretsManagerService(new InMemoryStorage<String, Secret>(),
-            30, new RegionResolver(REGION, "000000000000"), lambda, MAPPER);
+            30, new RegionResolver(REGION, "000000000000"), new RotationFunctions(lambda, allowServiceCalls()), MAPPER);
 
     @AfterEach
     void shutdown() {

@@ -322,7 +322,14 @@ aws secretsmanager validate-resource-policy \
   is not gets `AccessDeniedException` with HTTP 400, as Secrets Manager reports it, and the secret is
   left as it was. A function in another account is checked as any cross-account call is: its
   function policy must allow the caller too. Rotations started by the background sweep have no
-  caller and are not checked.
+  caller to check.
+- **The rotation function's policy has to let Secrets Manager invoke it under IAM enforcement**, whoever
+  starts the rotation. As [AWS documents](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotate-secrets_turn-on-for-other.html),
+  it needs a statement that allows `secretsmanager.amazonaws.com` `lambda:InvokeFunction`, where a
+  condition may name the secret's account in `aws:SourceAccount` and the secret in `aws:SourceArn`. Without
+  it `RotateSecret` answers `AccessDeniedException` (HTTP 400), "Secrets Manager cannot invoke the
+  specified Lambda function", and the secret is left as it was. The policy is asked again before each step
+  of a rotation, those of the background sweep included.
 - **A rotation function that does not exist** is reported as AWS reports it: `AccessDeniedException`
   (HTTP 400), "Secrets Manager cannot invoke the specified Lambda function". The function is looked
   up where the rotation runs it, in the account its ARN names and as the version or alias the ARN

@@ -22,6 +22,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -65,7 +66,8 @@ class SecretRotationSchedulerTest {
     @BeforeEach
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper(), null, List.of(),
+                new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(lambda, allowServiceCalls()), JacksonConfig.jsonMapper(), null, List.of(),
                 time.clock());
         scheduler = new SecretRotationScheduler(service);
     }
@@ -335,7 +337,8 @@ class SecretRotationSchedulerTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         LambdaService foreignLambda = mock(LambdaService.class);
         SecretsManagerService accountAware = new SecretsManagerService(store, 30,
-                new RegionResolver(REGION, "000000000000"), foreignLambda, JacksonConfig.jsonMapper(),
+                new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(foreignLambda, allowServiceCalls()), JacksonConfig.jsonMapper(),
                 null, List.of(), time.clock());
         additionalServices.add(accountAware);
         SecretRotationScheduler sweep = new SecretRotationScheduler(accountAware);
@@ -429,7 +432,8 @@ class SecretRotationSchedulerTest {
     @Test
     void aSweepThatFailsStillRunsOnTheNextTick() {
         SecretsManagerService failing = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper(), null, List.of(),
+                new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(lambda, allowServiceCalls()), JacksonConfig.jsonMapper(), null, List.of(),
                 time.clock()) {
             private boolean failed;
 

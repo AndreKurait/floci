@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -441,7 +442,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper()));
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         
@@ -472,7 +473,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper()));
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -506,7 +507,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper()));
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
 
         // The secret RDS manages: rotated by RDS itself, so it carries no rotation Lambda.
         svc.createSecret("rds!db-1234", "value", null, null, null, null, "rds", REGION);
@@ -1179,7 +1180,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper()));
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -1204,7 +1205,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper()));
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
@@ -1248,7 +1249,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper()));
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
@@ -1270,7 +1271,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper()));
+                new RotationFunctions(mockLambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 

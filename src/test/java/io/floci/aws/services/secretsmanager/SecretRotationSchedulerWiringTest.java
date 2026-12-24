@@ -11,6 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -30,7 +31,8 @@ class SecretRotationSchedulerWiringTest {
     @Test
     void aDueSecretIsRotatedByTheSchedulersOwnThread() {
         SecretsManagerService service = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), mock(LambdaService.class), new ObjectMapper());
+                new RegionResolver(REGION, "000000000000"),
+                new RotationFunctions(mock(LambdaService.class), allowServiceCalls()), new ObjectMapper());
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().secretsmanager().enabled()).thenReturn(true);
         when(config.services().secretsmanager().scheduledRotationEnabled()).thenReturn(true);

@@ -542,6 +542,8 @@ class LambdaCrossAccountInvokeIntegrationTest {
     void rotateSecretRunsAnotherAccountsFunctionThatGrantsTheCaller() {
         String foreignArn = createFunction(OWNER, "rotator-" + suffix());
         addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER));
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", "secretsmanager.amazonaws.com",
+                "SourceAccount", CALLER));
         String caller = createUser(CALLER, "rotator-user-" + suffix(), ROTATE_AND_INVOKE);
         String secretName = createSecret(caller, "granted-" + suffix());
 
