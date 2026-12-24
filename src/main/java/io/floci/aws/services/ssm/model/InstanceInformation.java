@@ -3,7 +3,6 @@ package io.floci.aws.services.ssm.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -11,9 +10,6 @@ import java.util.Map;
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class InstanceInformation {
-
-    /** Two pings of the agent, which sends one every five minutes. */
-    private static final Duration SILENT = Duration.ofMinutes(10);
 
     private String instanceId;
     private String agentName = "amazon-ssm-agent";
@@ -44,11 +40,7 @@ public class InstanceInformation {
     public String getAgentVersion() { return agentVersion; }
     public void setAgentVersion(String agentVersion) { this.agentVersion = agentVersion; }
 
-    /** {@code ConnectionLost} as soon as the agent is silent: one that hangs or is cut off does not say so itself. */
-    public String getPingStatus() {
-        return lastPingDateTime != null && lastPingDateTime.isBefore(Instant.now().minus(SILENT))
-                ? "ConnectionLost" : pingStatus;
-    }
+    public String getPingStatus() { return pingStatus; }
     public void setPingStatus(String pingStatus) { this.pingStatus = pingStatus; }
 
     public Instant getLastPingDateTime() { return lastPingDateTime; }
