@@ -466,6 +466,7 @@ AWS::Rekognition::Collection	Arn	CollectionId,Tags
 AWS::ResourceExplorer2::DefaultViewAssociation	AssociatedAwsPrincipal	ViewArn
 AWS::ResourceExplorer2::Index	Arn,IndexState	Tags,Type
 AWS::ResourceExplorer2::View	ViewArn	Filters,IncludedProperties,Scope,Tags,ViewName
+AWS::ResourceGroups::Group	Arn	Configuration,Description,Name,ResourceQuery,Resources,Tags
 AWS::Route53::DelegationSet	Arn,CallerReference,Id,NameServers	
 AWS::Route53::HealthCheck	HealthCheckId	HealthCheckConfig,HealthCheckTags
 AWS::Route53::HostedZone	Id,NameServers	DelegationSetId,HostedZoneConfig,HostedZoneFeatures,HostedZoneTags,Name,QueryLoggingConfig,VPCs

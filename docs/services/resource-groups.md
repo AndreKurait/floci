@@ -93,6 +93,14 @@ Groups use the caller's account and region. Their ARNs use the region's AWS part
 
 Deleting a group removes its membership and tokens. It does not cancel or delete the EC2 reservations.
 
+## CloudFormation
+
+A stack makes, changes and deletes `AWS::ResourceGroups::Group`. `Ref` returns the name of the group and `Fn::GetAtt` its `Arn`. As the [page of the type](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-resourcegroups-group.html) says, a group without `ResourceQuery` and `Configuration` consists of the stack's own resources, a `ResourceQuery` without `Type` is a stack query, and one without `StackIdentifier` is of the stack that has the group.
+
+A changed `Description`, `ResourceQuery`, `Configuration`, `Tags` or list of `Resources` updates the group where it is; another `Name` makes another group. `Resources` needs a capacity-pool `Configuration`; a reservation that cannot be a member fails the stack operation. An update takes out only the members the template named before. A property the template drops keeps its value, except for tags.
+
+With IAM enforcement enabled, each change needs the right of the request that makes it: `UpdateGroup`, `UpdateGroupQuery`, `PutGroupConfiguration`, `GroupResources`, `UngroupResources`, `Tag` or `Untag`.
+
 ## Scope
 
 Only the operations, the two kinds of query and the capacity-pool configuration above are implemented. Other service configurations, account settings, grouping statuses and tag-sync tasks are not supported. Unsupported queries and configurations are rejected. Membership does not allocate physical capacity. EC2 launches that target the group consume matching available member reservations; the launch preference controls On-Demand fallback. No asynchronous membership transition is simulated: accepted additions complete synchronously and `Pending` is empty.

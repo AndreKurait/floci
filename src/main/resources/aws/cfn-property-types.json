@@ -225,6 +225,7 @@
     "AWS::ResourceExplorer2::DefaultViewAssociation": "AWS::ResourceExplorer2::DefaultViewAssociation",
     "AWS::ResourceExplorer2::Index": "AWS::ResourceExplorer2::Index",
     "AWS::ResourceExplorer2::View": "AWS::ResourceExplorer2::View",
+    "AWS::ResourceGroups::Group": "AWS::ResourceGroups::Group",
     "AWS::Route53::DelegationSet": "AWS::Route53::DelegationSet",
     "AWS::Route53::QueryLoggingConfig": "AWS::Route53::QueryLoggingConfig",
     "AWS::Route53Resolver::ResolverDNSSECConfig": "AWS::Route53Resolver::ResolverDNSSECConfig",
@@ -23382,6 +23383,108 @@
     "AWS::ResourceExplorer2::View/TagMap": {
       "type": "map",
       "value": "String"
+    },
+    "AWS::ResourceGroups::Group": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::ResourceGroups::Group.Name",
+        "Description": "AWS::ResourceGroups::Group.Description",
+        "ResourceQuery": "AWS::ResourceGroups::Group/ResourceQuery",
+        "Tags": "AWS::ResourceGroups::Group.Tags",
+        "Arn": "String",
+        "Configuration": "AWS::ResourceGroups::Group/Configuration",
+        "Resources": "AWS::ResourceGroups::Group.Resources"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::ResourceGroups::Group.Description": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "AWS::ResourceGroups::Group.Name": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::ResourceGroups::Group.Resources": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ResourceGroups::Group.Tags": {
+      "type": "list",
+      "member": "AWS::ResourceGroups::Group/Tag"
+    },
+    "AWS::ResourceGroups::Group/Configuration": {
+      "type": "list",
+      "member": "AWS::ResourceGroups::Group/ConfigurationItem"
+    },
+    "AWS::ResourceGroups::Group/ConfigurationItem": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Parameters": "AWS::ResourceGroups::Group/ConfigurationItem.Parameters"
+      }
+    },
+    "AWS::ResourceGroups::Group/ConfigurationItem.Parameters": {
+      "type": "list",
+      "member": "AWS::ResourceGroups::Group/ConfigurationParameter"
+    },
+    "AWS::ResourceGroups::Group/ConfigurationParameter": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Values": "AWS::ResourceGroups::Group/ConfigurationParameter.Values"
+      }
+    },
+    "AWS::ResourceGroups::Group/ConfigurationParameter.Values": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ResourceGroups::Group/Query": {
+      "type": "structure",
+      "members": {
+        "ResourceTypeFilters": "AWS::ResourceGroups::Group/Query.ResourceTypeFilters",
+        "StackIdentifier": "String",
+        "TagFilters": "AWS::ResourceGroups::Group/Query.TagFilters"
+      }
+    },
+    "AWS::ResourceGroups::Group/Query.ResourceTypeFilters": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ResourceGroups::Group/Query.TagFilters": {
+      "type": "list",
+      "member": "AWS::ResourceGroups::Group/TagFilter"
+    },
+    "AWS::ResourceGroups::Group/ResourceQuery": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Query": "AWS::ResourceGroups::Group/Query"
+      }
+    },
+    "AWS::ResourceGroups::Group/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::ResourceGroups::Group/Tag.Key",
+        "Value": "String"
+      }
+    },
+    "AWS::ResourceGroups::Group/Tag.Key": {
+      "type": "string",
+      "pattern": "^(?!aws:).+"
+    },
+    "AWS::ResourceGroups::Group/TagFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Values": "AWS::ResourceGroups::Group/TagFilter.Values"
+      }
+    },
+    "AWS::ResourceGroups::Group/TagFilter.Values": {
+      "type": "list",
+      "member": "String"
     },
     "AWS::Route53::DelegationSet": {
       "type": "structure",

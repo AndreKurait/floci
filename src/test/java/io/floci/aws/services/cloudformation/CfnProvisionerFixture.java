@@ -267,6 +267,7 @@ import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessSnaps
 import io.floci.aws.services.cloudformation.provisioners.RedshiftSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RekognitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourceExplorer2CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ResourceGroupsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53DelegationCfnProvisioner;
@@ -448,6 +449,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshot
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.rekognition.RekognitionCollectionService;
 import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Service;
+import io.floci.aws.services.resourcegroups.ResourceGroupsService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53resolver.Route53ResolverService;
 import io.floci.aws.services.rum.RumService;
@@ -877,6 +879,8 @@ final class CfnProvisionerFixture {
                     mock(BcmDataExportsJsonHandler.class), mock(BcmDataExportsService.class)));
             discovered.add(new AppIntegrationsCfnProvisioner(mock(AppIntegrationsService.class)));
             discovered.add(new RekognitionCfnProvisioner(mock(RekognitionCollectionService.class)));
+            discovered.add(new ResourceGroupsCfnProvisioner(mock(ResourceGroupsService.class),
+                    mock(RegionResolver.class)));
             discovered.add(new ServiceCatalogCfnProvisioner(mock(ServiceCatalogService.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new ServiceCatalogConstraintCfnProvisioner(mock(ServiceCatalogService.class)));

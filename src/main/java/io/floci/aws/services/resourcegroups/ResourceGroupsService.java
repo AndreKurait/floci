@@ -195,6 +195,19 @@ public class ResourceGroupsService implements Resettable {
         return selected(region, account, JsonNodeFactory.instance.objectNode().put("Group", arn));
     }
 
+    /** The group {@code name}, empty when there is none. */
+    public Optional<ResourceGroup> find(String region, String account, String name) {
+        return groups.getForAccount(account, key(region, name));
+    }
+
+    /** Gives a group back what it was, all but its tags: the state {@code held}, read before it was changed. */
+    public synchronized void restore(String region, String account, ResourceGroup held) {
+        find(region, account, held.name()).ifPresent(group -> {
+            forgetPages(group);
+            stored(region, account, held.withTags(group.tags()));
+        });
+    }
+
     private ResourceGroup stored(String region, String account, ResourceGroup group) {
         groups.putForAccount(account, key(region, group.name()), group);
         return group;

@@ -1997,6 +1997,12 @@
     "a": {"TagOptionId": {"Ref": "One"}},
     "b": {"TagOptionId": {"Ref": "Two"}}
   },
+  "ResourceGroup": {
+    "type": "AWS::ResourceGroups::Group",
+    "fixed": {"Name": "g-{S}"},
+    "a": {"Description": "old", "ResourceQuery": {"Type": "TAG_FILTERS_1_0", "Query": {"ResourceTypeFilters": ["AWS::SQS::Queue"], "TagFilters": [{"Key": "env", "Values": ["dev"]}]}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Description": "new", "ResourceQuery": {"Type": "TAG_FILTERS_1_0", "Query": {"ResourceTypeFilters": ["AWS::SQS::Queue", "AWS::SNS::Topic"], "TagFilters": [{"Key": "env", "Values": ["test"]}]}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

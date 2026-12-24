@@ -2164,6 +2164,9 @@
     "Scope",
     "ViewName"
   ],
+  "AWS::ResourceGroups::Group": [
+    "Name"
+  ],
   "AWS::Route53::DelegationSet": [],
   "AWS::Route53::HealthCheck": [
     "HealthCheckConfig/Type",

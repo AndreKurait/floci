@@ -467,6 +467,7 @@ AWS::Rekognition::Collection	engine
 AWS::ResourceExplorer2::DefaultViewAssociation	engine
 AWS::ResourceExplorer2::Index	engine
 AWS::ResourceExplorer2::View	engine
+AWS::ResourceGroups::Group	engine
 AWS::Route53::DelegationSet	engine
 AWS::Route53::HealthCheck	provisioner
 AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without displacing a zone.

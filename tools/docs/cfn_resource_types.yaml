@@ -115,6 +115,7 @@ order:
   - AWS::Bedrock
   - AWS::BedrockAgentCore
   - AWS::CloudFormation
+  - AWS::ResourceGroups
   - AWS::ServiceCatalog
   - AWS::CloudTrail
   - Custom
@@ -266,6 +267,7 @@ service_labels:
   AWS::ResourceExplorer2: Resource Explorer
   AWS::Lightsail: Lightsail
   AWS::ServiceCatalog: Service Catalog
+  AWS::ResourceGroups: Resource Groups
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -505,6 +507,7 @@ notes:
   AWS::ServiceCatalog::StackSetConstraint: '`Ref` returns the ID; kept, not applied; `StackInstanceControl` is ignored'
   AWS::ServiceCatalog::TagOption: '`Ref` returns the ID; only `Active` updates in place'
   AWS::ServiceCatalog::TagOptionAssociation: '`Ref` returns `<TagOptionId>|<ResourceId>`'
+  AWS::ResourceGroups::Group: '`Ref` returns the name; without `ResourceQuery` and `Configuration` the group is the stack''s own resources; `Configuration` can be a capacity reservation pool only'
   AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
   AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
   AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'

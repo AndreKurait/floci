@@ -274,6 +274,7 @@ RESOURCE_TYPES = [
     'AWS::ResourceExplorer2::DefaultViewAssociation',
     'AWS::ResourceExplorer2::Index',
     'AWS::ResourceExplorer2::View',
+    'AWS::ResourceGroups::Group',
     'AWS::Route53::DelegationSet',
     'AWS::Route53::QueryLoggingConfig',
     'AWS::Route53Resolver::ResolverDNSSECConfig',

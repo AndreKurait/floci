@@ -27595,6 +27595,112 @@
         ]
       }
     },
+    "AWS::ResourceGroups::Group": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "resource-groups:CreateGroup",
+            "call": "resource-groups:CreateGroup",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "resource-groups:UpdateGroup",
+            "call": "resource-groups:UpdateGroup",
+            "members": {
+              "Group": "Name"
+            }
+          },
+          {
+            "action": "resource-groups:UpdateGroupQuery",
+            "call": "resource-groups:UpdateGroupQuery",
+            "members": {
+              "Group": "Name"
+            }
+          },
+          {
+            "action": "resource-groups:PutGroupConfiguration",
+            "call": "resource-groups:PutGroupConfiguration",
+            "members": {
+              "Group": "Name"
+            }
+          },
+          {
+            "action": "resource-groups:GroupResources",
+            "call": "resource-groups:GroupResources",
+            "members": {
+              "Group": "Name"
+            }
+          },
+          {
+            "action": "resource-groups:UngroupResources",
+            "call": "resource-groups:UngroupResources",
+            "members": {
+              "Group": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "resource-groups:DeleteGroup",
+            "call": "resource-groups:DeleteGroup",
+            "members": {
+              "Group": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "resource-groups:Tag",
+            "call": "resource-groups:Tag",
+            "members": {
+              "Arn": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "resource-groups:Untag",
+            "call": "resource-groups:Untag",
+            "members": {
+              "Arn": "Name"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "resource-groups:UpdateGroup": [
+          "Description"
+        ],
+        "resource-groups:UpdateGroupQuery": [
+          "ResourceQuery"
+        ],
+        "resource-groups:PutGroupConfiguration": [
+          "Configuration"
+        ],
+        "resource-groups:GroupResources": [
+          "Resources"
+        ],
+        "resource-groups:UngroupResources": [
+          "Resources"
+        ]
+      },
+      "creating": {
+        "Resources": [
+          {
+            "action": "resource-groups:GroupResources",
+            "call": "resource-groups:GroupResources",
+            "members": {
+              "Group": "Name"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Route53::DelegationSet": {
       "identifier": [
         "Arn"

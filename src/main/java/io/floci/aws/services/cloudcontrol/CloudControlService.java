@@ -882,6 +882,7 @@ public class CloudControlService {
             case "AWS::Lightsail::Instance" -> "InstanceName";
             case "AWS::Lightsail::KeyPair" -> "KeyPairName";
             case "AWS::Lightsail::StaticIp" -> "StaticIpName";
+            case "AWS::ResourceGroups::Group" -> "Name";
             default -> "Id";
         };
     }
