@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -18,17 +19,33 @@ import java.util.function.Supplier;
  * or {@code stop} says so, no other starts, and the run ends when those already started have.
  *
  * <p>A resource that only waits for a signal, a wait condition or one with a {@code CreationPolicy}, does not count
- * against the limit while it waits: what sends its signal may be a resource that has yet to start.
+ * against the limit while it waits: what sends its signal may be a resource that has yet to start. Custom resources
+ * count on their own, as the function of one may wait for a resource beside it. With a limit of 1 they still go one
+ * after another, so that the functions of two, which may be the same one, do not meet.
  */
 final class ResourceCreation<R> {
 
-    /** The run whose resource the current thread creates. */
-    private static final ThreadLocal<ResourceCreation<?>> CURRENT = new ThreadLocal<>();
+    /** What the resource that the current thread creates counts as. */
+    private static final ThreadLocal<ResourceCreation<?>.Kind> CURRENT = new ThreadLocal<>();
 
-    private final List<String> order;
+    /** Resources that count against the limit together. */
+    private final class Kind {
+        private int active;
+
+        private void count(int change) {
+            synchronized (ResourceCreation.this) {
+                active += change;
+                ResourceCreation.this.notifyAll();
+            }
+        }
+    }
+
     /** The resources not started yet, in creation order, each with the dependencies not created yet. */
     private final Map<String, Set<String>> waiting = new LinkedHashMap<>();
     private final int limit;
+    private final Predicate<String> custom;
+    private final Kind customs = new Kind();
+    private final Kind others = new Kind();
     private final BooleanSupplier stop;
     private final Runnable onFailure;
     private final Executor workers;
@@ -37,7 +54,6 @@ final class ResourceCreation<R> {
     /** The threads creating a resource, which an interrupt of the run's own thread reaches too. */
     private final Set<Thread> creating = new HashSet<>();
     private int started;
-    private int active;
     private boolean stopped;
     private boolean interrupted;
     private volatile boolean anyFailed;
@@ -46,22 +62,23 @@ final class ResourceCreation<R> {
     /**
      * @param order the resources, dependencies first; of several that may start, the first here does
      * @param dependencies what each depends on; a dependency that is not in {@code order} is ignored
+     * @param limit how many custom resources, and how many others, are created at once
+     * @param custom which of them are custom resources
      * @param stop asked before each resource starts
      * @param onFailure run once, when the first resource fails, to end the waits of those still being created
-     * @param workers runs each resource on a thread of its own; not used with a limit of 1, which creates one resource
-     *                after another in {@code order} on the calling thread
+     * @param workers runs each resource on a thread of its own
      * @param scope what a worker creates its resource in; one that cannot be opened fails the run as the resource would
      */
-    ResourceCreation(List<String> order, Map<String, Set<String>> dependencies, int limit, BooleanSupplier stop,
-                     Runnable onFailure, Executor workers, Function<Supplier<R>, R> scope) {
-        this.order = List.copyOf(order);
+    ResourceCreation(List<String> order, Map<String, Set<String>> dependencies, int limit, Predicate<String> custom,
+                     BooleanSupplier stop, Runnable onFailure, Executor workers, Function<Supplier<R>, R> scope) {
         this.limit = Math.max(1, limit);
+        this.custom = custom;
         this.stop = stop;
         this.onFailure = onFailure;
         this.workers = workers;
         this.scope = scope;
-        Set<String> created = new LinkedHashSet<>(this.order);
-        for (String id : this.order) {
+        Set<String> created = new LinkedHashSet<>(order);
+        for (String id : created) {
             Set<String> unmet = new LinkedHashSet<>(dependencies.getOrDefault(id, Set.of()));
             unmet.retainAll(created);
             unmet.remove(id);
@@ -76,20 +93,6 @@ final class ResourceCreation<R> {
      * @throws RuntimeException what {@code create} threw, once every started resource has ended
      */
     List<R> run(Function<String, R> create) {
-        if (limit == 1) {
-            for (String id : order) {
-                if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) {
-                    break;
-                }
-                waiting.remove(id);
-                R failure = create.apply(id);
-                if (failure != null) {
-                    fail(failure);
-                    break;
-                }
-            }
-            return List.copyOf(failed);
-        }
         synchronized (this) {
             while (true) {
                 // A resource that ends as the interrupt arrives can wake the wait below in its place, which leaves the
@@ -135,7 +138,7 @@ final class ResourceCreation<R> {
 
     /** Called on the thread that creates a resource, as it starts to wait for a signal only. */
     static void waitStarted() {
-        ResourceCreation<?> current = CURRENT.get();
+        ResourceCreation<?>.Kind current = CURRENT.get();
         if (current != null) {
             current.count(-1);
         }
@@ -143,15 +146,14 @@ final class ResourceCreation<R> {
 
     /** Ends what {@link #waitStarted} began. The resource goes on at once, even while others fill the limit. */
     static void waitEnded() {
-        ResourceCreation<?> current = CURRENT.get();
+        ResourceCreation<?>.Kind current = CURRENT.get();
         if (current != null) {
             current.count(1);
         }
     }
 
-    private synchronized void count(int change) {
-        active += change;
-        notifyAll();
+    private Kind kindOf(String id) {
+        return custom.test(id) ? customs : others;
     }
 
     /**
@@ -166,11 +168,11 @@ final class ResourceCreation<R> {
 
     // Caller holds the monitor.
     private String nextToStart() {
-        if (stopped || active >= limit) {
+        if (stopped) {
             return null;
         }
         for (Map.Entry<String, Set<String>> candidate : waiting.entrySet()) {
-            if (candidate.getValue().isEmpty()) {
+            if (candidate.getValue().isEmpty() && kindOf(candidate.getKey()).active < limit) {
                 if (stop.getAsBoolean()) {
                     stopped = true;
                     return null;
@@ -186,13 +188,14 @@ final class ResourceCreation<R> {
     // Caller holds the monitor.
     private void start(String id, Function<String, R> create) {
         started++;
-        active++;
+        Kind kind = kindOf(id);
+        kind.active++;
         try {
             workers.execute(() -> {
                 R failure = null;
                 Throwable thrown = null;
                 begun();
-                CURRENT.set(this);
+                CURRENT.set(kind);
                 try {
                     failure = scope.apply(() -> create.apply(id));
                 } catch (Throwable unexpected) {
@@ -226,7 +229,7 @@ final class ResourceCreation<R> {
         synchronized (this) {
             creating.remove(Thread.currentThread());
             started--;
-            active--;
+            kindOf(id).active--;
             if (thrown != null) {
                 stopped = true;
                 if (abort == null) {

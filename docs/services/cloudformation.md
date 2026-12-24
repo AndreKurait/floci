@@ -3141,10 +3141,10 @@ previous handle and data.
 Unless [creation order](#creation-order) is set to create several at once, Floci
 creates a stack's resources one at a time. A wait condition starts only once
 no other resource is ready, allowing a resource that sends its signal to start
-first even without an explicit dependency. Ordering also accounts for signallers
-that depend on another wait condition. A waiting stack releases execution capacity
-for other stacks. Deleting the stack, or its parent stack, cancels the wait with
-`Resource creation cancelled` before deleting its resources.
+first even without an explicit dependency. Several of them wait at the same time.
+A waiting stack releases execution capacity for other stacks. Deleting the stack, or
+its parent stack, cancels the wait with `Resource creation cancelled` before deleting
+its resources.
 
 A wait condition without a `Handle` uses its `CreationPolicy` and waits for the
 CloudFormation `SignalResource` operation. It does not complete by bypassing the
@@ -3156,9 +3156,13 @@ AWS starts each resource of a new stack once every resource it depends on is cre
 through `Ref`, `Fn::GetAtt`, `Fn::Sub` or `DependsOn`, so resources that are independent
 of each other are created at the same time. Set
 `floci.services.cloudformation.max-concurrent-resources` to the number of one stack's
-resources Floci may create at once; the default, `1`, creates them one after another. A
-resource that waits for a signal, a wait condition or one with a `CreationPolicy`, does
-not count while it waits.
+resources Floci may create at once; the default, `1`, creates them one after another.
+
+A resource that only waits for a signal, a wait condition or one with a `CreationPolicy`, does
+not count while it waits, also with the default. Custom resources count on their own: the rest of
+the stack is created while the function of one runs, as it may wait for a resource beside it. With
+the default the functions of a stack's custom resources still run one after another; on AWS those
+of independent ones run at the same time.
 
 A public `AWS::EC2::NatGateway` also waits for the `AWS::EC2::VPCGatewayAttachment` that gives its
 VPC an internet gateway, when both are in the template. AWS creates a NAT gateway in the background,
@@ -3168,10 +3172,12 @@ When a resource fails, no other starts, and those still being created are cancel
 each ends `CREATE_FAILED` with `Resource creation cancelled`, and the reason for the
 rollback names them after the one that failed. The rollback deletes them with the rest,
 dependents first. A create with rollback disabled keeps what completes meanwhile as
-`CREATE_COMPLETE`.
+`CREATE_COMPLETE`. The rollback starts once the function of a custom resource has answered, so that
+the function can be asked to delete what it made.
 
 An update creates the resources that are new to its stack in the same way. Its changes to resources that the
-stack holds already go one after another, beside them. AWS makes those at the same time, too.
+stack holds already go one after another, beside them and its custom resources. AWS makes those at the same
+time, too.
 
 ## Nested stack tags
 
