@@ -264,8 +264,7 @@ public class AwsQueryController {
                         || neptuneService.hasCluster(clusterId)
                         || neptuneService.hasInstance(instanceId)
                         || ("CreateDBClusterSnapshot".equals(action)
-                                && clusterId != null && !clusterId.isBlank()
-                                && !neptuneService.listDbClusters(clusterId).isEmpty())
+                                && neptuneService.findSnapshotSource(clusterId).isPresent())
                         || (!"CreateDBClusterSnapshot".equals(action)
                                 && neptuneService.hasClusterSnapshot(formParams.getFirst("DBClusterSnapshotIdentifier")))
                         || neptuneService.hasClusterSnapshot(formParams.getFirst("SnapshotIdentifier"))
@@ -431,9 +430,10 @@ public class AwsQueryController {
         if ("CreateDBClusterSnapshot".equals(action)) {
             String source = params.getFirst("DBClusterIdentifier");
             if (source != null && !source.isBlank()) {
-                int owners = (rdsService.hasClusterOrInstance(source, null, region) ? 1 : 0)
-                        + (docDbService.hasCluster(source, region) ? 1 : 0)
-                        + (!neptuneService.listDbClusters(source).isEmpty() ? 1 : 0);
+                boolean ofRds = rdsService.hasClusterOrInstance(source, null, region)
+                        || rdsService.hasClusterOrInstance(source.toLowerCase(Locale.ROOT), null, region);
+                int owners = (ofRds ? 1 : 0) + (docDbService.hasCluster(source, region) ? 1 : 0)
+                        + (neptuneService.findSnapshotSource(source).isPresent() ? 1 : 0);
                 if (owners > 1) {
                     return xmlErrorResponse("InvalidParameterCombination",
                             "The source cluster identifier is ambiguous across RDS-family stores.", 400);

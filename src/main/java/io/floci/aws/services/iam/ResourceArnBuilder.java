@@ -53,7 +53,6 @@ import io.floci.aws.services.lambda.LambdaRuntimeManagementReference;
 import io.floci.aws.services.lambda.durable.DurableTokens;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
-import io.floci.aws.services.neptune.NeptuneSnapshotResources;
 import io.floci.aws.services.pipes.PipesResourceType;
 import io.floci.aws.services.resourcegroups.ResourceGroupsResourceType;
 import io.floci.aws.services.route53.Route53ResourceType;
@@ -156,7 +155,6 @@ public class ResourceArnBuilder {
     private final Instance<StoredResourceArns> storedResourceArns;
     private final Instance<StepFunctionsService> stepFunctionsService;
     private final Instance<Ec2Service> ec2Service;
-    private final Instance<NeptuneSnapshotResources> neptuneSnapshotResources;
     private final Instance<AccountService> accountService;
 
     private final Instance<IamService> iamService;
@@ -181,7 +179,6 @@ public class ResourceArnBuilder {
             Instance<StoredResourceArns> storedResourceArns,
             Instance<StepFunctionsService> stepFunctionsService,
             Instance<Ec2Service> ec2Service,
-            Instance<NeptuneSnapshotResources> neptuneSnapshotResources,
             Instance<AccountService> accountService,
             Instance<RequestPathLabels> requestPathLabels) {
         this.objectMapper = objectMapper;
@@ -193,7 +190,6 @@ public class ResourceArnBuilder {
         this.storedResourceArns = storedResourceArns;
         this.stepFunctionsService = stepFunctionsService;
         this.ec2Service = ec2Service;
-        this.neptuneSnapshotResources = neptuneSnapshotResources;
         this.accountService = accountService;
         this.requestPathLabels = requestPathLabels;
     }
@@ -201,13 +197,13 @@ public class ResourceArnBuilder {
     public ResourceArnBuilder(ObjectMapper objectMapper,
             Instance<StoredResourceArns> storedResourceArns,
             Instance<RequestPathLabels> requestPathLabels) {
-        this(objectMapper, null, null, null, null, null, storedResourceArns, null, null, null, null,
+        this(objectMapper, null, null, null, null, null, storedResourceArns, null, null, null,
                 requestPathLabels);
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper,
             Instance<StoredResourceArns> storedResourceArns) {
-        this(objectMapper, null, null, null, null, null, storedResourceArns, null, null, null, null, null);
+        this(objectMapper, null, null, null, null, null, storedResourceArns, null, null, null, null);
     }
 
     public ResourceArnBuilder() {
@@ -215,7 +211,7 @@ public class ResourceArnBuilder {
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper) {
-        this(objectMapper, null, null, null, null, null, null, null, null, null, null, null);
+        this(objectMapper, null, null, null, null, null, null, null, null, null, null);
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper,
@@ -227,10 +223,9 @@ public class ResourceArnBuilder {
             Instance<StoredResourceArns> storedResourceArns,
             Instance<StepFunctionsService> stepFunctionsService,
             Instance<Ec2Service> ec2Service,
-            Instance<NeptuneSnapshotResources> neptuneSnapshotResources,
             Instance<AccountService> accountService) {
         this(objectMapper, iamService, secretsManagerService, microvmsService, eksService, kmsService,
-                storedResourceArns, stepFunctionsService, ec2Service, neptuneSnapshotResources, accountService,
+                storedResourceArns, stepFunctionsService, ec2Service, accountService,
                 null);
     }
 
@@ -244,7 +239,7 @@ public class ResourceArnBuilder {
             Instance<StepFunctionsService> stepFunctionsService,
             Instance<Ec2Service> ec2Service) {
         this(objectMapper, iamService, secretsManagerService, microvmsService, eksService, kmsService,
-                storedResourceArns, stepFunctionsService, ec2Service, null, null, null);
+                storedResourceArns, stepFunctionsService, ec2Service, null, null);
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper,
@@ -256,7 +251,7 @@ public class ResourceArnBuilder {
             Instance<StoredResourceArns> storedResourceArns,
             Instance<StepFunctionsService> stepFunctionsService) {
         this(objectMapper, iamService, secretsManagerService, microvmsService, eksService, kmsService,
-                storedResourceArns, stepFunctionsService, null, null, null, null);
+                storedResourceArns, stepFunctionsService, null, null, null);
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper,
@@ -267,7 +262,7 @@ public class ResourceArnBuilder {
             Instance<KmsService> kmsService,
             Instance<StoredResourceArns> storedResourceArns) {
         this(objectMapper, iamService, secretsManagerService, microvmsService, eksService, kmsService,
-                storedResourceArns, null, null, null, null, null);
+                storedResourceArns, null, null, null, null);
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper,
@@ -277,7 +272,7 @@ public class ResourceArnBuilder {
             Instance<EksService> eksService,
             Instance<KmsService> kmsService) {
         this(objectMapper, iamService, secretsManagerService, microvmsService, eksService, kmsService, null, null,
-                null, null, null, null);
+                null, null, null);
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper,
@@ -286,7 +281,7 @@ public class ResourceArnBuilder {
             Instance<LambdaMicrovmsService> microvmsService,
             Instance<EksService> eksService) {
         this(objectMapper, iamService, secretsManagerService, microvmsService, eksService, null, null, null, null,
-                null, null, null);
+                null, null);
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper,
@@ -294,20 +289,20 @@ public class ResourceArnBuilder {
             Instance<SecretsManagerService> secretsManagerService,
             Instance<LambdaMicrovmsService> microvmsService) {
         this(objectMapper, iamService, secretsManagerService, microvmsService, null, null, null, null, null, null,
-                null, null);
+                null);
     }
 
     public static ResourceArnBuilder withIamAndSecretsManager(ObjectMapper objectMapper,
             Instance<IamService> iamService,
             Instance<SecretsManagerService> secretsManagerService) {
         return new ResourceArnBuilder(objectMapper, iamService, secretsManagerService, null, null, null, null,
-                null, null, null, null, null);
+                null, null, null, null);
     }
 
     public static ResourceArnBuilder withIamService(ObjectMapper objectMapper,
             Instance<IamService> iamService) {
         return new ResourceArnBuilder(objectMapper, iamService, null, null, null, null, null, null, null, null,
-                null, null);
+                null);
     }
 
     public String build(String credentialScope, ContainerRequestContext ctx,
@@ -407,22 +402,6 @@ public class ResourceArnBuilder {
                 if (grantKey != null) {
                     return List.of(grantKey);
                 }
-            }
-        }
-        if ("rds".equals(credentialScope) && NeptuneSnapshotResources.supports(operation) && neptuneSnapshotResources != null
-                && !neptuneSnapshotResources.isUnsatisfied()) {
-            Map<String, String> parameters = new LinkedHashMap<>();
-            for (String member : List.of("Engine", "DBClusterIdentifier", "DBClusterSnapshotIdentifier",
-                    "SnapshotIdentifier", "DBClusterParameterGroupName", "DBSubnetGroupName")) {
-                String value = firstFormParam(ctx, member);
-                if (value != null) {
-                    parameters.put(member, value);
-                }
-            }
-            Optional<List<String>> resources = neptuneSnapshotResources.get().resolve(operation,
-                    parameters, partition, region, accountId);
-            if (resources.isPresent()) {
-                return resources.get();
             }
         }
         if ("iot".equals(credentialScope) && "iot:DeleteJob".equals(operation)) {

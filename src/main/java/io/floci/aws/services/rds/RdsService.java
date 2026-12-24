@@ -120,6 +120,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Core RDS business logic — DB instances, clusters, and parameter groups.
@@ -4948,20 +4949,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         };
     }
 
-    /**
-     * The record a describe finds by its ARN, or by its name in any letter case ("This parameter isn't
-     * case-sensitive"): the record of exactly that name, else the one in lower case, as AWS stores names, else the
-     * first of the others.
-     */
+    /** The record a describe finds by its ARN, or by its name in any letter case ({@link #closestNamed}). */
     private <T> Optional<T> named(String given, RdsResourceType type, Collection<T> records, Function<T, String> nameOf,
                                   Function<T, String> arnOf, String accountId, String region) {
-        return records.stream()
-                .filter(value -> AwsArnUtils.isArn(given) ? given.equals(arnOf.apply(value))
-                        : given.equalsIgnoreCase(nameOf.apply(value)))
-                .filter(value -> hasRdsResourceIdentity(
-                        arnOf.apply(value), accountId, region, type.kind(), nameOf.apply(value)))
-                .min(Comparator.comparing((T value) -> !given.equals(nameOf.apply(value)))
-                        .thenComparing(value -> !given.toLowerCase(Locale.ROOT).equals(nameOf.apply(value)))
+        Stream<T> ofTheScope = records.stream().filter(value -> hasRdsResourceIdentity(
+                arnOf.apply(value), accountId, region, type.kind(), nameOf.apply(value)));
+        return AwsArnUtils.isArn(given) ? ofTheScope.filter(value -> given.equals(arnOf.apply(value))).findFirst()
+                : closestNamed(given, ofTheScope, nameOf);
+    }
+
+    /**
+     * The record a describe finds by its name in any letter case ("This parameter isn't case-sensitive"): the record of
+     * exactly that name, else the one in lower case, as AWS stores names, else the first of the others.
+     */
+    public static <T> Optional<T> closestNamed(String name, Stream<T> records, Function<T, String> nameOf) {
+        return records.filter(value -> name.equalsIgnoreCase(nameOf.apply(value)))
+                .min(Comparator.comparing((T value) -> !name.equals(nameOf.apply(value)))
+                        .thenComparing(value -> !name.toLowerCase(Locale.ROOT).equals(nameOf.apply(value)))
                         .thenComparing(nameOf));
     }
 

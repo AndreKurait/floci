@@ -1,18 +1,24 @@
 package io.floci.aws.services.neptune;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
+import software.amazon.awssdk.services.neptune.model.DBCluster;
+import software.amazon.awssdk.services.neptune.model.DBClusterSnapshot;
+import software.amazon.awssdk.services.neptune.model.DBInstance;
 import software.amazon.awssdk.services.neptune.model.NeptuneException;
 import software.amazon.awssdk.services.neptune.model.Tag;
 import tools.jackson.databind.ObjectMapper;
@@ -44,6 +50,9 @@ class NeptuneClusterSnapshotAuthorizationTest {
 
     @Inject
     NeptuneService service;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
     void scopedCreateReadRestoreAndDeleteCannotActOnAnotherClusterOrSnapshot() throws Exception {
@@ -254,6 +263,71 @@ class NeptuneClusterSnapshotAuthorizationTest {
                 iam.deleteUser(request -> request.userName(user));
             }
         }
+    }
+
+    /** A name kept with capitals is checked as the resource stored under it, which the name in lower case is not. */
+    @Test
+    void aNameWithCapitalsIsCheckedAsTheResourceStoredUnderIt() {
+        String name = "Neptune-Stored-" + UUID.randomUUID().toString().substring(0, 8);
+        String lowerCase = name.toLowerCase(Locale.ROOT);
+        String snapshot = lowerCase + "-snapshot";
+        int port = RestAssured.port;
+        try (NeptuneClient admin = client(credentials("000000000000", "test"))) {
+            String cluster = create(admin, name);
+            String iam = EnforcementFixtures.auth("000000000000", "us-east-1", "iam");
+            EnforcementFixtures.UserCredentials user = EnforcementFixtures.createUser(cleanup, port, iam, lowerCase);
+            EnforcementFixtures.putUserPolicy(port, iam, lowerCase, "all-but-one", """
+                    {"Version":"2012-10-17","Statement":[
+                    {"Effect":"Allow","Action":"rds:*","Resource":"*"},
+                    {"Effect":"Deny","Action":"rds:*","Resource":["%s","%s"]}]}
+                    """.formatted(cluster, cluster.replace(":cluster:", ":db:")));
+            try (NeptuneClient scoped = client(credentials(user.accessKeyId(), user.secretAccessKey()))) {
+                denied(() -> scoped.describeDBClusters(request -> request.dbClusterIdentifier(name)));
+                denied(() -> scoped.describeDBInstances(request -> request.dbInstanceIdentifier(name)));
+                denied(() -> scoped.modifyDBCluster(request -> request.dbClusterIdentifier(name)
+                        .backupRetentionPeriod(2)));
+                denied(() -> scoped.deleteDBInstance(request -> request.dbInstanceIdentifier(name)));
+                denied(() -> scoped.createDBClusterSnapshot(request -> request.dbClusterIdentifier(name)
+                        .dbClusterSnapshotIdentifier(snapshot)));
+                // In another letter case the name is the one in lower case, which no cluster has yet.
+                for (String given : List.of(lowerCase, name.toUpperCase(Locale.ROOT))) {
+                    assertEquals("DBClusterNotFoundFault", assertThrows(NeptuneException.class, () -> scoped
+                            .createDBClusterSnapshot(request -> request.dbClusterIdentifier(given)
+                                    .dbClusterSnapshotIdentifier(snapshot))).awsErrorDetails().errorCode());
+                }
+                assertFalse(service.hasClusterSnapshot(snapshot));
+
+                String other = create(admin, lowerCase);
+                assertEquals(List.of(other), scoped.describeDBClusters(request -> request
+                        .dbClusterIdentifier(lowerCase)).dbClusters().stream().map(DBCluster::dbClusterArn).toList());
+                assertEquals(List.of(lowerCase), scoped.describeDBInstances(request -> request
+                        .dbInstanceIdentifier(lowerCase)).dbInstances().stream()
+                        .map(DBInstance::dbInstanceIdentifier).toList());
+                cleanup.register(() -> service.deleteDbClusterSnapshot(snapshot));
+                assertEquals(lowerCase, scoped.createDBClusterSnapshot(request -> request
+                        .dbClusterIdentifier(name.toUpperCase(Locale.ROOT)).dbClusterSnapshotIdentifier(snapshot))
+                        .dbClusterSnapshot().dbClusterIdentifier());
+
+                String denied = snapshot + "-denied";
+                cleanup.register(() -> service.deleteDbClusterSnapshot(denied));
+                admin.createDBClusterSnapshot(request -> request.dbClusterIdentifier(name)
+                        .dbClusterSnapshotIdentifier(denied));
+                assertEquals(List.of(snapshot), scoped.describeDBClusterSnapshots(request -> request
+                        .dbClusterIdentifier(lowerCase)).dbClusterSnapshots().stream()
+                        .map(DBClusterSnapshot::dbClusterSnapshotIdentifier).toList());
+            }
+        }
+    }
+
+    /** A cluster and an instance of the name; gives the cluster's ARN. */
+    private String create(NeptuneClient admin, String name) {
+        String arn = admin.createDBCluster(request -> request.dbClusterIdentifier(name).engine("neptune")).dbCluster()
+                .dbClusterArn();
+        cleanup.register(() -> service.deleteDbCluster(name));
+        admin.createDBInstance(request -> request.dbInstanceIdentifier(name).dbClusterIdentifier(name)
+                .engine("neptune").dbInstanceClass("db.r5.large"));
+        cleanup.register(() -> service.deleteDbInstance(name));
+        return arn;
     }
 
     private static void denied(Runnable request) {

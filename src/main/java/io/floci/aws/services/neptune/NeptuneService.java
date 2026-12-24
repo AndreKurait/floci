@@ -322,7 +322,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                         .filter(c -> filterId.equals(c.getDbClusterArn()))
                         .toList();
             }
-            return scanClusters().stream().filter(c -> filterId.equalsIgnoreCase(c.getDbClusterIdentifier())).toList();
+            return RdsService.closestNamed(filterId, scanClusters().stream(), NeptuneCluster::getDbClusterIdentifier)
+                    .map(List::of).orElseGet(List::of);
         }
         return scanClusters();
     }
@@ -882,9 +883,13 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         if (identifier != null && !identifier.isBlank()) {
             return List.of(getDbClusterSnapshot(identifier));
         }
+        // Of the cluster a describe finds under the name, not also of one whose name differs in letter case.
+        Optional<String> cluster = clusterIdentifier == null || clusterIdentifier.isBlank() ? Optional.empty()
+                : listDbClusters(clusterIdentifier).stream().map(NeptuneCluster::getDbClusterIdentifier).findFirst();
         return scanSnapshots().stream()
                 .filter(snapshot -> clusterIdentifier == null || clusterIdentifier.isBlank()
-                        || clusterIdentifier.equalsIgnoreCase(snapshot.dbClusterIdentifier())
+                        || cluster.map(name -> name.equals(snapshot.dbClusterIdentifier()))
+                                .orElseGet(() -> clusterIdentifier.equalsIgnoreCase(snapshot.dbClusterIdentifier()))
                         || clusterIdentifier.equals(snapshot.dbClusterArn()))
                 .sorted(Comparator.comparing(NeptuneClusterSnapshot::dbClusterSnapshotIdentifier))
                 .toList();
@@ -964,11 +969,20 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     private NeptuneCluster snapshotSource(String identifier) {
-        return scanClusters().stream().filter(cluster ->
-                        identifier != null && (identifier.equalsIgnoreCase(cluster.getDbClusterIdentifier())
-                                || identifier.equals(cluster.getDbClusterArn())))
-                .findFirst().orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
-                        "Neptune cluster " + identifier + " not found.", 404));
+        return findSnapshotSource(identifier).orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
+                "Neptune cluster " + identifier + " not found.", 404));
+    }
+
+    /**
+     * The cluster a snapshot is taken of: the one of the ARN given, or of exactly the name given, else of that name in
+     * lower case, which is how the access check reads the name.
+     */
+    public Optional<NeptuneCluster> findSnapshotSource(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            return Optional.empty();
+        }
+        return AwsArnUtils.isArn(identifier) ? listDbClusters(identifier).stream().findFirst()
+                : findDbCluster(identifier).or(() -> findDbCluster(identifier.toLowerCase(Locale.ROOT)));
     }
 
     private static String snapshotIdentifier(String identifier) {
@@ -992,6 +1006,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             return aware.getForAccount(currentAccount(), key);
         }
         return snapshots.get(key);
+    }
+
+    /** The ARN of the cluster snapshot a restore finds by {@code identifier}, its name or its ARN. */
+    public Optional<String> findStoredSnapshotArn(String identifier) {
+        return findSnapshot(identifier).map(NeptuneClusterSnapshot::dbClusterSnapshotArn);
     }
 
     private List<NeptuneClusterSnapshot> scanSnapshots() {
@@ -1164,7 +1183,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                         .filter(i -> filterId.equals(i.getDbInstanceArn()))
                         .toList();
             }
-            return scanInstances().stream().filter(i -> filterId.equalsIgnoreCase(i.getDbInstanceIdentifier())).toList();
+            return RdsService.closestNamed(filterId, scanInstances().stream(), NeptuneInstance::getDbInstanceIdentifier)
+                    .map(List::of).orElseGet(List::of);
         }
         return scanInstances();
     }
@@ -1264,6 +1284,28 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             case CLUSTER_SNAPSHOT -> readInPlace(snapshots, parsed.accountId(), key, id,
                     snapshot -> arn.equals(snapshot.dbClusterSnapshotArn())).map(NeptuneClusterSnapshot::tags);
             case null -> Optional.empty();
+        };
+    }
+
+    /**
+     * The ARN of the cluster or instance {@link #listDbClusters} or {@link #listDbInstances} finds by the name
+     * {@code arn} ends in, in whatever letter case; empty when there is none. Read in place, as {@link #storedTags}.
+     */
+    public Optional<String> describedArn(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "rds")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String name = parsed.resourceAfterType();
+        return switch (ArnResourcePrefix.forStem(NeptuneResourceType.values(), parsed.resourceType())) {
+            case CLUSTER -> RdsService.closestNamed(name, clusters.scan(key -> true).stream()
+                            .filter(cluster -> belongsTo(cluster.getDbClusterArn(), parsed.accountId(), parsed.region())),
+                    NeptuneCluster::getDbClusterIdentifier).map(NeptuneCluster::getDbClusterArn);
+            case DB_INSTANCE -> RdsService.closestNamed(name, instances.scan(key -> true).stream()
+                            .filter(instance -> belongsTo(instance.getDbInstanceArn(), parsed.accountId(),
+                                    parsed.region())),
+                    NeptuneInstance::getDbInstanceIdentifier).map(NeptuneInstance::getDbInstanceArn);
+            case null, default -> Optional.empty();
         };
     }
 

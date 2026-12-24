@@ -16,7 +16,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -61,7 +61,7 @@ class RdsFamilySnapshotConcurrencyTest {
         when(regions.resolveRegionFromAuth(anyString())).thenReturn("us-east-1");
         when(regions.getAccountId()).thenReturn("111111111111");
         when(neptune.hasCluster("graph")).thenReturn(true);
-        when(neptune.listDbClusters("graph")).thenReturn(List.of(new NeptuneCluster()));
+        when(neptune.findSnapshotSource("graph")).thenReturn(Optional.of(new NeptuneCluster()));
         AtomicBoolean exists = new AtomicBoolean();
         when(neptune.hasClusterSnapshot(any())).thenAnswer(invocation ->
                 "snapshot".equalsIgnoreCase(invocation.getArgument(0)) && exists.get());
@@ -98,7 +98,7 @@ class RdsFamilySnapshotConcurrencyTest {
         when(regions.resolveRegionFromAuth(anyString())).thenReturn("us-east-1");
         when(regions.getAccountId()).thenReturn("111111111111");
         when(neptune.hasCluster("graph")).thenReturn(true);
-        when(neptune.listDbClusters("graph")).thenReturn(List.of(new NeptuneCluster()));
+        when(neptune.findSnapshotSource("graph")).thenReturn(Optional.of(new NeptuneCluster()));
         when(neptuneHandler.handle(eq("CreateDBClusterSnapshot"), any()))
                 .thenThrow(new AwsException("InvalidDBClusterStateFault", "Capture failed", 400));
         Response failed = controller.dispatch("signed", uriInfo, request("graph"));

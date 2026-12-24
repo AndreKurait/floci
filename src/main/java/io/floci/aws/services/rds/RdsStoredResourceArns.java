@@ -1,6 +1,5 @@
 package io.floci.aws.services.rds;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
@@ -43,7 +42,8 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         if (RdsResourceType.DB_SNAPSHOT.stem().equals(type) && names.size() == 1) {
-            return documentDb.findStoredSnapshotArn(names.getFirst(), region)
+            return neptune.findStoredSnapshotArn(names.getFirst())
+                    .or(() -> documentDb.findStoredSnapshotArn(names.getFirst(), region))
                     .or(() -> rds.findStoredArn(type, names, region));
         }
         return rds.findStoredArn(type, names, region);
@@ -69,10 +69,11 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return held.isEmpty() ? Map.of() : Map.of(CLUSTER_MEMBERS, held);
     }
 
-    /** Whether RDS or DocumentDB holds the resource; unknown for any other ARN, which may name a Neptune record. */
+    /** Whether RDS, DocumentDB or Neptune holds the resource; unknown for an ARN none finds anything under. */
     @Override
     public Optional<Boolean> holds(String arn) {
-        return documentDb.storedResourceTags(arn).isPresent() || rds.holds(arn) ? Optional.of(true) : Optional.empty();
+        return neptune.storedTags(arn).isPresent() || documentDb.storedResourceTags(arn).isPresent() || rds.holds(arn)
+                ? Optional.of(true) : Optional.empty();
     }
 
     /**
@@ -88,15 +89,7 @@ public class RdsStoredResourceArns implements StoredResourceArns {
             return Optional.empty();
         }
         String arn = regionResolver.buildArn("rds", region, named.resource(name));
-        return holds(arn).isPresent() || heldByNeptune(arn) ? Optional.empty() : rds.describedArn(arn);
-    }
-
-    private boolean heldByNeptune(String arn) {
-        String resource = AwsArnUtils.resourceIfArnFor(arn, "rds").orElse("");
-        String cluster = RdsResourceType.DB_CLUSTER.prefix();
-        String instance = RdsResourceType.DB_INSTANCE.prefix();
-        return resource.startsWith(cluster) && neptune.hasCluster(resource.substring(cluster.length()))
-                || resource.startsWith(instance) && neptune.hasInstance(resource.substring(instance.length()));
+        return holds(arn).isPresent() ? Optional.empty() : rds.describedArn(arn).or(() -> neptune.describedArn(arn));
     }
 
     @Override
