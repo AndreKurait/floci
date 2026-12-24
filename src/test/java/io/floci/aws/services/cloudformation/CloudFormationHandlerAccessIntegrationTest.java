@@ -20,9 +20,17 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.Tag;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancingClient;
+import software.amazon.awssdk.services.elasticloadbalancing.model.LoadBalancerDescription;
+import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.AvailabilityZone;
+import software.amazon.awssdk.services.lambda.LambdaClient;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -224,6 +232,125 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "Condition": {"Null": {"elasticloadbalancing:SecurityGroup": "true"}}}""");
         CfnStackWaits.createStack(deployer, stack, classic("\"Subnets\": [\"%s\"], \"SecurityGroups\": [\"%s\"]"
                 .formatted(open, Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT))), "CREATE_COMPLETE");
+    }
+
+    /** An update moves a load balancer only to subnets its caller may use, and one that is refused leaves it alone. */
+    @Test
+    void aLoadBalancerIsMovedOnlyToTheSubnetsAndGroupsItsCallerMayUse() {
+        String open = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String second = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
+        String closed = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
+        String group = Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT);
+        String closedGroup = securityGroup();
+        grantStatements(statement("Allow", "cloudformation:*", "*") + ","
+                + statement("Allow", "elasticloadbalancing:*", "*") + """
+                ,{"Effect": "Deny", "Action": "elasticloadbalancing:*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:Subnet": "%s"}}},
+                 {"Effect": "Deny", "Action": "elasticloadbalancing:*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:SecurityGroup": "%s"}}}"""
+                .formatted(closed, closedGroup));
+        String on = "\"Type\": \"network\", \"Subnets\": [\"%s\"]";
+        String onBoth = "\"Type\": \"network\", \"Subnets\": [\"%s\", \"%s\"]";
+        try (ElasticLoadBalancingV2Client balancers = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                "test", Region.US_EAST_1)) {
+            Supplier<Set<String>> subnets = () -> balancers.describeLoadBalancers(request -> request.names(stack))
+                    .loadBalancers().getFirst().availabilityZones().stream().map(AvailabilityZone::subnetId)
+                    .collect(Collectors.toSet());
+            CfnStackWaits.createStack(deployer, stack, application(on.formatted(open)), "CREATE_COMPLETE");
+            CfnStackWaits.updateStack(deployer, stack, application(onBoth.formatted(open, closed)),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertReason("UPDATE_FAILED", "elasticloadbalancing:SetSubnets");
+            assertEquals(Set.of(open), subnets.get());
+            CfnStackWaits.updateStack(deployer, stack, application(onBoth.formatted(open, second))
+                    .replace("}}}}", "}}" + CfnStackWaits.failingResourceAfter("Set") + "}}"),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Set.of(open), subnets.get());
+            CfnStackWaits.updateStack(deployer, stack, application(onBoth.formatted(open, second)), "UPDATE_COMPLETE");
+            assertEquals(Set.of(open, second), subnets.get());
+        }
+        CfnStackWaits.deleteStack(root, stack);
+
+        String network = "\"Subnets\": [\"%s\"], \"SecurityGroups\": [\"%s\"]";
+        try (ElasticLoadBalancingClient balancers = AwsTestClients.create(ElasticLoadBalancingClient.builder(),
+                "test", Region.US_EAST_1)) {
+            Supplier<List<String>> held = () -> {
+                LoadBalancerDescription found = balancers.describeLoadBalancers(request -> request
+                        .loadBalancerNames(stack)).loadBalancerDescriptions().getFirst();
+                return Stream.concat(found.subnets().stream(), found.securityGroups().stream()).toList();
+            };
+            CfnStackWaits.createStack(deployer, stack, classic(network.formatted(open, group)), "CREATE_COMPLETE");
+            CfnStackWaits.updateStack(deployer, stack, classic(network.formatted(closed, group)),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertReason("UPDATE_FAILED", "elasticloadbalancing:AttachLoadBalancerToSubnets");
+            CfnStackWaits.updateStack(deployer, stack, classic(network.formatted(open, closedGroup)),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertReason("UPDATE_FAILED", "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer");
+            assertEquals(List.of(open, group), held.get());
+            CfnStackWaits.updateStack(deployer, stack, classic(network.formatted(second, group)), "UPDATE_COMPLETE");
+            assertEquals(List.of(second, group), held.get());
+        }
+    }
+
+    @Test
+    void aFunctionIsMadeInAndMovedToOnlyTheSubnetsItsCallerMayUse() {
+        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String open = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String second = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
+        String closed = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
+        grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "lambda:*", "*") + ","
+                + statement("Allow", "iam:PassRole", "*") + """
+                ,{"Effect": "Deny", "Action": "lambda:*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"lambda:SubnetIds": "%s"}}}""".formatted(closed));
+
+        CfnStackWaits.createStack(deployer, stack, function(role, closed, "first"), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "lambda:CreateFunction");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, function(role, open, "first"), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, function(role, closed, "first"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "lambda:UpdateFunctionConfiguration");
+        try (LambdaClient functions = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_EAST_1)) {
+            assertEquals(List.of(open), functions.getFunctionConfiguration(request -> request.functionName(stack))
+                    .vpcConfig().subnetIds());
+            CfnStackWaits.updateStack(deployer, stack, function(role, second, "first"), "UPDATE_COMPLETE");
+            assertEquals(List.of(second), functions.getFunctionConfiguration(request -> request.functionName(stack))
+                    .vpcConfig().subnetIds());
+        }
+    }
+
+    /** A function that stays in its subnets is changed without a word about them. */
+    @Test
+    void aFunctionInASubnetItsCallerMayNotUseIsStillChanged() {
+        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String closed = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
+        CfnStackWaits.createStack(root, stack, function(role, closed, "first"), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "lambda:*", "*") + ","
+                + statement("Allow", "iam:PassRole", "*") + """
+                ,{"Effect": "Deny", "Action": "lambda:*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"lambda:SubnetIds": "%s"}}}""".formatted(closed));
+
+        CfnStackWaits.updateStack(deployer, stack, function(role, closed, "second"), "UPDATE_COMPLETE");
+    }
+
+    private String function(String role, String subnet, String description) {
+        return """
+                {"Resources": {"Set": {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "%s",
+                  "Description": "%s", "Runtime": "nodejs22.x", "Handler": "index.handler",
+                  "Role": "%s", "Code": {"ZipFile": "exports.handler = async () => 1;"},
+                  "VpcConfig": {"SubnetIds": ["%s"], "SecurityGroupIds": ["%s"]}}}}}""".formatted(stack, description, role,
+                subnet, Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT));
+    }
+
+    private String securityGroup() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+            String id = ec2.createSecurityGroup(request -> request.groupName(stack).description("closed")
+                    .vpcId(Ec2Service.defaultVpcId("us-east-1", ACCOUNT))).groupId();
+            cleanup.register(() -> {
+                try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+                    client.deleteSecurityGroup(request -> request.groupId(id));
+                }
+            });
+            return id;
+        }
     }
 
     private String application(String more) {

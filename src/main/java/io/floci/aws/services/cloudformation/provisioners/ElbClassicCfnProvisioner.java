@@ -26,6 +26,8 @@ import java.util.Set;
 public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::ElasticLoadBalancing::LoadBalancer";
+    private static final String ATTACH_SUBNETS = "elasticloadbalancing:AttachLoadBalancerToSubnets";
+    private static final String APPLY_GROUPS = "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer";
     private static final String SNAPSHOT = "__FlociClassicLoadBalancerUpdateSnapshot";
     private static final String USED_SUBNET = CfnRollback.USES_ATTR_PREFIX + "Subnet.";
     private static final String USED_GROUP = CfnRollback.USES_ATTR_PREFIX + "SecurityGroup.";
@@ -82,6 +84,7 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                         ctx.resolveStringList(props, "SecurityGroups"), scheme, ctx.resolveTags(props, "Tags"));
                 resource.setPhysicalId(loadBalancer.getLoadBalancerName());
             } else {
+                requireNetwork(resource, prior, props, ctx);
                 resource.getAttributes().put(SNAPSHOT, snapshot(prior, ctx.region(),
                         resource.getAttributes().get(ElbClassicCfnPolicies.MANAGED)).toString());
             }
@@ -243,6 +246,34 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         if (!added.isEmpty()) {
             service.createLoadBalancerListeners(region, name, added);
         }
+    }
+
+    /** Requires the requests that give the load balancer other subnets and security groups, before it is changed. */
+    private static void requireNetwork(StackResource resource, ClassicLoadBalancer prior, JsonNode props,
+                                       ProvisionContext ctx) {
+        String name = prior.getLoadBalancerName();
+        if (props.hasNonNull("Subnets")) {
+            List<String> wanted = ctx.resolveStringList(props, "Subnets");
+            List<String> added = difference(wanted, prior.getSubnets());
+            if (!added.isEmpty()) {
+                ctx.requireUpdateCall(resource, ATTACH_SUBNETS, request(name, "Subnets", added));
+            }
+            List<String> removed = difference(prior.getSubnets(), wanted);
+            if (!removed.isEmpty()) {
+                ctx.undoneBy(resource, ATTACH_SUBNETS, request(name, "Subnets", removed));
+            }
+        }
+        if (props.hasNonNull("SecurityGroups")) {
+            List<String> wanted = ctx.resolveStringList(props, "SecurityGroups");
+            if (!Set.copyOf(wanted).equals(Set.copyOf(prior.getSecurityGroups()))) {
+                ctx.requireUpdateCall(resource, APPLY_GROUPS, request(name, "SecurityGroups", wanted));
+                ctx.undoneBy(resource, APPLY_GROUPS, request(name, "SecurityGroups", prior.getSecurityGroups()));
+            }
+        }
+    }
+
+    private static ObjectNode request(String name, String member, List<String> values) {
+        return MAPPER.createObjectNode().put("LoadBalancerName", name).set(member, MAPPER.valueToTree(values));
     }
 
     private static List<String> difference(List<String> first, List<String> second) {

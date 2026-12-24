@@ -748,6 +748,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   its `SubnetMappings` and its `SecurityGroups`, a Lambda function with its `Layers` and with the `SubnetIds` and
   `SecurityGroupIds` of its `VpcConfig`, and an OpenSearch domain with those of its `VPCOptions`. A list counts entry by
   entry however the template gives it, as text or by `Fn::Split` too.
+- An update that moves a load balancer to other subnets, gives a Classic one other security groups, or gives a Lambda
+  function other subnets, security groups or layers is checked with those before anything is changed:
+  `elasticloadbalancing:SetSubnets`, for a Classic one `AttachLoadBalancerToSubnets` with the subnets it adds and
+  `ApplySecurityGroupsToLoadBalancer`, and `lambda:UpdateFunctionConfiguration`. Its rollback is checked with those it
+  puts back. An update of anything else does not ask about them.
 - The tags of the template are `aws:RequestTag` keys of a create, and a tag that neither the template nor the stack has
   is missing, so a `Deny` of creates without it holds in a stack too. The stack's own tags decide nothing and ask for no
   tagging action, since [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)

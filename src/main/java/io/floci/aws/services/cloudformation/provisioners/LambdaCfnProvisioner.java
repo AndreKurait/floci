@@ -160,6 +160,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             // replacement displaces stays until the stack update commits.
             r.setPhysicalId(desired.functionName());
         } else {
+            requireNetworkAndLayers(r, existing, desired, ctx);
             func = updateLambdaFunction(region, existing, desired, r,
                     ctx.restoresPrevious() || codeEdited(ctx, props));
             reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
@@ -487,6 +488,40 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
      */
     private LambdaFunction createFunction(String region, Map<String, Object> request) {
         return lambdaService.createFunction(region, request, operationCaller.caller(region));
+    }
+
+    /**
+     * Requires the update that gives the function other subnets, security groups or layers, as
+     * UpdateFunctionConfiguration is checked with them.
+     */
+    private static void requireNetworkAndLayers(StackResource r, LambdaFunction existing, LambdaDesiredState desired,
+                                                ProvisionContext ctx) {
+        ObjectNode update = networkAndLayers(existing, desired.configRequest().get("VpcConfig"),
+                desired.configRequest().get("Layers"));
+        ObjectNode undo = networkAndLayers(existing, existing.getVpcConfig(), existing.getLayers());
+        if (!update.equals(undo)) {
+            ctx.requireUpdateCall(r, "lambda:UpdateFunctionConfiguration", update);
+            ctx.undoneBy(r, "lambda:UpdateFunctionConfiguration", undo);
+        }
+    }
+
+    private static ObjectNode networkAndLayers(LambdaFunction function, Object vpcConfig, Object layers) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("FunctionName", function.getFunctionName());
+        ObjectNode network = request.putObject("VpcConfig");
+        Map<?, ?> vpc = vpcConfig instanceof Map<?, ?> given ? given : Map.of();
+        for (String member : List.of("SubnetIds", "SecurityGroupIds")) {
+            putList(network, member, vpc.get(member));
+        }
+        putList(request, "Layers", layers);
+        return request;
+    }
+
+    private static void putList(ObjectNode holder, String member, Object value) {
+        ArrayNode list = holder.putArray(member);
+        List<String> values = stringList(value);
+        if (values != null) {
+            values.forEach(list::add);
+        }
     }
 
     private LambdaFunction updateLambdaFunction(String region,

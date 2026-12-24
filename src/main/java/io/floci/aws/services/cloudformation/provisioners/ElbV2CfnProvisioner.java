@@ -61,6 +61,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String LISTENER = "AWS::ElasticLoadBalancingV2::Listener";
     private static final String LISTENER_RULE = "AWS::ElasticLoadBalancingV2::ListenerRule";
     private static final String LISTENER_CERTIFICATE = "AWS::ElasticLoadBalancingV2::ListenerCertificate";
+    private static final String SET_SUBNETS = "elasticloadbalancing:SetSubnets";
     private static final String ADD_CERTIFICATES = "elasticloadbalancing:AddListenerCertificates";
     private static final String REMOVE_CERTIFICATES = "elasticloadbalancing:RemoveListenerCertificates";
     private static final String READ_POOL_CLIENT = "cognito-idp:DescribeUserPoolClient";
@@ -603,9 +604,16 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (subnets.isEmpty() || Set.copyOf(subnets).equals(Set.copyOf(current))) {
             return current;
         }
+        ctx.requireUpdateCall(r, SET_SUBNETS, subnetsRequest(lb, subnets));
+        ctx.undoneBy(r, SET_SUBNETS, subnetsRequest(lb, current));
         elbV2Service.setSubnets(ctx.region(), lb.getLoadBalancerArn(), subnets);
         r.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR, String.join(",", current));
         return subnets;
+    }
+
+    private static ObjectNode subnetsRequest(LoadBalancer lb, List<String> subnets) {
+        return MAPPER.createObjectNode().put("LoadBalancerArn", lb.getLoadBalancerArn())
+                .set("Subnets", MAPPER.valueToTree(subnets));
     }
 
     /**
