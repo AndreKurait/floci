@@ -14894,13 +14894,19 @@
         "tag": [
           {
             "action": "elasticfilesystem:TagResource",
-            "call": "elasticfilesystem:TagResource"
+            "call": "elasticfilesystem:TagResource",
+            "members": {
+              "ResourceId": "AccessPointId"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticfilesystem:UntagResource",
-            "call": "elasticfilesystem:UntagResource"
+            "call": "elasticfilesystem:UntagResource",
+            "members": {
+              "ResourceId": "AccessPointId"
+            }
           }
         ]
       }
@@ -14990,13 +14996,19 @@
         "tag": [
           {
             "action": "elasticfilesystem:TagResource",
-            "call": "elasticfilesystem:TagResource"
+            "call": "elasticfilesystem:TagResource",
+            "members": {
+              "ResourceId": "FileSystemId"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticfilesystem:UntagResource",
-            "call": "elasticfilesystem:UntagResource"
+            "call": "elasticfilesystem:UntagResource",
+            "members": {
+              "ResourceId": "FileSystemId"
+            }
           },
           {
             "action": "elasticfilesystem:DeleteTags",
@@ -15737,13 +15749,19 @@
         "untag": [
           {
             "action": "elasticmapreduce:RemoveTags",
-            "call": "elasticmapreduce:RemoveTags"
+            "call": "elasticmapreduce:RemoveTags",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ],
         "tag": [
           {
             "action": "elasticmapreduce:AddTags",
-            "call": "elasticmapreduce:AddTags"
+            "call": "elasticmapreduce:AddTags",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ]
       },
@@ -15963,13 +15981,19 @@
         "tag": [
           {
             "action": "elasticmapreduce:AddTags",
-            "call": "elasticmapreduce:AddTags"
+            "call": "elasticmapreduce:AddTags",
+            "members": {
+              "ResourceId": "StudioId"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticmapreduce:RemoveTags",
-            "call": "elasticmapreduce:RemoveTags"
+            "call": "elasticmapreduce:RemoveTags",
+            "members": {
+              "ResourceId": "StudioId"
+            }
           }
         ]
       }
@@ -25800,13 +25824,19 @@
         "tag": [
           {
             "action": "organizations:TagResource",
-            "call": "organizations:TagResource"
+            "call": "organizations:TagResource",
+            "members": {
+              "ResourceId": "AccountId"
+            }
           }
         ],
         "untag": [
           {
             "action": "organizations:UntagResource",
-            "call": "organizations:UntagResource"
+            "call": "organizations:UntagResource",
+            "members": {
+              "ResourceId": "AccountId"
+            }
           }
         ]
       }
@@ -25866,13 +25896,19 @@
         "tag": [
           {
             "action": "organizations:TagResource",
-            "call": "organizations:TagResource"
+            "call": "organizations:TagResource",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "organizations:UntagResource",
-            "call": "organizations:UntagResource"
+            "call": "organizations:UntagResource",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ]
       }
@@ -25927,13 +25963,19 @@
         "tag": [
           {
             "action": "organizations:TagResource",
-            "call": "organizations:TagResource"
+            "call": "organizations:TagResource",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "organizations:UntagResource",
-            "call": "organizations:UntagResource"
+            "call": "organizations:UntagResource",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ]
       },
@@ -26019,13 +26061,19 @@
         "tag": [
           {
             "action": "organizations:TagResource",
-            "call": "organizations:TagResource"
+            "call": "organizations:TagResource",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "organizations:UntagResource",
-            "call": "organizations:UntagResource"
+            "call": "organizations:UntagResource",
+            "members": {
+              "ResourceId": "Id"
+            }
           }
         ]
       }

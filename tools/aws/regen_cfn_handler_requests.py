@@ -1449,6 +1449,9 @@ class Needs:
         if operation != CREATE and identifier == ["Id"]:
             members |= {member: "Id" for member in sorted(reaching) if member.endswith("Id") and any(
                 noun.endswith(member.removesuffix("Id").lower()) for noun in nouns(resource_type))}
+        if operation in ("tag", "untag") and len(identifier) == 1:
+            # The `ResourceId` of the TagResource of EFS and Organizations is the id of whatever of theirs is tagged.
+            members |= {member: identifier[0] for member in reaching & {"ResourceId"}}
         if operation in (CREATE, UPDATE):
             members |= {member: part for member in sorted(reaching)
                         if (part := self.part(resource_type, member)) is not None}

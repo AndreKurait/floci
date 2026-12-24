@@ -159,6 +159,37 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deleteStack(caller(STACKS_ONLY, own, terminate));
     }
 
+    /** A cluster is tagged by its id, and has no attribute with its ARN. */
+    @Test
+    void aClusterIsTaggedAndUntaggedOnlyByWhoMayDoItToThatCluster() {
+        deploy("CreateStack", root, taggedCluster("{\"Key\": \"stage\", \"Value\": \"one\"}"), "CREATE_COMPLETE");
+        assertTagged(taggedCluster("{\"Key\": \"stage\", \"Value\": \"two\"}"), "elasticmapreduce:AddTags");
+        assertTagged(taggedCluster(""), "elasticmapreduce:RemoveTags");
+    }
+
+    private void assertTagged(String template, String action) {
+        String cluster = outputs().get("Cluster");
+        String roles = allow("iam:PassRole");
+        deploy("UpdateStack", caller(STACKS_ONLY, roles, allow(action), statement("Deny", action, cluster)), template,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action + " on resource: " + cluster));
+        deploy("UpdateStack", caller(STACKS_ONLY, roles, statement("Allow", action, cluster)), template,
+                "UPDATE_COMPLETE");
+    }
+
+    private String taggedCluster(String tag) {
+        return """
+                {"Resources": {
+                  "Cluster": {"Type": "AWS::EMR::Cluster", "Properties": {"Name": "tagged", "Tags": [%s],
+                    "ReleaseLabel": "emr-7.5.0", "JobFlowRole": "EMR_EC2_DefaultRole", "ServiceRole": "EMR_DefaultRole",
+                    "Instances": {"KeepJobFlowAliveWhenNoSteps": true,
+                      "MasterInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"},
+                      "CoreInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"}}}}},
+                 "Outputs": {"Cluster": {"Value":
+                   {"Fn::Sub": "arn:aws:elasticmapreduce:us-east-1:%s:cluster/${Cluster}"}}}}""".formatted(tag, account);
+    }
+
     /** A stack's put of a rule writes over the one that has the name, whoever made it. */
     @Test
     void aConfigRuleIsWrittenOverAndChangedOnlyByWhoMayPutThatRule() {

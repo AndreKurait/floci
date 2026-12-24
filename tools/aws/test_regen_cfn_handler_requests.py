@@ -568,6 +568,21 @@ def test_what_a_field_of_a_structure_reaches_the_resource_through_is_the_propert
     assert "members" not in needed["update"][0]
 
 
+def test_a_tag_request_reaches_the_resource_through_its_id():
+    reached = [{"types": ["thing"], "through": "ResourceId"}]
+    handlers = {"update": ["test:TagThing", "test:UntagThing", "test:MoveThing"]}
+    operations = {call: reached for call in ("test:TagThing", "test:UntagThing", "test:MoveThing")}
+
+    def members(identifier):
+        needed, _ = needs(handlers, operations=operations, identifier=identifier, properties=("Tags",))
+        return {operation: found[0].get("members") for operation, found in needed.items()}
+
+    named = {"ResourceId": "ThingId"}
+    assert members(("ThingId",)) == {"update": None, "tag": named, "untag": named}
+    # Which of two parts the id is nobody says.
+    assert members(("ThingId", "Name")) == {"update": None, "tag": None, "untag": None}
+
+
 def test_a_member_an_arn_is_at_any_depth_of_is_given_whole():
     assert r.named_by({"types": ["ipset"], "arn": "Rules[].**.ARN"}) == {"Rules[]": "Rules[]"}
     assert r.giving({"Rules[]": "Rules[]"}, ["Name", "Rules"], False) == {"Rules[]": "Rules"}
