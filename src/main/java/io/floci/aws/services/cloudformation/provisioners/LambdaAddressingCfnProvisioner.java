@@ -269,6 +269,13 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         if (targetFunctionArn == null || targetFunctionArn.isBlank()) {
             throw new AwsException("ValidationError", URL + " requires TargetFunctionArn.", 400);
         }
+        if (functions.isAnotherAccounts(targetFunctionArn)) {
+            // The URL operations are none of those a function's policy can grant another account
+            // (https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html). LambdaService would
+            // give the URL to the function of that name in the stack's own account.
+            throw new AwsException("ValidationError",
+                    "TargetFunctionArn cannot name another account's function: " + targetFunctionArn, 400);
+        }
         String qualifier = ctx.resolveOptional(props, "Qualifier");
         String authType = ctx.resolveOptional(props, "AuthType");
 

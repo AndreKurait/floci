@@ -1686,6 +1686,10 @@ acts on the function the ARN names, and that function's policy has to allow each
   `lambda:GetFunctionEventInvokeConfig` and `lambda:UpdateFunctionEventInvokeConfig` for an update,
   `lambda:PutFunctionEventInvokeConfig` again for undoing one, and `lambda:DeleteFunctionEventInvokeConfig` for a delete.
 
+An `AWS::Lambda::Url` whose `TargetFunctionArn` names another account's function fails with `ValidationError`: the
+function URL operations are none of the
+[operations such a policy can grant](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html).
+
 SAM `DeploymentPreference` generates a shared CodeDeploy application, a deployment
 group per enabled function and the alias update policy above. The generated groups
 preserve deployment types, hooks, alarms and trigger configurations. A custom

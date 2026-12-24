@@ -703,6 +703,22 @@ class LambdaAddressingCfnProvisionerTest {
         verify(lambda, never()).createFunctionUrlConfig(anyString(), anyString(), any(), anyMap());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {THEIRS, THEIRS + ":live", "222222222222:function:shared"})
+    void aUrlOfAnotherAccountsFunctionIsRefusedBeforeAnythingIsReadOrWritten(String target) {
+        StackResource r = urlResource();
+        r.setPhysicalId(OWN);
+        ProvisionContext update = new ProvisionContext(ctx().engine(), REGION, "000000000000", "test-stack", OWN);
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                mapper.createObjectNode().put("TargetFunctionArn", target).put("AuthType", "NONE"), update));
+
+        // Catches: the URL given to the stack's own function of that name, or the previous one taken away first
+        assertTrue(e.getMessage().contains(target), e.getMessage());
+        verifyNoInteractions(lambda);
+        assertEquals(OWN, r.getPhysicalId());
+    }
+
     @Test
     void urlDeleteRemovesTheConfigTheArnPointsAt() {
         provisioner.delete("AWS::Lambda::Url", FN_ARN, REGION);
