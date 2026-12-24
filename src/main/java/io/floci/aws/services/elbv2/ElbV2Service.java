@@ -27,13 +27,16 @@ import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TargetHealth;
+import io.floci.aws.services.elbv2.model.TrustStore;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
@@ -98,6 +101,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
     private static final List<String> PREFIX_FOR_IPV6_SOURCE_NAT_VALUES = List.of("on", "off");
     private static final String NETWORK = "network";
+    private static final int MAX_IDENTITY_FILTERS = 100;
+    private static final int MAX_IDENTITY_FILTER_VALUE_LENGTH = 256;
     /** How often a load balancer that has left tries to give its network interfaces back, before Floci starts again. */
     private static final int RELEASE_ATTEMPTS = 5;
 
@@ -171,6 +176,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     Instance<SecurityGroupFirewallManager> securityGroupFirewall;
     @Inject
     ElbV2AccessLogs accessLogs;
+
+    /** Left null by the unit tests, which wire this service without trust stores: none is found then. */
+    @Inject
+    ElbV2TrustStores trustStores;
 
     /** Null for the unit tests that wire this service without load balancer addresses in the VPC. */
     private final ElbV2LoadBalancerAddresses addresses;
@@ -1882,10 +1891,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                     String sslPolicy, List<String> certificates,
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     Map<String, String> initialTags) {
+        return createListener(region, lbArn, protocol, port, sslPolicy, certificates, defaultActions, alpnPolicy,
+                null, initialTags);
+    }
+
+    public Listener createListener(String region, String lbArn, String protocol, Integer port,
+                                    String sslPolicy, List<String> certificates,
+                                    List<Action> defaultActions, List<String> alpnPolicy,
+                                    MutualAuthentication mutualAuthentication, Map<String, String> initialTags) {
         validatePort(port, "port");
         requireOneDefaultCertificate(certificates);
         requireGatewayListenerSettings(requireLoadBalancer(region, lbArn), protocol, port);
         requireForwardTargetGroups(region, defaultActions);
+        MutualAuthentication clients = mutualAuthenticationOf(region, protocol, mutualAuthentication);
 
         Map<String, Listener> regionListeners = listeners.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
 
@@ -1919,6 +1937,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         listener.setDefaultCertificate(defaultCertificateOf(certificates));
         listener.setDefaultActions(defaultActions != null ? new ArrayList<>(defaultActions) : new ArrayList<>());
         listener.setAlpnPolicy(alpnPolicy != null ? new ArrayList<>(alpnPolicy) : new ArrayList<>());
+        listener.setMutualAuthentication(clients);
 
         Rule defaultRule = buildDefaultRule(region, listenerArn, lb, lbId, listenerId, defaultActions);
         while (true) {
@@ -1942,10 +1961,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     }
                     return true;
                 }
-            }, operation -> supplyCertificatesHeld(certificates, () -> {
+            }, operation -> trustStoreHeld(region, clients, () -> supplyCertificatesHeld(certificates, () -> {
                 requireListenerCertificates(region, protocol, certificates);
                 return operation.get();
-            }));
+            })));
             if (applied) {
                 break;
             }
@@ -2062,8 +2081,17 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public Listener modifyListener(String region, String listenerArn, String protocol, Integer port,
                                     String sslPolicy, List<String> certificates,
                                     List<Action> defaultActions, List<String> alpnPolicy) {
-        return changeListener(region, listenerArn, protocol, port, sslPolicy, certificates, defaultActions,
+        return modifyListener(region, listenerArn, protocol, port, sslPolicy, certificates, defaultActions,
                 alpnPolicy, null);
+    }
+
+    /** Changes what is not null; {@code mutualAuthentication} replaces all the listener had of it. */
+    public Listener modifyListener(String region, String listenerArn, String protocol, Integer port,
+                                    String sslPolicy, List<String> certificates,
+                                    List<Action> defaultActions, List<String> alpnPolicy,
+                                    MutualAuthentication mutualAuthentication) {
+        return changeListener(region, listenerArn, protocol, port, sslPolicy, certificates, defaultActions,
+                alpnPolicy, mutualAuthentication, null);
     }
 
     /**
@@ -2079,13 +2107,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         changeListener(region, listenerArn, gateway ? null : prior.getProtocol(), gateway ? null : prior.getPort(),
                 prior.getSslPolicy(), prior.getDefaultCertificate() == null ? List.of()
                         : List.of(prior.getDefaultCertificate()),
-                prior.getDefaultActions(), prior.getAlpnPolicy(), prior);
+                prior.getDefaultActions(), prior.getAlpnPolicy(), prior.getMutualAuthentication(), prior);
     }
 
     /** {@link #modifyListener}, or with {@code prior} {@link #restoreListenerSettings}. */
     private Listener changeListener(String region, String listenerArn, String protocol, Integer port,
                                     String sslPolicy, List<String> certificates,
-                                    List<Action> defaultActions, List<String> alpnPolicy, Listener prior) {
+                                    List<Action> defaultActions, List<String> alpnPolicy,
+                                    MutualAuthentication mutualAuthentication, Listener prior) {
         validatePort(port, "port");
         requireOneDefaultCertificate(certificates);
         requireListener(region, listenerArn);
@@ -2120,6 +2149,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 }
             }
             boolean clearSecuritySettings = clearsSecuritySettings(expected.protocol(), protocol);
+            if (mutualAuthentication != null || prior != null) {
+                prospective.setMutualAuthentication(
+                        mutualAuthenticationOf(region, prospective.getProtocol(), mutualAuthentication));
+            }
             requireAvailableListenerPort(listeners.getOrDefault(region, Map.of()), listener.getLoadBalancerArn(),
                     listenerArn, prospective.getPort());
             if (!validateExistingListener(region, expected, lb, () -> {
@@ -2162,6 +2195,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         listener.setDefaultCertificate(prospective.getDefaultCertificate());
                         listener.setCertificateList(new ArrayList<>(prospective.getCertificateList()));
                     }
+                    listener.setMutualAuthentication(prospective.getMutualAuthentication());
                     if (alpnPolicy != null) {
                         listener.setAlpnPolicy(new ArrayList<>(alpnPolicy));
                     }
@@ -2178,7 +2212,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     return true;
                 }
             };
-            boolean restart = port != null || protocol != null || certificates != null;
+            boolean restart = port != null || protocol != null || certificates != null || mutualAuthentication != null;
             boolean applied = restart
                     ? publishExistingListener(prospective, region, expected, lb,
                             () -> requireCertificates(region, prospective.getProtocol(),
@@ -2201,7 +2235,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             dataPlane.recompileRules(listenerArn, () -> getListenerRules(region, listenerArn));
         }
         Listener modified = requireListener(region, listenerArn);
-        if (port != null || protocol != null || (certificates != null && "TLS".equalsIgnoreCase(modified.getProtocol()))) {
+        if (port != null || protocol != null || (certificates != null || mutualAuthentication != null)
+                && "TLS".equalsIgnoreCase(modified.getProtocol())) {
             serveNodes(region, modified.getLoadBalancerArn(), Set.of());
         }
         return modified;
@@ -2630,6 +2665,120 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return result;
     }
 
+    // ── Trust stores ──────────────────────────────────────────────────────────
+
+    /** Creates a trust store of the certificates in {@code bundle}, read from S3 for the caller. */
+    public TrustStore createTrustStore(String region, String name, String bundle, Map<String, String> initialTags) {
+        TrustStore created = trustStores.create(region, name, bundle);
+        if (!initialTags.isEmpty()) {
+            addTags(List.of(created.trustStoreArn()), initialTags);
+        }
+        return created;
+    }
+
+    public void deleteTrustStore(String region, String arn) {
+        trustStores.delete(region, arn, () -> {
+            if (!trustStoreListeners(region, arn).isEmpty()) {
+                throw new AwsException("TrustStoreInUse", "The specified trust store is currently in use.", 400);
+            }
+        });
+        tags.remove(arn);
+    }
+
+    /** The ARNs of the listeners that check client certificates against the trust store. */
+    public List<String> trustStoreListeners(String region, String arn) {
+        return listeners.getOrDefault(region, Map.of()).values().stream()
+                .filter(listener -> listener.getMutualAuthentication() != null
+                        && arn.equals(listener.getMutualAuthentication().trustStoreArn()))
+                .map(Listener::getListenerArn).sorted().toList();
+    }
+
+    private <T> T trustStoreHeld(String region, MutualAuthentication settings, Supplier<T> action) {
+        return settings == null || settings.trustStoreArn() == null ? action.get()
+                : requireTrustStores().held(region, settings.trustStoreArn(), action);
+    }
+
+    private ElbV2TrustStores requireTrustStores() {
+        if (trustStores == null) {
+            throw new AwsException("TrustStoreNotFound", "The specified trust store does not exist.", 400);
+        }
+        return trustStores;
+    }
+
+    /**
+     * What a listener of {@code protocol} keeps of the settings a request gives it, null for one that serves no
+     * certificate. Only {@code verify} uses more than the mode, so another mode keeps no more.
+     */
+    private MutualAuthentication mutualAuthenticationOf(String region, String protocol, MutualAuthentication requested) {
+        if (requested == null) {
+            return null;
+        }
+        String mode = requested.mode() == null ? MutualAuthentication.OFF : requested.mode();
+        requireOneOf("mode", mode, List.of(MutualAuthentication.OFF, MutualAuthentication.PASSTHROUGH,
+                MutualAuthentication.VERIFY));
+        List<ClientCertificateIdentityFilter> filters = requested.clientCertificateIdentityFilters() == null
+                || requested.clientCertificateIdentityFilters().isEmpty() ? null
+                : List.copyOf(requested.clientCertificateIdentityFilters());
+        boolean network = "TLS".equalsIgnoreCase(protocol);
+        if (!servesCertificates(protocol)) {
+            if (!MutualAuthentication.OFF.equals(mode)) {
+                throw invalidMutualAuthentication("Mutual authentication requires an HTTPS or a TLS listener.");
+            }
+            return null;
+        }
+        if (network && MutualAuthentication.PASSTHROUGH.equals(mode)) {
+            throw invalidMutualAuthentication("The mutual authentication mode of a TLS listener must be off or verify.");
+        }
+        if (filters != null && !(network && MutualAuthentication.VERIFY.equals(mode))) {
+            throw invalidMutualAuthentication(
+                    "Client certificate identity filters require a TLS listener with the mode verify.");
+        }
+        if (!MutualAuthentication.VERIFY.equals(mode)) {
+            return MutualAuthentication.of(mode);
+        }
+        if (requested.trustStoreArn() == null || requested.trustStoreArn().isBlank()) {
+            throw invalidMutualAuthentication("The mutual authentication mode verify requires a trust store.");
+        }
+        String advertise = requested.advertiseTrustStoreCaNames() == null ? MutualAuthentication.OFF
+                : requested.advertiseTrustStoreCaNames();
+        requireOneOf("advertiseTrustStoreCaNames", advertise,
+                List.of(MutualAuthentication.ON, MutualAuthentication.OFF));
+        requireIdentityFilters(filters);
+        requireTrustStores().require(region, requested.trustStoreArn());
+        return new MutualAuthentication(mode, requested.trustStoreArn(), requested.ignoresExpiry(), advertise, filters);
+    }
+
+    private static void requireIdentityFilters(List<ClientCertificateIdentityFilter> filters) {
+        if (filters == null) {
+            return;
+        }
+        if (filters.size() > MAX_IDENTITY_FILTERS) {
+            throw new AwsException("ValidationError",
+                    "A listener can have up to 100 client certificate identity filters.", 400);
+        }
+        for (ClientCertificateIdentityFilter filter : filters) {
+            requireOneOf("field", filter.field(), List.of("subject-cn", "subject-ou", "san-dns", "san-uri"));
+            requireOneOf("action", filter.action(), List.of("accept"));
+            requireOneOf("matchType", filter.matchType(), List.of("exact", "prefix"));
+            if (filter.value() == null || filter.value().isEmpty()
+                    || filter.value().length() > MAX_IDENTITY_FILTER_VALUE_LENGTH) {
+                throw new AwsException("ValidationError",
+                        "The value of a client certificate identity filter must have 1 to 256 characters.", 400);
+            }
+        }
+    }
+
+    private static void requireOneOf(String member, String value, List<String> allowed) {
+        if (value == null || !allowed.contains(value)) {
+            throw new AwsException("ValidationError", "The value of " + member + " must be one of "
+                    + String.join(", ", allowed) + ".", 400);
+        }
+    }
+
+    private static AwsException invalidMutualAuthentication(String message) {
+        return new AwsException("InvalidConfigurationRequest", message, 400);
+    }
+
     // ── Listener Certificates ─────────────────────────────────────────────────
 
     @Override
@@ -2801,12 +2950,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private record ListenerState(Listener listener, Integer port, String protocol,
                                  String defaultCertificate, List<String> certificateList,
-                                 List<String> certificates) {}
+                                 List<String> certificates, MutualAuthentication mutualAuthentication) {}
 
     private static ListenerState listenerState(Listener listener) {
         return new ListenerState(listener, listener.getPort(), listener.getProtocol(),
                 listener.getDefaultCertificate(), new ArrayList<>(listener.getCertificateList()),
-                listener.servedCertificates());
+                listener.servedCertificates(), listener.getMutualAuthentication());
     }
 
     private static ListenerState listenerState(Listener listener, LoadBalancer lb) {
@@ -2820,6 +2969,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return current == expected.listener() && Objects.equals(current.getPort(), expected.port())
                 && Objects.equals(current.getProtocol(), expected.protocol())
                 && Objects.equals(current.getDefaultCertificate(), expected.defaultCertificate())
+                && Objects.equals(current.getMutualAuthentication(), expected.mutualAuthentication())
                 && current.getCertificateList().equals(expected.certificateList());
     }
 
@@ -2835,6 +2985,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     : expected.defaultCertificate());
             prospective.setCertificateList(new ArrayList<>(certificateList != null ? certificateList
                     : expected.certificateList()));
+            prospective.setMutualAuthentication(expected.mutualAuthentication());
         }
         return prospective;
     }
@@ -2941,9 +3092,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private boolean publishExistingListener(Listener prospective, String region, ListenerState expected,
                                             LoadBalancer lb, Runnable referenceValidation, BooleanSupplier publication) {
+        // A trust store it has already cannot be deleted; only a new one must still be there.
+        MutualAuthentication changed = Objects.equals(prospective.getMutualAuthentication(),
+                expected.mutualAuthentication()) ? null : prospective.getMutualAuthentication();
         try {
             return publishListener(prospective, region, expected.port(), publication,
-                    operation -> supplyCertificatesHeld(prospective.servedCertificates(), () -> {
+                    operation -> trustStoreHeld(region, changed, () -> supplyCertificatesHeld(
+                            prospective.servedCertificates(), () -> {
                         synchronized (lb) {
                             if (!isCurrentListener(region, expected)
                                     || loadBalancers.getOrDefault(region, Map.of()).get(lb.getLoadBalancerArn()) != lb) {
@@ -2953,7 +3108,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         referenceValidation.run();
                         requirePublishedCertificates(region, prospective.getProtocol(), prospective.servedCertificates());
                         return operation.get();
-                    }));
+                    })));
         } catch (AwsException failure) {
             if (staleListenerPreparation(region, expected, lb, failure)) {
                 return false;
@@ -3038,7 +3193,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     /** The listener protocols a certificate belongs to, per the reference's own bracket. */
-    private static boolean servesCertificates(String protocol) {
+    static boolean servesCertificates(String protocol) {
         return "HTTPS".equalsIgnoreCase(protocol) || "TLS".equalsIgnoreCase(protocol);
     }
 

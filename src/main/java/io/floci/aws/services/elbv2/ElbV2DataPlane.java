@@ -39,6 +39,7 @@ import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
@@ -69,7 +70,6 @@ import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.ClientSSLOptions;
 import io.vertx.core.net.ConnectOptions;
-import io.vertx.core.net.JdkSSLEngineOptions;
 import io.vertx.core.net.KeyCertOptions;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
@@ -93,6 +93,7 @@ import tools.jackson.databind.ObjectMapper;
 import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
 import javax.naming.ldap.Rdn;
+import javax.net.ssl.SSLSession;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.ConnectException;
@@ -219,6 +220,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     /** Signs users in for authenticate-cognito and authenticate-oidc actions; null in unit tests, which refuse them. */
     @Inject
     ElbV2Authentication authentication;
+
+    /** What client certificates are checked against; null in unit tests, whose listeners then refuse every client. */
+    @Inject
+    ElbV2TrustStores trustStores;
 
     /** Where the shared listener ports listen; null in unit tests, which listen on loopback. */
     @Inject
@@ -471,7 +476,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     record ListenerBinding(int port, String host, String loadBalancerArn, String canonicalHostedZoneId,
                                    boolean secure, Set<String> certificateHosts, List<CertificateMaterial> certificates,
-                                   boolean tcp) {
+                                   boolean tcp, MutualAuthentication mutual) {
         boolean dedicatedOnly() {
             return secure && tcp;
         }
@@ -962,7 +967,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         if (binding.tcp()) {
             NetServerOptions options = new NetServerOptions().setHost(host).setPort(0).setTcpKeepAlive(true)
                     .setUseProxyProtocol(readsPreface);
-            ReloadingKeyManager keyManager = configureDedicatedTls(options, binding);
+            ReloadingKeyManager keyManager = configureDedicatedTls(options, binding, listenerArn);
             NetServer server = vertx.createNetServer(options);
             Handler<NetSocket> handler = socket -> {
                 socket.pause();
@@ -989,7 +994,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setUseProxyProtocol(readsPreface)
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
-        ReloadingKeyManager keyManager = configureDedicatedTls(options, binding);
+        ReloadingKeyManager keyManager = configureDedicatedTls(options, binding, listenerArn);
         HttpServer server = vertx.createHttpServer(options);
         Handler<HttpServerRequest> handler = req -> {
             if (readsPreface && !reachedNode(req.remoteAddress(), req.localAddress(),
@@ -1026,16 +1031,30 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
     }
 
-    private ReloadingKeyManager configureDedicatedTls(NetServerOptions options, ListenerBinding binding) {
+    private ReloadingKeyManager configureDedicatedTls(NetServerOptions options, ListenerBinding binding,
+                                                      String listenerArn) {
         if (!binding.secure()) {
             return null;
         }
         ReloadingKeyManager keyManager = new ReloadingKeyManager(
                 new SniKeyManager(vertx, SniKeyManager.keyStoreOf(binding.certificates())));
-        options.setSsl(true)
-                .setSslEngineOptions(new JdkSSLEngineOptions())
-                .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+        options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+        askForClientCertificates(options, listenerArn);
         return keyManager;
+    }
+
+    /** Has the TLS server of one listener ask its clients for a certificate while that listener wants one. */
+    private void askForClientCertificates(NetServerOptions options, String listenerArn) {
+        ElbV2ClientCertificates.configure(options, () -> {
+            NetworkTlsListener tls = tlsListeners.get(listenerArn);
+            ListenerBinding current = tls != null ? tls.binding() : listenerBindings.get(listenerArn);
+            return current == null || current.mutual() == null ? ElbV2ClientCertificates.Request.NONE
+                    : mutualTls().wanted(List.of(current.mutual()));
+        });
+    }
+
+    private ElbV2MutualTls mutualTls() {
+        return new ElbV2MutualTls(trustStores);
     }
 
     /** The listener as its own socket serves it: its current rules, region and certificates. */
@@ -1048,7 +1067,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return null;
         }
         return new RoutedListener(listenerArn, region, binding.canonicalHostedZoneId(), chain.get(),
-                binding.certificateHosts(), !binding.secure() && !binding.tcp());
+                binding.certificateHosts(), !binding.secure() && !binding.tcp(), binding.mutual());
     }
 
     private void refreshDedicatedCertificates(DedicatedSocket socket, ListenerBinding binding) {
@@ -1299,9 +1318,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
         if (secure) {
             state.tlsKeyManager = new ReloadingKeyManager(new SniKeyManager(vertx, tlsKeyCertOptions(port)));
-            options.setSsl(true)
-                    .setSslEngineOptions(new JdkSSLEngineOptions())
-                    .setKeyCertOptions(KeyCertOptions.wrap(state.tlsKeyManager));
+            options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(state.tlsKeyManager));
+            ElbV2ClientCertificates.configure(options, () -> mutualTls().wanted(
+                    servedBindings(port).map(ListenerBinding::mutual).filter(Objects::nonNull).toList()));
         }
         HttpServer server = vertx.createHttpServer(options);
         long generation = ++state.generation;
@@ -1391,8 +1410,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         if (binding.secure()) {
             keyManager = new ReloadingKeyManager(new SniKeyManager(vertx,
                     tlsKeyCertOptions(binding.port(), List.of(binding))));
-            options.setSsl(true).setSslEngineOptions(new JdkSSLEngineOptions())
-                    .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+            options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+            askForClientCertificates(options, arn);
         }
         HttpServer server = vertx.createHttpServer(options);
         OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, keyManager);
@@ -1421,7 +1440,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     private static RoutedListener routed(String arn, NetworkTlsListener tls) {
         return new RoutedListener(arn, tls.region(), tls.binding().canonicalHostedZoneId(), tls.chain().get(),
-                tls.binding().certificateHosts(), false);
+                tls.binding().certificateHosts(), false, tls.binding().mutual());
     }
 
     /** The TLS listeners of network load balancers, by listener ARN, each served on its load balancer's frontends. */
@@ -1470,6 +1489,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         closeOwnedListener(arn);
         NetServerOptions options = new NetServerOptions().setHost("127.0.0.1").setPort(0)
                 .setUseProxyProtocol(true).setTcpKeepAlive(true).setSsl(true).setKeyCertOptions(keyCert);
+        askForClientCertificates(options, arn);
         NetServer server = vertx.createNetServer(options);
         OwnedListener selected = new OwnedListener(binding.port(), true, server::close, null);
         ownedListeners.put(arn, selected);
@@ -1507,8 +1527,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         if (binding.secure()) {
             keyManager = new ReloadingKeyManager(new SniKeyManager(vertx,
                     tlsKeyCertOptions(binding.port(), List.of(binding))));
-            options.setSsl(true).setSslEngineOptions(new JdkSSLEngineOptions())
-                    .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+            options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+            askForClientCertificates(options, arn);
         }
         NetServer server = vertx.createNetServer(options);
         OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, keyManager);
@@ -1857,6 +1877,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      * route to a VPC address.
      */
     private void dispatchTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
+        if (!mutualTls().admits(listener.arn(), listener.mutual(), socket.isSsl() ? socket.sslSession() : null)) {
+            socket.close();
+            return;
+        }
         if (listener.chain().stream().anyMatch(CompiledRule::checksRequests)) {
             socket.close();
             return;
@@ -2043,7 +2067,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 addCertificateHosts(hosts, replacement);
             }
             return new ListenerBinding(peer.port(), peer.host(), peer.loadBalancerArn(), peer.canonicalHostedZoneId(), true,
-                    Set.copyOf(hosts), List.copyOf(material), peer.tcp());
+                    Set.copyOf(hosts), List.copyOf(material), peer.tcp(), peer.mutual());
         });
         dedicatedSockets.forEach((arn, socket) -> {
             ListenerBinding served = listenerBindings.get(arn);
@@ -2083,7 +2107,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         return new ListenerBinding(listener.getPort(), host, listener.getLoadBalancerArn(),
                 loadBalancer == null ? null : loadBalancer.getCanonicalHostedZoneId(),
-                secure, Set.copyOf(hosts), List.copyOf(certificates), tls || "TCP".equalsIgnoreCase(listener.getProtocol()));
+                secure, Set.copyOf(hosts), List.copyOf(certificates), tls || "TCP".equalsIgnoreCase(listener.getProtocol()),
+                listener.getMutualAuthentication());
     }
 
     public void requireCompatibleListenerProtocol(String listenerArn, int port, String protocol) {
@@ -2400,7 +2425,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     private record RoutedListener(String arn, String region, String canonicalHostedZoneId,
-                                  List<CompiledRule> chain, Set<String> certificateHosts, boolean http) {}
+                                  List<CompiledRule> chain, Set<String> certificateHosts, boolean http,
+                                  MutualAuthentication mutual) {}
 
     /**
      * A port's listeners: every served load balancer's host, the listeners selected by their load balancer's name
@@ -2423,7 +2449,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             String region = listenerRegions.get(arn);
             boolean complete = binding != null && binding.port() == port && chain != null && region != null;
             RoutedListener route = complete ? new RoutedListener(arn, region, binding.canonicalHostedZoneId(),
-                    chain.get(), binding.certificateHosts(), !binding.secure() && !binding.tcp()) : null;
+                    chain.get(), binding.certificateHosts(), !binding.secure() && !binding.tcp(),
+                    binding.mutual()) : null;
             // A TCP listener keeps its host entry, so a request naming its load balancer is known and passed on
             // unanswered, but it is never a host-routed listener.
             hosts.put(entry.getKey(), arn);
@@ -2502,6 +2529,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      */
     private void dispatchListener(HttpServerRequest req, SocketAddress client, SocketAddress source,
                                   RoutedListener listener) {
+        if (ElbV2MutualTls.asks(listener.mutual())) {
+            SSLSession tls = req.connection().sslSession();
+            if (!mutualTls().admits(listener.arn(), listener.mutual(), tls)) {
+                req.connection().close();
+                return;
+            }
+            ElbV2MutualTls.describe(req.headers(), listener.mutual(), tls);
+        }
         ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
         if (authentication != null && ElbV2Authentication.isCallback(req)) {
             // The identity provider's answer to a sign-in, taken by a listener with a rule that signs users in.

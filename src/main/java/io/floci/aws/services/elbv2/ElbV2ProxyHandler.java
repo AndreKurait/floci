@@ -26,7 +26,7 @@ final class ElbV2ProxyHandler implements Handler<HttpServerRequest> {
     static Handler<HttpServerRequest> create(ProxyConfig config, Vertx vertx,
                                              Handler<HttpServerRequest> delegate) {
         if (!config.proxyAddressForwarding() || !config.trustedProxy().isEmpty()) {
-            // Resource listeners do not authenticate client certificates.
+            // A client certificate that a listener takes makes nobody a trusted proxy.
             return delegate;
         }
         return new ElbV2ProxyHandler(config, vertx, delegate);

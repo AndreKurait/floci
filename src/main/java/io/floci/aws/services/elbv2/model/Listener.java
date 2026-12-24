@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -23,6 +24,7 @@ public class Listener {
     private List<Action> defaultActions = new ArrayList<>();
     private List<String> alpnPolicy = new ArrayList<>();
     private Map<String, String> attributes = new LinkedHashMap<>();
+    private MutualAuthentication mutualAuthentication;
 
     public Listener() {}
 
@@ -88,4 +90,11 @@ public class Listener {
 
     public Map<String, String> getAttributes() { return attributes; }
     public void setAttributes(Map<String, String> attributes) { this.attributes = attributes; }
+
+    /** Null for a listener that was given none, which is one that asks its clients for no certificate. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public MutualAuthentication getMutualAuthentication() { return mutualAuthentication; }
+    public void setMutualAuthentication(MutualAuthentication mutualAuthentication) {
+        this.mutualAuthentication = mutualAuthentication;
+    }
 }

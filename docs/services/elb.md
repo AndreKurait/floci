@@ -107,7 +107,8 @@ appended to `X-Forwarded-For`. Configure `trusted-proxies` explicitly and have t
 upstream proxy replace caller-supplied forwarding headers with its actual peer.
 The original Host, request target and listener scheme still determine routing
 and backend requests; forwarded authority and prefix values do not replace them.
-Resource listeners do not authenticate client certificates. When the API proxy
+A client certificate that a listener takes ([mutual TLS](#mutual-tls)) makes nobody a
+trusted proxy. When the API proxy
 policy requires a trusted client certificate, these listeners retain the socket
 peer identity and ignore forwarding claims. This does not change TLS certificates
 or the ALB's append/preserve/remove attribute. Shared-port TLS routing retains its existing listener selection rules.
@@ -176,6 +177,57 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 | AddListenerCertificates | Adds certificates to a listener. |
 | RemoveListenerCertificates | Removes certificates from a listener. |
 | DescribeListenerCertificates | Lists certificates associated with a listener. |
+
+### Mutual TLS
+
+A listener's `MutualAuthentication` decides what happens to the certificates of its clients. A listener with a
+certificate that was given none has the mode `off`, and `ModifyListener` replaces all of the settings at once.
+
+- `verify` admits a client whose certificate leads to an authority in the listener's trust store and is not in one of
+  its revocation lists. The certificate must be one for clients: a key usage must include `digitalSignature` or
+  `keyAgreement` and an extended key usage `clientAuth`, where the certificate has them. An expired one is refused
+  unless `IgnoreClientCertificateExpiry` is set. A certificate of the bundle counts only while it is valid and if its
+  basic constraints and key usage let it issue others, for as long a chain as its path length and for the names its
+  name constraints allow; an intermediate authority counts without its root.
+- `passthrough` (HTTPS only) admits every client and hands the certificates it presents to the target, unchecked.
+- `off` asks for no certificate.
+
+A client that is not admitted completes the TLS handshake, and then the listener closes the connection before any rule,
+sign-in or target sees a byte of it. AWS's guides do not say at which point it ends the connection. Everything that
+cannot be decided is refused: a client without a certificate, a trust store that cannot be read, or a revocation list
+in the name of the client's issuer that the issuer did not sign. An expired revocation list stays in force. A change of
+the listener, the bundle or the lists counts from the next request on, on open HTTP connections as well; a WebSocket and
+a connection that a TLS listener already relays go on.
+
+An Application Load Balancer tells the target about an admitted client in the `X-Amzn-Mtls-Clientcert-Serial-Number`,
+`-Issuer`, `-Subject`, `-Validity` and `-Leaf` headers, and with `passthrough` in `X-Amzn-Mtls-Clientcert`. It removes
+any of these that the client sent, in both modes. A Network Load Balancer's TLS listener takes `verify` and `off`, and
+`ClientCertificateIdentityFilters`: a client must match one of them. `AdvertiseTrustStoreCaNames` has the listener name
+its authorities in the handshake. Where several listeners share one port of Floci's address, the names are sent only
+if every one that asks for certificates advertises them.
+
+`verify` needs a trust store of the same account and Region; Floci shares none between accounts. For `off` and
+`passthrough` Floci keeps nothing but the mode. Connection logs, the `TrustStoreAssociationStatus` of shared trust
+stores and the quotas for trust stores are not supported.
+
+| Action | Description |
+|--------|-------------|
+| CreateTrustStore | Creates a trust store of the certificates in a PEM bundle in S3. It is `ACTIVE` at once. |
+| ModifyTrustStore | Replaces the bundle. |
+| DescribeTrustStores | Lists or returns trust stores. |
+| DeleteTrustStore | Deletes a trust store no listener uses. |
+| AddTrustStoreRevocations | Adds certificate revocation lists in PEM from S3. |
+| RemoveTrustStoreRevocations | Removes revocation lists by their IDs. |
+| DescribeTrustStoreRevocations | Lists or returns the revocation lists of a trust store. |
+| DescribeTrustStoreAssociations | Lists the ARNs of the listeners that use a trust store. |
+| DeleteSharedTrustStoreAssociation | Refused, as no trust store is shared with another account. |
+| GetTrustStoreCaCertificatesBundle | Returns a link to the bundle that works for ten minutes. |
+| GetTrustStoreRevocationContent | Returns a link to a revocation list that works for ten minutes. |
+
+Elastic Load Balancing reads the files with the caller's permissions, so with IAM enforcement on the caller needs
+`s3:GetObject` on the object, or `s3:GetObjectVersion` for a version of it. It takes certificates of version 3 with RSA
+keys of 2048 to 8192 bits or P-256, P-384 and P-521 keys and SHA-2 signatures, and files of at most 50 MB. A bundle has
+no blank lines, and its comments start with `#` and hold no `-`.
 
 ### Rules
 

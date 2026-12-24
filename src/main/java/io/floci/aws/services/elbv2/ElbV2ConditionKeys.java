@@ -35,7 +35,7 @@ public class ElbV2ConditionKeys {
             return List.of();
         }
         List<String> arns = new ArrayList<>();
-        for (String parameter : List.of("TargetGroupArn", "LoadBalancerArn", "ListenerArn", "RuleArn")) {
+        for (String parameter : List.of("TargetGroupArn", "LoadBalancerArn", "ListenerArn", "RuleArn", "TrustStoreArn")) {
             if (form.containsKey(parameter)) {
                 arns.add(form.get(parameter));
             }

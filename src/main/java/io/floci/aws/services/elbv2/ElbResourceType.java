@@ -7,6 +7,7 @@ public enum ElbResourceType implements ArnResourcePrefix {
     LISTENER_RULE("listener-rule/"),
     LISTENER("listener/"),
     TARGET_GROUP("targetgroup/"),
+    TRUST_STORE("truststore/"),
     LOAD_BALANCER("loadbalancer/"),
     APPLICATION_LOAD_BALANCER(LOAD_BALANCER.prefix() + "app/"),
     NETWORK_LOAD_BALANCER(LOAD_BALANCER.prefix() + "net/"),

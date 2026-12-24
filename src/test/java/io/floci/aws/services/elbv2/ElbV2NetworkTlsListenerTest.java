@@ -8,18 +8,24 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.testing.ClientCertificates;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
@@ -620,6 +626,68 @@ class ElbV2NetworkTlsListenerTest {
             plane.shutdown();
             target.close();
             vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * A listener with the mode {@code verify} relays only a client whose certificate leads to an authority of the
+     * trust store, is not revoked and matches one of the listener's identity filters. What it takes to be admitted
+     * may change while the listener's stream stays.
+     */
+    @Test
+    @Timeout(40)
+    void aListenerThatVerifiesItsClientsRelaysOnlyTheAdmittedOnes() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        ClientCertificates.Identity root = ClientCertificates.root("Clients");
+        ClientCertificates.Identity admitted = ClientCertificates.client("CN=payments-1", root).sign();
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        plane.trustStores = new ElbV2TrustStores(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT),
+                new RegionResolver(REGION, ACCOUNT));
+        String trustStore = plane.trustStores.create(REGION, "clients", root.pem()).trustStoreArn();
+        try {
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, certificate);
+            listener.setMutualAuthentication(new MutualAuthentication(MutualAuthentication.VERIFY, trustStore, false,
+                    MutualAuthentication.ON,
+                    List.of(new ClientCertificateIdentityFilter("subject-cn", "accept", "prefix", "payments-"))));
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), backend.capture());
+            int port = backend.getValue().port();
+
+            assertRelaysToTheTarget(ClientCertificates.context(certificate.certificatePem(), admitted), port);
+            assertRelaysNothing(ClientCertificates.context(certificate.certificatePem()), port);
+            assertRelaysNothing(ClientCertificates.context(certificate.certificatePem(),
+                    ClientCertificates.client("CN=orders-1", root).sign()), port);
+            assertRelaysNothing(ClientCertificates.context(certificate.certificatePem(),
+                    ClientCertificates.client("CN=payments-1", ClientCertificates.root("Clients")).sign()), port);
+
+            plane.trustStores.addRevocations(REGION, trustStore,
+                    List.of(ClientCertificates.revocationList(root, root, admitted.certificate())));
+            assertRelaysNothing(ClientCertificates.context(certificate.certificatePem(), admitted), port);
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** The listener ends the connection without a byte from the target. */
+    private static void assertRelaysNothing(SSLContext context, int port) {
+        try (SSLSocket client = open(context, port)) {
+            client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
+            assertEquals(-1, client.getInputStream().read());
+        } catch (SocketTimeoutException open) {
+            throw new AssertionError("The listener kept the connection open", open);
+        } catch (Exception closed) {
+            assertTrue(closed instanceof IOException, () -> "Unexpected " + closed);
         }
     }
 

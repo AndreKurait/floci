@@ -10,8 +10,10 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
@@ -73,6 +75,10 @@ public class ElbV2QueryHandler {
 
     private final ElbV2Service service;
 
+    /** Null in unit tests, which run none of its operations. */
+    @Inject
+    ElbV2TrustStoreHandler trustStores;
+
     @Inject
     public ElbV2QueryHandler(ElbV2Service service) {
         this.service = service;
@@ -129,6 +135,18 @@ public class ElbV2QueryHandler {
                 case "AddListenerCertificates"       -> handleAddListenerCertificates(params, region);
                 case "RemoveListenerCertificates"    -> handleRemoveListenerCertificates(params, region);
                 case "DescribeListenerCertificates"  -> handleDescribeListenerCertificates(params, region);
+                // Trust stores
+                case "CreateTrustStore"              -> trustStores.create(params, parseTags(params), region);
+                case "DescribeTrustStores"           -> trustStores.describe(params, region);
+                case "DeleteTrustStore"              -> trustStores.delete(params, region);
+                case "ModifyTrustStore"              -> trustStores.modify(params, region);
+                case "AddTrustStoreRevocations"      -> trustStores.addRevocations(params, region);
+                case "RemoveTrustStoreRevocations"   -> trustStores.removeRevocations(params, region);
+                case "DescribeTrustStoreRevocations" -> trustStores.describeRevocations(params, region);
+                case "DescribeTrustStoreAssociations"-> trustStores.describeAssociations(params, region);
+                case "DeleteSharedTrustStoreAssociation" -> trustStores.deleteSharedAssociation(params, region);
+                case "GetTrustStoreCaCertificatesBundle" -> trustStores.bundleLink(params, region);
+                case "GetTrustStoreRevocationContent"    -> trustStores.revocationLink(params, region);
                 default -> xmlError("UnsupportedOperation",
                         "Action " + action + " is not supported.", 400);
             };
@@ -490,7 +508,7 @@ public class ElbV2QueryHandler {
         Map<String, String> tags = parseTags(p);
 
         Listener listener = service.createListener(region, lbArn, protocol, port, sslPolicy,
-                certs, defaultActions, alpnPolicy, tags);
+                certs, defaultActions, alpnPolicy, parseMutualAuthentication(p), tags);
 
         String xml = new XmlBuilder()
                 .start("CreateListenerResponse", AwsNamespaces.ELB_V2)
@@ -549,7 +567,7 @@ public class ElbV2QueryHandler {
         Listener listener = service.modifyListener(region, listenerArn, protocol, port, sslPolicy,
                 certs.isEmpty() ? null : certs,
                 defaultActions.isEmpty() ? null : defaultActions,
-                alpnPolicy.isEmpty() ? null : alpnPolicy);
+                alpnPolicy.isEmpty() ? null : alpnPolicy, parseMutualAuthentication(p));
 
         String xml = new XmlBuilder()
                 .start("ModifyListenerResponse", AwsNamespaces.ELB_V2)
@@ -990,7 +1008,50 @@ public class ElbV2QueryHandler {
             xml.start("member").raw(ap).end("member");
         }
         xml.end("AlpnPolicy");
+        appendMutualAuthentication(xml, l);
         return xml.build();
+    }
+
+    /** A listener with a certificate has a mode, {@code off} where it was given none; another one has nothing of it. */
+    /** The request's {@code MutualAuthentication}, null for a request with none. */
+    private static MutualAuthentication parseMutualAuthentication(MultivaluedMap<String, String> p) {
+        String prefix = "MutualAuthentication.";
+        if (p.keySet().stream().noneMatch(name -> name.startsWith(prefix))) {
+            return null;
+        }
+        List<ClientCertificateIdentityFilter> filters = new ArrayList<>();
+        for (IndexedMember member : AwsQueryLists.members(p, prefix + "ClientCertificateIdentityFilters", null)) {
+            String filter = member.prefix() + ".";
+            filters.add(new ClientCertificateIdentityFilter(p.getFirst(filter + "Field"), p.getFirst(filter + "Action"),
+                    p.getFirst(filter + "MatchType"), p.getFirst(filter + "Value")));
+        }
+        return new MutualAuthentication(p.getFirst(prefix + "Mode"), p.getFirst(prefix + "TrustStoreArn"),
+                parseBoolOrNull(p.getFirst(prefix + "IgnoreClientCertificateExpiry")),
+                p.getFirst(prefix + "AdvertiseTrustStoreCaNames"), filters);
+    }
+
+    private static void appendMutualAuthentication(XmlBuilder xml, Listener listener) {
+        MutualAuthentication settings = listener.getMutualAuthentication();
+        if (settings == null) {
+            if (!ElbV2Service.servesCertificates(listener.getProtocol())) {
+                return;
+            }
+            settings = MutualAuthentication.of(MutualAuthentication.OFF);
+        }
+        xml.start("MutualAuthentication").elem("Mode", settings.mode()).elem("TrustStoreArn", settings.trustStoreArn());
+        if (settings.ignoreClientCertificateExpiry() != null) {
+            xml.elem("IgnoreClientCertificateExpiry", String.valueOf(settings.ignoreClientCertificateExpiry()));
+        }
+        xml.elem("AdvertiseTrustStoreCaNames", settings.advertiseTrustStoreCaNames());
+        if (settings.clientCertificateIdentityFilters() != null) {
+            xml.start("ClientCertificateIdentityFilters");
+            for (ClientCertificateIdentityFilter filter : settings.clientCertificateIdentityFilters()) {
+                xml.start("member").elem("Field", filter.field()).elem("Action", filter.action())
+                        .elem("MatchType", filter.matchType()).elem("Value", filter.value()).end("member");
+            }
+            xml.end("ClientCertificateIdentityFilters");
+        }
+        xml.end("MutualAuthentication");
     }
 
     /** The {@code Certificates} a listener carries, which is its default certificate alone. */
@@ -1186,8 +1247,8 @@ public class ElbV2QueryHandler {
 
     // ── Parsing helpers ───────────────────────────────────────────────────────
 
-    private static <T> PaginatedResult<T> page(MultivaluedMap<String, String> p, List<T> all,
-                                           Function<T, String> keyOf) {
+    static <T> PaginatedResult<T> page(MultivaluedMap<String, String> p, List<T> all,
+                                       Function<T, String> keyOf) {
         String raw = p.getFirst("PageSize");
         Integer pageSize = null;
         if (raw != null) {
