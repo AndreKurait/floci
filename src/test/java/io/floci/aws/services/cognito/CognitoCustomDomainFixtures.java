@@ -101,7 +101,11 @@ final class CognitoCustomDomainFixtures {
                 {
                   "UserPoolId": "%s",
                   "ClientName": "routing-user-client",
-                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+                  "AllowedOAuthFlowsUserPoolClient": true,
+                  "AllowedOAuthFlows": ["code"],
+                  "AllowedOAuthScopes": ["openid", "email", "profile", "phone"],
+                  "CallbackURLs": ["https://app.example.test/callback"]
                 }
                 """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         String username = "user-" + System.nanoTime() + "@example.com";

@@ -42,7 +42,6 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
-import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -173,7 +172,7 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
                 .get("/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", startsWith("Bearer error=\"invalid_token\""));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
     }
 
     @Test
@@ -186,7 +185,7 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
                 .get("/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", startsWith("Bearer error=\"invalid_token\""));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
     }
 
     @Test

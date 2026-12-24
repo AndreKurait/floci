@@ -2,6 +2,7 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -29,7 +30,8 @@ import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.customDo
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.expect;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificate;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificateAs;
-import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.signInNewUser;
+import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.jwtPayload;
+import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.signIn;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -50,6 +52,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoCustomDomainRoutingIntegrationTest {
 
+    @Inject
+    CognitoService cognitoService;
+
     private static final String DOMAIN = "auth-" + System.nanoTime() + ".teos.localhost.floci.io";
     private static final String DOMAIN_B = "auth-b-" + System.nanoTime() + ".teos.localhost.floci.io";
     private static final String ACCOUNT_B = "111122223333";
@@ -68,6 +73,14 @@ class CognitoCustomDomainRoutingIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    /** An openid access token of a new user of the pool, minted as the code grant mints it. */
+    private String openIdTokenOf(String poolId) throws Exception {
+        CognitoCustomDomainFixtures.SignedInUser user = signIn(poolId);
+        String username = jwtPayload(user.accessToken()).path("username").asString();
+        return CognitoOpenIdTokens.accessToken(cognitoService, poolId, user.clientId(), username,
+                List.of("openid", "email"));
+    }
+
     @Test
     @Order(1)
     void setUpTwoPoolsAndOneCustomDomain() throws Exception {
@@ -81,8 +94,8 @@ class CognitoCustomDomainRoutingIntegrationTest {
         clientB = b.path("ClientId").asString();
         secretB = b.path("ClientSecret").asString();
 
-        userTokenA = signInNewUser(poolA);
-        userTokenB = signInNewUser(poolB);
+        userTokenA = openIdTokenOf(poolA);
+        userTokenB = openIdTokenOf(poolB);
 
         cognitoJson("CreateUserPoolDomain", customDomain(DOMAIN, poolA, requestCertificate(DOMAIN)));
     }
@@ -197,8 +210,8 @@ class CognitoCustomDomainRoutingIntegrationTest {
         .when()
                 .get("/oauth2/userInfo")
         .then()
-                .statusCode(401)
-                .header("WWW-Authenticate", startsWith("Bearer error=\"invalid_token\""));
+                .statusCode(400)
+                .header("WWW-Authenticate", containsString("error=INVALID_REQUEST"));
     }
 
     @Test
@@ -227,7 +240,7 @@ class CognitoCustomDomainRoutingIntegrationTest {
                 .get("/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", startsWith("Bearer error=\"invalid_token\""));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
 
         given()
                 .header("Authorization", "Bearer " + userTokenB)

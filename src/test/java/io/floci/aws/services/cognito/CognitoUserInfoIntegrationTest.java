@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -13,23 +14,31 @@ import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoUserInfoIntegrationTest {
 
+    @Inject
+    CognitoService cognitoService;
+
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private static String poolId;
     private static String clientId;
     private static String accessToken;
+    private static String initiateAccessToken;
     private static final String USERNAME = "carol+" + UUID.randomUUID() + "@example.com";
     private static final String PASSWORD = "Perm1234!";
 
@@ -55,7 +64,11 @@ class CognitoUserInfoIntegrationTest {
                 {
                   "UserPoolId": "%s",
                   "ClientName": "userinfo-client",
-                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+                  "AllowedOAuthFlowsUserPoolClient": true,
+                  "AllowedOAuthFlows": ["code"],
+                  "AllowedOAuthScopes": ["openid", "email", "profile", "phone"],
+                  "CallbackURLs": ["https://app.example.test/callback"]
                 }
                 """.formatted(poolId));
         clientId = clientResponse.path("UserPoolClient").path("ClientId").asString();
@@ -100,9 +113,12 @@ class CognitoUserInfoIntegrationTest {
                   }
                 }
                 """.formatted(clientId, USERNAME, PASSWORD));
-        accessToken = authResp.path("AuthenticationResult").path("AccessToken").asString();
+        initiateAccessToken = authResp.path("AuthenticationResult").path("AccessToken").asString();
+        assertNotNull(initiateAccessToken);
+        assertFalse(initiateAccessToken.isBlank());
+        accessToken = CognitoOpenIdTokens.accessToken(cognitoService, poolId, clientId, USERNAME,
+                List.of("openid", "email", "profile", "phone"));
         assertNotNull(accessToken);
-        assertFalse(accessToken.isBlank());
     }
 
     @Test
@@ -158,13 +174,15 @@ class CognitoUserInfoIntegrationTest {
 
     @Test
     @Order(4)
-    void missingAuthorizationHeaderReturns401WithBearerChallenge() {
+    void missingAuthorizationHeaderReturns400WithBearerChallenge() {
         given()
         .when()
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
-                .statusCode(401)
-                .header("WWW-Authenticate", containsString("error=\"invalid_token\""));
+                .statusCode(400)
+                .header("WWW-Authenticate", containsString("error=INVALID_REQUEST"))
+                .body("error", equalTo("invalid_request"))
+                .body("error_description", equalTo("Authorization header required, but missing from request"));
     }
 
     @Test
@@ -176,7 +194,7 @@ class CognitoUserInfoIntegrationTest {
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", containsString("invalid_token"));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
     }
 
     @Test
@@ -188,7 +206,9 @@ class CognitoUserInfoIntegrationTest {
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", containsString("invalid_token"));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"))
+                .body("error", equalTo("invalid_token"))
+                .body("error_description", equalTo("Access token format is not valid"));
     }
 
     @Test
@@ -200,7 +220,7 @@ class CognitoUserInfoIntegrationTest {
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", containsString("invalid_token"));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
     }
 
     @Test
@@ -219,7 +239,7 @@ class CognitoUserInfoIntegrationTest {
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", containsString("invalid_token"));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
     }
 
     @Test
@@ -235,7 +255,7 @@ class CognitoUserInfoIntegrationTest {
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", containsString("invalid_token"));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
     }
 
     @Test
@@ -255,44 +275,59 @@ class CognitoUserInfoIntegrationTest {
                 document.path("userinfo_endpoint").asString());
     }
 
+    /** AWS refuses an access token without the openid scope, as InitiateAuth gives: it carries no scopes. */
     @Test
     @Order(11)
-    void userInfoFromRefreshedAccessToken() throws Exception {
-        JsonNode initialAuth = cognitoJson("InitiateAuth", """
-                {
-                  "ClientId": "%s",
-                  "AuthFlow": "USER_PASSWORD_AUTH",
-                  "AuthParameters": {
-                    "USERNAME": "%s",
-                    "PASSWORD": "%s"
-                  }
-                }
-                """.formatted(clientId, USERNAME, PASSWORD));
-        String refreshToken = initialAuth.path("AuthenticationResult").path("RefreshToken").asString();
-        assertNotNull(refreshToken);
+    void accessTokenWithoutTheOpenIdScopeIsRefused() {
+        given()
+                .header("Authorization", "Bearer " + initiateAccessToken)
+        .when()
+                .get("/cognito-idp/oauth2/userInfo")
+        .then()
+                .statusCode(401)
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"))
+                .body("error", equalTo("invalid_token"))
+                .body("error_description", equalTo("Access token does not contain the 'openid' scope"));
+    }
 
-        JsonNode refreshed = cognitoJson("InitiateAuth", """
-                {
-                  "ClientId": "%s",
-                  "AuthFlow": "REFRESH_TOKEN_AUTH",
-                  "AuthParameters": { "REFRESH_TOKEN": "%s" }
-                }
-                """.formatted(clientId, refreshToken));
-        String refreshedAccess = refreshed.path("AuthenticationResult").path("AccessToken").asString();
-        assertNotNull(refreshedAccess);
+    /** The openid scope alone returns every attribute the client can read. */
+    @Test
+    @Order(15)
+    void openIdAloneReturnsEveryReadableAttribute() throws Exception {
+        String token = CognitoOpenIdTokens.accessToken(cognitoService, poolId, clientId, USERNAME, List.of("openid"));
 
-        String refreshedResponse = given()
-                .header("Authorization", "Bearer " + refreshedAccess)
+        JsonNode body = OBJECT_MAPPER.readTree(given()
+                .header("Authorization", "Bearer " + token)
         .when()
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(200)
-                .extract()
-                .asString();
-        JsonNode refreshedBody = OBJECT_MAPPER.readTree(refreshedResponse);
-        assertEquals(USERNAME, refreshedBody.path("username").asString());
-        assertEquals("true", refreshedBody.path("email_verified").asString());
-        assertEquals("tenant-42", refreshedBody.path("custom:tenant_id").asString());
+                .extract().asString());
+
+        assertEquals("Carol", body.path("given_name").asString());
+        assertEquals("+12065550100", body.path("phone_number").asString());
+        assertEquals("tenant-42", body.path("custom:tenant_id").asString());
+    }
+
+    /** The email scope returns the basic claims and the email pair, and nothing else. */
+    @Test
+    @Order(16)
+    void openIdEmailReturnsOnlyTheBasicClaimsAndTheEmailPair() throws Exception {
+        String token = CognitoOpenIdTokens.accessToken(cognitoService, poolId, clientId, USERNAME,
+                List.of("openid", "email"));
+
+        JsonNode body = OBJECT_MAPPER.readTree(given()
+                .header("Authorization", "Bearer " + token)
+        .when()
+                .get("/cognito-idp/oauth2/userInfo")
+        .then()
+                .statusCode(200)
+                .extract().asString());
+
+        Set<String> names = new HashSet<>();
+        body.propertyNames().iterator().forEachRemaining(names::add);
+        assertEquals(Set.of("sub", "username", "email", "email_verified"), names);
+        assertEquals("true", body.path("email_verified").asString());
     }
 
     @Test
@@ -320,7 +355,7 @@ class CognitoUserInfoIntegrationTest {
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", containsString("invalid_token"));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
         // Touch the pool id so the variable is meaningful in the assertion message.
         assertNotNull(secondPoolId);
     }
@@ -339,7 +374,7 @@ class CognitoUserInfoIntegrationTest {
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(401)
-                .header("WWW-Authenticate", containsString("invalid_token"));
+                .header("WWW-Authenticate", containsString("error=INVALID_TOKEN"));
     }
 
     /** AWS serves userInfo on POST as well as GET, with the same answer. */

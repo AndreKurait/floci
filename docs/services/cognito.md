@@ -873,6 +873,12 @@ plain, so branding is stored and returned rather than rendered. Two divergences 
 | `POST /cognito-idp/oauth2/revoke`                    | OAuth refresh token revocation endpoint                          |
 | `GET`, `POST /cognito-idp/oauth2/userInfo`           | OIDC userInfo endpoint, for a user's access token                |
 
+`userInfo` answers only an access token of an authorization-code grant that carries the `openid` scope, as AWS
+does: a token from `InitiateAuth` gets 401 `invalid_token`, and a request without an `Authorization` header 400.
+Apps that asked it with an `InitiateAuth` token stop working. `openid` alone returns every attribute the app
+client can read; `profile`, `email` and `phone` select their claims, and the client's `ReadAttributes` filters all
+of them.
+
 `token`, `revoke` and `userInfo` answer CORS as AWS does, so a browser app can call them with
 `fetch` from any origin, on Floci's host and on a custom domain alike: a response to a request
 with an `Origin` echoes it in `Access-Control-Allow-Origin`, with

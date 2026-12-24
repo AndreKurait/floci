@@ -6498,7 +6498,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /** Whether the client's ReadAttributes lets its user read the attribute; an unset or empty list reads all. */
-    private static boolean isReadableByClient(UserPoolClient client, String name) {
+    static boolean isReadableByClient(UserPoolClient client, String name) {
         List<String> readable = client == null ? null : client.getReadAttributes();
         return readable == null || readable.isEmpty() || isReadableAttribute(name, namesAClientListStands(readable));
     }
@@ -7748,7 +7748,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * authorization code was granted no scope because its client allows none, which AWS does not let
      * an OAuth client do. Such a token grants no scope.
      */
-    private Set<String> extractScopesFromToken(String token) {
+    Set<String> extractScopesFromToken(String token) {
         try {
             String[] parts = token.split("\\.", -1);
             JsonNode claims = MAPPER.readTree(Base64.getUrlDecoder().decode(parts[1]));
