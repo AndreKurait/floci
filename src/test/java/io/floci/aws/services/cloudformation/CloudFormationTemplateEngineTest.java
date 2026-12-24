@@ -49,6 +49,27 @@ class CloudFormationTemplateEngineTest {
                 (Function<String, String>) name -> null);
     }
 
+    /** CloudFormation's ValidateTemplate accepts each of these forms. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"Fn::Sub": "${Name}"}                          | web
+            {"Fn::Sub": "a ${ Name } b"}                    | a web b
+            {"Fn::Sub": "${Name }"}                         | web
+            {"Fn::Sub": "${ AWS::Region }"}                 | us-east-1
+            {"Fn::Sub": "${ Topic.TopicName }"}             | alerts
+            {"Fn::Sub": ["${ Own }", {"Own": "x"}]}         | x
+            {"Fn::Sub": "${!Name}"}                         | ${Name}
+            {"Fn::Sub": "${! Name }"}                       | ${ Name }
+            """)
+    void spacesMayStandAroundTheNameOfAVariableOfSub(String expression, String value) {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of("Name", "web"), Map.of(), Map.of("Topic", Map.of("TopicName", "alerts")), Map.of(),
+                Map.of(), mapper, (Function<String, String>) name -> null);
+
+        assertEquals(value, e.resolve(json(expression)));
+        assertFalse(e.hasUnresolvedIntrinsics());
+    }
+
     @Test
     void mappedListsKeepTheirShapeMemberCommasAndEmptyEntries() {
         CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
