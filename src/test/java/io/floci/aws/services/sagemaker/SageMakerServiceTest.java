@@ -20,7 +20,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -619,33 +618,6 @@ class SageMakerServiceTest {
         assertEquals("172.17.0.9", current.invokeHost);
         assertEquals(32768, current.invokePort);
         assertEquals(Map.of("team", "ml"), current.tags);
-    }
-
-    /**
-     * A record from before stores were account-scoped that names no account is moved into the default account, not
-     * copied there: a second restart restores it once, and a deleting one is gone for good.
-     */
-    @Test
-    void aRecordFromBeforeAccountScopedStoresIsMovedNotCopied() {
-        InMemoryStorage<String, EndpointResource> raw = new InMemoryStorage<>();
-        AccountAwareStorageBackend<EndpointResource> endpoints =
-                new AccountAwareStorageBackend<>(raw, null, DEFAULT_ACCOUNT);
-        EndpointResource legacy = endpoint("InService", "legacy");
-        legacy.accountId = null;
-        raw.put("us-east-1::legacy", legacy);
-        EndpointResource gone = endpoint("Deleting", "gone");
-        gone.accountId = null;
-        raw.put("us-east-1::gone", gone);
-        SageMakerEndpointManager manager = mock(SageMakerEndpointManager.class);
-        SageMakerService service = restoringService(endpoints, manager);
-
-        service.restorePersistedRuntime();
-        service.restorePersistedRuntime();
-
-        assertEquals(Set.of(DEFAULT_ACCOUNT + "/us-east-1::legacy"), raw.keys());
-        verify(manager, times(2)).startEndpointAsync(argThat(endpoint -> "legacy".equals(endpoint.endpointName)),
-                eq(service));
-        assertEquals(3, endpoints.getForAccount(DEFAULT_ACCOUNT, "us-east-1::legacy").orElseThrow().generation);
     }
 
     private SageMakerService restoringService(AccountAwareStorageBackend<EndpointResource> endpoints,

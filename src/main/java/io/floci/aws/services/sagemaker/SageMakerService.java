@@ -40,11 +40,9 @@ import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
-import static io.floci.aws.core.common.AwsArnUtils.accountOrDefault;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
-import static io.floci.aws.core.storage.AccountAwareStorageBackend.registerLegacyOwner;
 
 @ApplicationScoped
 public class SageMakerService {
@@ -103,11 +101,6 @@ public class SageMakerService {
         this.endpointManager = endpointManager;
         this.trainingRunner = trainingRunner;
         this.clock = clock;
-        // What was saved before stores kept accounts apart goes to the account its ARN names.
-        registerLegacyOwner(modelStore, model -> accountOrDefault(model.modelArn, model.accountId));
-        registerLegacyOwner(endpointConfigStore, cfg -> accountOrDefault(cfg.endpointConfigArn, cfg.accountId));
-        registerLegacyOwner(endpointStore, ep -> accountOrDefault(ep.endpointArn, ep.accountId));
-        registerLegacyOwner(trainingJobStore, job -> accountOrDefault(job.trainingJobArn, job.accountId));
     }
 
     public synchronized ObjectNode createModel(JsonNode request, String region) {
