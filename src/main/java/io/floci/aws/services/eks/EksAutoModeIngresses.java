@@ -60,9 +60,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>Floci's load balancers reach pods only on the VPC pod network, where pods hold addresses of the node's VPC
  * prefixes. A node on k3s's own network serves an {@code ip} Ingress as {@code instance}, through its Services'
- * NodePorts, and a route whose Service has no NodePort is left out, with a warning. Only port 80 is served: HTTPS
- * listeners and certificates aren't. Nor are the settings that limit who gets through a load balancer, a login or a
- * list of CIDR blocks say, so an Ingress that has one gets no load balancer, with a warning, and loses the one it had.
+ * NodePorts. A route that can't be served, to a Service that isn't there or has no NodePort say, answers a fixed 503,
+ * with a warning, so a wider route doesn't take its requests. Only port 80 is served: HTTPS listeners and certificates
+ * aren't. Nor are the settings that limit who gets through a load balancer, a login or a list of CIDR blocks say, so
+ * an Ingress that has one gets no load balancer, with a warning, and loses the one it had.
  */
 final class EksAutoModeIngresses {
 
@@ -87,6 +88,10 @@ final class EksAutoModeIngresses {
     /** The IngressClassParams fields that do, as the Load Balancer Controller or Auto Mode spells them. */
     private static final List<String> CLASS_LIMITS = List.of("inboundCIDRs", "prefixListsIDs", "PrefixListsIDs",
             "wafv2AclArn", "wafv2AclName");
+    /** The port name of a backend that is no Service but the custom action of an annotation. */
+    private static final String USE_ANNOTATION = "use-annotation";
+    /** The longest host or path pattern a rule takes. */
+    private static final int LONGEST_CONDITION = 128;
     private static final String PARAMS_GROUP = "eks.amazonaws.com"; // partition-literal: a Kubernetes API group
     private static final String DEFAULT_CLASS_ANNOTATION = "ingressclass.kubernetes.io/is-default-class";
     /** What Ingress names hash besides the Ingress, so a Service of the same name gets another name. */
@@ -115,12 +120,21 @@ final class EksAutoModeIngresses {
     /**
      * A Service port an Ingress forwards to: its number and name, which its EndpointSlices' ports carry, the pod port
      * it forwards to when that is a number (0 when it names a container port), and the NodePort the node serves it
-     * on (0 without one).
+     * on (0 without one). One that can't be served whatever the pod network is {@link #missing}.
      */
     record Backend(String service, int port, int nodePort, String portName, int targetPort) {
 
         Backend(String service, int port, int nodePort) {
             this(service, port, nodePort, "", port);
+        }
+
+        /** A backend that isn't there, or isn't a Service: {@code what} it is and why it can't be served. */
+        static Backend missing(String what) {
+            return new Backend(what, 0, 0);
+        }
+
+        boolean isMissing() {
+            return port == 0;
         }
 
         String resource(AlbIngress ingress) {
@@ -131,7 +145,7 @@ final class EksAutoModeIngresses {
     /** A pod address and port an {@code ip} target group registers. */
     record Endpoint(String address, int port) { }
 
-    /** A rule: the host it matches, if any, its path patterns, and the backend it forwards to. */
+    /** A rule: the host it matches, if any, its path patterns, and the backend it forwards to, null for none. */
     record Route(String host, List<String> paths, Backend backend) { }
 
     /**
@@ -378,16 +392,15 @@ final class EksAutoModeIngresses {
                 List<JsonNode> paths = new ArrayList<>();
                 rule.path("http").path("paths").forEach(paths::add);
                 for (int i : precedence(paths)) {
-                    Backend backend = backend(paths.get(i).path("backend"), namespace, servicesByStack);
-                    if (backend != null) {
-                        routes.add(new Route(JsonNodes.asText(rule.path("host"), null), pathPatterns(paths.get(i)), backend));
-                    }
+                    routes.add(new Route(JsonNodes.asText(rule.path("host"), null), pathPatterns(paths.get(i)),
+                            backend(paths.get(i).path("backend"), namespace, servicesByStack)));
                 }
             }
             found.add(new AlbIngress(namespace, JsonNodes.asText(metadata.path("name")), JsonNodes.asText(metadata.path("uid"), ""),
                     JsonNodes.asText(classParams.path("scheme"), JsonNodes.asText(annotations.path(SCHEME_ANNOTATION), "internal")),
                     List.copyOf(subnets), JsonNodes.asText(annotations.path(HEALTH_CHECK_PATH_ANNOTATION), "/"),
-                    targetType, List.copyOf(routes), backend(spec.path("defaultBackend"), namespace, servicesByStack)));
+                    targetType, List.copyOf(routes), isSet(spec.path("defaultBackend"))
+                            ? backend(spec.path("defaultBackend"), namespace, servicesByStack) : null));
         }
         return found;
     }
@@ -506,17 +519,21 @@ final class EksAutoModeIngresses {
     }
 
     /**
-     * The TCP Service port a backend names, by number or name, with its NodePort when it has one; null when the
-     * Service or the port isn't there.
+     * The TCP Service port a backend names, by number or name, with its NodePort when it has one; a
+     * {@link Backend#missing} one when the Service or the port isn't there, or the backend is no Service.
      */
     private static Backend backend(JsonNode backend, String namespace, Map<String, JsonNode> servicesByStack) {
         JsonNode service = backend.path("service");
         String name = JsonNodes.asText(service.path("name"), null);
-        JsonNode found = name == null ? null : servicesByStack.get(namespace + "/" + name);
-        if (found == null) {
-            return null;
+        if (name == null) {
+            return Backend.missing("a resource, which Floci doesn't serve");
         }
         JsonNode wanted = service.path("port");
+        if (USE_ANNOTATION.equals(JsonNodes.asText(wanted.path("name")))) {
+            return Backend.missing("the custom action of annotation " + ACTIONS_ANNOTATION + name
+                    + ", which Floci doesn't apply");
+        }
+        JsonNode found = servicesByStack.getOrDefault(namespace + "/" + name, MissingNode.getInstance());
         for (JsonNode port : found.path("spec").path("ports")) {
             boolean matches = (wanted.has("number") ? JsonNodes.asInt(wanted.path("number"), 0) == JsonNodes.asInt(port.path("port"), 0)
                     : JsonNodes.asText(wanted.path("name")).equals(JsonNodes.asText(port.path("name"))))
@@ -532,7 +549,8 @@ final class EksAutoModeIngresses {
                         JsonNodes.asText(port.path("name"), ""), target);
             }
         }
-        return null;
+        return Backend.missing("Service " + name + " port " + JsonNodes.asText(wanted.path("number"),
+                JsonNodes.asText(wanted.path("name"))) + ", which isn't there");
     }
 
     /**
@@ -645,17 +663,24 @@ final class EksAutoModeIngresses {
         Map<Backend, String> groupArns = new HashMap<>();
         Set<String> wanted = new LinkedHashSet<>();
         for (Backend backend : ingress.backends()) {
+            if (backend.isMissing()) {
+                if (warnOnce(cluster, ingress, "missing " + backend.service())) {
+                    LOG.warnv("Ingress {0} of EKS cluster {1} answers 503 on its routes to {2}", ingress.stack(),
+                            cluster.getName(), backend.service());
+                }
+                continue;
+            }
             if (!ip && backend.nodePort() == 0) {
                 if (!warnOnce(cluster, ingress, "no-node-port " + backend.service() + ":" + backend.port())) {
                     continue;
                 }
                 if (fellBack) {
-                    LOG.warnv("Ingress {0} of EKS cluster {1} leaves out its routes to Service {2} port {3}: it has no "
+                    LOG.warnv("Ingress {0} of EKS cluster {1} answers 503 on its routes to Service {2} port {3}: it has no "
                             + "NodePort, and without the VPC pod network (FLOCI_SERVICES_EKS_VPC_POD_NETWORK) Floci''s "
                             + "load balancers reach the node, not its pods", ingress.stack(), cluster.getName(),
                             backend.service(), String.valueOf(backend.port()));
                 } else {
-                    LOG.warnv("Ingress {0} of EKS cluster {1} leaves out its routes to Service {2} port {3}: target "
+                    LOG.warnv("Ingress {0} of EKS cluster {1} answers 503 on its routes to Service {2} port {3}: target "
                             + "type instance needs a NodePort, which it has none of", ingress.stack(), cluster.getName(),
                             backend.service(), String.valueOf(backend.port()));
                 }
@@ -687,8 +712,9 @@ final class EksAutoModeIngresses {
             }
             groupArns.put(backend, group.getTargetGroupArn());
         }
-        String defaultGroup = ingress.defaultBackend() == null ? null : groupArns.get(ingress.defaultBackend());
-        Action defaultAction = defaultGroup == null ? notFound() : forward(defaultGroup);
+        // Without a default backend the listener's default is a fixed 404, as AWS makes it (measured).
+        Action defaultAction = ingress.defaultBackend() == null ? fixedResponse("404")
+                : actionOf(ingress.defaultBackend(), groupArns);
         List<Listener> listeners = elb.describeListeners(region, lb.getLoadBalancerArn(), null);
         Listener listener = listeners.stream().filter(l -> Integer.valueOf(80).equals(l.getPort())).findFirst()
                 .orElseGet(() -> elb.createListener(region, lb.getLoadBalancerArn(), "HTTP", 80, null, null,
@@ -782,16 +808,16 @@ final class EksAutoModeIngresses {
 
     /**
      * The listener's rules become the Ingress's routes, in order, when they differ. The old rules go once ELBv2 has
-     * taken all the new ones, which get priorities below or above theirs.
+     * taken all the new ones, which get priorities below or above theirs. Rules go last first, so a wider one never
+     * takes the requests of a narrower one that went before it.
      */
     private void setRules(Cluster cluster, String region, Listener listener, AlbIngress ingress,
                           Map<Backend, String> groupArns) {
         List<Rule> current = elb.describeRules(region, listener.getListenerArn(), null).stream()
                 .filter(rule -> !"default".equals(rule.getPriority())).toList();
         List<String> desired = new ArrayList<>();
-        // A route whose backend has no target group, one Floci can't serve, is left out, as is one ELBv2 refuses.
-        List<Route> routes = ingress.routes().stream().filter(route -> groupArns.containsKey(route.backend())
-                && isTaken(cluster, ingress, route)).toList();
+        List<Route> routes = ingress.routes().stream().map(route -> taken(cluster, ingress, route))
+                .filter(Objects::nonNull).toList();
         for (Route route : routes) {
             desired.add(route.host() + " " + route.paths() + " " + groupArns.get(route.backend()));
         }
@@ -805,27 +831,56 @@ final class EksAutoModeIngresses {
         try {
             for (Route route : routes) {
                 made.add(elb.createRule(region, listener.getListenerArn(), conditions(route), priority++,
-                        List.of(forward(groupArns.get(route.backend()))), Map.of()));
+                        List.of(actionOf(route.backend(), groupArns)), Map.of()));
             }
         } catch (RuntimeException e) {
-            made.forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
+            made.reversed().forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
             throw e;
         }
-        current.forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
+        current.reversed().forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
     }
 
-    /** Whether ELBv2 takes the route's conditions: it refuses a host without a dot, for one. */
-    private boolean isTaken(Cluster cluster, AlbIngress ingress, Route route) {
+    /**
+     * The route as a rule ELBv2 takes. One whose host or path is too long for a rule becomes one of no backend for
+     * all that begins as it does, so a wider route doesn't take its requests. Null, and left out, when ELBv2 refuses
+     * that too: a host without a dot fits no rule.
+     */
+    private Route taken(Cluster cluster, AlbIngress ingress, Route route) {
+        String refusal = refusalOf(route);
+        if (refusal == null) {
+            return route;
+        }
+        Route shortened = new Route(shortened(route.host()),
+                route.paths().stream().map(EksAutoModeIngresses::shortened).distinct().toList(), null);
+        if (refusalOf(shortened) == null) {
+            if (warnOnce(cluster, ingress, "refused " + route.host() + " " + route.paths())) {
+                LOG.warnv("Ingress {0} of EKS cluster {1} answers 503 for host {2} on {3}: {4}", ingress.stack(),
+                        cluster.getName(), Objects.toString(shortened.host(), "*"),
+                        String.join(", ", shortened.paths()), refusal);
+            }
+            return shortened;
+        }
+        if (warnOnce(cluster, ingress, "refused-host " + route.host())) {
+            LOG.warnv("Ingress {0} of EKS cluster {1} leaves out a route for host {2}: {3}", ingress.stack(),
+                    cluster.getName(), Objects.toString(route.host(), "*"), refusal);
+        }
+        return null;
+    }
+
+    /** Why ELBv2 refuses the route's conditions, null when it takes them. */
+    private static String refusalOf(Route route) {
         try {
             ElbV2Service.requireConditions(conditions(route));
-            return true;
+            return null;
         } catch (AwsException e) {
-            if (warnOnce(cluster, ingress, "refused-host " + route.host())) {
-                LOG.warnv("Ingress {0} of EKS cluster {1} leaves out a route for host {2}: {3}", ingress.stack(),
-                        cluster.getName(), Objects.toString(route.host(), "*"), e.getMessage());
-            }
-            return false;
+            return e.getMessage();
         }
+    }
+
+    /** A pattern a rule takes for every value {@code pattern} matches: itself, or its beginning when it is too long. */
+    private static String shortened(String pattern) {
+        return pattern == null || pattern.length() <= LONGEST_CONDITION ? pattern
+                : pattern.substring(0, LONGEST_CONDITION - 1) + "*";
     }
 
     private static List<RuleCondition> conditions(Route route) {
@@ -837,7 +892,10 @@ final class EksAutoModeIngresses {
         return conditions;
     }
 
-    /** A rule as {@link #setRules} compares it: its host, its path patterns and the target group it forwards to. */
+    /**
+     * A rule as {@link #setRules} compares it: its host, its path patterns and the target group it forwards to, null
+     * when it answers 503.
+     */
     private static String describe(Rule rule) {
         String host = null;
         List<String> paths = List.of();
@@ -881,11 +939,19 @@ final class EksAutoModeIngresses {
         return action;
     }
 
-    /** The listener's default without a default backend: a fixed 404, as AWS makes it (measured). */
-    private static Action notFound() {
+    /**
+     * Forwards to the backend's target group. One without a group can't be served and answers a fixed 503, as the AWS
+     * Load Balancer Controller does by default for a Service or an action that isn't there.
+     */
+    private static Action actionOf(Backend backend, Map<Backend, String> groupArns) {
+        String group = groupArns.get(backend);
+        return group == null ? fixedResponse("503") : forward(group);
+    }
+
+    private static Action fixedResponse(String statusCode) {
         Action action = new Action();
         action.setType("fixed-response");
-        action.setFixedResponseStatusCode("404");
+        action.setFixedResponseStatusCode(statusCode);
         action.setFixedResponseContentType("text/plain");
         return action;
     }

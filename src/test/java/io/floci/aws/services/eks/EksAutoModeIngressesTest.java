@@ -30,6 +30,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -199,7 +200,7 @@ class EksAutoModeIngressesTest {
                 eq(Map.of(EksAutoModeElb.CLUSTER_TAG, "prod", EksAutoModeIngresses.STACK_TAG, "shop/front",
                         EksAutoModeIngresses.RESOURCE_TAG, "shop/front-api:8080")));
         // Without the VPC pod network target type ip is served as instance: front forwards to api and web, and
-        // leaves out its ClusterIP route, plain and pods to web: four target groups, each with the node.
+        // answers 503 on its ClusterIP route, plain and pods to web: four target groups, each with the node.
         verify(elb, times(4)).registerTargets(eq(REGION), anyString(),
                 argThat(targets -> "i-0node".equals(targets.getFirst().getId())));
         verify(elb, never()).createTargetGroup(any(), any(), any(), any(), anyInt(), any(), eq("ip"), any(), any(),
@@ -211,11 +212,12 @@ class EksAutoModeIngressesTest {
         assertEquals(List.of("fixed-response", "404", "text/plain"), List.of(notFound.getType(),
                 notFound.getFixedResponseStatusCode(), notFound.getFixedResponseContentType()));
         ArgumentCaptor<List<RuleCondition>> conditions = ArgumentCaptor.forClass(List.class);
-        verify(elb).createRule(eq(REGION), anyString(), conditions.capture(), eq(1), anyList(), any());
+        verify(elb).createRule(eq(REGION), anyString(), conditions.capture(), eq(2), anyList(), any());
         assertEquals(List.of("host-header", "path-pattern"),
                 conditions.getValue().stream().map(RuleCondition::getField).toList());
         assertEquals(List.of("/api", "/api/*"), conditions.getValue().get(1).getValues());
-        verify(elb).createRule(eq(REGION), anyString(), anyList(), eq(2), anyList(), any());
+        assertEquals(List.of("shop.example.com [/hidden] 503", "shop.example.com [/api, /api/*] forward",
+                "shop.example.com [/*] forward"), routing());
         verify(clusterManager).execInContainerForResult(eq("k3s-prod"), argThat(cmd -> List.of(cmd).equals(List.of(
                 "kubectl", "patch", "ingress", "front", "-n", "shop", "--subresource=status", "--type=merge", "-p",
                 "{\"metadata\":{\"uid\":\"uid-front\"},\"status\":{\"loadBalancer\":{\"ingress\":[{\"hostname\":\""
@@ -408,11 +410,11 @@ class EksAutoModeIngressesTest {
         objects(cluster, INGRESSES);
         holdElb();
         ingresses.reconcile(cluster, REGION, node(), podPrefixes);
-        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        verify(elb, times(3)).createRule(any(), any(), any(), anyInt(), any(), any());
 
         ingresses.reconcile(cluster, REGION, node(), podPrefixes);
 
-        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        verify(elb, times(3)).createRule(any(), any(), any(), anyInt(), any(), any());
         verify(elb, never()).deleteRule(any(), any());
     }
 
@@ -642,6 +644,121 @@ class EksAutoModeIngressesTest {
                 + "value 'localhost' contains a character that is not valid"), LogCapture.warnings(logged));
     }
 
+    // Catches: the requests of a route that isn't served taken by the backend of a wider one, or that left unsaid.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "'service': {'name': 'gone', 'port': {'number': 80}} | its routes to Service gone port 80, which isn't there",
+        "'service': {'name': 'web', 'port': {'number': 81}} | its routes to Service web port 81, which isn't there",
+        "'service': {'name': 'web', 'port': {'name': 'https'}} | its routes to Service web port https, which isn't there",
+        "'service': {'name': 'internal', 'port': {'number': 80}} | its routes to Service internal port 80: it has no "
+                + "NodePort, and without the VPC pod network (FLOCI_SERVICES_EKS_VPC_POD_NETWORK) Floci's load balancers "
+                + "reach the node, not its pods",
+        "'service': {'name': 'move', 'port': {'name': 'use-annotation'}} | its routes to the custom action of annotation "
+                + "alb.ingress.kubernetes.io/actions.move, which Floci doesn't apply",
+        "'resource': {'apiGroup': 'example.com', 'kind': 'Bucket', 'name': 'b'} | its routes to a resource, which Floci "
+                + "doesn't serve"})
+    void aRouteThatIsNotServedAnswers503InsteadOfAWiderOne(String backend, String why) throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, store("/admin", backend));
+        holdElb();
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class, () -> {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        });
+
+        assertEquals(List.of("shop.example.com [/admin, /admin/*] 503", "shop.example.com [/*] forward"), routing());
+        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod answers 503 on " + why), LogCapture.warnings(logged));
+    }
+
+    @Test
+    void aRouteFollowsItsServiceAsItGoesAndComesBack() throws Exception {
+        Cluster cluster = cluster();
+        String ingress = store("/api", "'service': {'name': 'api', 'port': {'number': 8080}}");
+        objects(cluster, ingress);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals(List.of("shop.example.com [/api, /api/*] forward", "shop.example.com [/*] forward"), routing());
+        assertEquals(2, groups.size());
+
+        objects(cluster, ingress, SLICES, SERVICES.replace("\"name\": \"api\"", "\"name\": \"renamed\""));
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals(List.of("shop.example.com [/api, /api/*] 503", "shop.example.com [/*] forward"), routing());
+        assertEquals(1, groups.size());
+        // The wider one of the old rules goes first, so it never takes the requests of the narrower one.
+        InOrder order = inOrder(elb);
+        order.verify(elb).deleteRule(REGION, "arn:rule-2");
+        order.verify(elb).deleteRule(REGION, "arn:rule-1");
+
+        objects(cluster, ingress);
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals(List.of("shop.example.com [/api, /api/*] forward", "shop.example.com [/*] forward"), routing());
+        assertEquals(2, groups.size());
+    }
+
+    @Test
+    void aDefaultBackendThatIsNotThereAnswers503() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store"},
+                  "spec": {"ingressClassName": "alb", "defaultBackend":
+                    {"service": {"name": "gone", "port": {"number": 80}}}}}]}""");
+        holdElb();
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        verify(elb).createListener(any(), any(), any(), eq(80), any(), any(), argThat(actions ->
+                "fixed-response".equals(actions.getFirst().getType())
+                        && "503".equals(actions.getFirst().getFixedResponseStatusCode())), any(), any());
+    }
+
+    // A rule takes at most 128 characters: the longest beginning of the path keeps a wider route from its requests.
+    @Test
+    void aPathTooLongForARuleAnswers503ForAllThatBeginsAsItDoes() throws Exception {
+        Cluster cluster = cluster();
+        String path = "/" + "a".repeat(127);
+        objects(cluster, store(path, "'service': {'name': 'api', 'port': {'number': 8080}}"));
+        holdElb();
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class, () -> {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        });
+
+        // The path itself fits; its pattern for what is below it doesn't.
+        String beginning = path.substring(0, 127) + "*";
+        assertEquals(List.of("shop.example.com [" + path + ", " + beginning + "] 503", "shop.example.com [/*] forward"),
+                routing());
+        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod answers 503 for host shop.example.com on " + path + ", "
+                + beginning + ": Condition value for 'path-pattern' cannot contain more than 128 characters"),
+                LogCapture.warnings(logged));
+    }
+
+    /** An Ingress of one host with this path's backend, {@code '} standing for a double quote, and web for the rest. */
+    private static String store(String path, String backend) {
+        return """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store", "annotations":
+                    {"alb.ingress.kubernetes.io/actions.move": "{\\"type\\": \\"redirect\\"}"}},
+                  "spec": {"ingressClassName": "alb", "rules": [{"host": "shop.example.com", "http": {"paths": [
+                    {"path": "/", "pathType": "Prefix",
+                     "backend": {"service": {"name": "web", "port": {"number": 80}}}},
+                    {"path": "%s", "pathType": "Prefix", "backend": {%s}}]}}]}}]}""".formatted(path,
+                backend.replace('\'', '"'));
+    }
+
+    /** The rules by priority: the host and paths each matches, and {@code forward} or the status it answers. */
+    private List<String> routing() {
+        return rules.stream().sorted(Comparator.comparingInt((Rule rule) -> Integer.parseInt(rule.getPriority())))
+                .map(rule -> {
+                    Action action = rule.getActions().getFirst();
+                    return rule.getConditions().getFirst().getValues().getFirst() + " "
+                            + rule.getConditions().get(1).getValues() + " " + ("fixed-response".equals(action.getType())
+                            ? action.getFixedResponseStatusCode() : action.getType());
+                }).toList();
+    }
+
     // Catches: the working rules deleted, or some of the new ones left beside them, when ELBv2 refuses one.
     @Test
     void aRuleThatElbV2RefusesLeavesTheOldRules() throws Exception {
@@ -651,12 +768,15 @@ class EksAutoModeIngressesTest {
         ingresses.reconcile(cluster, REGION, node(), podPrefixes);
         List<Rule> old = List.copyOf(rules);
         objects(cluster, INGRESSES.replace("shop.example.com", "new.example.com"));
-        doThrow(new AwsException("TooManyRules", "refused", 400)).when(elb).createRule(any(), any(), any(), eq(4),
+        doThrow(new AwsException("TooManyRules", "refused", 400)).when(elb).createRule(any(), any(), any(), eq(6),
                 any(), any());
 
         ingresses.reconcile(cluster, REGION, node(), podPrefixes);
 
-        verify(elb).createRule(any(), any(), any(), eq(3), any(), any());
+        verify(elb).createRule(any(), any(), any(), eq(5), any(), any());
+        InOrder order = inOrder(elb);
+        order.verify(elb).deleteRule(REGION, "arn:rule-5");
+        order.verify(elb).deleteRule(REGION, "arn:rule-4");
         assertEquals(old, rules);
     }
 
@@ -1012,8 +1132,12 @@ class EksAutoModeIngressesTest {
     }
 
     private void objects(Cluster cluster, String ingressList, String slices) {
+        objects(cluster, ingressList, slices, SERVICES);
+    }
+
+    private void objects(Cluster cluster, String ingressList, String slices, String services) {
         Map<String, String> lists = Map.of("ingresses", ingressList, "ingressclasses", CLASSES,
-                "ingressclassparams", PARAMS, "services", SERVICES, "endpointslices", slices);
+                "ingressclassparams", PARAMS, "services", services, "endpointslices", slices);
         when(clusterManager.execInContainerForResult(eq(cluster.getContainerId()),
                 argThat(cmd -> cmd.length > 2 && "get".equals(cmd[1])), anyInt())).thenAnswer(inv -> {
                     String[] cmd = inv.getArgument(1);

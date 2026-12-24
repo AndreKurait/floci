@@ -832,8 +832,15 @@ spec:
   the path pattern `/*`, as AWS makes it, another `Prefix` path `/p` is `/p` and `/p/*`, and an `Exact` path is itself;
   a rule's `host` adds a host header condition. The rules are ordered as the AWS Load Balancer Controller orders them:
   the Ingress's rules as listed, and within each, `Exact` paths first, then `Prefix` paths longest first, then
-  `ImplementationSpecific` ones as listed. A route for a host that ELBv2 refuses, one without a dot such as
-  `localhost`, is logged and left out, and the others are served.
+  `ImplementationSpecific` ones as listed.
+- **Routes that can't be served.** A route to a Service or Service port that isn't there answers a fixed 503, as the AWS
+  Load Balancer Controller does [by default](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/deploy/configurations/)
+  (`tolerate-non-existent-backend-service`), and so do a `defaultBackend` like it and every other route Floci can't
+  serve, each with a warning, so a wider route doesn't take its requests: a route to a Service without the NodePort it
+  needs, to a custom action (`use-annotation`, also one that forwards or redirects) or to a resource, and one whose
+  host or path has more than the 128 characters a rule takes, which answers 503 for all that begins with its first 127.
+  A host without a dot, such as `localhost`, fits no rule: its route is logged and left out, and its requests go to
+  the routes without a host.
 - **Target groups.** One per backend Service port, of the Ingress's target type: the class's
   `IngressClassParams.targetType`, else the `alb.ingress.kubernetes.io/target-type` annotation, else `ip`, Auto Mode's
   default. An `ip` group registers the Service's ready endpoints, from its EndpointSlices, at their pod addresses and
@@ -867,7 +874,7 @@ those addresses, or at the node's own (`hostNetwork` pods), are registered. What
 running node was started with, so a node that holds prefixes but fell back to k3s's network, or leaves the pod
 network to an external CNI, is treated as not on it. Elsewhere, an Ingress of target type `ip` is served as
 `instance`, through its Services' NodePorts, which is logged once, and a route whose Service has no NodePort (a
-`ClusterIP` Service) is left out with a warning. When the EndpointSlices can't be read, the `ip` target groups keep
+`ClusterIP` Service) answers a fixed 503, with a warning. When the EndpointSlices can't be read, the `ip` target groups keep
 their targets for that pass and the other Ingresses are served as usual. New pods are registered before gone ones
 are deregistered, so a rollout never empties a group. Only HTTP on port 80 is
 served: HTTPS listeners, certificates and the other `IngressClassParams` fields are kept but not applied.
