@@ -11,9 +11,12 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -62,6 +65,42 @@ class CloudFormationIotIamIntegrationTest extends CloudFormationEnforcementFixtu
         deploy("CreateStack", caller(STACKS_ONLY, attach), template, "CREATE_COMPLETE");
         assertDeleteRefused(caller(STACKS_ONLY, attach), "iot:DetachPrincipalPolicy");
         deleteStack(caller(STACKS_ONLY, detach));
+    }
+
+    /** Both types name the certificate in {@code Principal}, and the handler's request is decided on that one. */
+    @ParameterizedTest
+    @CsvSource({"AWS::IoT::PolicyPrincipalAttachment, PolicyName, PrincipalPolicy",
+            "AWS::IoT::ThingPrincipalAttachment, ThingName, ThingPrincipal"})
+    void aPrincipalIsAttachedAndDetachedOnlyWhereItsCertificateIsAllowed(String type, String owner, String request) {
+        String one = inAccount(() -> iot.createKeysAndCertificate(false, REGION)).getCertificateArn();
+        String other = inAccount(() -> iot.createKeysAndCertificate(false, REGION)).getCertificateArn();
+        inAccount(() -> iot.createPolicy("owner", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", REGION));
+        inAccount(() -> iot.createThing("owner", Map.of(), REGION));
+        String template = resource(type, "\"" + owner + "\": \"owner\", \"Principal\": \"" + one + "\"");
+        String attach = "iot:Attach" + request;
+        String detach = "iot:Detach" + request;
+
+        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", attach, other)), template, attach, one);
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, IOT, statement("Deny", attach, one)), template, attach, one);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, IOT, statement("Deny", attach, other)), template, "CREATE_COMPLETE");
+
+        assertDeleteRefused(caller(STACKS_ONLY, IOT, statement("Deny", detach, one)), detach + " on resource: " + one);
+        deleteStack(caller(STACKS_ONLY, statement("Allow", detach, one)));
+    }
+
+    /** CloudFormation documents a certificate or an Amazon Cognito ID here; AttachPolicy is what takes a thing group. */
+    @Test
+    void aPolicyIsNotAttachedToAThingGroupByAStack() {
+        inAccount(() -> iot.createPolicy("policy", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", REGION));
+        String group = "arn:aws:iot:" + REGION + ":" + account + ":thinggroup/group";
+        deploy("CreateStack", caller(STACKS_ONLY, IOT, statement("Deny", "iot:AttachPolicy", group)),
+                resource("AWS::IoT::PolicyPrincipalAttachment",
+                        "\"PolicyName\": \"policy\", \"Principal\": \"" + group + "\""), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("Principal must be the ARN of a certificate or an Amazon Cognito ID"));
+        assertEquals(Set.of(), Set.copyOf(inAccount(() -> iot.listTargetsForPolicy("policy", REGION))));
     }
 
     @Test

@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.ApiShapeConverter;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
+import io.floci.aws.services.iot.IotResourceType;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.services.iot.model.IotThingGroup;
@@ -206,7 +208,7 @@ public class IotRegistryCfnProvisioner extends InPlaceCfnLifecycle {
             return;
         }
         String policy = text(values, "PolicyName");
-        String principal = text(values, "Principal");
+        String principal = principal(values);
         String id = policy + SEPARATOR + principal;
         if (iot.listTargetsForPolicy(policy, ctx.region()).contains(principal)) {
             throw CfnExceptions.alreadyExists(POLICY_ATTACHMENT, id);
@@ -216,12 +218,23 @@ public class IotRegistryCfnProvisioner extends InPlaceCfnLifecycle {
         r.setPhysicalId(id);
     }
 
+    /** A certificate or an Amazon Cognito ID, as CloudFormation documents for both attachments, and no thing group. */
+    private static String principal(JsonNode values) {
+        String principal = text(values, "Principal");
+        if (AwsArnUtils.isArn(principal)
+                && !AwsArnUtils.isArnFor(principal, "iot", IotResourceType.CERTIFICATE.stem())) {
+            throw new AwsException("InvalidRequest",
+                    "Principal must be the ARN of a certificate or an Amazon Cognito ID.", 400);
+        }
+        return principal;
+    }
+
     private void thingAttachment(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
         if (!creates) {
             return;
         }
         String thing = text(values, "ThingName");
-        String principal = text(values, "Principal");
+        String principal = principal(values);
         String id = thing + SEPARATOR + principal;
         if (iot.listThingPrincipals(thing, ctx.region()).contains(principal)) {
             throw CfnExceptions.alreadyExists(THING_ATTACHMENT, id);
