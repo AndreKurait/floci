@@ -199,6 +199,63 @@ class NeptuneClusterSnapshotAuthorizationTest {
         }
     }
 
+    /** A condition on {@code aws:ResourceTag} reads the tags Neptune keeps on a cluster, an instance and a snapshot. */
+    @Test
+    void aResourceIsCheckedWithItsTags() throws Exception {
+        String prefix = "neptune-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String cluster = prefix + "-cluster";
+        String instance = prefix + "-instance";
+        String snapshot = prefix + "-snapshot";
+        String user = prefix + "-user";
+        StaticCredentialsProvider adminCredentials = credentials("000000000000", "test");
+        Tag red = Tag.builder().key("team").value("red").build();
+        try (NeptuneClient admin = client(adminCredentials);
+             IamClient iam = IamClient.builder().endpointOverride(endpoint()).region(Region.US_EAST_1)
+                     .credentialsProvider(adminCredentials).build()) {
+            iam.createUser(request -> request.userName(user));
+            AccessKey key = iam.createAccessKey(request -> request.userName(user)).accessKey();
+            try {
+                admin.createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("neptune").tags(red));
+                admin.createDBInstance(request -> request.dbInstanceIdentifier(instance).dbClusterIdentifier(cluster)
+                        .engine("neptune").dbInstanceClass("db.r5.large").tags(red));
+                admin.createDBClusterSnapshot(request -> request.dbClusterIdentifier(cluster)
+                        .dbClusterSnapshotIdentifier(snapshot).tags(red));
+                String document = JacksonConfig.jsonMapper().writeValueAsString(Map.of("Version", "2012-10-17",
+                        "Statement", List.of(Map.of("Effect", "Allow", "Action", "rds:*", "Resource", "*"),
+                                Map.of("Effect", "Deny", "Action", "rds:*", "Resource", "*", "Condition",
+                                        Map.of("StringEquals", Map.of("aws:ResourceTag/team", "red"))))));
+                iam.putUserPolicy(request -> request.userName(user).policyName("snapshot").policyDocument(document));
+                try (NeptuneClient scoped = client(credentials(key.accessKeyId(), key.secretAccessKey()))) {
+                    denied(() -> scoped.deleteDBClusterSnapshot(request ->
+                            request.dbClusterSnapshotIdentifier(snapshot)));
+                    denied(() -> scoped.deleteDBInstance(request -> request.dbInstanceIdentifier(instance)));
+                    denied(() -> scoped.deleteDBCluster(request ->
+                            request.dbClusterIdentifier(cluster).skipFinalSnapshot(true)));
+                    admin.removeTagsFromResource(request -> request.tagKeys("team").resourceName(
+                            "arn:aws:rds:us-east-1:000000000000:db:" + instance));
+                    scoped.deleteDBInstance(request -> request.dbInstanceIdentifier(instance));
+                }
+                assertTrue(service.hasClusterSnapshot(snapshot));
+                assertTrue(service.hasCluster(cluster));
+            } finally {
+                if (service.hasClusterSnapshot(snapshot)) {
+                    admin.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(snapshot));
+                }
+                if (service.hasInstance(instance)) {
+                    admin.deleteDBInstance(request -> request.dbInstanceIdentifier(instance));
+                }
+                if (service.hasCluster(cluster)) {
+                    admin.deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true));
+                }
+                iam.deleteAccessKey(request -> request.userName(user).accessKeyId(key.accessKeyId()));
+                for (String name : iam.listUserPolicies(request -> request.userName(user)).policyNames()) {
+                    iam.deleteUserPolicy(request -> request.userName(user).policyName(name));
+                }
+                iam.deleteUser(request -> request.userName(user));
+            }
+        }
+    }
+
     private static void denied(Runnable request) {
         NeptuneException error = assertThrows(NeptuneException.class, request::run);
         assertEquals(403, error.statusCode());

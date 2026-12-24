@@ -114,7 +114,8 @@ Such snapshots can only be restored in mock mode. With mock mode disabled, captu
 working Gremlin backend, and a missing or failed restore backend produces an error and invokes
 target cleanup instead of returning an empty available cluster.
 
-With IAM enforcement enabled, Neptune snapshot calls use `rds` actions and resource ARNs.
+With IAM enforcement enabled, Neptune snapshot calls use `rds` actions and resource ARNs, and a condition on
+`aws:ResourceTag` reads the tags of the cluster, instance or snapshot.
 Creation checks the named source cluster and new snapshot; read and delete check the snapshot
 named by the request. Restore checks the named target cluster, source snapshot, and parameter
 or subnet groups explicitly supplied by the request. An unfiltered family listing requires `*`.

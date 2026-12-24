@@ -1245,6 +1245,34 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return Collections.unmodifiableMap(new LinkedHashMap<>(resolveTagTarget(resourceName).tags()));
     }
 
+    /**
+     * The tags of the cluster, instance or snapshot {@code arn} names, for IAM; empty when Neptune holds none by it.
+     * Read in place: the request is not allowed yet, so a record under an older key stays there.
+     */
+    public Optional<Map<String, String>> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "rds")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String id = parsed.resourceAfterType();
+        String key = clusterKey(parsed.region(), id);
+        return switch (ArnResourcePrefix.forStem(NeptuneResourceType.values(), parsed.resourceType())) {
+            case CLUSTER -> readInPlace(clusters, parsed.accountId(), key, id,
+                    cluster -> arn.equals(cluster.getDbClusterArn())).map(NeptuneCluster::getTags);
+            case DB_INSTANCE -> readInPlace(instances, parsed.accountId(), instanceKey(parsed.region(), id), id,
+                    instance -> arn.equals(instance.getDbInstanceArn())).map(NeptuneInstance::getTags);
+            case CLUSTER_SNAPSHOT -> readInPlace(snapshots, parsed.accountId(), key, id,
+                    snapshot -> arn.equals(snapshot.dbClusterSnapshotArn())).map(NeptuneClusterSnapshot::tags);
+            case null -> Optional.empty();
+        };
+    }
+
+    private static <T> Optional<T> readInPlace(StorageBackend<String, T> store, String account, String key, String id,
+                                               Predicate<T> named) {
+        return store instanceof AccountAwareStorageBackend<T> aware
+                ? aware.getForAccountWithLegacyKeys(account, key, List.of(id), named) : store.get(key).filter(named);
+    }
+
     public void addTagsToResource(String resourceName, Map<String, String> tags) {
         changeTags(resourceName, current -> current.putAll(tags));
     }

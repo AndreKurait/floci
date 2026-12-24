@@ -2,6 +2,7 @@ package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
+import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -11,19 +12,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** The RDS ARN namespace is shared by RDS and DocumentDB. */
+/** The RDS ARN namespace is shared by RDS, DocumentDB and Neptune. */
 @ApplicationScoped
 public class RdsStoredResourceArns implements StoredResourceArns {
     private static final String CLUSTER_MEMBERS = "DBClusterMembers.DBInstanceIdentifier";
 
     private final RdsService rds;
     private final DocDbService documentDb;
+    private final NeptuneService neptune;
     private final RdsExportTaskService exports;
 
     @Inject
-    public RdsStoredResourceArns(RdsService rds, DocDbService documentDb, RdsExportTaskService exports) {
+    public RdsStoredResourceArns(RdsService rds, DocDbService documentDb, NeptuneService neptune,
+                                 RdsExportTaskService exports) {
         this.rds = rds;
         this.documentDb = documentDb;
+        this.neptune = neptune;
         this.exports = exports;
     }
 
@@ -57,7 +61,7 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     @Override
     public Map<String, String> storedTags(String arn) {
         // Match Query dispatch precedence, including an owner's empty tag set after untagging.
-        return documentDb.storedResourceTags(arn)
+        return neptune.storedTags(arn).or(() -> documentDb.storedResourceTags(arn))
                 .orElseGet(() -> rds.storedTags(arn));
     }
 }
