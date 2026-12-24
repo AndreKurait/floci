@@ -21,9 +21,9 @@ import java.util.function.UnaryOperator;
 
 /**
  * Provisions what an ECR registry holds besides its repositories: {@code AWS::ECR::ReplicationConfiguration},
- * {@code AWS::ECR::RegistryScanningConfiguration}, {@code AWS::ECR::RepositoryCreationTemplate} and
- * {@code AWS::ECR::PullThroughCacheRule}. Each makes the request of ECR's API its properties stand for, which is
- * checked as one made directly.
+ * {@code AWS::ECR::RegistryScanningConfiguration}, {@code AWS::ECR::RepositoryCreationTemplate},
+ * {@code AWS::ECR::PullThroughCacheRule} and {@code AWS::ECR::PullTimeUpdateExclusion}. Each makes the request of ECR's
+ * API its properties stand for, which is checked as one made directly.
  */
 @ApplicationScoped
 public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
@@ -32,6 +32,7 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
     private static final String SCANNING = "AWS::ECR::RegistryScanningConfiguration";
     private static final String TEMPLATE = "AWS::ECR::RepositoryCreationTemplate";
     private static final String CACHE_RULE = "AWS::ECR::PullThroughCacheRule";
+    private static final String EXCLUSION = "AWS::ECR::PullTimeUpdateExclusion";
     private static final String SNAPSHOT_ATTR = "__FlociEcrRegistryUpdateSnapshot";
     private static final int CACHE_RULE_PREFIX_MAX = 30;
     private static final ApiShapeConverter.Rules API_NAMES = new ApiShapeConverter.Rules(
@@ -63,7 +64,7 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(REPLICATION, SCANNING, TEMPLATE, CACHE_RULE);
+        return Set.of(REPLICATION, SCANNING, TEMPLATE, CACHE_RULE, EXCLUSION);
     }
 
     @Override
@@ -94,6 +95,7 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
             case CACHE_RULE -> createCacheRule(r, props, ctx, request(ctx, props, "EcrRepositoryPrefix",
                     "UpstreamRegistryUrl", "UpstreamRegistry", "UpstreamRepositoryPrefix", "CredentialArn",
                     "CustomRoleArn"));
+            case EXCLUSION -> exclude(r, props, ctx, request(ctx, props, "PrincipalArn"));
             default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
         }
     }
@@ -144,6 +146,18 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
         }
         call("CreatePullThroughCacheRule", request, ctx.region());
         r.setPhysicalId(prefix);
+    }
+
+    private void exclude(StackResource r, JsonNode props, ProvisionContext ctx, ObjectNode request) {
+        if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())
+                && !ctx.changes(EXCLUSION, props).requiresReplacement()) {
+            return;
+        }
+        ctx.requireCreate(r, props);
+        String principal = CfnRollback.snapshotText(request, "principalArn");
+        InPlaceCfnLifecycle.create(EXCLUSION, principal, "ExclusionAlreadyExistsException",
+                () -> call("RegisterPullTimeUpdateExclusion", request, ctx.region()));
+        r.setPhysicalId(principal);
     }
 
     private static String update(String type) {
@@ -228,6 +242,9 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
             case TEMPLATE -> CfnDeletes.safeDelete("repository creation template", physicalId,
                     () -> call("DeleteRepositoryCreationTemplate", request.put("prefix", physicalId), region),
                     "TemplateNotFoundException");
+            case EXCLUSION -> CfnDeletes.safeDelete("pull time update exclusion", physicalId,
+                    () -> call("DeregisterPullTimeUpdateExclusion", request.put("principalArn", physicalId), region),
+                    "ExclusionNotFoundException");
             default -> CfnDeletes.safeDelete("pull through cache rule", physicalId,
                     () -> call("DeletePullThroughCacheRule", request.put("ecrRepositoryPrefix", physicalId), region),
                     "PullThroughCacheRuleNotFoundException");

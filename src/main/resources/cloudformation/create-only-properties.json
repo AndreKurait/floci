@@ -289,6 +289,12 @@
   "AWS::Backup::Framework": [
     "FrameworkName"
   ],
+  "AWS::Backup::LogicallyAirGappedBackupVault": [
+    "BackupVaultName",
+    "EncryptionKeyArn",
+    "MaxRetentionDays",
+    "MinRetentionDays"
+  ],
   "AWS::Backup::ReportPlan": [
     "ReportPlanName"
   ],
@@ -488,6 +494,9 @@
   ],
   "AWS::Cognito::IdentityPoolRoleAttachment": [
     "IdentityPoolId"
+  ],
+  "AWS::Cognito::LogDeliveryConfiguration": [
+    "UserPoolId"
   ],
   "AWS::Cognito::ManagedLoginBranding": [
     "ClientId",
@@ -998,6 +1007,9 @@
     "UpstreamRepositoryPrefix",
     "UpstreamRoleArn"
   ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
+  ],
   "AWS::ECR::RegistryPolicy": [],
   "AWS::ECR::RegistryScanningConfiguration": [],
   "AWS::ECR::ReplicationConfiguration": [],
@@ -1021,6 +1033,10 @@
   ],
   "AWS::ECS::ClusterCapacityProviderAssociations": [
     "Cluster"
+  ],
+  "AWS::ECS::PrimaryTaskSet": [
+    "Cluster",
+    "Service"
   ],
   "AWS::ECS::Service": [
     "Cluster",
@@ -1046,6 +1062,18 @@
     "PidMode",
     "IpcMode",
     "EphemeralStorage"
+  ],
+  "AWS::ECS::TaskSet": [
+    "CapacityProviderStrategy",
+    "Cluster",
+    "ExternalId",
+    "LaunchType",
+    "LoadBalancers",
+    "NetworkConfiguration",
+    "PlatformVersion",
+    "Service",
+    "ServiceRegistries",
+    "TaskDefinition"
   ],
   "AWS::EFS::AccessPoint": [
     "FileSystemId",
@@ -2380,6 +2408,10 @@
     "PolicyStoreId"
   ],
   "AWS::VerifiedPermissions::PolicyStore": [],
+  "AWS::VerifiedPermissions::PolicyStoreAlias": [
+    "AliasName",
+    "PolicyStoreId"
+  ],
   "AWS::VerifiedPermissions::PolicyTemplate": [
     "PolicyStoreId"
   ],

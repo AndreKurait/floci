@@ -61,6 +61,7 @@ import io.floci.aws.services.cloudformation.provisioners.AutoScalingLifecycleHoo
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingScalingPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingScheduledActionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingWarmPoolCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.BackupAirGappedVaultCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BackupPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BackupVaultCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
@@ -98,6 +99,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolCfnP
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolPrincipalTagCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolRolesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoLogDeliveryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoManagedLoginBrandingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolGroupCfnProvisioner;
@@ -144,6 +146,7 @@ import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcsTaskSetCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EfsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksAccessEntryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksAddonCfnProvisioner;
@@ -293,6 +296,7 @@ import io.floci.aws.services.cloudformation.provisioners.StepFunctionsAliasCfnPr
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsVersionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsIdentitySourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
@@ -738,6 +742,7 @@ final class CfnProvisionerFixture {
             }
             if (verifiedPermissionsService != null) {
                 discovered.add(new VerifiedPermissionsCfnProvisioner(verifiedPermissionsService));
+                discovered.add(new VerifiedPermissionsAliasCfnProvisioner(verifiedPermissionsService));
                 discovered.add(new VerifiedPermissionsIdentitySourceCfnProvisioner(verifiedPermissionsService,
                         CfnResourceAccesses.unchecked()));
             }
@@ -751,6 +756,7 @@ final class CfnProvisionerFixture {
             }
             if (cognitoService != null) {
                 discovered.add(new CognitoCfnProvisioner(cognitoService));
+                discovered.add(new CognitoLogDeliveryCfnProvisioner(cognitoService));
                 discovered.add(new CognitoIdentityPoolCfnProvisioner(mock(CognitoIdentityService.class),
                         CfnResourceAccesses.unchecked()));
                 discovered.add(new CognitoIdentityPoolRolesCfnProvisioner(mock(CognitoIdentityService.class),
@@ -916,6 +922,8 @@ final class CfnProvisionerFixture {
             }
             if (ecsService != null) {
                 discovered.add(new EcsCapacityCfnProvisioner(ecsService));
+                discovered.add(new EcsTaskSetCfnProvisioner(new EcsJsonHandler(ecsService,
+                        objectMapper, Mockito.mock(HostVolumePolicy.class)), ecsService));
                 discovered.add(new EcsCfnProvisioner(ecsService, new EcsJsonHandler(ecsService,
                         objectMapper, Mockito.mock(HostVolumePolicy.class))));
             }
@@ -1021,6 +1029,7 @@ final class CfnProvisionerFixture {
             }
             if (backupService != null) {
                 discovered.add(new BackupVaultCfnProvisioner(backupService));
+                discovered.add(new BackupAirGappedVaultCfnProvisioner(backupService));
                 discovered.add(new BackupPlanCfnProvisioner(backupService, mock(BackupAuditService.class)));
             }
             if (eventBridgeService != null) {

@@ -94,6 +94,7 @@ AWS::EC2::VPCDHCPOptionsAssociation
 AWS::EC2::VPCGatewayAttachment
 AWS::EC2::VolumeAttachment
 AWS::ECR::PullThroughCacheRule
+AWS::ECR::PullTimeUpdateExclusion
 AWS::ECR::RegistryPolicy
 AWS::ECR::RegistryScanningConfiguration
 AWS::ECR::ReplicationConfiguration

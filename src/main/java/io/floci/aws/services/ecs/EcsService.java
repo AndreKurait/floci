@@ -4677,7 +4677,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (ContainerInstance ci : containerInstances.values()) {
             if (arn.equals(ci.getContainerInstanceArn())) { return ci; }
         }
-        return null;
+        return taskSets.get(arn);
     }
 
     /** Gives the resource a new map, its tags with {@code tags} added, so a reader holds one whole set of tags. */
@@ -4701,12 +4701,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case EcsTask t -> t.setTags(tags);
             case EcsServiceModel s -> s.setTags(tags);
             case ContainerInstance ci -> ci.setTags(tags);
+            case TaskSet ts -> ts.setTags(tags);
             case CapacityProvider cp -> cp.setTags(tags);
             default -> throw new IllegalArgumentException("Not a taggable ECS resource: " + resource);
         }
     }
 
-    /** Writes back a tag mutation to the owning durable map. Tasks and container instances are
+    /** Writes back a tag mutation to the owning durable map. Tasks, task sets and container instances are
      *  transient (not persisted), so they need no write-back. */
     private void persistTaggedResource(Object resource) {
         switch (resource) {
@@ -4714,7 +4715,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case TaskDefinition td -> persistByArn(taskDefinitions, td, TaskDefinition::getTaskDefinitionArn);
             case EcsServiceModel s -> persistByArn(services, s, EcsServiceModel::getServiceArn);
             case CapacityProvider cp -> capacityProviders.save(cp);
-            default -> { /* EcsTask / ContainerInstance are transient */ }
+            default -> { /* EcsTask / ContainerInstance / TaskSet are transient */ }
         }
     }
 
@@ -4725,6 +4726,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case EcsTask t -> t.getTags();
             case EcsServiceModel s -> s.getTags();
             case ContainerInstance ci -> ci.getTags();
+            case TaskSet ts -> ts.getTags();
             case CapacityProvider cp -> cp.getTags();
             default -> Map.of();
         };

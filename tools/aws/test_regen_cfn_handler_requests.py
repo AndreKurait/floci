@@ -681,7 +681,8 @@ ASKED_NOTHING = {
         "AWS::CloudFormation::WaitConditionHandle", "AWS::ElasticLoadBalancingV2::ListenerCertificate",
         "AWS::IAM::AccessKey", "AWS::IAM::UserToGroupAddition", "AWS::LakeFormation::TagAssociation",
         "AWS::Redshift::ClusterSecurityGroup", "AWS::Route53::RecordSetGroup", "Custom::DynamoDBReplica")),
-    "AWS::ApiGateway::Account delete", "AWS::AppSync::GraphQLSchema delete", "AWS::EMR::Step delete"}
+    "AWS::ApiGateway::Account delete", "AWS::AppSync::GraphQLSchema delete", "AWS::ECS::PrimaryTaskSet delete",
+    "AWS::EMR::Step delete"}
 
 
 def test_every_other_type_needs_something_to_be_made_or_deleted():

@@ -324,6 +324,12 @@ REPOSITORY_POLICY = {
     "own": {"PermissionsPolicyDocument": ("codeartifact:PutRepositoryPermissionsPolicy",
                                           "codeartifact:DeleteRepositoryPermissionsPolicy")}}
 REFERENCE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_{}.html"
+# "add an access policy to the backup vault" and "delete backup vault access policy", "add an SNS topic to the backup
+# vault" and "remove the notifications from a backup vault": the actions of any vault.
+AIR_GAPPED_VAULT = {
+    "page": REFERENCE.format("backup"),
+    "own": {"AccessPolicy": ("backup:PutBackupVaultAccessPolicy", "backup:DeleteBackupVaultAccessPolicy"),
+            "Notifications": ("backup:PutBackupVaultNotifications", "backup:DeleteBackupVaultNotifications")}}
 
 
 def reference(service: str, writes: dict[str, tuple[str, ...]] | None = None, **own: tuple[str, ...]) -> dict:
@@ -598,6 +604,16 @@ PAGES = {
     ("AWS::SageMaker::Domain", UPDATE): {
         "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_UpdateDomain.html",
         "needs": "sagemaker:UpdateDomain"},
+    ("AWS::Backup::LogicallyAirGappedBackupVault", CREATE): AIR_GAPPED_VAULT,
+    ("AWS::Backup::LogicallyAirGappedBackupVault", UPDATE): AIR_GAPPED_VAULT,
+    # "The Amazon Resource Name (ARN) of the resource to add tags to", of a type whose identifier has no ARN: with the
+    # ID named here, the request is taken to be on what its other requests name.
+    ("AWS::ECS::TaskSet", "tag"): {
+        "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_TagResource.html",
+        "members": {"resourceArn": "Id"}},
+    ("AWS::ECS::TaskSet", "untag"): {
+        "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UntagResource.html",
+        "members": {"resourceArn": "Id"}},
     # "The ID of the EBS snapshot", of a type that its ARN identifies.
     ("AWS::EC2::Snapshot", DELETE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteSnapshot.html",

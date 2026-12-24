@@ -12,6 +12,7 @@ AWS::Athena::DataCatalog	Error	Athena reports it; no request sets it
 AWS::Athena::DataCatalog	Status	Athena reports it; no request sets it
 AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
+AWS::Backup::LogicallyAirGappedBackupVault	MpaApprovalTeamArn	accepted and ignored: Floci has no multi-party approval
 AWS::Batch::ComputeEnvironment	ReplaceComputeEnvironment	accepted and ignored
 AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	CpuConfigurations	accepted and not stored, a warning is logged

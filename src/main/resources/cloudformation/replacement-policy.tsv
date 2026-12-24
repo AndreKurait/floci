@@ -67,6 +67,7 @@ AWS::Backup::BackupPlan	engine
 AWS::Backup::BackupSelection	engine
 AWS::Backup::BackupVault	unchecked:not read yet
 AWS::Backup::Framework	engine
+AWS::Backup::LogicallyAirGappedBackupVault	engine
 AWS::Backup::ReportPlan	engine
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
@@ -129,6 +130,7 @@ AWS::CodePipeline::Webhook	provisioner
 AWS::Cognito::IdentityPool	engine
 AWS::Cognito::IdentityPoolPrincipalTag	engine
 AWS::Cognito::IdentityPoolRoleAttachment	engine
+AWS::Cognito::LogDeliveryConfiguration	engine
 AWS::Cognito::ManagedLoginBranding	engine
 AWS::Cognito::UserPool	provisioner
 AWS::Cognito::UserPoolClient	provisioner
@@ -227,6 +229,7 @@ AWS::EC2::VPCPeeringConnection	engine
 AWS::EC2::Volume	engine
 AWS::EC2::VolumeAttachment	engine
 AWS::ECR::PullThroughCacheRule	engine
+AWS::ECR::PullTimeUpdateExclusion	engine
 AWS::ECR::RegistryPolicy	engine
 AWS::ECR::RegistryScanningConfiguration	engine
 AWS::ECR::ReplicationConfiguration	engine
@@ -235,8 +238,10 @@ AWS::ECR::RepositoryCreationTemplate	engine
 AWS::ECS::CapacityProvider	engine
 AWS::ECS::Cluster	engine
 AWS::ECS::ClusterCapacityProviderAssociations	engine
+AWS::ECS::PrimaryTaskSet	engine
 AWS::ECS::Service	engine
 AWS::ECS::TaskDefinition	engine
+AWS::ECS::TaskSet	engine
 AWS::EFS::AccessPoint	engine
 AWS::EFS::FileSystem	engine
 AWS::EFS::MountTarget	engine
@@ -526,6 +531,7 @@ AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::IdentitySource	engine
 AWS::VerifiedPermissions::Policy	provisioner
 AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
+AWS::VerifiedPermissions::PolicyStoreAlias	engine
 AWS::VerifiedPermissions::PolicyTemplate	provisioner
 AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
 AWS::WAFv2::LoggingConfiguration	provisioner

@@ -1069,6 +1069,14 @@ task set of that service as a `MISSING` failure. A task set reference that resol
 a `TaskSetNotFoundException`, and task sets are scoped to one cluster and service: another
 service's task set is not visible through this one.
 
+A stack makes one with [`AWS::ECS::TaskSet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecs-taskset.html)
+and names the primary one with [`AWS::ECS::PrimaryTaskSet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecs-primarytaskset.html).
+`Ref` returns `<cluster name>|<service name>|<Id>` and `<cluster name>|<service name>`. `Scale` and `Tags` update in
+place, and a `Scale` the template drops stays. Deleting a task set doesn't wait for a scale of zero; deleting an
+`AWS::ECS::PrimaryTaskSet` changes nothing, as its handler has no permission to. With
+[IAM enforcement](cloudformation.md#permissions-for-a-stacks-resources) on, tagging one needs `ecs:TagResource` on the
+task set.
+
 ### Container Instances
 
 | Operation | Description |
@@ -1277,7 +1285,7 @@ recorded. Both describes report an ARN that resolves to nothing as a `MISSING` f
 
 | Operation | Description |
 |---|---|
-| `TagResource` | Add tags to a cluster, service, task, or task definition |
+| `TagResource` | Add tags to a cluster, service, task, task set, or task definition |
 | `UntagResource` | Remove tags from a resource |
 | `ListTagsForResource` | List tags on a resource |
 

@@ -270,6 +270,7 @@ public class CloudControlService {
     /** Types identified by several of their own properties, which the desired state already names. */
     private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of(
             "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
+            "AWS::Backup::LogicallyAirGappedBackupVault", "AWS::ECS::PrimaryTaskSet",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization",
             "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
@@ -626,7 +627,8 @@ public class CloudControlService {
                         "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
                 case "AWS::EC2::IPAMAllocation" -> physicalId.split("\\|", 3)[1];
-                case "AWS::ElasticBeanstalk::ApplicationVersion", "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
+                case "AWS::ECS::TaskSet", "AWS::ElasticBeanstalk::ApplicationVersion",
+                        "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
                         physicalId.substring(physicalId.lastIndexOf('|') + 1);
                 case "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
                         "AWS::IdentityStore::GroupMembership", "AWS::SSM::ResourcePolicy" ->
@@ -656,6 +658,9 @@ public class CloudControlService {
         if ("AWS::Config::AggregationAuthorization".equals(typeName) && desiredState != null) {
             return JsonNodes.asText(desiredState.path("AuthorizedAccountId")) + "|"
                     + JsonNodes.asText(desiredState.path("AuthorizedAwsRegion"));
+        }
+        if ("AWS::Backup::LogicallyAirGappedBackupVault".equals(typeName)) {
+            return AwsArnUtils.afterLastColon(physicalId);
         }
         if ("AWS::Glue::Connection".equals(typeName) && desiredState != null
                 && desiredState.path("CatalogId").isString()) {
@@ -853,6 +858,9 @@ public class CloudControlService {
             case "AWS::RDS::DBSnapshot" -> "DBSnapshotArn";
             case "AWS::Redshift::ScheduledAction" -> "ScheduledActionName";
             case "AWS::Redshift::Snapshot" -> "SnapshotArn";
+            case "AWS::VerifiedPermissions::PolicyStoreAlias" -> "AliasName";
+            case "AWS::Cognito::LogDeliveryConfiguration" -> "Id";
+            case "AWS::ECR::PullTimeUpdateExclusion" -> "PrincipalArn";
             default -> "Id";
         };
     }

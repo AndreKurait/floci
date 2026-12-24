@@ -20,6 +20,11 @@ reserved in `PendingDeletion` state for 24 hours and stop resolving to the polic
 delete removes the alias immediately. Create operations that accept `clientToken` persist an
 8-hour idempotency record and reject token reuse with different request parameters.
 
+A stack makes an alias with
+[`AWS::VerifiedPermissions::PolicyStoreAlias`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-verifiedpermissions-policystorealias.html).
+It fails for a name that is in use. AWS doesn't say how the stack deletes it; in Floci that is a hard delete, so the
+name is free at once.
+
 Identity sources support Amazon Cognito user pools and generic OpenID Connect issuers.
 `IsAuthorizedWithToken` and `BatchIsAuthorizedWithToken` validate JWT signatures through the
 issuer's OIDC discovery and JWKS endpoints, check token lifetime and configured audiences or

@@ -1759,6 +1759,41 @@
     "a": {"ScheduleDefinitions": ["rate(12 hours)"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"ScheduleDefinitions": ["rate(24 hours)"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "BackupAirGappedVault": {
+    "type": "AWS::Backup::LogicallyAirGappedBackupVault",
+    "extra": {"N": {"Type": "AWS::SNS::Topic"}},
+    "fixed": {"BackupVaultName": "v-{S}", "MinRetentionDays": 7, "MaxRetentionDays": 30},
+    "a": {"AccessPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Principal": "*", "Action": "backup:DeleteRecoveryPoint", "Resource": "*"}]}, "BackupVaultTags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"AccessPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Principal": "*", "Action": "backup:UpdateRecoveryPointLifecycle", "Resource": "*"}]}, "BackupVaultTags": {"kept": "1", "changed": "new", "added": "y"}, "Notifications": {"SNSTopicArn": {"Ref": "N"}, "BackupVaultEvents": ["BACKUP_JOB_COMPLETED"]}}
+  },
+  "CognitoLogDelivery": {
+    "type": "AWS::Cognito::LogDeliveryConfiguration",
+    "extra": {"P": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "p-{S}"}}},
+    "fixed": {"UserPoolId": {"Ref": "P"}},
+    "a": {"LogConfigurations": [{"EventSource": "userNotification", "LogLevel": "ERROR", "CloudWatchLogsConfiguration": {"LogGroupArn": "@{LogAArn}"}}]},
+    "b": {"LogConfigurations": [{"EventSource": "userNotification", "LogLevel": "ERROR", "CloudWatchLogsConfiguration": {"LogGroupArn": "@{LogBArn}"}}]}
+  },
+  "EcsPrimaryTaskSet": {
+    "type": "AWS::ECS::PrimaryTaskSet",
+    "extra": {"C": {"Type": "AWS::ECS::Cluster"}, "D": {"Type": "AWS::ECS::TaskDefinition", "Properties": {"Family": "f-{S}", "ContainerDefinitions": [{"Name": "app", "Image": "busybox", "Memory": 64}]}}, "V": {"Type": "AWS::ECS::Service", "Properties": {"Cluster": {"Ref": "C"}, "TaskDefinition": {"Ref": "D"}, "DesiredCount": 0, "DeploymentController": {"Type": "EXTERNAL"}}}, "X": {"Type": "AWS::ECS::TaskSet", "Properties": {"Cluster": {"Ref": "C"}, "Service": {"Ref": "V"}, "TaskDefinition": {"Ref": "D"}, "ExternalId": "x"}}, "Y": {"Type": "AWS::ECS::TaskSet", "Properties": {"Cluster": {"Ref": "C"}, "Service": {"Ref": "V"}, "TaskDefinition": {"Ref": "D"}, "ExternalId": "y"}}},
+    "fixed": {"Cluster": {"Ref": "C"}, "Service": {"Ref": "V"}},
+    "a": {"TaskSetId": {"Fn::GetAtt": ["X", "Id"]}},
+    "b": {"TaskSetId": {"Fn::GetAtt": ["Y", "Id"]}}
+  },
+  "EcsTaskSet": {
+    "type": "AWS::ECS::TaskSet",
+    "extra": {"C": {"Type": "AWS::ECS::Cluster"}, "D": {"Type": "AWS::ECS::TaskDefinition", "Properties": {"Family": "f-{S}", "ContainerDefinitions": [{"Name": "app", "Image": "busybox", "Memory": 64}]}}, "V": {"Type": "AWS::ECS::Service", "Properties": {"Cluster": {"Ref": "C"}, "TaskDefinition": {"Ref": "D"}, "DesiredCount": 0, "DeploymentController": {"Type": "EXTERNAL"}}}},
+    "fixed": {"Cluster": {"Ref": "C"}, "Service": {"Ref": "V"}, "TaskDefinition": {"Ref": "D"}, "LaunchType": "EC2"},
+    "a": {"Scale": {"Unit": "PERCENT", "Value": 50}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Scale": {"Unit": "PERCENT", "Value": 80}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "PolicyStoreAlias": {
+    "type": "AWS::VerifiedPermissions::PolicyStoreAlias",
+    "extra": {"P": {"Type": "AWS::VerifiedPermissions::PolicyStore", "Properties": {"ValidationSettings": {"Mode": "OFF"}}}},
+    "fixed": {"PolicyStoreId": {"Fn::GetAtt": ["P", "PolicyStoreId"]}},
+    "a": {"AliasName": "policy-store-alias/a-{S}"},
+    "b": {"AliasName": "policy-store-alias/b-{S}"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

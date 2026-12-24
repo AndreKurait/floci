@@ -67,6 +67,7 @@ AWS::Backup::BackupPlan	BackupPlanCfnProvisioner
 AWS::Backup::BackupSelection	BackupPlanCfnProvisioner
 AWS::Backup::BackupVault	BackupVaultCfnProvisioner
 AWS::Backup::Framework	BackupPlanCfnProvisioner
+AWS::Backup::LogicallyAirGappedBackupVault	BackupAirGappedVaultCfnProvisioner
 AWS::Backup::ReportPlan	BackupPlanCfnProvisioner
 AWS::Batch::ComputeEnvironment	BatchCfnProvisioner
 AWS::Batch::JobDefinition	BatchCfnProvisioner
@@ -129,6 +130,7 @@ AWS::CodePipeline::Webhook	CodePipelineCfnProvisioner
 AWS::Cognito::IdentityPool	CognitoIdentityPoolCfnProvisioner
 AWS::Cognito::IdentityPoolPrincipalTag	CognitoIdentityPoolPrincipalTagCfnProvisioner
 AWS::Cognito::IdentityPoolRoleAttachment	CognitoIdentityPoolRolesCfnProvisioner
+AWS::Cognito::LogDeliveryConfiguration	CognitoLogDeliveryCfnProvisioner
 AWS::Cognito::ManagedLoginBranding	CognitoManagedLoginBrandingCfnProvisioner
 AWS::Cognito::UserPool	CognitoCfnProvisioner
 AWS::Cognito::UserPoolClient	CognitoCfnProvisioner
@@ -227,6 +229,7 @@ AWS::EC2::VPCPeeringConnection	Ec2VpcPeeringConnectionCfnProvisioner
 AWS::EC2::Volume	Ec2VolumeCfnProvisioner
 AWS::EC2::VolumeAttachment	Ec2VolumeCfnProvisioner
 AWS::ECR::PullThroughCacheRule	EcrRegistryCfnProvisioner
+AWS::ECR::PullTimeUpdateExclusion	EcrRegistryCfnProvisioner
 AWS::ECR::RegistryPolicy	ResourcePolicyCfnProvisioner
 AWS::ECR::RegistryScanningConfiguration	EcrRegistryCfnProvisioner
 AWS::ECR::ReplicationConfiguration	EcrRegistryCfnProvisioner
@@ -235,8 +238,10 @@ AWS::ECR::RepositoryCreationTemplate	EcrRegistryCfnProvisioner
 AWS::ECS::CapacityProvider	EcsCapacityCfnProvisioner
 AWS::ECS::Cluster	EcsCfnProvisioner
 AWS::ECS::ClusterCapacityProviderAssociations	EcsCapacityCfnProvisioner
+AWS::ECS::PrimaryTaskSet	EcsTaskSetCfnProvisioner
 AWS::ECS::Service	EcsCfnProvisioner
 AWS::ECS::TaskDefinition	EcsCfnProvisioner
+AWS::ECS::TaskSet	EcsTaskSetCfnProvisioner
 AWS::EFS::AccessPoint	EfsCfnProvisioner
 AWS::EFS::FileSystem	EfsCfnProvisioner
 AWS::EFS::MountTarget	EfsCfnProvisioner
@@ -526,6 +531,7 @@ AWS::Transfer::User	TransferCfnProvisioner
 AWS::VerifiedPermissions::IdentitySource	VerifiedPermissionsIdentitySourceCfnProvisioner
 AWS::VerifiedPermissions::Policy	VerifiedPermissionsCfnProvisioner
 AWS::VerifiedPermissions::PolicyStore	VerifiedPermissionsCfnProvisioner
+AWS::VerifiedPermissions::PolicyStoreAlias	VerifiedPermissionsAliasCfnProvisioner
 AWS::VerifiedPermissions::PolicyTemplate	VerifiedPermissionsCfnProvisioner
 AWS::WAFv2::IPSet	WafV2CfnProvisioner
 AWS::WAFv2::LoggingConfiguration	WafV2CfnProvisioner

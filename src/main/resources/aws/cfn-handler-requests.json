@@ -3697,6 +3697,182 @@
         ]
       }
     },
+    "AWS::Backup::LogicallyAirGappedBackupVault": {
+      "identifier": [
+        "BackupVaultName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "backup:CreateLogicallyAirGappedBackupVault",
+            "call": "backup:CreateLogicallyAirGappedBackupVault",
+            "members": {
+              "EncryptionKeyArn": "EncryptionKeyArn",
+              "BackupVaultName": "BackupVaultName"
+            },
+            "conditions": {
+              "MaxRetentionDays": "MaxRetentionDays",
+              "MinRetentionDays": "MinRetentionDays"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "backup:AssociateBackupVaultMpaApprovalTeam",
+            "call": "backup:AssociateBackupVaultMpaApprovalTeam",
+            "members": {
+              "MpaApprovalTeamArn": "MpaApprovalTeamArn",
+              "BackupVaultName": "BackupVaultName"
+            }
+          },
+          {
+            "action": "backup:DeleteBackupVaultAccessPolicy",
+            "call": "backup:DeleteBackupVaultAccessPolicy",
+            "members": {
+              "BackupVaultName": "BackupVaultName"
+            }
+          },
+          {
+            "action": "backup:DeleteBackupVaultNotifications",
+            "call": "backup:DeleteBackupVaultNotifications",
+            "members": {
+              "BackupVaultName": "BackupVaultName"
+            }
+          },
+          {
+            "action": "backup:DeleteBackupVaultLockConfiguration",
+            "call": "backup:DeleteBackupVaultLockConfiguration",
+            "members": {
+              "BackupVaultName": "BackupVaultName"
+            }
+          },
+          {
+            "action": "backup:PutBackupVaultAccessPolicy",
+            "call": "backup:PutBackupVaultAccessPolicy",
+            "members": {
+              "BackupVaultName": "BackupVaultName"
+            }
+          },
+          {
+            "action": "backup:PutBackupVaultNotifications",
+            "call": "backup:PutBackupVaultNotifications",
+            "members": {
+              "BackupVaultName": "BackupVaultName"
+            }
+          },
+          {
+            "action": "backup:PutBackupVaultLockConfiguration",
+            "call": "backup:PutBackupVaultLockConfiguration",
+            "members": {
+              "BackupVaultName": "BackupVaultName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "backup:DeleteBackupVault",
+            "call": "backup:DeleteBackupVault",
+            "members": {
+              "BackupVaultName": "BackupVaultName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "backup:TagResource",
+            "call": "backup:TagResource",
+            "members": {
+              "ResourceArn": "BackupVaultName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "backup:UntagResource",
+            "call": "backup:UntagResource",
+            "members": {
+              "ResourceArn": "BackupVaultName"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "backup:AssociateBackupVaultMpaApprovalTeam": [
+          "MpaApprovalTeamArn"
+        ],
+        "backup:PutBackupVaultLockConfiguration": [
+          "MaxRetentionDays",
+          "MinRetentionDays"
+        ]
+      },
+      "takes": {
+        "backup:DeleteBackupVaultLockConfiguration": [
+          "MaxRetentionDays",
+          "MinRetentionDays"
+        ]
+      },
+      "granting": {
+        "AccessPolicy": {
+          "create": [
+            {
+              "action": "backup:PutBackupVaultAccessPolicy",
+              "call": "backup:PutBackupVaultAccessPolicy",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "backup:DeleteBackupVaultAccessPolicy",
+              "call": "backup:DeleteBackupVaultAccessPolicy",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "backup:PutBackupVaultAccessPolicy",
+              "call": "backup:PutBackupVaultAccessPolicy",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ]
+        },
+        "Notifications": {
+          "create": [
+            {
+              "action": "backup:PutBackupVaultNotifications",
+              "call": "backup:PutBackupVaultNotifications",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "backup:DeleteBackupVaultNotifications",
+              "call": "backup:DeleteBackupVaultNotifications",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "backup:PutBackupVaultNotifications",
+              "call": "backup:PutBackupVaultNotifications",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ]
+        }
+      }
+    },
     "AWS::Backup::ReportPlan": {
       "identifier": [
         "ReportPlanArn"
@@ -6704,6 +6880,40 @@
           {
             "action": "cognito-identity:SetIdentityPoolRoles",
             "call": "cognito-identity:SetIdentityPoolRoles"
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::LogDeliveryConfiguration": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:SetLogDeliveryConfiguration",
+            "call": "cognito-idp:SetLogDeliveryConfiguration",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:SetLogDeliveryConfiguration",
+            "call": "cognito-idp:SetLogDeliveryConfiguration",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:SetLogDeliveryConfiguration",
+            "call": "cognito-idp:SetLogDeliveryConfiguration",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
           }
         ]
       }
@@ -12573,6 +12783,25 @@
         ]
       }
     },
+    "AWS::ECR::PullTimeUpdateExclusion": {
+      "identifier": [
+        "PrincipalArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ecr:RegisterPullTimeUpdateExclusion",
+            "call": "ecr:RegisterPullTimeUpdateExclusion"
+          }
+        ],
+        "delete": [
+          {
+            "action": "ecr:DeregisterPullTimeUpdateExclusion",
+            "call": "ecr:DeregisterPullTimeUpdateExclusion"
+          }
+        ]
+      }
+    },
     "AWS::ECR::RegistryPolicy": {
       "identifier": [
         "RegistryId"
@@ -13025,6 +13254,34 @@
         ]
       }
     },
+    "AWS::ECS::PrimaryTaskSet": {
+      "identifier": [
+        "Cluster",
+        "Service"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ecs:UpdateServicePrimaryTaskSet",
+            "call": "ecs:UpdateServicePrimaryTaskSet",
+            "members": {
+              "cluster": "Cluster",
+              "service": "Service"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ecs:UpdateServicePrimaryTaskSet",
+            "call": "ecs:UpdateServicePrimaryTaskSet",
+            "members": {
+              "cluster": "Cluster",
+              "service": "Service"
+            }
+          }
+        ]
+      }
+    },
     "AWS::ECS::Service": {
       "identifier": [
         "ServiceArn",
@@ -13151,6 +13408,69 @@
             "call": "ecs:UntagResource",
             "members": {
               "resourceArn": "TaskDefinitionArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ECS::TaskSet": {
+      "identifier": [
+        "Cluster",
+        "Service",
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ecs:CreateTaskSet",
+            "call": "ecs:CreateTaskSet",
+            "members": {
+              "cluster": "Cluster",
+              "service": "Service"
+            },
+            "conditions": {
+              "taskDefinition": "TaskDefinition"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ecs:UpdateTaskSet",
+            "call": "ecs:UpdateTaskSet",
+            "members": {
+              "cluster": "Cluster",
+              "service": "Service",
+              "taskSet": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ecs:DeleteTaskSet",
+            "call": "ecs:DeleteTaskSet",
+            "members": {
+              "cluster": "Cluster",
+              "service": "Service",
+              "taskSet": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ecs:TagResource",
+            "call": "ecs:TagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ecs:UntagResource",
+            "call": "ecs:UntagResource",
+            "members": {
+              "resourceArn": "Id"
             }
           }
         ]
@@ -31048,6 +31368,32 @@
         }
       }
     },
+    "AWS::VerifiedPermissions::PolicyStoreAlias": {
+      "identifier": [
+        "AliasName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "verifiedpermissions:CreatePolicyStoreAlias",
+            "call": "verifiedpermissions:CreatePolicyStoreAlias",
+            "members": {
+              "policyStoreId": "PolicyStoreId",
+              "aliasName": "AliasName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "verifiedpermissions:DeletePolicyStoreAlias",
+            "call": "verifiedpermissions:DeletePolicyStoreAlias",
+            "members": {
+              "aliasName": "AliasName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::VerifiedPermissions::PolicyTemplate": {
       "identifier": [
         "PolicyStoreId",
@@ -31445,6 +31791,7 @@
     "AWS::EC2::TransitGatewayPeeringAttachment update": "its handler lists ec2:ModifyTransitGatewayPeeringAttachment, which is no IAM action",
     "AWS::EC2::TransitGatewayRouteTable update": "its handler lists no action that changes something",
     "AWS::EC2::VPCPeeringConnection update": "its handler may make the change as a role the template names",
+    "AWS::ECS::PrimaryTaskSet delete": "its handler lists no action that changes something",
     "AWS::ECS::TaskDefinition update": "its handler lists no action that changes something",
     "AWS::EFS::AccessPoint update": "its handler lists no action that changes something",
     "AWS::EKS::FargateProfile update": "its handler lists no action that changes something",

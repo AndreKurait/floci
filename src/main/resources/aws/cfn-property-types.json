@@ -27,6 +27,7 @@
     "AWS::Backup::BackupPlan": "AWS::Backup::BackupPlan",
     "AWS::Backup::BackupSelection": "AWS::Backup::BackupSelection",
     "AWS::Backup::Framework": "AWS::Backup::Framework",
+    "AWS::Backup::LogicallyAirGappedBackupVault": "AWS::Backup::LogicallyAirGappedBackupVault",
     "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
     "AWS::Budgets::Budget": "AWS::Budgets::Budget",
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
@@ -47,6 +48,7 @@
     "AWS::CodeBuild::ReportGroup": "AWS::CodeBuild::ReportGroup",
     "AWS::CodeBuild::SourceCredential": "AWS::CodeBuild::SourceCredential",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
+    "AWS::Cognito::LogDeliveryConfiguration": "AWS::Cognito::LogDeliveryConfiguration",
     "AWS::Cognito::ManagedLoginBranding": "AWS::Cognito::ManagedLoginBranding",
     "AWS::Config::AggregationAuthorization": "AWS::Config::AggregationAuthorization",
     "AWS::Config::ConfigurationAggregator": "AWS::Config::ConfigurationAggregator",
@@ -92,7 +94,10 @@
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
     "AWS::EC2::SnapshotBlockPublicAccess": "AWS::EC2::SnapshotBlockPublicAccess",
+    "AWS::ECR::PullTimeUpdateExclusion": "AWS::ECR::PullTimeUpdateExclusion",
+    "AWS::ECS::PrimaryTaskSet": "AWS::ECS::PrimaryTaskSet",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
+    "AWS::ECS::TaskSet": "AWS::ECS::TaskSet",
     "AWS::EKS::AccessEntry": "AWS::EKS::AccessEntry",
     "AWS::EKS::Addon": "AWS::EKS::Addon",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
@@ -235,6 +240,7 @@
     "AWS::SecurityHub::PolicyAssociation": "AWS::SecurityHub::PolicyAssociation",
     "AWS::SecurityHub::Standard": "AWS::SecurityHub::Standard",
     "AWS::ServiceDiscovery::Instance": "AWS::ServiceDiscovery::Instance",
+    "AWS::VerifiedPermissions::PolicyStoreAlias": "AWS::VerifiedPermissions::PolicyStoreAlias",
     "AWS::XRay::SamplingRule": "AWS::XRay::SamplingRule"
   },
   "shapes": {
@@ -2260,6 +2266,51 @@
       "minLength": 0,
       "maxLength": 256
     },
+    "AWS::Backup::LogicallyAirGappedBackupVault": {
+      "type": "structure",
+      "members": {
+        "AccessPolicy": "Json",
+        "BackupVaultName": "AWS::Backup::LogicallyAirGappedBackupVault/BackupVaultNamePattern",
+        "MinRetentionDays": "Integer",
+        "MaxRetentionDays": "Integer",
+        "BackupVaultTags": "AWS::Backup::LogicallyAirGappedBackupVault.BackupVaultTags",
+        "Notifications": "AWS::Backup::LogicallyAirGappedBackupVault/NotificationObjectType",
+        "EncryptionKeyArn": "String",
+        "BackupVaultArn": "String",
+        "VaultState": "String",
+        "VaultType": "String",
+        "MpaApprovalTeamArn": "String"
+      },
+      "required": [
+        "BackupVaultName",
+        "MinRetentionDays",
+        "MaxRetentionDays"
+      ]
+    },
+    "AWS::Backup::LogicallyAirGappedBackupVault.BackupVaultTags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Backup::LogicallyAirGappedBackupVault/BackupVaultNamePattern": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9\\-\\_]{2,50}$"
+    },
+    "AWS::Backup::LogicallyAirGappedBackupVault/NotificationObjectType": {
+      "type": "structure",
+      "members": {
+        "BackupVaultEvents": "AWS::Backup::LogicallyAirGappedBackupVault/NotificationObjectType.BackupVaultEvents",
+        "SNSTopicArn": "String"
+      },
+      "required": [
+        "SNSTopicArn",
+        "BackupVaultEvents"
+      ]
+    },
+    "AWS::Backup::LogicallyAirGappedBackupVault/NotificationObjectType.BackupVaultEvents": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
     "AWS::Backup::ReportPlan": {
       "type": "structure",
       "members": {
@@ -3764,6 +3815,49 @@
         "FirstZoneMonitorDurationInSeconds": "Integer",
         "MonitorDurationInSeconds": "Integer",
         "MinimumHealthyHostsPerZone": "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHostsPerZone"
+      }
+    },
+    "AWS::Cognito::LogDeliveryConfiguration": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "UserPoolId": "String",
+        "LogConfigurations": "AWS::Cognito::LogDeliveryConfiguration/LogConfigurations"
+      },
+      "required": [
+        "UserPoolId"
+      ]
+    },
+    "AWS::Cognito::LogDeliveryConfiguration/CloudWatchLogsConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogGroupArn": "String"
+      }
+    },
+    "AWS::Cognito::LogDeliveryConfiguration/FirehoseConfiguration": {
+      "type": "structure",
+      "members": {
+        "StreamArn": "String"
+      }
+    },
+    "AWS::Cognito::LogDeliveryConfiguration/LogConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogLevel": "String",
+        "EventSource": "String",
+        "CloudWatchLogsConfiguration": "AWS::Cognito::LogDeliveryConfiguration/CloudWatchLogsConfiguration",
+        "S3Configuration": "AWS::Cognito::LogDeliveryConfiguration/S3Configuration",
+        "FirehoseConfiguration": "AWS::Cognito::LogDeliveryConfiguration/FirehoseConfiguration"
+      }
+    },
+    "AWS::Cognito::LogDeliveryConfiguration/LogConfigurations": {
+      "type": "list",
+      "member": "AWS::Cognito::LogDeliveryConfiguration/LogConfiguration"
+    },
+    "AWS::Cognito::LogDeliveryConfiguration/S3Configuration": {
+      "type": "structure",
+      "members": {
+        "BucketArn": "String"
       }
     },
     "AWS::Cognito::ManagedLoginBranding": {
@@ -9298,6 +9392,33 @@
         "State"
       ]
     },
+    "AWS::ECR::PullTimeUpdateExclusion": {
+      "type": "structure",
+      "members": {
+        "PrincipalArn": "AWS::ECR::PullTimeUpdateExclusion/PrincipalArn"
+      },
+      "required": [
+        "PrincipalArn"
+      ]
+    },
+    "AWS::ECR::PullTimeUpdateExclusion/PrincipalArn": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^arn:aws(-[a-z]+)*:iam::[0-9]{12}:(role|user)/[\\w+=,.@-]+(/[\\w+=,.@-]+)*$"
+    },
+    "AWS::ECS::PrimaryTaskSet": {
+      "type": "structure",
+      "members": {
+        "TaskSetId": "String",
+        "Cluster": "String",
+        "Service": "String"
+      },
+      "required": [
+        "Cluster",
+        "Service",
+        "TaskSetId"
+      ]
+    },
     "AWS::ECS::TaskDefinition": {
       "type": "structure",
       "members": {
@@ -9876,6 +9997,111 @@
       "members": {
         "ReadOnly": "Boolean",
         "SourceContainer": "String"
+      }
+    },
+    "AWS::ECS::TaskSet": {
+      "type": "structure",
+      "members": {
+        "PlatformVersion": "String",
+        "ExternalId": "String",
+        "Cluster": "String",
+        "LoadBalancers": "AWS::ECS::TaskSet.LoadBalancers",
+        "Service": "String",
+        "Scale": "AWS::ECS::TaskSet/Scale",
+        "ServiceRegistries": "AWS::ECS::TaskSet.ServiceRegistries",
+        "CapacityProviderStrategy": "AWS::ECS::TaskSet.CapacityProviderStrategy",
+        "LaunchType": "String",
+        "TaskDefinition": "String",
+        "NetworkConfiguration": "AWS::ECS::TaskSet/NetworkConfiguration",
+        "Id": "String",
+        "Tags": "AWS::ECS::TaskSet.Tags"
+      },
+      "required": [
+        "Cluster",
+        "Service",
+        "TaskDefinition"
+      ]
+    },
+    "AWS::ECS::TaskSet.CapacityProviderStrategy": {
+      "type": "list",
+      "member": "AWS::ECS::TaskSet/CapacityProviderStrategyItem"
+    },
+    "AWS::ECS::TaskSet.LoadBalancers": {
+      "type": "list",
+      "member": "AWS::ECS::TaskSet/LoadBalancer"
+    },
+    "AWS::ECS::TaskSet.ServiceRegistries": {
+      "type": "list",
+      "member": "AWS::ECS::TaskSet/ServiceRegistry"
+    },
+    "AWS::ECS::TaskSet.Tags": {
+      "type": "list",
+      "member": "AWS::ECS::TaskSet/Tag"
+    },
+    "AWS::ECS::TaskSet/AwsVpcConfiguration": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::ECS::TaskSet/AwsVpcConfiguration.SecurityGroups",
+        "Subnets": "AWS::ECS::TaskSet/AwsVpcConfiguration.Subnets",
+        "AssignPublicIp": "String"
+      },
+      "required": [
+        "Subnets"
+      ]
+    },
+    "AWS::ECS::TaskSet/AwsVpcConfiguration.SecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 5
+    },
+    "AWS::ECS::TaskSet/AwsVpcConfiguration.Subnets": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 16
+    },
+    "AWS::ECS::TaskSet/CapacityProviderStrategyItem": {
+      "type": "structure",
+      "members": {
+        "CapacityProvider": "String",
+        "Base": "Integer",
+        "Weight": "Integer"
+      }
+    },
+    "AWS::ECS::TaskSet/LoadBalancer": {
+      "type": "structure",
+      "members": {
+        "TargetGroupArn": "String",
+        "ContainerName": "String",
+        "ContainerPort": "Integer"
+      }
+    },
+    "AWS::ECS::TaskSet/NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "AwsVpcConfiguration": "AWS::ECS::TaskSet/AwsVpcConfiguration"
+      }
+    },
+    "AWS::ECS::TaskSet/Scale": {
+      "type": "structure",
+      "members": {
+        "Value": "Double",
+        "Unit": "String"
+      }
+    },
+    "AWS::ECS::TaskSet/ServiceRegistry": {
+      "type": "structure",
+      "members": {
+        "ContainerName": "String",
+        "Port": "Integer",
+        "ContainerPort": "Integer",
+        "RegistryArn": "String"
+      }
+    },
+    "AWS::ECS::TaskSet/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
       }
     },
     "AWS::EKS::AccessEntry": {
@@ -25167,6 +25393,29 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 255
+    },
+    "AWS::VerifiedPermissions::PolicyStoreAlias": {
+      "type": "structure",
+      "members": {
+        "AliasName": "AWS::VerifiedPermissions::PolicyStoreAlias.AliasName",
+        "PolicyStoreId": "AWS::VerifiedPermissions::PolicyStoreAlias.PolicyStoreId"
+      },
+      "required": [
+        "AliasName",
+        "PolicyStoreId"
+      ]
+    },
+    "AWS::VerifiedPermissions::PolicyStoreAlias.AliasName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 150,
+      "pattern": "^[a-zA-Z0-9-_/]*$"
+    },
+    "AWS::VerifiedPermissions::PolicyStoreAlias.PolicyStoreId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[a-zA-Z0-9-]*$"
     },
     "AWS::XRay::SamplingRule": {
       "type": "structure",

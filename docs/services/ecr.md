@@ -179,6 +179,9 @@ and returns a scoped `nextToken` when more results remain. Registry settings and
 exclusions survive storage reloads together. Floci records this metadata without
 changing image pull-time tracking.
 
+A stack registers one with [`AWS::ECR::PullTimeUpdateExclusion`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecr-pulltimeupdateexclusion.html),
+which fails for a principal that is excluded already.
+
 ## Lifecycle policy previews
 
 `StartLifecyclePolicyPreview` evaluates an explicit policy, or the repository's stored

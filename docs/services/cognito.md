@@ -363,6 +363,9 @@ that omits one is rejected the way AWS rejects it. `Set` replaces the whole list
 than merging, so an empty `LogConfigurations` is what clears it, and `Get` always returns
 the member, as `[]` when nothing is configured.
 
+A stack sets it with [`AWS::Cognito::LogDeliveryConfiguration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cognito-logdeliveryconfiguration.html),
+whatever the pool had before. `Ref` and `Id` return the pool's ID, and deleting it clears the list.
+
 The length and enum checks run before the pool is looked up, so an oversized or malformed
 request naming a pool that does not exist reports the request problem rather than
 `ResourceNotFoundException`, and every violation of them is reported in one message.

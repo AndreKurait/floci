@@ -210,6 +210,11 @@ framework or report plan without a name gets a generated one, with underscores w
 update replaces a plan's rules and settings, a framework's controls and a report plan's delivery channel and setting;
 a description that the template drops stays. Every change of a selection replaces it.
 
+[`AWS::Backup::LogicallyAirGappedBackupVault`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-backup-logicallyairgappedbackupvault.html)
+makes a logically air-gapped vault, and `Ref` returns its ARN. Its access policy, notifications and tags update in
+place. A policy or notifications that the template drops are deleted. `MpaApprovalTeamArn` is accepted and ignored, as
+Floci has no multi-party approval.
+
 ## Constraints
 
 - **DeleteBackupVault** returns `InvalidRequestException` (400) if the vault contains recovery points.
