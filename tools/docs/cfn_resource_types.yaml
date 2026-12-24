@@ -385,6 +385,8 @@ notes:
   AWS::EFS::MountTarget: '`SecurityGroups` update in place, every other property replaces'
   AWS::EFS::AccessPoint: '`AccessPointTags` update in place, every other property replaces'
   AWS::ElasticLoadBalancingV2::ListenerCertificate: '`Certificates` update in place, a `ListenerArn` change replaces it'
+  AWS::ElasticLoadBalancingV2::TrustStore: '`Ref` returns the ARN; the bundle is read from S3 when the stack makes the trust store and when one of the three bundle properties changes, not when the object alone does'
+  AWS::ElasticLoadBalancingV2::TrustStoreRevocation: '`Ref` returns the ARN of the trust store; `RevocationId` is the ID of the first of its lists; any change replaces it, and the new lists are in force before the old ones go'
   AWS::DMS::Certificate: '`Ref` returns the ARN; any change replaces it'
   AWS::DMS::Endpoint: '`Ref` returns the ARN; an update merges a settings structure into the endpoint''s own and keeps a setting that the template drops, but for `SslMode`, which becomes `none` again'
   AWS::DMS::ReplicationConfig: '`Ref` returns the ARN; the stack makes the config without starting its replication; an update merges `ComputeConfig` into the config''s own; DMS refuses to change or delete one that runs, and so does the stack'

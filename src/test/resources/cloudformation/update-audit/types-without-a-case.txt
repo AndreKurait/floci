@@ -120,6 +120,8 @@ AWS::ElastiCache::User
 AWS::ElastiCache::UserGroup
 AWS::ElasticLoadBalancing::LoadBalancer
 AWS::ElasticLoadBalancingV2::ListenerCertificate
+AWS::ElasticLoadBalancingV2::TrustStore
+AWS::ElasticLoadBalancingV2::TrustStoreRevocation
 AWS::Events::ApiDestination
 AWS::Events::Archive
 AWS::Events::Connection

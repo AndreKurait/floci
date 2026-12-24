@@ -188,6 +188,7 @@ import io.floci.aws.services.cloudformation.provisioners.ElasticBeanstalkCfnProv
 import io.floci.aws.services.cloudformation.provisioners.ElasticBeanstalkVersionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbClassicCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ElbV2TrustStoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrContainersCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrContainersJobTemplateCfnProvisioner;
@@ -415,6 +416,7 @@ import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticbeanstalk.ElasticBeanstalkService;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
+import io.floci.aws.services.elbv2.ElbV2TrustStores;
 import io.floci.aws.services.emr.EmrHandler;
 import io.floci.aws.services.emr.EmrService;
 import io.floci.aws.services.emr.EmrStudioService;
@@ -1019,6 +1021,8 @@ final class CfnProvisionerFixture {
             }
             if (elbV2Service != null) {
                 discovered.add(new ElbV2CfnProvisioner(elbV2Service, CfnResourceAccesses.unchecked()));
+                discovered.add(new ElbV2TrustStoreCfnProvisioner(elbV2Service, mock(ElbV2TrustStores.class),
+                        mock(CfnS3Documents.class)));
             }
             if (elbClassicService != null) {
                 discovered.add(new ElbClassicCfnProvisioner(elbClassicService));

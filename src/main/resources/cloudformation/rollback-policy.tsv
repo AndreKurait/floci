@@ -310,6 +310,8 @@ AWS::ElasticLoadBalancingV2::ListenerCertificate	own
 AWS::ElasticLoadBalancingV2::ListenerRule	own
 AWS::ElasticLoadBalancingV2::LoadBalancer	own
 AWS::ElasticLoadBalancingV2::TargetGroup	own
+AWS::ElasticLoadBalancingV2::TrustStore	own
+AWS::ElasticLoadBalancingV2::TrustStoreRevocation	own
 AWS::Events::ApiDestination	own
 AWS::Events::Archive	own
 AWS::Events::Connection	own

@@ -549,7 +549,7 @@
     "fixed": {"LoadBalancerArn": {"Ref": "X"}},
     "extra": {"X": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {"Scheme": "internal", "Subnets": ["@{SubnetA}", "@{SubnetB}"]}}},
     "a": {"Port": 7010, "Protocol": "HTTP", "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}]},
-    "b": {"Port": 7011, "Protocol": "HTTPS", "Certificates": [{"CertificateArn": "@{CertificateA}"}], "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06", "ListenerAttributes": [{"Key": "routing.http.response.server.enabled", "Value": "false"}], "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "503", "MessageBody": "changed"}}]}
+    "b": {"Port": 7011, "Protocol": "HTTPS", "Certificates": [{"CertificateArn": "@{CertificateA}"}], "MutualAuthentication": {"Mode": "passthrough"}, "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06", "ListenerAttributes": [{"Key": "routing.http.response.server.enabled", "Value": "false"}], "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "503", "MessageBody": "changed"}}]}
   },
   "Rule": {
     "type": "AWS::Events::Rule",

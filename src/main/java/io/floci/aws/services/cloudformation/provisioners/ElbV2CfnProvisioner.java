@@ -15,8 +15,10 @@ import io.floci.aws.services.elbv2.ElbV2Service.ListenerCertificate;
 import io.floci.aws.services.elbv2.PathPatternRegexValues;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
@@ -892,7 +894,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props);
             requireSignIn("elasticloadbalancing:CreateListener", "DefaultActions", props, ctx);
             Listener listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy,
-                    certificates, defaultActions, alpnPolicy, tags);
+                    certificates, defaultActions, alpnPolicy, mutualAuthentication(props, ctx), tags);
             nameListener(r, listener.getListenerArn());
             listenerAttributes.apply(r, attributes, droppedAttributes, ctx, true);
             reconcileTags(r, tags, ctx);
@@ -904,10 +906,34 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         listenerSettings.record(r, prior);
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorListener(r), () -> {
             elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy, certificates,
-                    defaultActions, alpnPolicy);
+                    defaultActions, alpnPolicy, mutualAuthentication(props, ctx));
             listenerAttributes.apply(r, attributes, droppedAttributes, ctx, false);
             reconcileTags(r, tags, ctx);
         });
+    }
+
+    /**
+     * The listener's settings for client certificates, null where the template has none: "After mutual authentication is
+     * turned on, you must explicitly set the Mode to off to turn it off; removing the property from your template will
+     * not turn it off" (MutualAuthentication).
+     */
+    private static MutualAuthentication mutualAuthentication(JsonNode props, ProvisionContext ctx) {
+        JsonNode declared = props == null ? null : ctx.engine().resolveNode(props.get("MutualAuthentication"));
+        if (declared == null || !declared.isObject()) {
+            return null;
+        }
+        List<ClientCertificateIdentityFilter> filters = new ArrayList<>();
+        for (JsonNode filter : declared.path("ClientCertificateIdentityFilters")) {
+            filters.add(new ClientCertificateIdentityFilter(JsonNodes.asText(filter.path("Field"), null),
+                    JsonNodes.asText(filter.path("Action"), null), JsonNodes.asText(filter.path("MatchType"), null),
+                    JsonNodes.asText(filter.path("Value"), null)));
+        }
+        JsonNode ignoreExpiry = declared.path("IgnoreClientCertificateExpiry");
+        return new MutualAuthentication(JsonNodes.asText(declared.path("Mode"), null),
+                JsonNodes.asText(declared.path("TrustStoreArn"), null),
+                ignoreExpiry.isMissingNode() || ignoreExpiry.isNull() ? null
+                        : Boolean.valueOf(JsonNodes.asText(ignoreExpiry)),
+                JsonNodes.asText(declared.path("AdvertiseTrustStoreCaNames"), null), filters);
     }
 
     private static void nameListener(StackResource r, String arn) {

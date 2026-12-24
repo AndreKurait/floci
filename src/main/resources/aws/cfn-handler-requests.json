@@ -17942,6 +17942,79 @@
         }
       }
     },
+    "AWS::ElasticLoadBalancingV2::TrustStore": {
+      "identifier": [
+        "TrustStoreArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "elasticloadbalancing:CreateTrustStore",
+            "call": "elasticloadbalancing:CreateTrustStore",
+            "members": {
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "elasticloadbalancing:ModifyTrustStore",
+            "call": "elasticloadbalancing:ModifyTrustStore",
+            "members": {
+              "TrustStoreArn": "TrustStoreArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "elasticloadbalancing:DeleteTrustStore",
+            "call": "elasticloadbalancing:DeleteTrustStore",
+            "members": {
+              "TrustStoreArn": "TrustStoreArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "elasticloadbalancing:AddTags",
+            "call": "elasticloadbalancing:AddTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "elasticloadbalancing:RemoveTags",
+            "call": "elasticloadbalancing:RemoveTags"
+          }
+        ]
+      }
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStoreRevocation": {
+      "identifier": [
+        "RevocationId",
+        "TrustStoreArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "elasticloadbalancing:AddTrustStoreRevocations",
+            "call": "elasticloadbalancing:AddTrustStoreRevocations",
+            "members": {
+              "TrustStoreArn": "TrustStoreArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "elasticloadbalancing:RemoveTrustStoreRevocations",
+            "call": "elasticloadbalancing:RemoveTrustStoreRevocations",
+            "members": {
+              "TrustStoreArn": "TrustStoreArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Events::ApiDestination": {
       "identifier": [
         "Name"

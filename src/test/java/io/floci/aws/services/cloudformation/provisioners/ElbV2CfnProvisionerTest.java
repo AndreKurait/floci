@@ -114,10 +114,10 @@ class ElbV2CfnProvisionerTest {
         if (update) {
             when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
             when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull())).thenReturn(listener(LB_ARN));
+                    anyList(), anyList(), isNull(), isNull())).thenReturn(listener(LB_ARN));
         } else {
             when(elb.createListener(eq(REGION), eq(LB_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
+                    anyList(), anyList(), isNull(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
         }
         StackResource resource = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
 
@@ -128,10 +128,10 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LISTENER_ARN, resource.getAttributes().get("ListenerArn"));
         if (update) {
             verify(elb).modifyListener(eq(REGION), eq(LISTENER_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull());
+                    anyList(), anyList(), isNull(), isNull());
         } else {
             verify(elb).createListener(eq(REGION), eq(LB_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull(), eq(Map.of()));
+                    anyList(), anyList(), isNull(), isNull(), eq(Map.of()));
         }
     }
 
@@ -142,14 +142,14 @@ class ElbV2CfnProvisionerTest {
         lb.setType("gateway");
         when(elb.describeLoadBalancers(REGION, List.of(LB_ARN), null, null, null)).thenReturn(List.of(lb));
         when(elb.createListener(eq(REGION), eq(LB_ARN), eq(protocol), isNull(), isNull(),
-                anyList(), anyList(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
+                anyList(), anyList(), isNull(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
         StackResource resource = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
 
         provisioner.provision(resource, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN)
                 .put("Protocol", protocol), ctx());
 
         verify(elb).createListener(eq(REGION), eq(LB_ARN), eq(protocol), isNull(), isNull(),
-                anyList(), anyList(), isNull(), eq(Map.of()));
+                anyList(), anyList(), isNull(), isNull(), eq(Map.of()));
     }
 
     private ProvisionContext ctx() {
@@ -335,7 +335,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void listenerDefaultsToHttp80AndParsesCertificatesAndForwardAction() {
         when(elb.createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), eq(List.of("arn:aws:acm:cert")),
-                anyList(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
+                anyList(), isNull(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
         ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
         props.putArray("Certificates").addObject().put("CertificateArn", "arn:aws:acm:cert");
         ObjectNode action = props.putArray("DefaultActions").addObject().put("Type", "forward").put("Order", 1);
@@ -349,7 +349,7 @@ class ElbV2CfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
         verify(elb).createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), anyList(), actions.capture(),
-                isNull(), eq(Map.of()));
+                isNull(), isNull(), eq(Map.of()));
         Action parsed = actions.getValue().get(0);
         assertEquals("forward", parsed.getType());
         assertEquals(TG_ARN, parsed.getTargetGroups().get(0).getTargetGroupArn());
@@ -360,7 +360,7 @@ class ElbV2CfnProvisionerTest {
     void anUnchangedListenerIsModifiedInPlace() {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTPS"), eq(443), eq("ELBSecurityPolicy-2016-08"),
-                anyList(), anyList(), isNull())).thenReturn(listener(LB_ARN));
+                anyList(), anyList(), isNull(), isNull())).thenReturn(listener(LB_ARN));
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Protocol", "HTTPS")
@@ -368,7 +368,7 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(LISTENER_ARN, r.getPhysicalId());
         verify(elb, never()).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(),
-                any(), any());
+                any(), any(), any());
     }
 
     @Test
@@ -376,13 +376,13 @@ class ElbV2CfnProvisionerTest {
         String otherLb = LB_ARN.replace("/web/", "/other/");
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(otherLb));
+                isNull(), eq(Map.of()))).thenReturn(listener(otherLb));
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r = update(r, LISTENER_ARN, mapper.createObjectNode().put("LoadBalancerArn", otherLb));
 
         verify(elb, never()).modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(),
-                any());
+                any(), any());
         // The displaced listener outlives provision and is deleted by the committed-update cleanup.
         verify(elb, never()).deleteListener(anyString(), anyString());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -392,7 +392,7 @@ class ElbV2CfnProvisionerTest {
 
         InOrder order = inOrder(elb);
         order.verify(elb).createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
-                isNull(), eq(Map.of()));
+                isNull(), isNull(), eq(Map.of()));
         order.verify(elb).deleteListener(REGION, LISTENER_ARN);
         assertEquals(new UpdateCleanupResult(true, true, LISTENER_ARN, 0, null), cleanup);
         provisioner.clearUpdate(r);
@@ -404,7 +404,7 @@ class ElbV2CfnProvisionerTest {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN)))
                 .thenThrow(new AwsException("ListenerNotFound", "gone", 400));
         when(elb.createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(LB_ARN));
+                isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN), ctx(LISTENER_ARN));
@@ -434,7 +434,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aListenersOidcActionKeepsItsSettingsAndGetsTheDefaultsOfTheOthers() {
         when(elb.createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(), any(),
-                any())).thenReturn(listener(LB_ARN));
+                any(), any())).thenReturn(listener(LB_ARN));
         ObjectNode props = signInListener(LB_ARN, "s3cret");
         oidcConfig(props).put("SessionTimeout", 60).put("OnUnauthenticatedRequest", "deny")
                 .putObject("AuthenticationRequestExtraParams").put("prompt", "login");
@@ -445,7 +445,7 @@ class ElbV2CfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
         verify(elb).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
-                actions.capture(), any(), any());
+                actions.capture(), any(), any(), any());
         Action oidc = actions.getValue().getFirst();
         assertEquals("https://login", oidc.getOidcIssuer());
         assertEquals("https://login/authorize", oidc.getOidcAuthorizationEndpoint());
@@ -473,7 +473,7 @@ class ElbV2CfnProvisionerTest {
         assertRefused("UserPoolArn is required.", "ListenerRule", rule, ctx());
 
         verify(elb, never()).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
-                anyList(), any(), any());
+                anyList(), any(), any(), any());
         verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
     }
 
@@ -485,7 +485,7 @@ class ElbV2CfnProvisionerTest {
         Listener prior = listener(LB_ARN);
         prior.setDefaultActions(List.of(stored));
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(prior));
-        when(elb.modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(), any()))
+        when(elb.modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(), any(), any()))
                 .thenReturn(prior);
 
         assertRefused("ClientSecret is required unless UseExistingClientSecret is true.", "Listener",
@@ -500,7 +500,7 @@ class ElbV2CfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
         verify(elb).modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
-                actions.capture(), any());
+                actions.capture(), any(), any());
         assertEquals("s3cret", actions.getValue().getFirst().getOidcClientSecret());
     }
 
@@ -696,7 +696,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aListenerIsCreatedWithItsAlpnPolicyAndTagsAndTheStackOwnsTheTagKeys() {
         when(elb.createListener(eq(REGION), eq(LB_ARN), eq("TLS"), eq(443), isNull(), anyList(), anyList(),
-                eq(List.of("HTTP2Preferred")), eq(Map.of("env", "test")))).thenReturn(listener(LB_ARN));
+                eq(List.of("HTTP2Preferred")), isNull(), eq(Map.of("env", "test")))).thenReturn(listener(LB_ARN));
         ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Protocol", "TLS")
                 .put("Port", "443");
         props.putArray("AlpnPolicy").add("HTTP2Preferred");
@@ -715,7 +715,7 @@ class ElbV2CfnProvisionerTest {
     void anUpdatedListenerGetsItsAlpnPolicyAndTheTagsTheStackOwnsReconciled() {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
-                eq(List.of("HTTP1Only")))).thenReturn(listener(LB_ARN));
+                eq(List.of("HTTP1Only")), isNull())).thenReturn(listener(LB_ARN));
         when(elb.describeTags(List.of(LISTENER_ARN)))
                 .thenReturn(Map.of(LISTENER_ARN, Map.of("old", "1", "kept", "1", "outside", "x")));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
@@ -737,7 +737,7 @@ class ElbV2CfnProvisionerTest {
     void anUpdatedListenerDeclaringTheTagsItAlreadyHasChangesNone() {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
-                isNull())).thenReturn(listener(LB_ARN));
+                isNull(), isNull())).thenReturn(listener(LB_ARN));
         when(elb.describeTags(List.of(LISTENER_ARN))).thenReturn(Map.of(LISTENER_ARN, Map.of("kept", "1")));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r.getAttributes().put(TAG_KEYS, "[\"kept\"]");
@@ -754,7 +754,7 @@ class ElbV2CfnProvisionerTest {
     void aListenerWhoseTagsAreAllDroppedLosesTheOnesTheStackOwnedAndKeepsTheOthers() {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
-                isNull())).thenReturn(listener(LB_ARN));
+                isNull(), isNull())).thenReturn(listener(LB_ARN));
         when(elb.describeTags(List.of(LISTENER_ARN)))
                 .thenReturn(Map.of(LISTENER_ARN, Map.of("owned", "1", "outside", "x")));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
@@ -823,7 +823,7 @@ class ElbV2CfnProvisionerTest {
     void aFailedUpdateGivesAListenerItsPriorTagsBack() {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
-                isNull())).thenReturn(listener(LB_ARN));
+                isNull(), isNull())).thenReturn(listener(LB_ARN));
         when(elb.describeTags(List.of(LISTENER_ARN))).thenReturn(Map.of(LISTENER_ARN, Map.of("old", "1")));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r.getAttributes().put(TAG_KEYS, "[\"old\"]");
@@ -1002,7 +1002,7 @@ class ElbV2CfnProvisionerTest {
         String otherLb = LB_ARN.replace("/web/", "/other/");
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(otherLb));
+                isNull(), eq(Map.of()))).thenReturn(listener(otherLb));
         doThrow(new AwsException("ResourceInUse", "still forwarding", 400)).when(elb).deleteListener(REGION, LISTENER_ARN);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r = update(r, LISTENER_ARN, mapper.createObjectNode().put("LoadBalancerArn", otherLb));
@@ -1023,7 +1023,7 @@ class ElbV2CfnProvisionerTest {
         String otherLb = LB_ARN.replace("/web/", "/other/");
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(otherLb));
+                isNull(), eq(Map.of()))).thenReturn(listener(otherLb));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r.getAttributes().put("ListenerArn", LISTENER_ARN);
         r = update(r, LISTENER_ARN, mapper.createObjectNode().put("LoadBalancerArn", otherLb));
@@ -1376,7 +1376,8 @@ class ElbV2CfnProvisionerTest {
         Listener stored = listener(LB_ARN);
         stored.setPort(80);
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(stored));
-        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(8080), isNull(), anyList(), anyList(), isNull()))
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(8080), isNull(), anyList(), anyList(),
+                isNull(), isNull()))
                 .thenAnswer(modify -> {
                     stored.setPort(8080);
                     return stored;

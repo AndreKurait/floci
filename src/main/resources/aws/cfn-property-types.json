@@ -152,6 +152,8 @@
     "AWS::ElasticBeanstalk::Environment": "AWS::ElasticBeanstalk::Environment",
     "AWS::ElasticLoadBalancingV2::LoadBalancer": "AWS::ElasticLoadBalancingV2::LoadBalancer",
     "AWS::ElasticLoadBalancingV2::TargetGroup": "AWS::ElasticLoadBalancingV2::TargetGroup",
+    "AWS::ElasticLoadBalancingV2::TrustStore": "AWS::ElasticLoadBalancingV2::TrustStore",
+    "AWS::ElasticLoadBalancingV2::TrustStoreRevocation": "AWS::ElasticLoadBalancingV2::TrustStoreRevocation",
     "AWS::Events::Connection": "AWS::Events::Connection",
     "AWS::Events::Rule": "AWS::Events::Rule",
     "AWS::EventsV2::ResourcePolicy": "AWS::EventsV2::ResourcePolicy",
@@ -17718,6 +17720,72 @@
       "members": {
         "Value": "String",
         "Key": "String"
+      }
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStore": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "CaCertificatesBundleS3Bucket": "String",
+        "CaCertificatesBundleS3Key": "String",
+        "CaCertificatesBundleS3ObjectVersion": "String",
+        "Status": "String",
+        "NumberOfCaCertificates": "Integer",
+        "Tags": "AWS::ElasticLoadBalancingV2::TrustStore.Tags",
+        "TrustStoreArn": "String"
+      }
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStore.Tags": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancingV2::TrustStore/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStore/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStoreRevocation": {
+      "type": "structure",
+      "members": {
+        "RevocationContents": "AWS::ElasticLoadBalancingV2::TrustStoreRevocation.RevocationContents",
+        "TrustStoreArn": "String",
+        "RevocationId": "Integer",
+        "TrustStoreRevocations": "AWS::ElasticLoadBalancingV2::TrustStoreRevocation.TrustStoreRevocations"
+      }
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStoreRevocation.RevocationContents": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancingV2::TrustStoreRevocation/RevocationContent",
+      "uniqueItems": true
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStoreRevocation.TrustStoreRevocations": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancingV2::TrustStoreRevocation/TrustStoreRevocation",
+      "uniqueItems": true
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStoreRevocation/RevocationContent": {
+      "type": "structure",
+      "members": {
+        "S3Bucket": "String",
+        "S3Key": "String",
+        "S3ObjectVersion": "String",
+        "RevocationType": "String"
+      }
+    },
+    "AWS::ElasticLoadBalancingV2::TrustStoreRevocation/TrustStoreRevocation": {
+      "type": "structure",
+      "members": {
+        "TrustStoreArn": "String",
+        "RevocationId": "String",
+        "RevocationType": "String",
+        "NumberOfRevokedEntries": "Integer"
       }
     },
     "AWS::Events::Connection": {

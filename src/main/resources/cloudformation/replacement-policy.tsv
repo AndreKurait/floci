@@ -310,6 +310,8 @@ AWS::ElasticLoadBalancingV2::ListenerCertificate	engine
 AWS::ElasticLoadBalancingV2::ListenerRule	engine
 AWS::ElasticLoadBalancingV2::LoadBalancer	engine
 AWS::ElasticLoadBalancingV2::TargetGroup	engine
+AWS::ElasticLoadBalancingV2::TrustStore	engine
+AWS::ElasticLoadBalancingV2::TrustStoreRevocation	engine
 AWS::Events::ApiDestination	unchecked:not read yet
 AWS::Events::Archive	provisioner
 AWS::Events::Connection	unchecked:not read yet

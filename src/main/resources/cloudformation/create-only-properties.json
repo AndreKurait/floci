@@ -1487,6 +1487,13 @@
     "IpAddressType",
     "QuicCidEncryptionEnabled"
   ],
+  "AWS::ElasticLoadBalancingV2::TrustStore": [
+    "Name"
+  ],
+  "AWS::ElasticLoadBalancingV2::TrustStoreRevocation": [
+    "RevocationContents",
+    "TrustStoreArn"
+  ],
   "AWS::Events::ApiDestination": [
     "Name"
   ],

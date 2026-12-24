@@ -201,6 +201,8 @@ RESOURCE_TYPES = [
     'AWS::ElasticBeanstalk::Environment',
     'AWS::ElasticLoadBalancingV2::LoadBalancer',
     'AWS::ElasticLoadBalancingV2::TargetGroup',
+    'AWS::ElasticLoadBalancingV2::TrustStore',
+    'AWS::ElasticLoadBalancingV2::TrustStoreRevocation',
     'AWS::Events::Connection',
     'AWS::Events::Rule',
     'AWS::EventsV2::ResourcePolicy',

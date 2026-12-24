@@ -657,7 +657,8 @@ public class CloudControlService {
                 case "AWS::ECS::TaskSet", "AWS::ElasticBeanstalk::ApplicationVersion",
                         "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
                         physicalId.substring(physicalId.lastIndexOf('|') + 1);
-                case "AWS::ACMPCA::Certificate", "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
+                case "AWS::ACMPCA::Certificate", "AWS::Budgets::BudgetsAction",
+                        "AWS::ElasticLoadBalancingV2::TrustStoreRevocation", "AWS::IdentityStore::Group",
                         "AWS::IdentityStore::GroupMembership", "AWS::SSM::ResourcePolicy" ->
                         physicalId.split("\\|", 2)[0];
                 default -> physicalId;
@@ -919,6 +920,8 @@ public class CloudControlService {
                  "AWS::BedrockAgentCore::OAuth2CredentialProvider" -> "CredentialProviderArn";
             case "AWS::CloudWatch::AnomalyDetector" -> "AnomalyDetectorId";
             case "AWS::Logs::LogAnomalyDetector" -> "AnomalyDetectorArn";
+            case "AWS::ElasticLoadBalancingV2::TrustStoreRevocation" -> "RevocationId";
+            case "AWS::ElasticLoadBalancingV2::TrustStore" -> "TrustStoreArn";
             default -> "Id";
         };
     }

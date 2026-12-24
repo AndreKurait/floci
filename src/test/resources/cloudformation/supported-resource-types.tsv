@@ -310,6 +310,8 @@ AWS::ElasticLoadBalancingV2::ListenerCertificate	ElbV2CfnProvisioner
 AWS::ElasticLoadBalancingV2::ListenerRule	ElbV2CfnProvisioner
 AWS::ElasticLoadBalancingV2::LoadBalancer	ElbV2CfnProvisioner
 AWS::ElasticLoadBalancingV2::TargetGroup	ElbV2CfnProvisioner
+AWS::ElasticLoadBalancingV2::TrustStore	ElbV2TrustStoreCfnProvisioner
+AWS::ElasticLoadBalancingV2::TrustStoreRevocation	ElbV2TrustStoreCfnProvisioner
 AWS::Events::ApiDestination	EventsCfnProvisioner
 AWS::Events::Archive	EventsArchiveCfnProvisioner
 AWS::Events::Connection	EventsCfnProvisioner
