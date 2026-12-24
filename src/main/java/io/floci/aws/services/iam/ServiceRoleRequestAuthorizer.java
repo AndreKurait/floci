@@ -12,6 +12,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -33,8 +34,21 @@ public class ServiceRoleRequestAuthorizer {
      * @param servicePrincipal the service principal that assumes the role
      * @param sourceArn        the resource the service acts for, as the role's trust policy sees it in
      *                         {@code aws:SourceArn}; null when the service sends none
+     * @param externalId       the {@code sts:ExternalId} the customer configured for the assume request; null when the
+     *                         service sends none
      */
-    public record ServiceRole(String arn, String accountId, String servicePrincipal, String sourceArn) {
+    public record ServiceRole(String arn, String accountId, String servicePrincipal, String sourceArn,
+                              String externalId) {
+
+        /** A role of a service that sends no external ID. */
+        public ServiceRole(String arn, String accountId, String servicePrincipal, String sourceArn) {
+            this(arn, accountId, servicePrincipal, sourceArn, null);
+        }
+
+        /** The keys the assume request carries besides the source's. */
+        public Map<String, List<String>> requestKeys() {
+            return externalId == null ? Map.of() : Map.of("sts:ExternalId", List.of(externalId));
+        }
     }
 
     private final EmulatorConfig config;
@@ -65,8 +79,8 @@ public class ServiceRoleRequestAuthorizer {
         if (role.arn() == null || role.arn().isBlank()) {
             return Optional.of("No role is configured to perform " + operation + ".");
         }
-        Optional<String> refusal = serviceRoles.refusal(role.arn(), role.accountId(), role.servicePrincipal(),
-                role.sourceArn(), List.of());
+        Optional<String> refusal = serviceRoles.refusalWithRequestKeys(role.arn(), role.accountId(),
+                role.servicePrincipal(), role.sourceArn(), role.accountId(), role.requestKeys(), List.of());
         if (refusal.isPresent()) {
             return refusal;
         }

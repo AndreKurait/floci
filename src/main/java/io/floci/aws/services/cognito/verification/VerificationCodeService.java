@@ -89,12 +89,6 @@ public final class VerificationCodeService {
         return issueTracked(userPoolId, username, purpose, ttl, null, subject);
     }
 
-    /** As {@link #issue}, for a code of the user with {@code subject}. */
-    public String issueFor(String userPoolId, String username, VerificationCode.Purpose purpose, Duration ttl,
-                           String subject) {
-        return issueTrackedFor(userPoolId, username, purpose, ttl, subject).code();
-    }
-
     /** Bind the recipient before the code becomes visible to a concurrent confirmation or resend. */
     public String issueTo(String userPoolId, String username, VerificationCode.Purpose purpose, Duration ttl,
                           String destination) {

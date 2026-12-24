@@ -51,10 +51,13 @@ import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.services.cognito.model.WebAuthnConfiguration;
 import io.floci.aws.services.cognito.model.WebAuthnCredential;
 import io.floci.aws.services.cognito.verification.CognitoMessageDispatcher;
+import io.floci.aws.services.cognito.verification.CognitoSmsRole;
 import io.floci.aws.services.cognito.verification.CustomSenderCodeEncryptor;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
@@ -284,7 +287,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public CognitoService(StorageFactory storageFactory, EmulatorConfig emulatorConfig,
             RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
             SesService sesService, SnsService snsService, KmsService kmsService, Clock clock,
-            TlsCertificateManager certificateManager, ServiceCallAuthorizer serviceCallAuthorizer) {
+            TlsCertificateManager certificateManager, ServiceCallAuthorizer serviceCallAuthorizer,
+            ServiceRoleRequestAuthorizer serviceRoleRequests, ServiceRoleAuthorizer serviceRoles) {
         this(
                 storageFactory.create("cognito", "cognito-pools.json",
                         new TypeReference<Map<String, UserPool>>() {}),
@@ -310,7 +314,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 new CognitoTriggerInvoker(lambdaService, serviceCallAuthorizer),
                 acmService,
                 new VerificationCodeService(storageFactory, clock),
-                new CognitoMessageDispatcher(sesService, snsService, regionResolver),
+                new CognitoMessageDispatcher(sesService, snsService, regionResolver,
+                        new CognitoSmsRole(serviceRoleRequests, serviceRoles)),
                 certificateManager,
                 clock,
                 emulatorConfig.services().cognito().enforceTokenValidityLimits(),
@@ -2856,6 +2861,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         try {
             messageDispatcher.dispatchInvitation(pool, user, invitation.temporaryPassword(),
                     invitation.deliveryMediums(), invitation.customMessage());
+        } catch (CognitoSmsRole.RefusedException e) {
+            throw e;
         } catch (RuntimeException e) {
             LOG.warnv(e, "Failed to deliver the invitation for user {0} in pool {1}",
                     user.getUsername(), pool.getId());
@@ -4569,6 +4576,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 throw mapVerificationCodeException(e);
             } catch (CustomEmailSenderException e) {
                 throw e;
+            } catch (CognitoSmsRole.RefusedException e) {
+                rollbackSignUpConfirmationArtifacts(user);
+                throw e;
             } catch (RuntimeException e) {
                 rollbackSignUpConfirmationArtifacts(user);
                 throw new AwsException("CodeDeliveryFailureException",
@@ -4732,6 +4742,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         } catch (CustomEmailSenderException e) {
+            throw e;
+        } catch (CognitoSmsRole.RefusedException e) {
+            verificationCodeService.invalidatePrevious(pool.getId(), user.getUsername(),
+                    VerificationCode.Purpose.SIGNUP_CONFIRMATION);
             throw e;
         } catch (RuntimeException e) {
             verificationCodeService.invalidatePrevious(pool.getId(), user.getUsername(),
@@ -5613,14 +5627,21 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private void sendPasswordResetCode(UserPool pool, UserPoolClient client, CognitoUser user,
             DeliveryTarget deliveryTarget, Map<String, String> clientMetadata) {
         ensureVerificationWiring();
-        String code;
+        VerificationCodeService.IssuedCode issued;
         try {
-            code = verificationCodeService.issueFor(pool.getId(), user.getUsername(),
+            issued = verificationCodeService.issueTrackedFor(pool.getId(), user.getUsername(),
                     VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1), subjectOf(user));
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
-        deliverPasswordResetCode(pool, client, user, deliveryTarget, code, clientMetadata);
+        try {
+            deliverPasswordResetCode(pool, client, user, deliveryTarget, issued.code(), clientMetadata);
+        } catch (RuntimeException e) {
+            // Nobody got the code, so it does not hold up the next one.
+            verificationCodeService.invalidateIfCurrent(pool.getId(), user.getUsername(),
+                    VerificationCode.Purpose.PASSWORD_RESET, issued);
+            throw e;
+        }
     }
 
     private void deliverPasswordResetCode(UserPool pool, UserPoolClient client, CognitoUser user,
@@ -8284,6 +8305,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw mapVerificationCodeException(e);
         } catch (CustomEmailSenderException e) {
             // Measured: InitiateAuth answers the sender's own error, not InternalErrorException.
+            throw e;
+        } catch (CognitoSmsRole.RefusedException e) {
+            verificationCodeService.invalidatePrevious(pool.getId(), user.getUsername(), purpose);
             throw e;
         } catch (RuntimeException e) {
             // The code was already issued and stored before dispatch failed; invalidate it so

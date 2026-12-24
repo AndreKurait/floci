@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anySmsRole;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -42,7 +43,8 @@ class CognitoMessageDispatcherTest {
     void setUp() {
         ses = mock(SesService.class);
         sns = mock(SnsService.class);
-        dispatcher = new CognitoMessageDispatcher(ses, sns, new RegionResolver("us-east-1", "000000000000"));
+        dispatcher = new CognitoMessageDispatcher(ses, sns, new RegionResolver("us-east-1", "000000000000"),
+            anySmsRole());
     }
 
     @Test
@@ -488,7 +490,7 @@ class CognitoMessageDispatcherTest {
     @Test
     void dispatch_poolWithoutAnArnSendsFromTheDeploymentDefaultRegion() {
         CognitoMessageDispatcher china = new CognitoMessageDispatcher(ses, sns,
-            new RegionResolver("cn-northwest-1", "000000000000"));
+            new RegionResolver("cn-northwest-1", "000000000000"), anySmsRole());
 
         china.dispatch(pool(Map.of()), user("alice@example.com", null),
             VerificationCode.Purpose.SIGNUP_CONFIRMATION, "123456", List.of("EMAIL"));

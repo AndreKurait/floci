@@ -78,12 +78,15 @@ public final class CognitoMessageDispatcher {
     private final SesService ses;
     private final SnsService sns;
     private final RegionResolver regionResolver;
+    private final CognitoSmsRole smsRole;
 
     /** A pool sends from the Region its ARN names, and from {@code regionResolver}'s default when it names none. */
-    public CognitoMessageDispatcher(SesService ses, SnsService sns, RegionResolver regionResolver) {
+    public CognitoMessageDispatcher(SesService ses, SnsService sns, RegionResolver regionResolver,
+                                    CognitoSmsRole smsRole) {
         this.ses = ses;
         this.sns = sns;
         this.regionResolver = regionResolver;
+        this.smsRole = smsRole;
     }
 
     public void dispatch(UserPool pool, CognitoUser user, VerificationCode.Purpose purpose,
@@ -157,7 +160,7 @@ public final class CognitoMessageDispatcher {
             } else if ("SMS".equalsIgnoreCase(medium) && phone != null) {
                 String rawBody = stringOrNull(customMessageResponse, "smsMessage");
                 if (rawBody == null) rawBody = stringOr(resolveSmsTemplate(pool, template, purpose), DEFAULT_SMS_BODY);
-                sendSms(region, phone, renderTemplate(rawBody, code));
+                sendSms(pool, region, phone, renderTemplate(rawBody, code));
             }
         }
     }
@@ -199,7 +202,7 @@ public final class CognitoMessageDispatcher {
             String body = renderInvitation(firstNonNull(stringOrNull(customMessageResponse, "smsMessage"),
                 stringOrNull(template, "SMSMessage"), defaultBody), user.getUsername(), temporaryPassword);
             if (body != null) {
-                sends.add(() -> sendSms(region, phone, body));
+                sends.add(() -> sendSms(pool, region, phone, body));
             }
         }
 
@@ -256,7 +259,9 @@ public final class CognitoMessageDispatcher {
             .build());
     }
 
-    private void sendSms(String region, String phone, String body) {
+    private void sendSms(UserPool pool, String poolRegion, String phone, String body) {
+        String region = CognitoSmsRole.region(pool, poolRegion);
+        smsRole.check(pool, phone, body, region);
         sns.publish(
             null, null,
             phone,

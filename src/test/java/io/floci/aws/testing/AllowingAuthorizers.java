@@ -1,9 +1,11 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.cognito.verification.CognitoSmsRole;
 import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.scheduler.SchedulerExecutionRole;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
@@ -44,6 +46,11 @@ public final class AllowingAuthorizers {
     /** Lets every service assume every role. */
     public static ServiceRoleAuthorizer allowServiceRoles() {
         return allowing(ServiceRoleAuthorizer.class);
+    }
+
+    /** Lets every user pool send its SMS messages. */
+    public static CognitoSmsRole anySmsRole() {
+        return new CognitoSmsRole(allowing(ServiceRoleRequestAuthorizer.class), allowServiceRoles());
     }
 
     /** Lets Scheduler assume every execution role a schedule names. */

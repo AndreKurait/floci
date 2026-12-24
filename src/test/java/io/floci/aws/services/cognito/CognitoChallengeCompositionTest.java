@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.anySmsRole;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -57,7 +58,7 @@ class CognitoChallengeCompositionTest {
         lambda = mock(LambdaService.class);
         sns = mock(SnsService.class);
         dispatcher = new CognitoMessageDispatcher(mock(SesService.class), sns,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), anySmsRole());
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(eq("cognito"), eq("cognito-verification-codes.json"), any()))
                 .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory("000000000000"));

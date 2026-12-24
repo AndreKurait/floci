@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.anySmsRole;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -96,7 +97,7 @@ class CognitoSignUpTriggerReentrancyTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
                 regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()), null, codes,
-                new CognitoMessageDispatcher(null, smsService, regionResolver), null);
+                new CognitoMessageDispatcher(null, smsService, regionResolver, anySmsRole()), null);
     }
 
     @AfterEach
@@ -166,7 +167,7 @@ class CognitoSignUpTriggerReentrancyTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), userStore,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
                 regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()), null, codes,
-                new CognitoMessageDispatcher(null, sns, regionResolver), null);
+                new CognitoMessageDispatcher(null, sns, regionResolver, anySmsRole()), null);
         UserPool pool = pool(Map.of("PostConfirmation", FUNCTION));
         UserPoolClient client = client(pool);
         service.signUp(client.getClientId(), "alice", "Perm1234!", Map.of("phone_number", PHONE), Map.of(), Map.of());

@@ -58,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.anySmsRole;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -115,7 +116,8 @@ class CognitoCustomEmailSenderTest {
                 new CognitoTriggerInvoker(lambda, allowServiceCalls()),
                 mock(AcmService.class),
                 codes,
-                new CognitoMessageDispatcher(ses, sns, regionResolver), mock(TlsCertificateManager.class),
+                new CognitoMessageDispatcher(ses, sns, regionResolver, anySmsRole()),
+                mock(TlsCertificateManager.class),
                 Clock.systemUTC(), true, new CustomSenderCodeEncryptor(kms));
     }
 

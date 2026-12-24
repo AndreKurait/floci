@@ -123,6 +123,23 @@ needs with `DEVELOPER` in an alternate Region. A policy that names any Region's
 pool's alternate Region principal. Floci sends in the user pool's Region rather than the
 `SourceArn` Region, and does not apply `ReplyToEmailAddress` or `ConfigurationSet`.
 
+SMS messages that Cognito sends to users, such as sign-up, password reset, sign-in and MFA codes and
+invitations, go through Floci's SNS (readable at `/_aws/sns`), in the Region the pool's
+`SmsConfiguration` names (`SnsRegion`, or `Region` of `EumsSms`), otherwise in the pool's. With IAM
+enforcement on, each message is sent with the role the configuration names, as in the
+[developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-sms-settings.html):
+
+- The role has to trust `cognito-idp.amazonaws.com` for the pool (`aws:SourceArn`), its account
+  (`aws:SourceAccount`) and the configuration's `ExternalId` (`sts:ExternalId`). Otherwise the request that
+  sends the message fails with `InvalidSmsRoleTrustRelationshipException`.
+- `SnsCallerArn` has to allow `sns:Publish`. `CallerArn` of `EumsSms` has to allow
+  `sms-voice:SendTextMessage` on the ARN in `OriginationIdentity`, or on `*` when that names no ARN.
+  Otherwise the request fails with `InvalidSmsRoleAccessPolicyException`.
+
+A sign-up or `AdminCreateUser` that fails this way leaves no user. The role is checked when a message is
+sent, not when a pool is created or updated, and a pool with no `SmsConfiguration` sends without a role.
+Floci delivers the messages of both paths the same way and applies no other member of `EumsSms`.
+
 ### User Pool Tags
 
 | Action | Description |

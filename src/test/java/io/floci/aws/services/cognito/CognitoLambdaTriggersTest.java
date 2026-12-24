@@ -63,6 +63,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.anySmsRole;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -135,7 +136,7 @@ class CognitoLambdaTriggersTest {
                 users, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 "http://localhost:4566", regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
                 mock(AcmService.class),
-                verificationCodeService, new CognitoMessageDispatcher(ses, sns, regionResolver),
+                verificationCodeService, new CognitoMessageDispatcher(ses, sns, regionResolver, anySmsRole()),
                 mock(TlsCertificateManager.class));
     }
 
@@ -2780,7 +2781,8 @@ class CognitoLambdaTriggersTest {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         if (purpose != null) {
             when(verificationCodeService.issue(any(), any(), eq(purpose), any())).thenReturn(code);
-            when(verificationCodeService.issueFor(any(), any(), eq(purpose), any(), any())).thenReturn(code);
+            when(verificationCodeService.issueTrackedFor(any(), any(), eq(purpose), any(), any()))
+                    .thenReturn(new VerificationCodeService.IssuedCode(code, "test-hash"));
             when(verificationCodeService.issueTo(any(), any(), eq(purpose), any(), any())).thenReturn(code);
             when(verificationCodeService.issueTracked(any(), any(), eq(purpose), any()))
                     .thenReturn(new VerificationCodeService.IssuedCode(code, "test-hash"));
@@ -3258,8 +3260,8 @@ class CognitoLambdaTriggersTest {
         VerificationCodeService codes = inlineMock(VerificationCodeService.class);
         when(codes.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any(), any()))
                 .thenReturn("111222");
-        when(codes.issueFor(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any(), any()))
-                .thenReturn("333444");
+        when(codes.issueTrackedFor(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any(), any()))
+                .thenReturn(new VerificationCodeService.IssuedCode("333444", "reset-hash"));
         CognitoService svc = createServiceWithMessaging(mock(SesService.class), mock(SnsService.class), codes);
         UserPoolClient client = customMessageClient(svc,
                 customMessagePool(svc, Map.of("AutoVerifiedAttributes", List.of("email"))));
