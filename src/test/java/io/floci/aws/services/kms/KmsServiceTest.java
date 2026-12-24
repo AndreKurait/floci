@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -137,6 +138,38 @@ class KmsServiceTest {
         assertTrue(key.getArn().contains("key/"));
         assertEquals("my test key", key.getDescription());
         assertEquals("Enabled", key.getKeyState());
+    }
+
+    @Test
+    void aKeyWithTheChosenIdOfOneThatWaitsForItsDeletionTakesNothingOverFromIt() {
+        String id = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+        ChosenResourceId.during(id, () -> kmsService.createKey("before", REGION));
+        kmsService.createGrant(id, "arn:aws:iam::000000000000:role/reader", List.of("Decrypt"), REGION);
+        kmsService.createAlias("alias/before", id, REGION);
+        kmsService.encrypt(id, "secret".getBytes(StandardCharsets.UTF_8), REGION);
+        assertNotNull(kmsService.getKeyLastUsage(id, REGION).lastUse());
+        kmsService.scheduleKeyDeletion(id, 7, REGION);
+
+        ChosenResourceId.during(id, () -> kmsService.createKey("after", REGION));
+
+        assertEquals("after", kmsService.describeKey(id, REGION).getDescription());
+        assertEquals(List.of(), kmsService.listGrants(id, REGION, null, null, null, null).get("Grants"));
+        assertEquals(List.of(), kmsService.listAliases(id, REGION));
+        assertNull(kmsService.getKeyLastUsage(id, REGION).lastUse());
+    }
+
+    @Test
+    void aTagDoesNotGiveTheIdOfAKeyThatWaitsForItsDeletion() {
+        Map<String, String> tag = Map.of("floci:override-id", "fixed-key");
+        kmsService.createKey("before", null, tag, REGION);
+        kmsService.scheduleKeyDeletion("fixed-key", 7, REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> kmsService.createKey("after", null, tag, REGION));
+
+        assertEquals("AlreadyExistsException", refused.getErrorCode());
+        kmsService.cancelKeyDeletion("fixed-key", REGION);
+        assertEquals("before", kmsService.describeKey("fixed-key", REGION).getDescription());
     }
 
     @Test
