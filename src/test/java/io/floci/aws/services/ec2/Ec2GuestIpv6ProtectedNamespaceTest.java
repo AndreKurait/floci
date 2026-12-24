@@ -173,6 +173,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         when(config.network()).thenReturn(mapped.network());
         when(config.dns()).thenReturn(mapped.dns());
+        when(config.tls()).thenReturn(mapped.tls());
         when(config.services()).thenReturn(services);
         when(services.ec2()).thenReturn(mapped.services().ec2());
         EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
