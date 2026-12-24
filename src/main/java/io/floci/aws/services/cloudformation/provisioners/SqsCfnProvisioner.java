@@ -13,6 +13,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * CloudFormation provisioning for SQS: {@code AWS::SQS::Queue} and {@code AWS::SQS::QueuePolicy}.
@@ -112,6 +114,17 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
+    }
+
+    /** The policy's id names none of the queues it is taken off, which the resource keeps. */
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        if (!QUEUE_POLICY.equals(resource.getResourceType())) {
+            return Map.of();
+        }
+        ArrayNode requests = MAPPER.createArrayNode();
+        existing(readQueueUrls(resource), region).forEach(queue -> requests.add(clearing(queue)));
+        return Map.of("sqs:SetQueueAttributes", requests);
     }
 
     @Override
@@ -449,6 +462,9 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
         boolean create = !ctx.isUpdate();
         if (ctx.isUpdate()) {
+            // The queues still listed are asked for with the other properties of the update.
+            existing(leaving(priorQueues, queues), ctx.region())
+                    .forEach(queue -> ctx.requireCall(r, "sqs:SetQueueAttributes", clearing(queue)));
             snapshotQueuePolicies(r, priorQueues, queues, ctx.region());
         }
         if (create) {
@@ -500,17 +516,41 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 r.getAttributes().put(POLICY_TAKEOVER_ATTR, takenOver.toString());
             }
         }
-        // SQS keys a queue on the path of its URL, so the same queue under another host is still listed.
-        Set<String> currentQueues = new HashSet<>();
-        for (String queueUrl : queues) {
-            currentQueues.add(SqsService.extractQueuePath(queueUrl));
+        for (String priorQueue : leaving(priorQueues, queues)) {
+            attemptedQueues.add(priorQueue);
+            clearQueuePolicyUnlessClaimed(priorQueue, peers, region);
         }
-        for (String priorQueue : priorQueues) {
-            if (!currentQueues.contains(SqsService.extractQueuePath(priorQueue))) {
-                attemptedQueues.add(priorQueue);
-                clearQueuePolicyUnlessClaimed(priorQueue, peers, region);
+    }
+
+    /**
+     * The queues of {@code before} that are not in {@code after}. SQS keys a queue on the path of its URL, so the same
+     * queue under another host is still listed.
+     */
+    private static List<String> leaving(List<String> before, List<String> after) {
+        Set<String> kept = after.stream().map(SqsService::extractQueuePath).collect(Collectors.toSet());
+        return before.stream().filter(queue -> !kept.contains(SqsService.extractQueuePath(queue))).toList();
+    }
+
+    /** Those of {@code queues} that are still there: one that is gone has no policy to take off. */
+    private List<String> existing(List<String> queues, String region) {
+        return queues.stream().filter(queue -> {
+            try {
+                sqsService.getQueueAttributes(queue, List.of("Policy"), region);
+                return true;
+            } catch (AwsException e) {
+                if (!MISSING_QUEUE_CODES.contains(e.getErrorCode())) {
+                    throw e;
+                }
+                return false;
             }
-        }
+        }).toList();
+    }
+
+    /** The request that takes a queue's policy off: SQS has none of its own for that. */
+    private static ObjectNode clearing(String queueUrl) {
+        ObjectNode request = MAPPER.createObjectNode().put("QueueUrl", queueUrl);
+        request.putObject("Attributes").put("Policy", "");
+        return request;
     }
 
     /** The policy the queue holds when another resource of the stack ({@code peers}) wrote it, otherwise null. */

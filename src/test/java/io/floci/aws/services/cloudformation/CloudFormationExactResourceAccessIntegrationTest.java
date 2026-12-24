@@ -246,6 +246,37 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                 + "{\"Key\":\"InstanceIds\",\"Values\":[\"" + instance + "\"]}]");
     }
 
+    /** The policy of a queue is taken off it when the queue leaves the list, and with the resource. */
+    @Test
+    void aQueueLosesItsPolicyOnlyByWhoMaySetItsAttributes() {
+        String set = "sqs:SetQueueAttributes";
+        String queues = "arn:aws:sqs:us-east-1:" + account + ":" + suffix;
+        String first = queues + "-first";
+        String second = queues + "-second";
+        deploy("CreateStack", root, queuePolicy("{\"Ref\": \"First\"}, {\"Ref\": \"Second\"}"), "CREATE_COMPLETE");
+
+        String alone = queuePolicy("{\"Ref\": \"First\"}");
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", set, first)), alone, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + set + " on resource: " + second));
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", set, first), statement("Allow", set, second)),
+                alone, "UPDATE_COMPLETE");
+
+        String delete = allow("sqs:DeleteQueue");
+        assertDeleteRefused(set, first, delete + "," + statement("Allow", set, second));
+        deleteStack(caller(STACKS_ONLY, delete, statement("Allow", set, first)));
+    }
+
+    private String queuePolicy(String queues) {
+        return """
+                {"Resources": {
+                  "First": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%1$s-first"}},
+                  "Second": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%1$s-second"}},
+                  "Policy": {"Type": "AWS::SQS::QueuePolicy", "Properties": {"Queues": [%2$s], "PolicyDocument": {
+                    "Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "%3$s"},
+                      "Action": "sqs:SendMessage", "Resource": "*"}]}}}}}""".formatted(suffix, queues, account);
+    }
+
     /** A stack's put of a rule writes over the one that has the name, whoever made it. */
     @Test
     void aConfigRuleIsWrittenOverAndChangedOnlyByWhoMayPutThatRule() {
