@@ -18,6 +18,7 @@ AWS::ApiGateway::RestApi	ApiGatewayRestApiCfnProvisioner
 AWS::ApiGateway::Stage	ApiGatewayRestApiCfnProvisioner
 AWS::ApiGateway::UsagePlan	ApiGatewayUsagePlanCfnProvisioner
 AWS::ApiGateway::UsagePlanKey	ApiGatewayUsagePlanCfnProvisioner
+AWS::ApiGateway::VpcLink	ApiGatewayVpcLinkCfnProvisioner
 AWS::ApiGatewayV2::Api	ApiGatewayV2CfnProvisioner
 AWS::ApiGatewayV2::ApiMapping	ApiGatewayV2DomainCfnProvisioner
 AWS::ApiGatewayV2::Authorizer	ApiGatewayV2CfnProvisioner
@@ -101,6 +102,8 @@ AWS::CodeArtifact::Domain	CodeArtifactCfnProvisioner
 AWS::CodeArtifact::PackageGroup	CodeArtifactCfnProvisioner
 AWS::CodeArtifact::Repository	CodeArtifactCfnProvisioner
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner
+AWS::CodeBuild::ReportGroup	CodeBuildReportGroupCfnProvisioner
+AWS::CodeBuild::SourceCredential	CodeBuildReportGroupCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentGroup	CodeDeployDeploymentGroupCfnProvisioner
@@ -362,6 +365,7 @@ AWS::S3Vectors::VectorBucket	S3VectorsCfnProvisioner
 AWS::S3Vectors::VectorBucketPolicy	ResourcePolicyCfnProvisioner
 AWS::SES::ConfigurationSet	SesCfnProvisioner
 AWS::SES::ConfigurationSetEventDestination	SesEventDestinationCfnProvisioner
+AWS::SES::ContactList	SesContactListCfnProvisioner
 AWS::SES::EmailIdentity	SesCfnProvisioner
 AWS::SES::ReceiptRule	SesReceiptRuleCfnProvisioner
 AWS::SES::ReceiptRuleSet	SesReceiptRuleSetCfnProvisioner

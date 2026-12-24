@@ -89,6 +89,9 @@
     "UsagePlanId",
     "KeyType"
   ],
+  "AWS::ApiGateway::VpcLink": [
+    "TargetArns"
+  ],
   "AWS::ApiGatewayV2::Api": [
     "ProtocolType"
   ],
@@ -390,6 +393,13 @@
   ],
   "AWS::CodeBuild::Project": [
     "Name"
+  ],
+  "AWS::CodeBuild::ReportGroup": [
+    "Name",
+    "Type"
+  ],
+  "AWS::CodeBuild::SourceCredential": [
+    "ServerType"
   ],
   "AWS::CodeDeploy::Application": [
     "ApplicationName",
@@ -1714,6 +1724,9 @@
   ],
   "AWS::SES::ConfigurationSetEventDestination": [
     "ConfigurationSetName"
+  ],
+  "AWS::SES::ContactList": [
+    "ContactListName"
   ],
   "AWS::SES::EmailIdentity": [
     "EmailIdentity"

@@ -18,6 +18,7 @@ AWS::ApiGateway::RestApi	own
 AWS::ApiGateway::Stage	own
 AWS::ApiGateway::UsagePlan	own
 AWS::ApiGateway::UsagePlanKey	none:no property is updated in place
+AWS::ApiGateway::VpcLink	own
 AWS::ApiGatewayV2::Api	own
 AWS::ApiGatewayV2::ApiMapping	own
 AWS::ApiGatewayV2::Authorizer	own
@@ -101,6 +102,8 @@ AWS::CodeArtifact::Domain	own
 AWS::CodeArtifact::PackageGroup	own
 AWS::CodeArtifact::Repository	own
 AWS::CodeBuild::Project	none:the update keeps a property the template drops
+AWS::CodeBuild::ReportGroup	own
+AWS::CodeBuild::SourceCredential	own
 AWS::CodeDeploy::Application	own
 AWS::CodeDeploy::DeploymentConfig	own
 AWS::CodeDeploy::DeploymentGroup	own
@@ -362,6 +365,7 @@ AWS::S3Vectors::VectorBucket	own
 AWS::S3Vectors::VectorBucketPolicy	own
 AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
+AWS::SES::ContactList	own
 AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
 AWS::SES::ReceiptRuleSet	none:no property is updated in place

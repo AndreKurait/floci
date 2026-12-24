@@ -42,6 +42,7 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnPro
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayUsagePlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2DomainCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayVpcLinkCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigDeploymentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigHostedVersionCfnProvisioner;
@@ -79,6 +80,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchMetricStreamC
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeArtifactCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CodeBuildReportGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
@@ -223,6 +225,7 @@ import io.floci.aws.services.cloudformation.provisioners.SecretRotationScheduleC
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretsManagerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SesContactListCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesEventDestinationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesReceiptRuleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesReceiptRuleSetCfnProvisioner;
@@ -269,6 +272,7 @@ import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
+import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
@@ -357,6 +361,7 @@ import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ses.SesConfigurationSetService;
+import io.floci.aws.services.ses.SesContactService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
 import io.floci.aws.services.ses.SesService;
@@ -694,6 +699,10 @@ final class CfnProvisionerFixture {
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
+            discovered.add(new ApiGatewayVpcLinkCfnProvisioner(mock(ApiGatewayService.class)));
+            discovered.add(new CodeBuildReportGroupCfnProvisioner(mock(CodeBuildService.class),
+                    mock(RegionResolver.class)));
+            discovered.add(new SesContactListCfnProvisioner(mock(SesContactService.class), mock(RegionResolver.class)));
             discovered.add(new RamCfnProvisioner(mock(RamService.class),
                     new RegionResolver("us-east-1", "000000000000"), mock(CfnResourceAccess.class)));
             discovered.add(new CostAnomalyCfnProvisioner(mock(CostAnomalyService.class)));

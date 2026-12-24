@@ -9,6 +9,7 @@
     "AWS::AccessAnalyzer::Analyzer": "AWS::AccessAnalyzer::Analyzer",
     "AWS::AmazonMQ::Broker": "AWS::AmazonMQ::Broker",
     "AWS::AmazonMQ::Configuration": "AWS::AmazonMQ::Configuration",
+    "AWS::ApiGateway::VpcLink": "AWS::ApiGateway::VpcLink",
     "AWS::Athena::DataCatalog": "AWS::Athena::DataCatalog",
     "AWS::Athena::NamedQuery": "AWS::Athena::NamedQuery",
     "AWS::Athena::PreparedStatement": "AWS::Athena::PreparedStatement",
@@ -27,6 +28,8 @@
     "AWS::CodeArtifact::Domain": "AWS::CodeArtifact::Domain",
     "AWS::CodeArtifact::PackageGroup": "AWS::CodeArtifact::PackageGroup",
     "AWS::CodeArtifact::Repository": "AWS::CodeArtifact::Repository",
+    "AWS::CodeBuild::ReportGroup": "AWS::CodeBuild::ReportGroup",
+    "AWS::CodeBuild::SourceCredential": "AWS::CodeBuild::SourceCredential",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
     "AWS::Config::AggregationAuthorization": "AWS::Config::AggregationAuthorization",
     "AWS::Config::ConfigurationAggregator": "AWS::Config::ConfigurationAggregator",
@@ -108,6 +111,7 @@
     "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
     "AWS::Route53Resolver::ResolverRuleAssociation": "AWS::Route53Resolver::ResolverRuleAssociation",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
+    "AWS::SES::ContactList": "AWS::SES::ContactList",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
@@ -561,6 +565,41 @@
       "member": "AWS::AmazonMQ::Configuration/TagsEntry"
     },
     "AWS::AmazonMQ::Configuration/TagsEntry": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::ApiGateway::VpcLink": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Description": "String",
+        "Tags": "AWS::ApiGateway::VpcLink.Tags",
+        "TargetArns": "AWS::ApiGateway::VpcLink.TargetArns",
+        "VpcLinkId": "String"
+      },
+      "required": [
+        "Name",
+        "TargetArns"
+      ]
+    },
+    "AWS::ApiGateway::VpcLink.Tags": {
+      "type": "list",
+      "member": "AWS::ApiGateway::VpcLink/Tag",
+      "uniqueItems": true
+    },
+    "AWS::ApiGateway::VpcLink.TargetArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ApiGateway::VpcLink/Tag": {
       "type": "structure",
       "members": {
         "Value": "String",
@@ -2383,6 +2422,76 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 256
+    },
+    "AWS::CodeBuild::ReportGroup": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "ExportConfig": "AWS::CodeBuild::ReportGroup/ReportExportConfig",
+        "Arn": "String",
+        "DeleteReports": "Boolean",
+        "Tags": "AWS::CodeBuild::ReportGroup.Tags",
+        "Name": "String"
+      },
+      "required": [
+        "Type",
+        "ExportConfig"
+      ]
+    },
+    "AWS::CodeBuild::ReportGroup.Tags": {
+      "type": "list",
+      "member": "AWS::CodeBuild::ReportGroup/Tag",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::ReportGroup/ReportExportConfig": {
+      "type": "structure",
+      "members": {
+        "S3Destination": "AWS::CodeBuild::ReportGroup/S3ReportExportConfig",
+        "ExportConfigType": "String"
+      },
+      "required": [
+        "ExportConfigType"
+      ]
+    },
+    "AWS::CodeBuild::ReportGroup/S3ReportExportConfig": {
+      "type": "structure",
+      "members": {
+        "Path": "String",
+        "Bucket": "String",
+        "Packaging": "String",
+        "EncryptionKey": "String",
+        "BucketOwner": "String",
+        "EncryptionDisabled": "Boolean"
+      },
+      "required": [
+        "Bucket"
+      ]
+    },
+    "AWS::CodeBuild::ReportGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CodeBuild::SourceCredential": {
+      "type": "structure",
+      "members": {
+        "ServerType": "String",
+        "Token": "String",
+        "AuthType": "String",
+        "Arn": "String",
+        "Username": "String"
+      },
+      "required": [
+        "ServerType",
+        "Token",
+        "AuthType"
+      ]
     },
     "AWS::CodeDeploy::DeploymentConfig": {
       "type": "structure",
@@ -12588,6 +12697,84 @@
       "minLength": 36,
       "maxLength": 1024,
       "pattern": "^arn:aws[a-z0-9-]*:sns:[a-z0-9-]+:\\d{12}:[^:]+$"
+    },
+    "AWS::SES::ContactList": {
+      "type": "structure",
+      "members": {
+        "ContactListName": "AWS::SES::ContactList.ContactListName",
+        "Description": "AWS::SES::ContactList.Description",
+        "Topics": "AWS::SES::ContactList.Topics",
+        "Tags": "AWS::SES::ContactList.Tags"
+      }
+    },
+    "AWS::SES::ContactList.ContactListName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+    },
+    "AWS::SES::ContactList.Description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "AWS::SES::ContactList.Tags": {
+      "type": "list",
+      "member": "AWS::SES::ContactList/Tag",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::SES::ContactList.Topics": {
+      "type": "list",
+      "member": "AWS::SES::ContactList/Topic",
+      "minItems": 0,
+      "maxItems": 20
+    },
+    "AWS::SES::ContactList/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SES::ContactList/Tag.Key",
+        "Value": "AWS::SES::ContactList/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SES::ContactList/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SES::ContactList/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SES::ContactList/Topic": {
+      "type": "structure",
+      "members": {
+        "TopicName": "AWS::SES::ContactList/Topic.TopicName",
+        "DisplayName": "AWS::SES::ContactList/Topic.DisplayName",
+        "Description": "AWS::SES::ContactList/Topic.Description",
+        "DefaultSubscriptionStatus": "String"
+      },
+      "required": [
+        "TopicName",
+        "DisplayName",
+        "DefaultSubscriptionStatus"
+      ]
+    },
+    "AWS::SES::ContactList/Topic.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 500
+    },
+    "AWS::SES::ContactList/Topic.DisplayName": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 128
+    },
+    "AWS::SES::ContactList/Topic.TopicName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
     },
     "AWS::SQS::QueuePolicy": {
       "type": "structure",

@@ -52,6 +52,7 @@ AWS::CloudFront::ResponseHeadersPolicy
 AWS::CloudWatch::OTelEnrichment
 AWS::CloudWatch::ResourceMetricsConfiguration
 AWS::CodeBuild::Project
+AWS::CodeBuild::SourceCredential
 AWS::CodeDeploy::DeploymentConfig
 AWS::CodePipeline::CustomActionType
 AWS::CodePipeline::Pipeline
@@ -179,6 +180,7 @@ AWS::S3Vectors::Index
 AWS::S3Vectors::VectorBucket
 AWS::SES::ConfigurationSet
 AWS::SES::ConfigurationSetEventDestination
+AWS::SES::ContactList
 AWS::SES::EmailIdentity
 AWS::SES::ReceiptRule
 AWS::SES::ReceiptRuleSet

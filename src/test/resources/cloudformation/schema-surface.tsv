@@ -18,6 +18,7 @@ AWS::ApiGateway::RestApi	RestApiId,RootResourceId	ApiKeySourceType,BinaryMediaTy
 AWS::ApiGateway::Stage		AccessLogSetting,CacheClusterEnabled,CacheClusterSize,CanarySetting,ClientCertificateId,DeploymentId,Description,DocumentationVersion,MethodSettings,RestApiId,StageName,Tags,TracingEnabled,Variables
 AWS::ApiGateway::UsagePlan	Id	ApiStages,Description,Quota,Tags,Throttle,UsagePlanName
 AWS::ApiGateway::UsagePlanKey	Id	KeyId,KeyType,UsagePlanId
+AWS::ApiGateway::VpcLink	VpcLinkId	Description,Name,Tags,TargetArns
 AWS::ApiGatewayV2::Api	ApiEndpoint,ApiId,ExecuteApiArn	ApiKeySelectionExpression,BasePath,Body,BodyS3Location,CorsConfiguration,CredentialsArn,Description,DisableExecuteApiEndpoint,DisableSchemaValidation,FailOnWarnings,IpAddressType,Name,ProtocolType,RouteKey,RouteSelectionExpression,Tags,Target,Version
 AWS::ApiGatewayV2::ApiMapping	ApiMappingId	ApiId,ApiMappingKey,DomainName,Stage
 AWS::ApiGatewayV2::Authorizer	AuthorizerId	ApiId,AuthorizerCredentialsArn,AuthorizerPayloadFormatVersion,AuthorizerResultTtlInSeconds,AuthorizerType,AuthorizerUri,EnableSimpleResponses,IdentitySource,IdentityValidationExpression,JwtConfiguration,Name	iam:PassRole
@@ -100,6 +101,8 @@ AWS::CodeArtifact::Domain	Arn,EncryptionKey,Name,Owner	DomainName,PermissionsPol
 AWS::CodeArtifact::PackageGroup	Arn	ContactInfo,Description,DomainName,DomainOwner,OriginConfiguration,Pattern,Tags
 AWS::CodeArtifact::Repository	Arn,DomainOwner,Name	Description,DomainName,ExternalConnections,PermissionsPolicyDocument,RepositoryName,Tags,Upstreams
 AWS::CodeBuild::Project	Arn	Artifacts,AutoRetryLimit,BadgeEnabled,BuildBatchConfig,Cache,ConcurrentBuildLimit,Description,EncryptionKey,Environment,FileSystemLocations,LogsConfig,Name,QueuedTimeoutInMinutes,ResourceAccessRole,SecondaryArtifacts,SecondarySourceVersions,SecondarySources,ServiceRole,Source,SourceVersion,Tags,TimeoutInMinutes,Triggers,Visibility,VpcConfig	iam:PassRole
+AWS::CodeBuild::ReportGroup	Arn	DeleteReports,ExportConfig,Name,Tags,Type
+AWS::CodeBuild::SourceCredential	Arn	AuthType,ServerType,Token,Username
 AWS::CodeDeploy::Application		ApplicationName,ComputePlatform,Tags
 AWS::CodeDeploy::DeploymentConfig		ComputePlatform,DeploymentConfigName,MinimumHealthyHosts,TrafficRoutingConfig,ZonalConfig
 AWS::CodeDeploy::DeploymentGroup		AlarmConfiguration,ApplicationName,AutoRollbackConfiguration,AutoScalingGroups,BlueGreenDeploymentConfiguration,Deployment,DeploymentConfigName,DeploymentGroupName,DeploymentQueue,DeploymentStyle,ECSServices,Ec2DeploymentOptions,Ec2TagFilters,Ec2TagSet,LoadBalancerInfo,OnPremisesInstanceTagFilters,OnPremisesTagSet,OutdatedInstancesStrategy,ServiceRoleArn,Tags,TerminationHookEnabled,TriggerConfigurations	iam:PassRole
@@ -361,6 +364,7 @@ AWS::S3Vectors::VectorBucket	CreationTime,VectorBucketArn	EncryptionConfiguratio
 AWS::S3Vectors::VectorBucketPolicy		Policy,VectorBucketArn,VectorBucketName
 AWS::SES::ConfigurationSet		ArchivingOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
 AWS::SES::ConfigurationSetEventDestination	Id	ConfigurationSetName,EventDestination	iam:PassRole
+AWS::SES::ContactList		ContactListName,Description,Tags,Topics
 AWS::SES::EmailIdentity	DkimDNSTokenName1,DkimDNSTokenName2,DkimDNSTokenName3,DkimDNSTokenValue1,DkimDNSTokenValue2,DkimDNSTokenValue3	ConfigurationSetAttributes,DkimAttributes,DkimSigningAttributes,EmailIdentity,FeedbackAttributes,MailFromAttributes,Tags
 AWS::SES::ReceiptRule	RuleName	After,Rule,RuleSetName	iam:PassRole
 AWS::SES::ReceiptRuleSet		RuleSetName

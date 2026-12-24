@@ -265,6 +265,10 @@ notes:
   AWS::RAM::PrincipalAssociation: '`Ref` returns `<share ARN>|<principal>`; a principal that the share has already fails, and one outside the organization has to accept the invitation'
   AWS::RAM::ResourceAssociation: '`Ref` returns `<share ARN>|<resource ARN>`; a resource that the share has already fails'
   AWS::RAM::ResourceShare: '`Ref` returns the ARN; `AllowExternalPrincipals` is true when the template leaves it out; an update takes away the principals and resources that the template no longer lists; a permission of an account fails the share, and managed permissions are not looked at'
+  AWS::ApiGateway::VpcLink: '`Ref` returns the ID; an update leaves a description that the template drops'
+  AWS::CodeBuild::ReportGroup: '`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports'
+  AWS::CodeBuild::SourceCredential: '`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is ignored'
+  AWS::SES::ContactList: '`Ref` returns the name; an account has one list in a Region, so a second one fails; an update leaves a description or topics that the template drops'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region

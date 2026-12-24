@@ -53,6 +53,13 @@ Floci implements the CodeBuild API — stored-state management plus real build e
 | `ListSourceCredentials` | Returns stored credential metadata (no tokens) |
 | `DeleteSourceCredentials` | Removes source credentials by ARN |
 
+### CloudFormation
+
+A stack makes [`AWS::CodeBuild::ReportGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-reportgroup.html) and
+[`AWS::CodeBuild::SourceCredential`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-sourcecredential.html).
+A credential fails when the account has one for its `ServerType` and `AuthType`, so a stack never takes the place of one
+it did not make; another `AuthType` makes another credential. `DeleteReports` and `Username` are ignored.
+
 ### Images
 
 | Operation | Notes |

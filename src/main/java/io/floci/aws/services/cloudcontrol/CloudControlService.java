@@ -720,6 +720,9 @@ public class CloudControlService {
             case "AWS::RAM::ResourceShare" -> "Arn";
             case "AWS::CE::AnomalyMonitor" -> "MonitorArn";
             case "AWS::CE::AnomalySubscription" -> "SubscriptionArn";
+            case "AWS::CodeBuild::ReportGroup", "AWS::CodeBuild::SourceCredential" -> "Arn";
+            case "AWS::SES::ContactList" -> "ContactListName";
+            case "AWS::ApiGateway::VpcLink" -> "VpcLinkId";
             default -> "Id";
         };
     }

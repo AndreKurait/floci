@@ -1195,6 +1195,18 @@
     "a": {"Name": "one-{S}", "AllowExternalPrincipals": true, "Principals": ["111122223333"], "ResourceArns": ["arn:aws:ec2:us-east-1:000000000000:subnet/@{SubnetA}"], "PermissionArns": ["arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Name": "two-{S}", "AllowExternalPrincipals": false, "Principals": ["444455556666"], "ResourceArns": ["arn:aws:ec2:us-east-1:000000000000:subnet/@{SubnetB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "VpcLinkV1": {
+    "type": "AWS::ApiGateway::VpcLink",
+    "fixed": {"TargetArns": ["arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/net/one/1234567890123456"]},
+    "a": {"Name": "one-{S}", "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two-{S}", "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "ReportGroup": {
+    "type": "AWS::CodeBuild::ReportGroup",
+    "fixed": {"Name": "{S}", "Type": "TEST"},
+    "a": {"ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "@{BucketA}", "Path": "one", "Packaging": "ZIP", "EncryptionDisabled": true}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ExportConfig": {"ExportConfigType": "NO_EXPORT"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

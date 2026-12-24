@@ -18,6 +18,7 @@ AWS::ApiGateway::RestApi	provisioner
 AWS::ApiGateway::Stage	own:Moving a stage to another REST API can keep its name. Cleanup also needs the prior REST API id.
 AWS::ApiGateway::UsagePlan	unchecked:not read yet
 AWS::ApiGateway::UsagePlanKey	unchecked:not read yet
+AWS::ApiGateway::VpcLink	engine
 AWS::ApiGatewayV2::Api	unchecked:not read yet
 AWS::ApiGatewayV2::ApiMapping	own:The mapping checks the new cleanup record before discarding displaced domain names.
 AWS::ApiGatewayV2::Authorizer	unchecked:not read yet
@@ -101,6 +102,8 @@ AWS::CodeArtifact::Domain	engine
 AWS::CodeArtifact::PackageGroup	engine
 AWS::CodeArtifact::Repository	engine
 AWS::CodeBuild::Project	unchecked:not read yet
+AWS::CodeBuild::ReportGroup	engine
+AWS::CodeBuild::SourceCredential	engine
 AWS::CodeDeploy::Application	engine
 AWS::CodeDeploy::DeploymentConfig	engine
 AWS::CodeDeploy::DeploymentGroup	engine
@@ -362,6 +365,7 @@ AWS::S3Vectors::VectorBucket	engine
 AWS::S3Vectors::VectorBucketPolicy	engine
 AWS::SES::ConfigurationSet	own:Recovery restores the prior tag keys before taking the replacement snapshot.
 AWS::SES::ConfigurationSetEventDestination	own:Cleanup addresses the destination by configuration set and name.
+AWS::SES::ContactList	engine
 AWS::SES::EmailIdentity	own:Recovery can restore the prior physical id and attributes before recording the new attempt.
 AWS::SES::ReceiptRule	own:Cleanup addresses the rule by rule set and name.
 AWS::SES::ReceiptRuleSet	engine

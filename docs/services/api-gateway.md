@@ -1112,6 +1112,8 @@ REST API VPC links also support `GetTags`, `TagResource` and `UntagResource` wit
 `arn:{partition}:apigateway:{region}::/vpclinks/{vpcLinkId}`. Creation tags and later updates
 are shared with `GetVpcLink`; tagging does not replace the link. These are REST API (v1)
 links, separate from HTTP API (v2) VPC links.
+A stack makes one with [`AWS::ApiGateway::VpcLink`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-vpclink.html);
+other `TargetArns` replace it.
 
 ### Examples
 
