@@ -25,6 +25,7 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
@@ -54,10 +55,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -74,8 +71,6 @@ import java.util.stream.Stream;
 public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(ElbV2VpcNetworkManager.class);
     static final int PROXY_PORT = 1080;
-    /** As many zones as a Region offers at most, so a load balancer's or an endpoint's zones all start at once. */
-    static final int CONNECT_CONCURRENCY = 8;
     /** How often the nodes of a new load balancer are started before it has failed. */
     static final int START_ATTEMPTS = 5;
     static final String ENI_LABEL = "io.floci.elbv2.network-interface";
@@ -420,52 +415,6 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     }
 
     /**
-     * Runs {@code launches}, one for each interface of a load balancer or an endpoint, at once, though no more than
-     * {@link #CONNECT_CONCURRENCY}, and returns their results in order. All end before a failure is thrown, so the
-     * caller's cleanup races none of them.
-     */
-    static <T> List<T> together(String account, String region, List<Supplier<T>> launches) {
-        if (launches.isEmpty()) {
-            return List.of();
-        }
-        if (launches.size() == 1) {
-            return List.of(launches.getFirst().get());
-        }
-        List<Future<T>> started = new ArrayList<>();
-        List<StartTimes> times = new ArrayList<>();
-        try (ExecutorService workers = Executors.newFixedThreadPool(Math.min(CONNECT_CONCURRENCY, launches.size()),
-                Thread.ofVirtual().factory())) {
-            for (Supplier<T> launch : launches) {
-                Supplier<T> timed = StartTimes.beside(times, launch);
-                started.add(workers.submit(() -> RequestScopes.callAs(account, region, timed)));
-            }
-        }
-        StartTimes.longest(times);
-        List<T> results = new ArrayList<>();
-        RuntimeException failure = null;
-        for (Future<T> launch : started) {
-            try {
-                results.add(launch.get());
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while connecting network interfaces", interrupted);
-            } catch (ExecutionException failed) {
-                RuntimeException cause = failed.getCause() instanceof RuntimeException runtime ? runtime
-                        : new IllegalStateException("Could not connect a network interface", failed.getCause());
-                if (failure == null) {
-                    failure = cause;
-                } else if (failure != cause) {
-                    failure.addSuppressed(cause);
-                }
-            }
-        }
-        if (failure != null) {
-            throw failure;
-        }
-        return List.copyOf(results);
-    }
-
-    /**
      * Gives a node's interface the load balancer's security groups and returns their IDs. An Application Load Balancer
      * created without any takes its VPC's default group. A Network Load Balancer goes without and filters nothing.
      */
@@ -531,7 +480,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 String source = launches.get(zone).eni().getPrivateIpAddress();
                 proxies.add(() -> startProxy(attachment, source));
             }
-            together(account, region, proxies);
+            InterfaceLaunches.together(account, region, proxies);
             if (frontendsEnabled()) {
                 frontends.reconcile(started.stream().map(Attachment::eniId).toList());
             }
@@ -568,8 +517,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
 
     private static <T> List<Attachment> eachAtOnce(String account, String region, List<T> batch,
                                                    Function<T, Attachment> work) {
-        return together(account, region, batch.stream().<Supplier<Attachment>>map(member -> () -> work.apply(member))
-                .toList());
+        return InterfaceLaunches.together(account, region,
+                batch.stream().<Supplier<Attachment>>map(member -> () -> work.apply(member)).toList());
     }
 
     private Attachment startProxy(Attachment attachment, String source) {
