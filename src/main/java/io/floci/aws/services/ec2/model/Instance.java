@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -39,7 +40,8 @@ public class Instance {
     private String keyName;
     private String keyPairPublicKey;
     private List<GroupIdentifier> securityGroups = new ArrayList<>();
-    private List<InstanceNetworkInterface> networkInterfaces = new ArrayList<>();
+    /** Other requests walk through them while an attachment or the end of the instance changes them. */
+    private List<InstanceNetworkInterface> networkInterfaces = new CopyOnWriteArrayList<>();
     private String architecture;
     private String hypervisor = "xen";
     private String virtualizationType = "hvm";
@@ -249,7 +251,9 @@ public class Instance {
     public void setSecurityGroups(List<GroupIdentifier> securityGroups) { this.securityGroups = securityGroups; }
 
     public List<InstanceNetworkInterface> getNetworkInterfaces() { return networkInterfaces; }
-    public void setNetworkInterfaces(List<InstanceNetworkInterface> networkInterfaces) { this.networkInterfaces = networkInterfaces; }
+    public void setNetworkInterfaces(List<InstanceNetworkInterface> networkInterfaces) {
+        this.networkInterfaces = networkInterfaces == null ? null : new CopyOnWriteArrayList<>(networkInterfaces);
+    }
 
     public String getArchitecture() { return architecture; }
     public void setArchitecture(String architecture) { this.architecture = architecture; }
