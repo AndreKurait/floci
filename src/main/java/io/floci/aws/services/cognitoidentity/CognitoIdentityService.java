@@ -485,7 +485,8 @@ public class CognitoIdentityService implements StoredResourceArns {
                     "Invalid login token. Not a valid OpenId Connect identity token.", 400);
         }
         if (userPoolId.isPresent()) {
-            if (!userPoolId.equals(userPools.verifiedIssuingPoolId(token))) {
+            if (!userPoolId.equals(userPools.inAccountOf(userPoolId.get(),
+                    () -> userPools.verifiedIssuingPoolId(token)))) {
                 throw new AwsException("NotAuthorizedException",
                         "Invalid login token. Couldn't verify signed token.", 400);
             }
@@ -533,7 +534,8 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         boolean checked = appClientEntries(pool, provider, token).stream()
                 .anyMatch(CognitoIdentityProvider::isServerSideTokenCheck);
-        if (checked && userPools.identityTokenIsInactive(userPoolId.get(), token)) {
+        if (checked && userPools.inAccountOf(userPoolId.get(),
+                () -> userPools.identityTokenIsInactive(userPoolId.get(), token))) {
             throw new AwsException("NotAuthorizedException", "Token is inactive", 400);
         }
     }
@@ -1146,7 +1148,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         return identity;
     }
 
-    /** A public call names no account, so a user pool behind the identity pool is looked up in the pool's own. */
+    /** A public call names no account, so it runs in the identity pool's own. */
     private static <T> T inAccountOf(IdentityPool pool, String region, Supplier<T> call) {
         return RequestScopes.callAs(pool.getAccountId(), region, call);
     }
