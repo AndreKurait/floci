@@ -82,6 +82,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -933,6 +934,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public int putTargets(String ruleName, String busName, List<Target> newTargets, String region) {
         validateTargetSettings(newTargets);
         InputTransformerValidation.requireModel(newTargets);
+        newTargets.forEach(EventBridgeService::requireOneInput);
         newTargets.forEach(InputTransformerValidation::validate);
         newTargets.forEach(appSyncTargetValidator::validate);
         return upsertTargets(ruleName, busName, newTargets, region);
@@ -957,6 +959,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
         }
         return putTargets(ruleName, busName, newTargets, region);
+    }
+
+    private static void requireOneInput(Target target) {
+        long inputs = Stream.of(target.getInput(), target.getInputPath(), target.getInputTransformer())
+                .filter(Objects::nonNull).count();
+        if (inputs > 1) {
+            throw new AwsException("ValidationException", "Only one of Input, InputPath, or InputTransformer must be "
+                    + "provided for target " + target.getId() + ".", 400);
+        }
     }
 
     private static boolean namesAnotherAccountsService(String targetArn, String busAccount) {

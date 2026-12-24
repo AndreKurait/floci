@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
@@ -250,6 +251,22 @@ class EventBridgeInputTransformerIntegrationTest {
         assertTrue(message.startsWith("1 validation error detected: Value '{v"), message);
         assertTrue(message.endsWith("}' at 'targets.1.member.inputTransformer.inputPathsMap' failed to satisfy "
                 + "constraint: Member must have length less than or equal to 100"), message);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"Input\":\"{}\",\"InputPath\":\"$.detail\"",
+            "\"Input\":\"{}\",\"InputTransformer\":{\"InputTemplate\":\"{}\"}",
+            "\"InputPath\":\"$.detail\",\"InputTransformer\":{\"InputTemplate\":\"{}\"}"})
+    void aTargetWithMoreThanOneInputIsRefused(String inputs) {
+        request("AWSEvents.PutTargets", """
+                {"Rule":"eb-it-limits","Targets":[
+                 {"Id":"T0","Arn":"arn:aws:sqs:us-east-1:000000000000:eb-it-limits",%s}]}
+                """.formatted(inputs))
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(
+                    "Only one of Input, InputPath, or InputTransformer must be provided for target T0."));
     }
 
     private static void assertRefused(Map<String, Object> transformer, String message) {
