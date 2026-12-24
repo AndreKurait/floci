@@ -55,6 +55,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1224,6 +1225,59 @@ class VpcPublicPeerRoutingTest {
             publications.put(listeners.eni(), () -> manager.publishFrontendListeners(List.of(listeners)));
         }
         return sideBySide(publications);
+    }
+
+    @Test
+    void anErrorInAPassIsNoSuccessForTheCallsThatShareIt() throws Exception {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        frontend("zone-c", 4);
+        AtomicBoolean failed = new AtomicBoolean();
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenAnswer(invocation -> {
+            if (failed.compareAndSet(false, true)) {
+                throw new NoClassDefFoundError("a class of the topology");
+            }
+            return List.of(gateway);
+        });
+        List<String> done = new CopyOnWriteArrayList<>();
+        Map<String, Runnable> calls = new LinkedHashMap<>();
+        for (int host = 2; host <= 4; host++) {
+            VpcRoutingManager.FrontendListeners listeners =
+                    listeners("zone-" + (char) ('a' + host - 2), host, Set.of(443));
+            calls.put(listeners.eni(), () -> {
+                try {
+                    manager.publishFrontendListeners(List.of(listeners));
+                    done.add(listeners.eni());
+                } catch (NoClassDefFoundError own) {
+                    throw new IllegalStateException(own);
+                }
+            });
+        }
+
+        assertEquals(Set.of("zone-a", "zone-b", "zone-c"), sideBySide(calls).keySet());
+
+        assertEquals(List.of(), done);
+        manager.publishFrontendListeners(List.of(listeners("zone-c", 4, Set.of(443))));
+        assertTrue(latest("zone-c").contains(" tcp dport { 443 }"));
+    }
+
+    @Test
+    void aFrontendThatPublishesAllOfItAlreadyKeepsServingWhileAnotherChanges() {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(443))));
+        List<Boolean> served = new ArrayList<>();
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenAnswer(invocation -> {
+            served.add(manager.publicFrontendTransport(ACCOUNT, REGION, "zone-a").isPresent());
+            served.add(manager.publicFrontendTransport(ACCOUNT, REGION, "zone-b").isPresent());
+            return List.of(gateway);
+        });
+
+        manager.publishFrontendListeners(
+                List.of(listeners("zone-a", 2, Set.of(443)), listeners("zone-b", 3, Set.of(443))));
+
+        assertEquals(List.of(true, false), served.subList(0, 2));
+        assertTrue(manager.publicFrontendTransport(ACCOUNT, REGION, "zone-b").isPresent());
     }
 
     /** Such as the nodes of a cluster: with passes for each of them, what starts meanwhile waits for all. */
