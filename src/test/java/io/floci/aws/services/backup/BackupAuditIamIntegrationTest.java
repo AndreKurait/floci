@@ -101,6 +101,104 @@ class BackupAuditIamIntegrationTest {
         }
     }
 
+    /** Get, Update and Delete name a restore testing plan by its name alone, so IAM looks up the ARN it is stored under. */
+    @Test
+    void aRestoreTestingPlanIsJudgedByItsStoredArnAndTags() throws Exception {
+        try (BackupClient admin = client("test", "test")) {
+            String allowed = name("rt_data");
+            String other = name("rt_web");
+            try {
+                restoreTestingPlan(admin, other, "web");
+                String arn = restoreTestingPlan(admin, allowed, "data");
+                try (SignedIamUsers.User user = user("Allow", "backup:*RestoreTestingPlan", arn)) {
+                    reachesOnly(user, allowed, arn, other);
+                }
+                String recreated = restoreTestingPlan(admin, allowed, "data");
+                try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "backup-audit-", "access",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Action\":\"backup:*RestoreTestingPlan\",\"Resource\":\"*\","
+                                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}]}")) {
+                    reachesOnly(user, allowed, recreated, other);
+                }
+            } finally {
+                // Deleting a plan that was never created, or is already gone, is no error.
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed));
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(other));
+            }
+        }
+    }
+
+    /** A selection is judged by its plan, whatever resources it protects, and its role needs iam:PassRole. */
+    @Test
+    void aRestoreTestingSelectionIsJudgedByItsPlanAndTheRoleItPasses() throws Exception {
+        try (BackupClient admin = client("test", "test")) {
+            String allowed = name("rt_own");
+            String other = name("rt_other");
+            String role = name("rt_role");
+            assertEquals(200, SignedIamUsers.iam(endpoint, "CreateRole", Map.of("RoleName", role,
+                    "AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                            + "\"Principal\":{\"Service\":\"backup.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"))
+                    .statusCode());
+            String roleArn = "arn:aws:iam::000000000000:role/" + role;
+            try {
+                String plan = "{\"Effect\":\"Allow\",\"Action\":\"backup:*RestoreTestingSelection*\",\"Resource\":\""
+                        + restoreTestingPlan(admin, allowed, "data") + "\"}";
+                restoreTestingPlan(admin, other, "data");
+                try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "backup-audit-", "access",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[" + plan + "]}");
+                     BackupClient caller = client(user.accessKeyId(), user.secretAccessKey())) {
+                    denied(() -> selection(caller, allowed, roleArn, "arn:aws:dynamodb:us-east-1:000000000000:table/t"));
+                }
+                try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "backup-audit-", "access",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[" + plan
+                                + ",{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"" + roleArn + "\"}]}");
+                     BackupClient caller = client(user.accessKeyId(), user.secretAccessKey())) {
+                    denied(() -> selection(caller, other, roleArn, "arn:aws:dynamodb:us-east-1:000000000000:table/t"));
+                    denied(() -> caller.listRestoreTestingSelections(r -> r.restoreTestingPlanName(other)));
+                    assertEquals(0, admin.listRestoreTestingSelections(r -> r.restoreTestingPlanName(other))
+                            .restoreTestingSelections().size());
+                    selection(caller, allowed, roleArn, "arn:aws:dynamodb:us-east-1:000000000000:table/t");
+                    assertEquals(roleArn, caller.getRestoreTestingSelection(r -> r.restoreTestingPlanName(allowed)
+                            .restoreTestingSelectionName("chosen")).restoreTestingSelection().iamRoleArn());
+                    caller.deleteRestoreTestingSelection(r -> r.restoreTestingPlanName(allowed)
+                            .restoreTestingSelectionName("chosen"));
+                }
+            } finally {
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed));
+                admin.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(other));
+                SignedIamUsers.iam(endpoint, "DeleteRole", Map.of("RoleName", role));
+            }
+        }
+    }
+
+    private static void selection(BackupClient caller, String plan, String roleArn, String resourceArn) {
+        caller.createRestoreTestingSelection(r -> r.restoreTestingPlanName(plan).restoreTestingSelection(
+                s -> s.restoreTestingSelectionName("chosen").protectedResourceType("DynamoDB").iamRoleArn(roleArn)
+                        .protectedResourceArns(resourceArn)));
+    }
+
+    /** Gets, updates and deletes {@code allowed} as {@code user}, and is denied all three on {@code other}. */
+    private void reachesOnly(SignedIamUsers.User user, String allowed, String arn, String other) {
+        try (BackupClient caller = client(user.accessKeyId(), user.secretAccessKey())) {
+            denied(() -> caller.getRestoreTestingPlan(r -> r.restoreTestingPlanName(other)));
+            denied(() -> caller.updateRestoreTestingPlan(r -> r.restoreTestingPlanName(other)
+                    .restoreTestingPlan(p -> p.startWindowHours(2))));
+            denied(() -> caller.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(other)));
+            assertEquals(arn, caller.getRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed))
+                    .restoreTestingPlan().restoreTestingPlanArn());
+            assertEquals(arn, caller.updateRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed)
+                    .restoreTestingPlan(p -> p.startWindowHours(2))).restoreTestingPlanArn());
+            caller.deleteRestoreTestingPlan(r -> r.restoreTestingPlanName(allowed));
+        }
+    }
+
+    private static String restoreTestingPlan(BackupClient admin, String name, String team) {
+        return admin.createRestoreTestingPlan(r -> r.tags(Map.of("team", team)).restoreTestingPlan(
+                p -> p.restoreTestingPlanName(name).scheduleExpression("cron(0 5 ? * * *)")
+                        .recoveryPointSelection(s -> s.algorithm("LATEST_WITHIN_WINDOW").includeVaults("*")
+                                .recoveryPointTypesWithStrings("SNAPSHOT")))).restoreTestingPlanArn();
+    }
+
     private static String name(String label) {
         return label + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
