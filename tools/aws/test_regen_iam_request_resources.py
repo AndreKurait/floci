@@ -338,6 +338,26 @@ def test_a_rest_xml_request_is_read_for_its_path_and_query_members_alone():
         assert r.located_members(models, "GetThing") == ({"Id": "{Id}", "Marker": "?Marker"}, {}), protocol
 
 
+def test_a_rest_xml_request_with_every_member_in_its_body_is_read_for_the_strings_there():
+    # CloudFront's DeleteRealtimeLogConfig names a configuration by a `Name` or an `ARN`, both optional.
+    formats = {"log-config": "arn:${Partition}:svc::${Account}:log-config/${Name}"}
+    shapes = {"String": {"type": "string"}, "Long": {"type": "long"}, "In": {"type": "structure", "members": {
+        "Name": {"shape": "String", "documentation": "<p>The name of the log configuration to delete.</p>"},
+        "ARN": {"shape": "String", "documentation": "<p>The Amazon Resource Name (ARN) of the log configuration to "
+                                                    "delete.</p>"},
+        "SamplingRate": {"shape": "Long"}}}}
+    models = {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "rest-xml"},
+                      "operations": {"DeleteLogConfig": {"input": {"shape": "In"}}}, "shapes": shapes}}
+    located = {"ARN": "<ARN>", "Name": "<Name>"}
+    assert r.located_members(models, "DeleteLogConfig") == (located, {})
+    assert all(r.LOCATED_RE.match(where) for where in located.values())
+    by_arn, by_name = {"types": ["log-config"], "arn": "ARN"}, {"type": "log-config", "fill": {"Name": "Name"}}
+    assert r.read_resources("svc:DeleteLogConfig", ["log-config"], formats, models) == [by_arn, by_name]
+    # An ARN the request always gives names it, and the name may be a new one.
+    shapes["In"]["required"] = ["ARN"]
+    assert r.read_resources("svc:DeleteLogConfig", ["log-config"], formats, models) == [by_arn]
+
+
 def test_a_member_in_a_header_is_located_by_the_headers_name():
     # SageMaker Runtime's InvokeEndpoint names the inference component it invokes in a header; a map of the headers a
     # prefix names (S3's x-amz-meta-) is no one member's value.
@@ -3277,9 +3297,15 @@ def test_a_member_one_client_locates_and_another_carries_in_a_body_it_reads_is_l
     two = model({"GetThing": {"ThingName": "String"}})
     rest_models(monkeypatch, {"one": "svc"})
     assert r.located_members({"one": one, "two": two}, "GetThing") == ({}, {"one": {"ThingName": "{ThingName}"}})
-    # A REST-XML body is not read, so a client carrying the member there leaves it shared.
+    # A REST-XML body beside a path that names something is not read, so a client carrying the member there leaves it
+    # shared; one that carries every member there locates it in its element.
+    xml = rest_model({"GetThing": {"ThingName": "String", "Marker": "String"}}, {"GetThing": {"Marker": "querystring:m"}})
+    xml["metadata"]["protocol"] = "rest-xml"
+    assert r.located_members({"one": one, "two": xml}, "GetThing") == ({"ThingName": "{ThingName}", "Marker": "?m"}, {})
+    rest_models(monkeypatch, {"one": "svc", "two": "svc"})
     xml = {**two, "metadata": {**two.get("metadata", {}), "protocol": "rest-xml"}}
-    assert r.located_members({"one": one, "two": xml}, "GetThing") == ({"ThingName": "{ThingName}"}, {})
+    assert r.located_members({"one": one, "two": xml}, "GetThing") == (
+        {}, {"one": {"ThingName": "{ThingName}"}, "two": {"ThingName": "<ThingName>"}})
     rest_models(monkeypatch, {})
     with pytest.raises(ValueError, match="one has no vendored routes"):
         r.located_members({"one": one, "two": two}, "GetThing")
@@ -4506,11 +4532,19 @@ def test_a_member_whose_documentation_names_the_type_fills_it_or_is_found_by_its
     # A type named only past the word the documentation stops at names nothing: a pipeline execution is no pipeline.
     runs = {"svc": documented("GetRun", {"id": ("String", "The ID of the pipeline execution.")})}
     assert r.with_documented("svc:GetRun", ["pipeline"], DOCUMENTED, runs, []) == []
-    # A type an ARN member of the request already holds takes no other member: an update's Name is the new name.
+    # A type an ARN member the request always gives holds takes no other member: an update's Name is the new name.
     held = [{"types": ["pipeline"], "arn": "PipelineArn"}]
     updates = {"svc": documented("UpdatePipeline", {"Name": ("String", "The name of the pipeline."),
                                                     "PipelineArn": ("String", "The ARN of the pipeline.")})}
+    updates["svc"]["shapes"]["In"]["required"] = ["PipelineArn"]
     assert r.with_documented("svc:UpdatePipeline", ["pipeline"], DOCUMENTED, updates, held) == held
+    # Beside an ARN it may leave out, the name is the other way to name it, but not a create's, of what it makes.
+    updates["svc"]["shapes"]["In"]["required"] = []
+    assert r.with_documented("svc:UpdatePipeline", ["pipeline"], DOCUMENTED, updates, held) == [
+        *held, {"type": "pipeline", "fill": {"PipelineName": "Name"}}]
+    creates = {"svc": {**updates["svc"], "operations": {
+        "CreatePipeline": updates["svc"]["operations"]["UpdatePipeline"]}}}
+    assert r.with_documented("svc:CreatePipeline", ["pipeline"], DOCUMENTED, creates, held) == held
 
 
 def test_a_bare_member_documented_as_nothing_but_the_types_id_or_name_is_that():
@@ -6104,6 +6138,7 @@ def test_being_ends_a_types_name_in_documentation():
     # "Name of the workflow being run", Glue's GetWorkflowRun's Name.
     formats = {"workflow": "arn:${Partition}:svc:${Region}:${Account}:workflow/${WorkflowName}"}
     assert r.doc_names("name of the workflow being run", "workflow", formats)
+    assert r.doc_names("the name for this workflow configuration", "workflow-config", {})
     assert not r.doc_names("name of the workflowrun being run", "workflow", formats)
 
 

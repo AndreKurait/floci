@@ -1923,7 +1923,8 @@ public final class RequestResources {
     /**
      * The value the request gives each member the table locates, by the member's name: a path label's from
      * {@code labels}, a query parameter's first value, a header's value, the value at a position of its JSON body
-     * ({@link #bodyValue}); none for one the request does not give, or gives an empty header.
+     * ({@link #bodyValue}), the text of the first element of the name in its XML body, which its handler reads too;
+     * none for one the request does not give, or gives an empty header.
      */
     private static Map<String, String> locatedValues(Map<String, String> located, ContainerRequestContext ctx,
                                                      Map<String, String> labels) {
@@ -1934,6 +1935,8 @@ public final class RequestResources {
             String value = position.matches() ? bodyValue(ctx, position.group(1).substring(1).split("\\."))
                     : where.startsWith("{") ? labels.get(where.substring(1, where.length() - 1))
                     : where.startsWith("^") ? headerValue(ctx, where.substring(1))
+                    : where.startsWith("<") ? XmlParser.extractFirst(IamConditionContextResolver.sentText(ctx),
+                            where.substring(1, where.length() - 1), null)
                     : query == null ? null : query.getFirst(where.substring(1));
             if (value != null) {
                 values.put(member, value);

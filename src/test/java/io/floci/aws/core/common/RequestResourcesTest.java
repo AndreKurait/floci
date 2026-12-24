@@ -22,6 +22,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -3384,6 +3385,27 @@ class RequestResourcesTest {
         assertEquals(List.of(domain), RequestResources.of("es:DescribeDomain",
                 rest("GET", "{\"DomainName\":\"other\"}", Map.of()), "aws", "us-east-1", "111111111111", null,
                 Map.of("DomainName", "logs")));
+    }
+
+    /**
+     * A member the table locates in an element of a REST-XML body is the first element of that name, as the handler
+     * takes it, in the charset the request names; an empty one names nothing, nor does a body with none.
+     */
+    @Test
+    void aRestXmlRequestsMemberIsReadFromTheElementTheTableLocatesItIn() {
+        String config = "arn:aws:cloudfront::111111111111:realtime-log-config/";
+        assertEquals(List.of(config + "portal"), realtimeLogConfigs("application/xml", StandardCharsets.UTF_8,
+                "<Extra><Name>portal</Name></Extra><Name>other</Name>"));
+        assertEquals(List.of(config + "shop", config + "portal"), realtimeLogConfigs("application/xml;charset=UTF-16BE",
+                StandardCharsets.UTF_16BE, "<Name>portal</Name><ARN>" + config + "shop</ARN>"));
+        assertEquals(List.of(), realtimeLogConfigs("application/xml", StandardCharsets.UTF_8, "<Name></Name>"));
+        assertEquals(List.of(), realtimeLogConfigs("application/xml", StandardCharsets.UTF_8, ""));
+    }
+
+    private static List<String> realtimeLogConfigs(String mediaType, Charset charset, String elements) {
+        ContainerRequestContext request = request(mediaType,
+                ("<DeleteRealtimeLogConfigRequest>" + elements + "</DeleteRealtimeLogConfigRequest>").getBytes(charset));
+        return RequestResources.of("cloudfront:DeleteRealtimeLogConfig", request, "aws", "us-east-1", "111111111111");
     }
 
     /**

@@ -456,7 +456,7 @@ public class CloudFrontController {
         try {
             XmlParser.XmlElement request = XmlParser.extractElementTree(body, "VerifyDnsConfigurationRequest");
             List<DnsConfiguration> configurations = service.verifyDnsConfiguration(
-                    tenantText(request, "Identifier"), tenantText(request, "Domain"));
+                    XmlParser.extractFirst(body, "Identifier", null), tenantText(request, "Domain"));
             XmlBuilder xml = new XmlBuilder().start("VerifyDnsConfigurationResult", NS).start("DnsConfigurationList");
             for (DnsConfiguration configuration : configurations) {
                 xml.start("DnsConfiguration")

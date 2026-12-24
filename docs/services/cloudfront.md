@@ -362,6 +362,9 @@ These operations store what they are given and return it, so code that manages t
 | `DeleteRealtimeLogConfig` | POST | `/2020-05-31/delete-realtime-log-config` |
 | `ListRealtimeLogConfigs` | GET | `/2020-05-31/realtime-log-config` |
 
+With IAM enforcement enabled, a get, an update and a delete are checked on the ARN of the configuration their
+`Name` or `ARN` names.
+
 #### Field-level encryption
 
 | Operation | Method | Path |

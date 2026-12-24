@@ -114,11 +114,13 @@ names none, is checked on `*`, as AWS checks it.
 A REST request (`rest-json`) carries members in its path and its query as well as its body: a label of its path,
 `{DomainName}`, and a parameter of its query, `?arn`, are members as its body's are, under their botocore names, and
 the file records where each is (`located`), which the reader lays over the body from the path the request was routed
-by and its query. A member the clients of an operation carry in different places is recorded under each client
+by and its query. So are the strings of a REST-XML request that carries every member in its body, by their element,
+`<HostedZoneId>`. A member the clients of an operation carry in different places is recorded under each client
 (`locatedApart`: S3's CreateBucket carries its `Bucket` as `{Bucket}`, S3 Control's as `{name}`), the request's
-vendored route telling its client. A REST-XML request's body is not read, so an operation naming what it acts on there
-by a shape named as the type and `Key` (S3's DeleteObjects, `Delete.Objects[].Key`) is recorded `unread`, and the
-reader leaves it to its service, as checked on the rest of its request it would be checked on none of what it names.
+vendored route telling its client. Nothing else of a REST-XML request's body is read, so an operation naming what it
+acts on there by a shape named as the type and `Key` (S3's DeleteObjects, `Delete.Objects[].Key`) is recorded `unread`,
+and the reader leaves it to its service, as checked on the rest of its request it would be checked on none of what it
+names.
 A namespace read this way also takes the operations of each botocore model Floci reads REST routes
 for under it (`regen_rest_routes.MODELS`) that the reference lists for none of its clients, each checked as the action
 of its own name with that action's resource types when the reference has that action, and left out when it does not:
@@ -1280,15 +1282,16 @@ CREATING_RE = re.compile(r"^(Create|Run|Allocate|Register|Put|Import|Copy|Reques
 SUBJECT_RE = re.compile(r"^[A-Z][a-z]+")
 # The protocols whose requests RequestResources reads: form parameters or a JSON or CBOR body.
 READ_PROTOCOLS = {"json", "query", "ec2", "smithy-rpc-v2-cbor", "rest-json"}
-# Protocols whose requests are read for the members a request carries in its path, query and headers alone:
-# RequestResources reads those the same way whatever the protocol, while a REST-XML body is not one it reads.
+# Protocols whose requests are read for the members a request carries in its path, query and headers, or, where it
+# carries none there, for the strings right in its body (`_element`): RequestResources reads those the same way
+# whatever the protocol, while it reads no more of a REST-XML body.
 LOCATED_ONLY_PROTOCOLS = {"rest-xml"}
 BODY_LOCATIONS = (None, "")
 # Where a REST request carries a member outside its body, as the file writes it: a label of its path, `{Name}`, a
 # parameter of its query, `?name`, or a header, `^Name` (SageMaker Runtime's InvokeEndpoint names the inference
-# component it invokes in `X-Amzn-SageMaker-Inference-Component`). A label may hold a hyphen, as API Gateway v2's
-# `/v2/tags/{resource-arn}` does.
-LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+|\^[A-Za-z0-9-]+)$")
+# component it invokes in `X-Amzn-SageMaker-Inference-Component`); or in which element of an XML body, `<Name>`. A label
+# may hold a hyphen, as API Gateway v2's `/v2/tags/{resource-arn}` does.
+LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+|\^[A-Za-z0-9-]+|<[A-Za-z0-9]+>)$")
 
 
 @functools.lru_cache(maxsize=1 << 18)
@@ -2599,7 +2602,7 @@ DOC_STOP = {"to", "that", "you", "for", "which", "created", "from", "in", "of", 
 # "The name of the pipeline", "Specifies the name or the CloudTrail ARN of the trail", "The ID of the delivery", "The URL of
 # the queue".
 DOC_NAMES_RE = re.compile(r"^(?:specifies )?(?:the |a |an )?(?:unique )?(?:name|id|identifier|url)"
-                          r"(?: or (?:the )?(?:[a-z]+ )?arn)? (?:of|for) (?:the |a |an )?(?P<phrase>.+)$")
+                          r"(?: or (?:the )?(?:[a-z]+ )?arn)? (?:of|for) (?:the |a |an |this )?(?P<phrase>.+)$")
 # "A list of service-generated unique DB Instance Ids belonging to the DB Cluster".
 DOC_LIST_RE = re.compile(r"^(?:a |the )?(?:list of )?(?:service-generated |unique )*(?P<phrase>[a-z][a-z0-9 -]*?) "
                          r"(?:ids|names|identifiers)\b")
@@ -2670,9 +2673,11 @@ def doc_names(lead: str, kind: str, formats: dict[str, str]) -> bool:
     want to delete" names a `streamprocessor`, "The ID of the pipeline execution" no `pipeline`. A hyphenated word
     before it qualifies it: "The URL of a dead-letter queue" names a `queue`. So does `managed` before a node group,
     the only kind EKS has ("The name of the managed node group to update"), and no other `managed`: a managed job
-    template of IoT is none of the account's job templates."""
+    template of IoT is none of the account's job templates. A type named a `config` is spelled out: "The name of the
+    real-time log configuration to delete" names a `realtime-log-config`."""
     word = RESOURCE_PART_RE.match(formats.get(kind, ""))
     targets = {re.sub(r"[^a-z0-9]", "", kind.lower())} | ({re.sub(r"[^a-z0-9]", "", word.group(1).lower())} if word else set())
+    targets |= {target + "uration" for target in targets if target.endswith("config")}
     for regex in (DOC_NAMES_RE, DOC_LIST_RE):
         match = regex.match(lead)
         if not match:
@@ -2773,10 +2778,11 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
     found: dict[str, dict] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
-        if spec is None or "input" not in spec or _reading(model) != "all":
+        if spec is None or "input" not in spec or _reading(model) is None:
             continue
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
-            if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
+            if member.get("location") not in BODY_LOCATIONS and _located(member) is None \
+                    or _reading(model) == "located" and _element(model, operation, name) is None:
                 continue
             shape = model["shapes"][member["shape"]]
             entries = [(name, member, shape)]
@@ -3053,13 +3059,15 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         resource["types"] = [kind for kind in resource["types"] if not names_child(kind)]
     resources = [resource for resource in resources if "arn" not in resource or resource["types"]]
     used = {path.removesuffix("[]") for resource in resources for path in resource.get("fill", {}).values()}
+    required = required_members(models, name)
     for kind in kinds:
         variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
-        # A type an ARN member of the request already holds is named there (`UpdateAccelerator`'s `AcceleratorArn`,
-        # whose `Name` is the new name).
+        # A type an ARN member the request always gives holds is named there (`UpdateAccelerator`'s `AcceleratorArn`,
+        # whose `Name` is the new name); beside one it may leave out, a name names the type too (CloudFront's
+        # `DeleteRealtimeLogConfig`), unless it is a create's, of what it makes.
         if any("arn" in resource and "." not in resource["arn"] and kind in resource["types"]
                and (stem(resource["arn"]) in ("", "resource") or related(stem(resource["arn"]), stem(kind)))
-               for resource in resources):
+               and (creating or resource["arn"].removesuffix("[]") in required) for resource in resources):
             continue
         current = next((resource for resource in resources if resource.get("type") == kind
                         and not {"find", "when", "unless"} & set(resource)), None)
@@ -3435,6 +3443,13 @@ def optional_members(models: dict[str, dict], operation: str) -> set[str]:
     return found
 
 
+def required_members(models: dict[str, dict], operation: str) -> set[str]:
+    """The top-level members the operation's request must give, in each client that has it."""
+    needed = [set(model["shapes"][spec["input"]["shape"]].get("required", [])) for model in models.values()
+              if "input" in (spec := model["operations"].get(operation, {}))]
+    return set.intersection(*needed) if needed else set()
+
+
 def exclusive_name_find(models: dict[str, dict], operation: str, kind: str, formats: dict[str, str],
                         facts: dict[str, dict], selector: str) -> list[dict]:
     """The type, found by its service by the one member documented as its name given instead of `selector`, the id
@@ -3523,7 +3538,8 @@ def request_members(models: dict[str, dict], operation: str) -> dict[str, str]:
         for name, member in root.get("members", {}).items():
             if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
                 continue
-            if reading == "located" and member.get("location") in BODY_LOCATIONS:
+            if reading == "located" and member.get("location") in BODY_LOCATIONS \
+                    and _element(model, operation, name) is None:
                 continue
             shape = model["shapes"][member["shape"]]
             if _strings(model, shape) is not None:
@@ -3580,7 +3596,8 @@ def enum_members(models: dict[str, dict], operation: str) -> dict[str, set[str]]
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
             if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
                 continue
-            if reading == "located" and member.get("location") in BODY_LOCATIONS:
+            if reading == "located" and member.get("location") in BODY_LOCATIONS \
+                    and _element(model, operation, name) is None:
                 continue
             values = model["shapes"][member["shape"]].get("enum")
             if values:
@@ -3677,7 +3694,8 @@ def string_patterns(models: dict[str, dict], operation: str) -> dict[str, set[st
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
             if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
                 continue
-            if reading == "located" and member.get("location") in BODY_LOCATIONS:
+            if reading == "located" and member.get("location") in BODY_LOCATIONS \
+                    and _element(model, operation, name) is None:
                 continue
             shape = model["shapes"][member["shape"]]
             if _strings(model, shape) is None:
@@ -3759,7 +3777,7 @@ def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, 
         locating = bool(({"rest-json"} | LOCATED_ONLY_PROTOCOLS) & _protocols(model))
         found: dict[str, str] = {}
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
-            where = _located(member)
+            where = _located(member) or _element(model, operation, name)
             if where is None and _reading(model) == "all" and member.get("location") in BODY_LOCATIONS:
                 in_body.setdefault(name, set()).add(client)
             shape = model["shapes"][member["shape"]]
@@ -3794,6 +3812,19 @@ def _located(member: dict) -> str | None:
     if member.get("location") == "header":
         return "^" + member.get("locationName", "")
     return None
+
+
+def _element(model: dict, operation: str, name: str) -> str | None:
+    """Where the body of a REST-XML request that carries every member there holds one that is a string, as
+    `located_members` writes it: `<Name>`, the element of that name. CloudFront's `DeleteRealtimeLogConfig` names a
+    configuration by a `Name` or an `ARN` its path does not have. None for any other member, a request whose path, query
+    or headers carry one, and another protocol's."""
+    members = model["shapes"][model["operations"][operation]["input"]["shape"]]["members"]
+    if not LOCATED_ONLY_PROTOCOLS & _protocols(model) \
+            or any(member.get("location") not in BODY_LOCATIONS for member in members.values()) \
+            or model["shapes"][members[name]["shape"]]["type"] != "string":
+        return None
+    return "<" + members[name].get("locationName", name) + ">"
 
 
 def _strings(model: dict, shape: dict) -> str | None:

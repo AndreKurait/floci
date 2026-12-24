@@ -14,6 +14,7 @@ import org.junit.jupiter.api.extension.AfterAllCallback;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.NoSuchCloudWatchLogsLogGroupException;
 import software.amazon.awssdk.services.route53.model.Route53Exception;
 import software.amazon.awssdk.services.route53.model.Tag;
 import software.amazon.awssdk.services.route53.model.TagResourceType;
@@ -99,6 +100,36 @@ class Route53HostedZonesIamEnforcementIntegrationTest {
                     .then().statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
             assertEquals(zone, bare(root.getHostedZone(r -> r.id(zone)).hostedZone().id()));
         }
+    }
+
+    @Test
+    void aZonesQueriesAreLoggedOnlyWithAGrantOnTheZoneTheBodyNames() {
+        String group = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:/aws/route53/none";
+        String key = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"route53:CreateQueryLoggingConfig","Resource":"%s"}]}
+                """.formatted(zoneArn(selectedZone)));
+        String refused = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"route53:*","Resource":"*"},
+                {"Effect":"Deny","Action":"route53:CreateQueryLoggingConfig","Resource":"%s"}]}
+                """.formatted(zoneArn(selectedZone)));
+        try (Route53Client client = client(key)) {
+            // The zone may be logged, and its handler finds no such log group.
+            assertThrows(NoSuchCloudWatchLogsLogGroupException.class, () -> client.createQueryLoggingConfig(r ->
+                    r.hostedZoneId(selectedZone).cloudWatchLogsLogGroupArn(group)));
+            assertDenied(() -> client.createQueryLoggingConfig(r -> r.hostedZoneId(otherZone)
+                    .cloudWatchLogsLogGroupArn(group)));
+        }
+        // Named in the body as Route 53 returns its id, the zone is the same one.
+        given().header("Authorization", auth(refused, "route53")).contentType("application/xml")
+                .body("""
+                        <CreateQueryLoggingConfigRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/">
+                        <HostedZoneId>/hostedzone/%s</HostedZoneId>
+                        <CloudWatchLogsLogGroupArn>%s</CloudWatchLogsLogGroupArn></CreateQueryLoggingConfigRequest>
+                        """.formatted(selectedZone, group))
+                .post("/2013-04-01/queryloggingconfig")
+                .then().statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
     }
 
     @Test

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -1365,17 +1366,21 @@ class RequestResourceMembersTest {
                     });
                     // A member the table locates in a REST request's path, query or headers goes there, where the
                     // reader takes it from, and the body and the form give it another value, which names nothing.
-                    // REST map selectors have no Query form encoding, so they are checked only as JSON.
+                    // REST map selectors have no Query form encoding, so they are checked only as JSON, and a member
+                    // in an element of an XML body only as XML.
                     Map<String, String> located = table.located().getOrDefault(operation.getKey(), Map.of());
                     Map<String, String> labels = new LinkedHashMap<>();
                     MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
                     Map<String, String> headers = new LinkedHashMap<>();
+                    StringBuilder elements = new StringBuilder();
                     given.forEach((member, value) -> {
                         String where = member.field() == null && !member.list() ? located.get(member.name()) : null;
                         if (where != null && where.startsWith("{")) {
                             labels.put(where.substring(1, where.length() - 1), value);
                         } else if (where != null && where.startsWith("^")) {
                             headers.put(where.substring(1), value);
+                        } else if (where != null && where.startsWith("<")) {
+                            elements.append(where).append(value).append("</").append(where.substring(1));
                         } else if (where != null) {
                             query.add(where.substring(1), value);
                         }
@@ -1411,12 +1416,13 @@ class RequestResourceMembersTest {
                             resource.used() ? type : null);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
-                    ContainerRequestContext sentJson = routedAt(sentWith(servedBy(json(body.toString()),
-                            resource.endpoint(), protocol), query, headers), resource.route());
+                    ContainerRequestContext sentBody = routedAt(sentWith(servedBy(elements.isEmpty()
+                            ? json(body.toString()) : xml(elements.toString()), resource.endpoint(), protocol), query,
+                            headers), resource.route());
                     assertEquals(beside(named, operation.getKey(), resource, table, namespace, true),
-                            RequestResources.of(operation.getKey(), sentJson, "aws", "us-east-1", "000000000000",
+                            RequestResources.of(operation.getKey(), sentBody, "aws", "us-east-1", "000000000000",
                                     stored, labels), body + " " + labels + " " + query + " " + headers);
-                    if (given.keySet().stream().noneMatch(Member::map)) {
+                    if (elements.isEmpty() && given.keySet().stream().noneMatch(Member::map)) {
                         ContainerRequestContext sentForm = routedAt(sentWith(servedBy(form(form.toString()),
                                 resource.endpoint(), protocol), query, headers), resource.route());
                         assertEquals(beside(named, operation.getKey(), resource, table, namespace, false),
@@ -1441,6 +1447,7 @@ class RequestResourceMembersTest {
             Map<String, String> labels = new LinkedHashMap<>();
             MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
             Map<String, String> headers = new LinkedHashMap<>();
+            StringBuilder elements = new StringBuilder();
             Map<String, String> located = table.located().getOrDefault(operation.getKey(), Map.of());
             // A member the table locates in a REST request's path, query or headers goes there (CodeArtifact's
             // CreateDomain names its domain in ?domain), where the reader takes it from.
@@ -1450,6 +1457,8 @@ class RequestResourceMembersTest {
                     labels.put(where.substring(1, where.length() - 1), "x");
                 } else if (where != null && where.startsWith("^")) {
                     headers.put(where.substring(1), "x");
+                } else if (where != null && where.startsWith("<")) {
+                    elements.append(where).append("x</").append(where.substring(1));
                 } else if (where != null) {
                     query.add(where.substring(1), "x");
                 } else {
@@ -1458,14 +1467,14 @@ class RequestResourceMembersTest {
             });
             String expected = expected(table.formats().get(namespace).get(made.types().getFirst()).format(), made,
                     "000000000000");
-            assertEquals(List.of(expected), RequestResources.created(operation.getKey(), null,
-                    sentWith(json(body.toString()), query, headers), "aws", "us-east-1", "000000000000", labels),
+            Supplier<ContainerRequestContext> sent = () -> sentWith(elements.isEmpty() ? json(body.toString())
+                    : xml(elements.toString()), query, headers);
+            assertEquals(List.of(expected), RequestResources.created(operation.getKey(), null, sent.get(), "aws", "us-east-1", "000000000000", labels),
                     body + " " + labels + " " + query + " " + headers);
             if (table.types().getOrDefault(operation.getKey(), List.of()).isEmpty()
                     && table.operations().getOrDefault(operation.getKey(), List.of()).isEmpty()) {
-                assertEquals(List.of(), RequestResources.of(operation.getKey(),
-                        sentWith(json(body.toString()), query, headers), "aws", "us-east-1", "000000000000", null,
-                        labels));
+                assertEquals(List.of(), RequestResources.of(operation.getKey(), sent.get(), "aws", "us-east-1",
+                        "000000000000", null, labels));
             }
         }));
     }
@@ -2305,6 +2314,10 @@ class RequestResourceMembersTest {
 
     private static ContainerRequestContext json(String body) {
         return request("application/x-amz-json-1.1", body);
+    }
+
+    private static ContainerRequestContext xml(String elements) {
+        return request("application/xml", "<Request>" + elements + "</Request>");
     }
 
     private static ContainerRequestContext form(String body) {

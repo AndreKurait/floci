@@ -107,7 +107,7 @@ final class RequestResourceMembers {
     private static final Pattern MINTED_SUFFIX = Pattern.compile("[-_.]\\?+");
     /**
      * A member a REST request carries outside its body, by its name, and where: a path label, a query parameter or a
-     * header.
+     * header; or in an XML body, and in which element.
      */
     private static final Pattern LOCATED_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
     /** A member of a resource's record, a structure's member after the structure's: {@code models.modelArn}. */
@@ -117,7 +117,8 @@ final class RequestResourceMembers {
     /** An action, as a policy names it: {@code bedrock:InvokeModel}. */
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Z][A-Za-z0-9]*");
     /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does, and a header does. */
-    private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+|\\^[A-Za-z0-9-]+");
+    private static final Pattern LOCATION =
+            Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+|\\^[A-Za-z0-9-]+|<[A-Za-z0-9]+>");
     // A botocore client, as the vendored routes name its model, an older API version of it as <client>@<apiVersion>.
     private static final Pattern CLIENT = Pattern.compile("[a-z0-9][a-z0-9-]*(?:@[0-9]{4}-[0-9]{2}-[0-9]{2})?");
     // A member of a request's body at any depth: Delete.Objects[].Key.
@@ -798,12 +799,12 @@ final class RequestResourceMembers {
      * namespace's ARN formats, and the namespaces it reads, those not read yet, and the others with resource types. A
      * Query request's list whose members botocore names is sent under that name ({@code queryLists}, by the list's
      * path: GetClusterCredentials' {@code DbGroups.DbGroup.N}, {@code {"DbGroups": "DbGroup"}}), not {@code member}. A
-     * located member is a label of the request's path, {@code {Label}}, a parameter of its query, {@code ?name}, or a
-     * header, {@code ^Name}, by the member's name, and one the clients of an operation locate apart is under each
-     * client ({@code locatedApart}), whose vendored route tells a request's client. Each operation's {@code forwarded}
-     * requests are those its service makes to another as the caller, and its {@code statements} those it makes as the
-     * caller to run each statement its request may carry. An {@code unread} operation names what it acts on in a body
-     * the reader does not read. An operation AWS authorizes by actions its request's parts each take has its
+     * located member is a label of the request's path, {@code {Label}}, a parameter of its query, {@code ?name}, a
+     * header, {@code ^Name}, or an element of its XML body, {@code <Name>}, by the member's name, and one the clients
+     * of an operation locate apart is under each client ({@code locatedApart}), whose vendored route tells a request's
+     * client. Each operation's {@code forwarded} requests are those its service makes to another as the caller, and its
+     * {@code statements} those it makes as the caller to run each statement its request may carry. An {@code unread}
+     * operation names what it acts on in a body the reader does not read. An operation AWS authorizes by actions its request's parts each take has its
      * resources under the one each is checked as ({@code checkedAs}, in the order the file gives the actions: KMS's
      * ReEncrypt, {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its destination key; a
      * DynamoDB transaction's items and PartiQL statements), and none in {@code operations}.
@@ -1254,7 +1255,7 @@ final class RequestResourceMembers {
                         || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                     throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
                             + member.getKey() + " at " + member.getValue()
-                            + ", no path label, query parameter or header");
+                            + ", no path label, query parameter, header or element");
                 }
                 where.put(member.getKey(), JsonNodes.asText(member.getValue()));
             });
@@ -1278,7 +1279,7 @@ final class RequestResourceMembers {
                             || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                         throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
                                 + member.getKey() + " at " + member.getValue() + " for " + client.getKey()
-                                + ", no client's path label, query parameter or header");
+                                + ", no client's path label, query parameter, header or element");
                     }
                     members.put(member.getKey(), JsonNodes.asText(member.getValue()));
                 });

@@ -33,7 +33,7 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `DeleteHealthCheck` | `DELETE /2013-04-01/healthcheck/{HealthCheckId}` |
 | `ListHealthChecks` | `GET /2013-04-01/healthcheck` |
 | `UpdateHealthCheck` | `POST /2013-04-01/healthcheck/{HealthCheckId}` |
-| `CreateQueryLoggingConfig` | `POST /2013-04-01/queryloggingconfig`. One configuration per hosted zone; the log group must exist in the caller's account and, with IAM enforcement on, a CloudWatch Logs resource policy must allow `route53.amazonaws.com` to write to it. |
+| `CreateQueryLoggingConfig` | `POST /2013-04-01/queryloggingconfig`. One configuration per hosted zone; the log group must exist in the caller's account and, with IAM enforcement on, a CloudWatch Logs resource policy must allow `route53.amazonaws.com` to write to it, and the caller is checked on the hosted zone's ARN. |
 | `GetQueryLoggingConfig` | `GET /2013-04-01/queryloggingconfig/{Id}` |
 | `DeleteQueryLoggingConfig` | `DELETE /2013-04-01/queryloggingconfig/{Id}` |
 | `ListQueryLoggingConfigs` | `GET /2013-04-01/queryloggingconfig`. Filters by `hostedzoneid`; paginates with `maxresults` / `nexttoken`. |

@@ -5766,13 +5766,21 @@
         "update": [
           {
             "action": "cloudfront:UpdateRealtimeLogConfig",
-            "call": "cloudfront:UpdateRealtimeLogConfig"
+            "call": "cloudfront:UpdateRealtimeLogConfig",
+            "members": {
+              "ARN": "Arn",
+              "Name": "Name"
+            }
           }
         ],
         "delete": [
           {
             "action": "cloudfront:DeleteRealtimeLogConfig",
-            "call": "cloudfront:DeleteRealtimeLogConfig"
+            "call": "cloudfront:DeleteRealtimeLogConfig",
+            "members": {
+              "ARN": "Arn",
+              "Name": "Name"
+            }
           }
         ]
       }
@@ -22020,7 +22028,6 @@
             "action": "lambda:PutFunctionCodeSigningConfig",
             "call": "lambda:PutFunctionCodeSigningConfig",
             "members": {
-              "CodeSigningConfigArn": "CodeSigningConfigArn",
               "FunctionName": "FunctionName"
             }
           },
@@ -28658,7 +28665,10 @@
           },
           {
             "action": "route53:CreateQueryLoggingConfig",
-            "call": "route53:CreateQueryLoggingConfig"
+            "call": "route53:CreateQueryLoggingConfig",
+            "members": {
+              "HostedZoneId": "Id"
+            }
           },
           {
             "action": "route53:DeleteQueryLoggingConfig",
@@ -28700,13 +28710,19 @@
           "create": [
             {
               "action": "route53:CreateQueryLoggingConfig",
-              "call": "route53:CreateQueryLoggingConfig"
+              "call": "route53:CreateQueryLoggingConfig",
+              "members": {
+                "HostedZoneId": "Id"
+              }
             }
           ],
           "give": [
             {
               "action": "route53:CreateQueryLoggingConfig",
-              "call": "route53:CreateQueryLoggingConfig"
+              "call": "route53:CreateQueryLoggingConfig",
+              "members": {
+                "HostedZoneId": "Id"
+              }
             }
           ],
           "take": [
@@ -28760,7 +28776,11 @@
         "create": [
           {
             "action": "route53:CreateQueryLoggingConfig",
-            "call": "route53:CreateQueryLoggingConfig"
+            "call": "route53:CreateQueryLoggingConfig",
+            "members": {
+              "CloudWatchLogsLogGroupArn": "CloudWatchLogsLogGroupArn",
+              "HostedZoneId": "HostedZoneId"
+            }
           }
         ],
         "delete": [
@@ -32253,8 +32273,8 @@
             "action": "sagemaker:CreateEndpoint",
             "call": "sagemaker:CreateEndpoint",
             "members": {
-              "EndpointName": "EndpointName",
-              "EndpointConfigName": "EndpointConfigName"
+              "EndpointConfigName": "EndpointConfigName",
+              "EndpointName": "EndpointName"
             },
             "requestTags": true
           }

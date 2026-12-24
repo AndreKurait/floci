@@ -3884,6 +3884,14 @@ public class IamConditionContextResolver {
         return body == null ? null : new String(body, StandardCharsets.UTF_8);
     }
 
+    /** The request's body as the text its handler is given, in the charset its media type names, UTF-8 without one. */
+    static String sentText(ContainerRequestContext ctx) {
+        byte[] body = bufferEntity(ctx);
+        MediaType mediaType = ResteasyRequests.mediaType(ctx);
+        return body == null ? null
+                : new String(body, mediaType == null ? StandardCharsets.UTF_8 : charsetOf(mediaType));
+    }
+
     /**
      * Whether an S3 delete or retention change that sends {@code x-amz-bypass-governance-retention}
      * overrides governance-mode retention, which is when AWS requires {@code s3:BypassGovernanceRetention}
