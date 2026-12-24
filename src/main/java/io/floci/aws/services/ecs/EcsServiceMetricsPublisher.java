@@ -65,7 +65,7 @@ public class EcsServiceMetricsPublisher {
             @Override
             protected List<MetricDatum> collectDatums(Use target, long timestampSeconds) {
                 List<Dimension> dimensions = List.of(new Dimension("ClusterName", target.clusterName()),
-                        new Dimension("ServiceName", lastSegment(target.serviceArn())));
+                        new Dimension("ServiceName", AwsArnUtils.parse(target.serviceArn()).resourceId()));
                 List<MetricDatum> datums = new ArrayList<>();
                 if (target.cpu().count() > 0) {
                     datums.add(target.cpu().datum("CPUUtilization", "Percent", dimensions, timestampSeconds));
@@ -120,7 +120,8 @@ public class EcsServiceMetricsPublisher {
         Map<String, Use> uses = new LinkedHashMap<>();
         for (EcsTask task : tasks) {
             Use use = uses.computeIfAbsent(task.getOwningServiceArn(), arn ->
-                    new Use(arn, lastSegment(task.getClusterArn()), new MetricSamples(), new MetricSamples()));
+                    new Use(arn, AwsArnUtils.parse(task.getClusterArn()).resourceId(), new MetricSamples(),
+                            new MetricSamples()));
             List<Container> read = task.getContainers().stream()
                     .filter(container -> container.getDockerId() != null && latest.containsKey(container.getDockerId()))
                     .toList();
@@ -168,9 +169,5 @@ public class EcsServiceMetricsPublisher {
 
     private static double number(String value) {
         return value == null ? 0 : Double.parseDouble(value);
-    }
-
-    private static String lastSegment(String arn) {
-        return arn.substring(arn.lastIndexOf('/') + 1);
     }
 }
