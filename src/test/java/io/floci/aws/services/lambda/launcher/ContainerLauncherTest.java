@@ -42,6 +42,7 @@ import com.github.dockerjava.api.model.WaitResponse;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.google.common.net.UrlEscapers;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
@@ -1576,6 +1577,7 @@ class ContainerLauncherTest {
         launcher.launch(fn);
 
         assertEquals(javaTrustStore, captureRealContainerSpec().javaTrustStore());
+        assertNull(captureRealContainerSpec().labels().get(ContainerCaBundle.SYSTEM_TRUST_LABEL));
         assertTrue(captureRealContainerSpec().init(), "Runtime must receive normal Unix shutdown signals");
     }
 
@@ -1647,10 +1649,11 @@ class ContainerLauncherTest {
     }
 
     @Test
-    void launchFunction_hasTheJvmsOfAContainerImageTrustFlocisCa() {
+    void launchFunction_hasEveryClientOfAContainerImageTrustFlocisCa() {
         launcher.launch(imageFunction());
 
         assertTrue(captureRealContainerSpec().javaTrustStore());
+        assertEquals("true", captureRealContainerSpec().labels().get(ContainerCaBundle.SYSTEM_TRUST_LABEL));
         assertTrue(captureRealContainerSpec().init(), "Custom images also need signal forwarding and reaping");
     }
 
