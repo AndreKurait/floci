@@ -140,13 +140,15 @@ final class TagOnCreateMembers {
      * tags it removes, for one whose request carries no tags, and, for each tagging action the Service Reference gives
      * keys of the operation's own action, those keys ({@code sharedKeys}), which the request gives it as it gives the
      * operation's own action: {@code sts:TagSession} takes an AssumeRole's {@code sts:TransitiveTagKeys}.
-     * {@code checkedAs} gives the actions checked in place of the operation's own, null for most.
+     * {@code checkedAs} gives the actions checked in place of the operation's own, null for most. {@code madeTagKeys}
+     * are the keys of a resource's own tags, as prefixes, that act on the tags in the request for a resource it makes
+     * ({@code aws:ResourceTag/} for a Marketplace change set and an entity it makes), none for most.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, boolean onOperation,
                  List<Member> members,
                  List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys,
-                 CheckedAs checkedAs) {
+                 CheckedAs checkedAs, List<String> madeTagKeys) {
     }
 
     /**
@@ -265,7 +267,8 @@ final class TagOnCreateMembers {
                         through(operation.getKey(), entry.path("taggedThrough"),
                                 JsonNodes.asBoolean(entry.path("anyTagging"), false)),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys")),
-                        checkedAs(operation.getKey(), entry, requestTags)));
+                        checkedAs(operation.getKey(), entry, requestTags),
+                        requestTagKeys(operation.getKey(), entry.path("madeTagKeys"), requestTags)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
@@ -273,7 +276,7 @@ final class TagOnCreateMembers {
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys")),
-                        checkedAs(operation.getKey(), entry, true)));
+                        checkedAs(operation.getKey(), entry, true), List.of()));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -355,8 +358,9 @@ final class TagOnCreateMembers {
     }
 
     /**
-     * The keys naming a resource type's tags that an operation's request tags go to as well, each a prefix ending in
-     * {@code /}; only for an operation whose own action takes the request's tags.
+     * The keys naming a resource type's tags that an operation's request tags go to as well ({@code requestTagKeys}),
+     * or those of what it makes ({@code madeTagKeys}), each a prefix ending in {@code /}; only for an operation whose
+     * own action takes the request's tags.
      */
     private static List<String> requestTagKeys(String operation, JsonNode keys, boolean requestTags) {
         if (keys.isMissingNode()) {

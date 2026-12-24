@@ -186,9 +186,10 @@ public class MarketplaceService implements Resettable {
             cs.put("ClientRequestToken", token);
             cs.set("_IdempotencyRequest", idempotencyPayload);
         }
+        ArrayNode ownTags = requestedTags(request, "ChangeSetTags");
         changeSets.put(id, cs);
-        if (request.path("ChangeSetTags").isArray()) {
-            tags.put(arn, request.path("ChangeSetTags").deepCopy());
+        if (ownTags != null) {
+            tags.put(arn, ownTags);
         }
         return ids(cs);
     }
@@ -284,7 +285,7 @@ public class MarketplaceService implements Resettable {
         tags.get(arn).ifPresent(old -> old.forEach(tag ->
                 merged.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")))));
         for (JsonNode tag : incoming) {
-            merged.put(text(tag, "Key", true), text(tag, "Value", true));
+            merged.put(text(tag, "Key", true), tagValue(tag));
         }
         if (merged.size() > 50) {
             throw validation("A resource can have at most 50 tags.");
@@ -488,8 +489,13 @@ public class MarketplaceService implements Resettable {
             if (!ENTITY_TYPE.matcher(type).matches()) {
                 throw validation("Entity Type is invalid.");
             }
+            ArrayNode entityTags = requestedTags(change, "EntityTags");
+            change.remove("EntityTags");
             String identifier = entityId(entity.get("Identifier"), made);
             if (identifier.isEmpty()) {
+                if (entityTags != null) {
+                    change.set("_EntityTags", entityTags);
+                }
                 identifier = idForType(type);
                 types.put(identifier, baseEntityType(type));
                 String name = text(change, "ChangeName", false);
@@ -505,6 +511,25 @@ public class MarketplaceService implements Resettable {
                     MarketplaceResourceType.CATALOG.resource(arnEntityType(type) + "/" + identifier)));
             out.add(change);
         }
+        return out;
+    }
+
+    /** The tags a request or a change gives what it makes, each key once; null for none. */
+    private ArrayNode requestedTags(JsonNode given, String member) {
+        if (!given.hasNonNull(member)) {
+            return null;
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        for (JsonNode tag : requireArray(given, member)) {
+            if (values.put(text(tag, "Key", true), tagValue(tag)) != null) {
+                throw validation(member + " gives a tag key more than once.");
+            }
+        }
+        if (values.size() > 50) {
+            throw validation("A resource can have at most 50 tags.");
+        }
+        ArrayNode out = mapper.createArrayNode();
+        values.forEach((key, value) -> out.addObject().put("Key", key).put("Value", value));
         return out;
     }
 
@@ -595,6 +620,9 @@ public class MarketplaceService implements Resettable {
                     }
                 }
                 entities.put(id, entity);
+                if (change.path("_EntityTags").isArray()) {
+                    tags.put(JsonNodes.asText(entity.path("EntityArn")), change.path("_EntityTags").deepCopy());
+                }
             }
         }
         changeSet.put("Status", "SUCCEEDED");
@@ -767,6 +795,7 @@ public class MarketplaceService implements Resettable {
     private ObjectNode publicChangeSet(JsonNode changeSet) {
         ObjectNode copy = (ObjectNode) changeSet.deepCopy();
         copy.remove(List.of("ClientRequestToken", "_IdempotencyRequest", "_Region"));
+        copy.path("ChangeSet").forEach(change -> ((ObjectNode) change).remove("_EntityTags"));
         return copy;
     }
 
@@ -913,6 +942,14 @@ public class MarketplaceService implements Resettable {
             return null;
         }
         return JsonNodes.asText(value);
+    }
+
+    /** A tag's value, which the guide gives a length of 0 to 256. */
+    private static String tagValue(JsonNode tag) {
+        if (!tag.path("Value").isString()) {
+            throw validation("Value is required.");
+        }
+        return JsonNodes.asText(tag.path("Value"));
     }
 
     private static void requireCatalog(String catalog) {

@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -733,13 +734,62 @@ class TagOnCreateTest {
                                 List.of(volumeTags)),
                         new TagOnCreate.OwnCheck(List.of(image), List.of(instanceTags, volumeTags))),
                 TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
-                        List.of(image, instance), List.of(instance)));
+                        List.of(image, instance), List.of(instance), List.of()));
         // A request whose tags name no resource type is checked with each set on every resource.
         Tagging queue = TagOnCreate.of("sqs:TagQueue", form("Action=TagQueue&QueueUrl=u&Tag.1.Key=team"
                 + "&Tag.1.Value=blue")).orElseThrow();
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("q"), List.of(instanceTags))),
                 TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q"),
-                        List.of()));
+                        List.of(), List.of()));
+    }
+
+    /**
+     * A change set and an entity it makes have the tags the request gives each as their own, as the Marketplace guide
+     * compares {@code aws:ResourceTag} with both; an entity that is there already takes none from the request.
+     */
+    @Test
+    void whatAMarketplaceChangeSetMakesHasTheTagsItIsGivenAsItsOwn() {
+        String catalog = "arn:aws:aws-marketplace:us-east-1:123456789012:AWSMarketplace/";
+        String changeSet = catalog + "ChangeSet/*";
+        String product = catalog + "SaaSProduct/*";
+        String stored = catalog + "AmiProduct/prod-1";
+        String offer = catalog + "Offer/*";
+        List<Set<String>> entries = List.of(Set.of(product, changeSet), Set.of(stored, changeSet),
+                Set.of(offer, changeSet));
+        Tagging tagging = TagOnCreate.of("aws-marketplace:StartChangeSet", json("""
+                {"Catalog":"AWSMarketplace","ChangeSetTags":[{"Key":"team","Value":"set"}],"ChangeSet":[
+                 {"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0"},
+                  "EntityTags":[{"Key":"team","Value":"new"}]},
+                 {"ChangeType":"UpdateInformation","Entity":{"Type":"AmiProduct@1.0","Identifier":"prod-1"},
+                  "EntityTags":[{"Key":"team","Value":"old"}]},
+                 {"ChangeType":"CreateOffer","Entity":{"Type":"Offer@1.0"}}]}""")).orElseThrow();
+        Map<String, List<String>> setTags = Map.of("aws:RequestTag/team", List.of("set"), "aws:TagKeys", List.of("team"));
+        Map<String, List<String>> newTags = Map.of("aws:RequestTag/team", List.of("new"), "aws:TagKeys", List.of("team"));
+        Map<String, List<String>> oldTags = Map.of("aws:RequestTag/team", List.of("old"), "aws:TagKeys", List.of("team"));
+
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(product), List.of(own(newTags, "new"), own(setTags, "new"))),
+                        new TagOnCreate.OwnCheck(List.of(changeSet), List.of(own(setTags, "set"))),
+                        new TagOnCreate.OwnCheck(List.of(stored), List.of(oldTags, setTags)),
+                        new TagOnCreate.OwnCheck(List.of(offer), List.of(setTags))),
+                TagOnCreate.ownChecks(tagging, "aws-marketplace:StartChangeSet", "aws", "us-east-1", "123456789012",
+                        List.of(product, changeSet, stored, offer), List.of(changeSet), entries));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(changeSet), own(setTags, "set")),
+                        new TagOnCreate.TagCheck(List.of(product), own(newTags, "new")),
+                        new TagOnCreate.TagCheck(List.of(stored), oldTags)),
+                TagOnCreate.checks(tagging, "aws-marketplace:StartChangeSet", "aws-marketplace:TagResource",
+                        tagging.checked(), List.of(changeSet), List.of(product, changeSet, stored, offer), entries, "aws",
+                        "us-east-1", "123456789012"));
+        // An entity read as no entry's has none of the request's tags as its own.
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(product), List.of(setTags, newTags, oldTags))),
+                TagOnCreate.ownChecks(tagging, "aws-marketplace:StartChangeSet", "aws", "us-east-1", "123456789012",
+                        List.of(product), List.of(changeSet), List.of()));
+    }
+
+    /** {@code context} on a resource made with the tag {@code team} of the value. */
+    private static Map<String, List<String>> own(Map<String, List<String>> context, String team) {
+        Map<String, List<String>> made = new HashMap<>(context);
+        made.put("aws:ResourceTag/team", List.of(team));
+        return made;
     }
 
     /**
@@ -761,7 +811,7 @@ class TagOnCreateTest {
                         new TagOnCreate.OwnCheck(List.of(instance), List.of()),
                         new TagOnCreate.OwnCheck(List.of(subnet), List.of(fleetTags))),
                 TagOnCreate.ownChecks(tagging, "ec2:CreateFleet", "aws", "us-east-1", "123456789012",
-                        List.of(fleet, subnet, instance), List.of(fleet, instance)));
+                        List.of(fleet, subnet, instance), List.of(fleet, instance), List.of()));
     }
 
     /** A Logs create or tag call carries the tags it asks to attach, and an untag call the keys it asks to remove. */

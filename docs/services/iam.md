@@ -5392,7 +5392,12 @@ floci populates:
   whose bucket has no tags yet, gives `s3tables:TableBucketTag/<key>` the tags in its request, as it gives
   `aws:RequestTag/<key>`: the S3 User Guide says "When you create a table bucket with tags, this condition key acts on
   the tags in the request". `requestTagKeys` in `iam-tag-on-create.json` gives it, from the guide's page vendored by
-  `tools/aws/fetch_s3tables_tag_keys.py`.
+  `tools/aws/fetch_s3tables_tag_keys.py`. What an AWS Marketplace `StartChangeSet` makes likewise has, as its own
+  `aws:ResourceTag/<key>`, the tags the request gives it: the change set those in `ChangeSetTags`, and an entity made
+  by a change those in that change's `EntityTags`. The AWS Marketplace guide says of a policy on the key that it "must
+  match both the tag on the newly created entity and the tag on the newly created change set". `madeTagKeys` gives it,
+  from the guide's page vendored by `tools/aws/fetch_marketplace_change_permissions.py`. An entity that is there already
+  is compared by the tags it has.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys

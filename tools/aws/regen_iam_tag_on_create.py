@@ -113,6 +113,15 @@ operation's `requestTagKeys` names it, and Floci gives it each tag of the reques
 User Guide says of `s3tables:TableBucketTag` that "When you create a table bucket with tags, this condition key acts on
 the tags in the request".
 
+A request may give tags to several resources it makes, those of the ones its entries make in each entry. Where a vendored
+source (`MADE_TAG_SOURCES`), copied from an AWS page, says so, the member of each entry the page names is read beside the
+request's own, and the operation's `madeTagKeys` names the key the page's policy compares with the tags of what the
+request makes: the AWS Marketplace guide says of StartChangeSet that it "adds tags to both the entity resource and change
+set resource created with this request by including the tags in the EntityTags and ChangeSetTags properties", and of a
+policy on `aws:ResourceTag` that it "must match both the tag on the newly created entity and the tag on the newly created
+change set". Floci gives each resource the request makes the tags it gives that resource under the key, and a resource
+that is there already the tags its service holds.
+
 A tag specification names the type of the resource its tags go to, as EC2's `ResourceType` does, so
 its member says which of the specification's members that is (`resourceType`), and `resourceArns`
 gives, for each namespace with such a member, every resource type the reference lists as the ARN of
@@ -132,7 +141,7 @@ byte-identical. The two gates split along the sources:
   tagging actions, with the same `createAction`, `requestTags` and `sharedKeys`, for the same SDK clients, and
   every resource type in `resourceArns` must still have its ARN, every vendored source
   (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`, `QUERY_NAMES`) must still say what its
-  page or release does, and the
+  page or release does (`make iam-request-resources-verify` asks it of the `MADE_TAG_SOURCES`), and the
   reference must still give each create the key its source names. An operation AWS has added
   is reported without failing: until the next sync it tags on creation unchecked, which is where it
   was before this file existed.
@@ -286,6 +295,13 @@ REQUEST_TAG_KEY_SOURCES: dict[str, Path] = {
 # The script that writes each namespace's source, whose page `verify_vendored_sources` reads it against.
 REQUEST_TAG_KEY_FETCHERS = {
     "s3tables": fetch_s3tables_tag_keys,
+}
+
+# What a guide says of the tags a request gives what it makes: the members holding them, one of the request and one of
+# each entry that makes a resource, and the key a policy compares them by. The request-resources generator reads the same
+# file, written by tools/aws/fetch_marketplace_change_permissions.py, and verifies it against its page.
+MADE_TAG_SOURCES: dict[str, Path] = {
+    "aws-marketplace": REPO_ROOT / "tools/aws/sources/aws-marketplace-change-permissions.json",
 }
 
 # What each operation's API reference says of its tag members: whether one named other than a bare tag name holds the
@@ -981,6 +997,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
     keys = vendored_request_tag_keys(operation)
     if keys:
         head["requestTagKeys"] = keys
+    made = vendored_made_tags(operation)
+    if made:
+        head["madeTagKeys"] = [made["key"]]
     if upstream.get("requestTagNames"):
         head["requestTagNames"] = dict(upstream["requestTagNames"])
     if upstream.get("sharedKeys"):
@@ -997,6 +1016,16 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
     for model in models.values():
         for member in header_tag_members(model, name):
             members.setdefault(member["member"], member)
+    if made:
+        if made["made"] not in {_steps(path)[0] for path in members}:
+            raise ValueError(f"{operation}: {MADE_TAG_SOURCES[namespace_of(operation)].name} gives the tags of what it "
+                             f"makes in {made['made']}, which this file does not read as them")
+        entries = {member["member"]: member for model in models.values()
+                   for member in entry_tag_members(model, name, made["entity"])}
+        if len(entries) != 1:
+            raise ValueError(f"{operation}: {MADE_TAG_SOURCES[namespace_of(operation)].name} gives the tags of what an "
+                             f"entry makes in {made['entity']}, which {len(entries)} lists of its request carry")
+        members.update(entries)
     # A tagging action checked only for one member is checked for that member's tags alone, wherever it sits, and the
     # others need the rest.
     scoped = {action: member for action, member in vendored_scoped(operation).items()
@@ -1327,10 +1356,35 @@ def vendored_request_tag_keys(operation: str) -> list[str]:
                   if entry.get("operation") == name)
 
 
+def vendored_made_tags(operation: str) -> dict | None:
+    """What the vendored source of the operation's namespace (`MADE_TAG_SOURCES`) says of the tags its request gives what
+    it makes: the members holding them (`made` of the request, `entity` of each entry) and the key a policy compares them
+    by; None for an operation it does not give."""
+    path = MADE_TAG_SOURCES.get(namespace_of(operation))
+    changes = json.loads(path.read_text(encoding="utf-8"))["changes"] if path is not None else {}
+    return changes["tags"] if changes.get("action") == operation else None
+
+
+def entry_tag_members(model: dict, operation: str, name: str) -> list[dict]:
+    """The tags each structure of a top-level list of the request holds in its member `name`."""
+    root = (model["operations"].get(operation) or {}).get("input", {}).get("shape")
+    found = []
+    for listed, member in (model["shapes"][root].get("members", {}).items() if root else []):
+        shape = model["shapes"][member["shape"]]
+        element = model["shapes"][shape["member"]["shape"]] if shape["type"] == "list" else {}
+        inner = element.get("members", {}).get(name)
+        collection = _collection(model, inner["shape"]) if inner is not None else None
+        if collection is not None:
+            path = (f"{serialized_name(listed, member, model)}[{shape['member'].get('locationName', '')}]."
+                    f"{serialized_name(name, inner, model)}{collection.pop('step')}")
+            found.append({"member": path, **collection})
+    return found
+
+
 def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -> list[str]:
-    """Where a vendored source (`REQUEST_TAG_KEY_SOURCES`) gives a key to an operation the reference does not list with
-    a tagging action whose own action takes the request's tags, or whose own action the reference does not give the
-    key."""
+    """Where a vendored source (`REQUEST_TAG_KEY_SOURCES`, `MADE_TAG_SOURCES`) gives a key to an operation the reference
+    does not list with a tagging action whose own action takes the request's tags, or whose own action the reference does
+    not give the key."""
     actions = {key.lower(): action for key, action in _actions(documents).items()}
     resource_keys = _resource_keys(documents)
     problems = []
@@ -1345,6 +1399,14 @@ def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -
             elif action is None or f"{key}${{TagKey}}" not in _condition_keys(namespace, action, resource_keys):
                 problems.append(f"REQUEST_TAG_KEY_SOURCES gives {operation} {key}, which the reference does not give "
                                 f"its action")
+    for namespace, path in sorted(MADE_TAG_SOURCES.items()):
+        changes = json.loads(path.read_text(encoding="utf-8"))["changes"]
+        operation, key = changes["action"], changes["tags"]["key"]
+        action = actions.get(operation.lower())
+        if not upstream.get(operation, {}).get("requestTags") or action is None \
+                or f"{key}${{TagKey}}" not in _condition_keys(namespace, action, resource_keys):
+            problems.append(f"MADE_TAG_SOURCES gives {operation} {key}, which the reference does not give its action "
+                            f"beside the request's tags")
     return problems
 
 
@@ -1635,8 +1697,8 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{operation} gives {entry['sharedKeys']!r} as sharedKeys, not sorted keys of the request "
                             f"for tagging actions it checks")
             continue
-        if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "requestTagNames", "anyResource",
-                          "anyTagging", "onOperation", "taggedThrough", "sharedKeys", "checkedAs", *kinds}
+        if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "madeTagKeys", "requestTagNames",
+                          "anyResource", "anyTagging", "onOperation", "taggedThrough", "sharedKeys", "checkedAs", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
@@ -1658,6 +1720,10 @@ def validate(document: dict) -> list[str]:
                 "requestTagKeys" in entry and not entry.get("requestTags")):
             problems.append(f"{operation} reads the request's tags as {entry.get('requestTagKeys', [])}, not the keys "
                             f"REQUEST_TAG_KEY_SOURCES gives an operation whose own action takes them")
+        made = vendored_made_tags(operation)
+        if entry.get("madeTagKeys", []) != ([made["key"]] if made else []) or made and not entry.get("requestTags"):
+            problems.append(f"{operation} gives what it makes its tags as {entry.get('madeTagKeys', [])}, not the key "
+                            f"MADE_TAG_SOURCES gives an operation whose own action takes the request's tags")
         measured = MEASURED_ON_OPERATION.get(operation)
         if (entry.get("onOperation", False) is not (measured is not None)
                 or measured is not None and (tagging != [measured[0]] or "tags" not in kinds)):

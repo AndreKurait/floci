@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -222,6 +223,9 @@ public final class RequestChecks {
             targets = RequestResources.checkedWith(operation, action).stream()
                     .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
         }
+        Map<String, List<Map<String, List<String>>>> madeTags = tagging.filter(TagOnCreate.Tagging::requestTags)
+                .map(tags -> madeTags(tags, operation, body, partition, region, accountId, resources))
+                .orElse(Map.of());
         Map<String, List<String>> memberConditions = form == null
                 ? IamConditionContextResolver.requestConditionsOfBody(operation, body, spelling, partition, region,
                         accountId)
@@ -247,7 +251,8 @@ public final class RequestChecks {
                     checkedApart.getOrDefault(target.action(), ownAction ? contexts : List.of(Map.of())),
                     target.action(), partResources);
             for (String resource : target.resources()) {
-                for (Map<String, List<String>> context : tagContexts) {
+                for (Map<String, List<String>> context : ownAction ? madeTags.getOrDefault(resource, tagContexts)
+                        : tagContexts) {
                     Map<String, List<String>> combined = new LinkedHashMap<>(requestContext);
                     combined.putAll(context);
                     checks.add(new Check(target.action(), resource, Map.copyOf(combined), target.element()));
@@ -602,6 +607,25 @@ public final class RequestChecks {
                 : RequestResources.openArn(kinds.getFirst(), partition, region, accountId));
     }
 
+    /**
+     * The tags a request gives each of its resources, as the filter checks its own action with them, where one it makes
+     * takes them as its own ({@link TagOnCreate.Tagging#madeTagKeys}); empty for any other request.
+     */
+    private static Map<String, List<Map<String, List<String>>>> madeTags(
+            TagOnCreate.Tagging tagging, String operation, JsonNode body, String partition, String region,
+            String accountId, List<String> resources) {
+        if (tagging.madeTagKeys().isEmpty() || body == null) {
+            return Map.of();
+        }
+        Map<String, List<Map<String, List<String>>>> made = new HashMap<>();
+        TagOnCreate.ownChecks(tagging, operation, partition, region, accountId, resources,
+                RequestResources.created(operation, null, body, partition, region, accountId),
+                RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null))
+                .forEach(check -> check.resources().forEach(resource -> made.put(resource,
+                        check.requestTags().isEmpty() ? List.of(Map.of()) : check.requestTags())));
+        return made;
+    }
+
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
     private static List<Check> tagChecks(String operation, JsonNode body, Map<String, String> form,
                                          TagOnCreate.Tagging tagging,
@@ -614,8 +638,10 @@ public final class RequestChecks {
                 ? RequestResources.created(operation, placed, body, partition, region, accountId)
                 : RequestResources.createdOfForm(operation, placed, form, partition, region, accountId);
         List<Check> checks = new ArrayList<>();
+        List<Set<String>> entries = tagging.madeTagKeys().isEmpty() || form != null ? List.of()
+                : RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null);
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
-                partition, region, accountId)) {
+                entries, partition, region, accountId)) {
             (through == null ? check.resources() : RequestResources.taggedThrough(through, check.resources(),
                     partition, region, accountId)).forEach(resource -> checks.add(new Check(tagAction, resource,
                     Map.copyOf(check.context()))));

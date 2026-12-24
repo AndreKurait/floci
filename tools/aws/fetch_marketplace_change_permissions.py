@@ -16,9 +16,21 @@ of the request as that type's variables. The guide's page on access control for 
 
     https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html
 
-This script copies the sentence, the ARNs each sample policy allows StartChangeSet on, and each sample request without
-the details of its changes. The generator reads which member gives which part of an entity's ARN from a request and a
-policy of the same entity. Nothing in the output is written by hand.
+It also says whose tags a condition on StartChangeSet compares, for what the request makes, and which members give them:
+
+    This policy condition must match both the tag on the newly created entity and the tag on the newly created change
+    set resulting from the creation request.
+
+    "Action": ["aws-marketplace:StartChangeSet", "aws-marketplace:TagResource"], "Resource": "*",
+    "Condition": {"StringEquals": {"aws:ResourceTag/product-team": "team-xyz"}}
+
+    The request adds tags to both the entity resource and change set resource created with this request by including
+    the tags in the EntityTags and ChangeSetTags properties.
+
+This script copies the sentences, the ARNs each sample policy allows StartChangeSet on, and each sample request without
+the details of its changes. The request-resources generator reads which member gives which part of an entity's ARN from
+a request and a policy of the same entity, and the tag-on-create generator which members hold the tags of what the
+request makes, and the key they are compared by. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_marketplace_change_permissions.py           # rewrite the vendored file from the page
@@ -50,6 +62,14 @@ ALSO_RE = re.compile(r"To specify granular, resource-level permissions with acti
 REQUEST_RE = re.compile(r"POST /(?P<operation>\w+) HTTP/1\.1\n(?:[\w-]+: *[^\n]+\n)*\n(?P<body>\{.*\})", re.S)
 # The members of a sample request saying what it does to the entity, not which entity it is.
 DETAILS = ("Details", "DetailsDocument")
+# The section on creating entities only with tags, its sentence saying whose tags its policy's condition compares, and
+# the sentence saying which members of a sample request hold the tags of what it makes.
+TAGS_SECTION = "Granting permission to create entities and change sets only with tags"
+MADE_TAGS_RE = re.compile(r"This policy condition must match both the tag on the newly created entity and the tag on "
+                          r"the newly created change set resulting from the creation request\.")
+TAG_MEMBERS_RE = re.compile(r"The request adds tags to both the entity resource and change set resource created with "
+                            r"this request by including the tags in the (?P<entity>\w+) and (?P<made>\w+) properties\.")
+TAG_KEY_RE = re.compile(r"(?P<prefix>[a-z0-9-]+:[A-Za-z]+/)[\w-]+")
 
 
 def blocks(page: str) -> list[str]:
@@ -99,6 +119,37 @@ def requests(page: str) -> list[dict]:
     return found
 
 
+def _sentence(pattern: re.Pattern, page: str, what: str) -> re.Match:
+    found = {match[0]: match for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", page, re.S)
+             for match in pattern.finditer(re.sub(r" (?=[.,])", "", text(paragraph)))}
+    if len(found) != 1:
+        raise ValueError(f"{PAGE} says in {len(found)} ways, not one, {what}: its wording changed")
+    return next(iter(found.values()))
+
+
+def tags(page: str) -> dict:
+    """The key a policy requiring what a request makes to have a tag compares, and the members giving the tags: the
+    one of a change that makes an entity (`entity`) and the one of the request (`made`)."""
+    named = _sentence(TAG_MEMBERS_RE, page, "which members hold the tags of what a request makes")
+    headings = [match for match in re.finditer(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]>", page, re.S)
+                if text(match[1]) == TAGS_SECTION]
+    if len(headings) != 1:
+        raise ValueError(f"{PAGE} has {len(headings)} sections '{TAGS_SECTION}', not one: its layout changed")
+    section = page[headings[0].end():]
+    section = section[:next((match.start() for match in re.finditer(r"<h[1-6]\b", section)), len(section))]
+    sentence = _sentence(MADE_TAGS_RE, section, "whose tags the condition of its policy compares")[0]
+    keys = set()
+    for block in blocks(section):
+        for statement in json.loads(block)["Statement"]:
+            if ACTION in statement["Action"]:
+                keys |= {key for compared in statement["Condition"].values() for key in compared}
+    prefixes = {match["prefix"] for match in map(TAG_KEY_RE.fullmatch, keys) if match}
+    if len(keys) != 1 or len(prefixes) != 1:
+        raise ValueError(f"{PAGE} compares {sorted(keys)} in the policy requiring tags, not one tag: it changed")
+    return {"key": prefixes.pop(), "sentence": sentence, "entity": named["entity"], "made": named["made"],
+            "membersSentence": named[0]}
+
+
 def build(fetch) -> dict:
     page = fetch(PAGE)
     return {
@@ -107,9 +158,11 @@ def build(fetch) -> dict:
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "What the page says a request changing entities is also authorized on, the ARNs its sample "
-                    "policies allow it on, and its sample requests without the details of their changes.",
+                    "policies allow it on, its sample requests without the details of their changes, and whose tags a "
+                    "condition compares for what a request makes.",
         },
-        "changes": {"action": ACTION, "made": made(page), "allowed": allowed(page), "requests": requests(page)},
+        "changes": {"action": ACTION, "made": made(page), "allowed": allowed(page), "requests": requests(page),
+                    "tags": tags(page)},
     }
 
 

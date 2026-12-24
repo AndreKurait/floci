@@ -41,7 +41,7 @@ class TagOnCreateOperationScopeTest {
     private static List<TagCheck> checks(String operation, Tagging tagging, List<String> created,
                                          List<String> resources) {
         return TagOnCreate.checks(tagging, operation, "s3tables:TagResource", tagging.checked(), created, resources,
-                "aws", REGION, ACCOUNT);
+                List.of(), "aws", REGION, ACCOUNT);
     }
 
     @Test

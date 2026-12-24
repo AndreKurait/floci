@@ -845,7 +845,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .map(tagging -> TagOnCreate.ownChecks(tagging, resolvedOperation.operation(), requestPartition(),
                             region, accountId, granted, RequestResources.created(resolvedOperation.operation(), ctx,
                                     requestPartition(), region, accountId,
-                                    IamActionRegistry.pathLabels(credentialScope, ctx))))
+                                    IamActionRegistry.pathLabels(credentialScope, ctx)),
+                            entryResources(tagging, credentialScope, resolvedOperation.operation(), ctx, region,
+                                    accountId)))
                     .orElse(List.of(new TagOnCreate.OwnCheck(granted, List.of())));
             for (TagOnCreate.OwnCheck check : ownChecks) {
                 if (abortIfDenied(ctx, caller, principal, action, credentialScope, check.resources(),
@@ -1701,6 +1703,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return false;
     }
 
+    /** What each entry of the request names, for one whose entries' tags go to it; none for any other. */
+    private List<Set<String>> entryResources(TagOnCreate.Tagging tagging, String credentialScope, String operation,
+                                             ContainerRequestContext ctx, String region, String accountId) {
+        return tagging.madeTagKeys().isEmpty() ? List.of()
+                : arnBuilder.entryResources(credentialScope, operation, ctx, region, accountId, requestPartition());
+    }
+
     /** The first of {@code sets} the caller is refused {@code tagAction} for; null where it is allowed all of them. */
     private Denial tagOnCreateDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                      CallerArns callerArns, String action, String operation,
@@ -1716,7 +1725,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<String> sharedKeys = entry == null ? List.of() : entry.sharedKeys().getOrDefault(tagAction, List.of());
         List<String> accountKeys = RequestConditionKeys.callerAccountKeys(action);
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
-                requestPartition(), region, accountId)) {
+                entryResources(tagging, credentialScope, operation, ctx, region, accountId), requestPartition(),
+                region, accountId)) {
             Map<String, List<String>> context = new HashMap<>(check.context());
             if ("s3".equals(credentialScope) && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx)) {
                 context.putAll(S3SignatureConditions.request(ctx.getHeaderString("Authorization"),

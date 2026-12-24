@@ -582,6 +582,17 @@ public class ResourceArnBuilder {
     }
 
     /**
+     * The resources each entry of the request names, read as {@link #buildResources} reads them, for one whose entries
+     * AWS authorizes one by one ({@link RequestResources#ofEntries}); empty for any other.
+     */
+    public List<Set<String>> entryResources(String credentialScope, String operation, ContainerRequestContext ctx,
+                                            String region, String accountId, String partition) {
+        return servedUnder(credentialScope, operation) ? RequestResources.ofEntries(operation, ctx, partition, region,
+                accountId, storedResourceArns(operation.substring(0, operation.indexOf(':'))),
+                labels(credentialScope, ctx)) : List.of();
+    }
+
+    /**
      * Whether a request served under {@code credentialScope} calls {@code operation}, as
      * {@code <namespace>:<Operation>}: one of the scope's own, or the one its operation of that name is authorized as
      * under another namespace ({@link IamAuthorizedActions#authorizingNamespace(String, String)}), as the Jobs data

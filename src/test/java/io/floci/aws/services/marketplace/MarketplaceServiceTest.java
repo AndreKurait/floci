@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -267,6 +268,32 @@ class MarketplaceServiceTest {
                     assertThrows(AwsException.class, () -> start(unmade)).getErrorCode());
         }
         assertEquals("Second", title(product));
+    }
+
+    /** The tags a change gives the entity it makes are the entity's, and one changed later keeps its own. */
+    @Test
+    void anEntityHasTheTagsTheChangeMakingItGives() throws Exception {
+        String tags = ",\"EntityTags\":[{\"Key\":\"team\",\"Value\":\"new\"},{\"Key\":\"empty\",\"Value\":\"\"}]}";
+        String create = update("SaaSProduct@1.0", "@1", "First").replace("UpdateInformation", "CreateProduct");
+        JsonNode change = applied(start(create.substring(0, create.length() - 1) + tags)).path("ChangeSet").get(0);
+        String arn = change.path("EntityArn").asString();
+        assertFalse(change.toString().contains("EntityTags"), change.toString());
+        JsonNode expected = mapper.readTree("[{\"Key\":\"team\",\"Value\":\"new\"},{\"Key\":\"empty\",\"Value\":\"\"}]");
+        assertEquals(expected, tagsOf(arn));
+
+        String later = update("SaaSProduct@1.0", change.path("Entity").path("Identifier").asString(), "Second");
+        applied(start(later.substring(0, later.length() - 1) + tags.replace("new", "other")));
+        assertEquals(expected, tagsOf(arn));
+
+        for (String invalid : new String[] {tags.replace("empty", "team"), tags.replace("\"Value\":\"new\"", "\"V\":1"),
+                ",\"EntityTags\":{\"team\":\"new\"}}"}) {
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> start(create.substring(0, create.length() - 1) + invalid)).getErrorCode());
+        }
+    }
+
+    private JsonNode tagsOf(String arn) throws Exception {
+        return service.catalogListTags(mapper.createObjectNode().put("ResourceArn", arn), "us-east-1").path("Tags");
     }
 
     @Test

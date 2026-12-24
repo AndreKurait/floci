@@ -25,9 +25,22 @@ def request(entity: dict, operation: str = "StartChangeSet") -> str:
             f'{json.dumps(body, indent=2)}</code></pre>')
 
 
+TAG_MEMBERS = ("<p>The request adds tags to both the entity resource and change set\n resource created with this request by "
+               "including the tags in the <code>EntityTags</code> and <code>ChangeSetTags</code> properties. More.</p>")
+MADE_TAGS = ("<p>This policy condition must match both the tag on the newly created entity and\n the tag on the newly "
+             "created change set resulting from the creation request.</p>")
+
+
+def tagged(key: str = "aws:ResourceTag/product-team") -> str:
+    return "<pre><code>" + json.dumps({"Statement": [
+        {"Effect": "Allow", "Action": [f.ACTION, "aws-marketplace:TagResource"], "Resource": "*",
+         "Condition": {"StringEquals": {key: "team-xyz"}}}]}) + "</code></pre>"
+
+
+TAGS = TAG_MEMBERS + f'<h2 id="tags">{f.TAGS_SECTION}</h2>' + MADE_TAGS + tagged() + "<h2>Next</h2>" + tagged("x:Other/y")
 PAGE = (ALSO + policy([ARN + "AmiProduct/one", ARN + "ChangeSet/*"]) + ALSO + policy(ARN + "Experience/two")
         + policy("*") + policy(ARN + "AmiProduct/other", "aws-marketplace:DescribeEntity")
-        + request({"Identifier": "one", "Type": "AmiProduct@1.0"}) + request({"Type": "x"}, "TagResource"))
+        + request({"Identifier": "one", "Type": "AmiProduct@1.0"}) + request({"Type": "x"}, "TagResource") + TAGS)
 
 
 def test_the_page_gives_what_a_change_is_authorized_on_and_the_requests_naming_it():
@@ -42,12 +55,21 @@ def test_the_page_gives_what_a_change_is_authorized_on_and_the_requests_naming_i
     assert changes["requests"] == [{"Catalog": "AWSMarketplace", "ChangeSet": [
         {"ChangeType": "Update", "Entity": {"Identifier": "one", "Type": "AmiProduct@1.0"}}]}]
     assert built["_source"]["page"] == f.PAGE
+    # The key of the section's own policy, and the members of the request and of a change that give the tags.
+    tags = changes["tags"]
+    assert (tags["key"], tags["entity"], tags["made"]) == ("aws:ResourceTag/", "EntityTags", "ChangeSetTags")
+    assert tags["sentence"].startswith("This policy condition must match both")
+    assert tags["membersSentence"].endswith("in the EntityTags and ChangeSetTags properties.")
 
 
 @pytest.mark.parametrize("gone, message", [
     (ALSO, "0 ways, not one"),
     (policy([ARN + "AmiProduct/one", ARN + "ChangeSet/*"]) + "|" + policy(ARN + "Experience/two"), "no sample policy"),
     (request({"Identifier": "one", "Type": "AmiProduct@1.0"}), "no sample aws-marketplace:StartChangeSet request"),
+    (TAG_MEMBERS, "0 ways, not one, which members hold the tags"),
+    (MADE_TAGS, "0 ways, not one, whose tags the condition"),
+    (f.TAGS_SECTION, "0 sections"),
+    (tagged(), "not one tag"),
 ])
 def test_a_page_whose_wording_changed_is_refused(gone, message):
     page = PAGE

@@ -17,7 +17,10 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -65,6 +68,26 @@ class RequestChecksMemberConditionsTest {
 
         assertFalse(checks.isEmpty());
         checks.forEach(check -> assertFalse(check.context().containsKey("eks:endpointPrivateAccess")));
+    }
+
+    /** What a request sent on a caller's behalf makes takes its own tags from it, as a direct request's does. */
+    @Test
+    void whatARequestMakesHasTheTagsItIsGivenAsItsOwn() throws Exception {
+        List<RequestChecks.Check> checks = checks("aws-marketplace:StartChangeSet", """
+                {"Catalog":"AWSMarketplace","ChangeSetTags":[{"Key":"team","Value":"set"}],"ChangeSet":[
+                 {"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0"},
+                  "EntityTags":[{"Key":"team","Value":"new"}]},
+                 {"ChangeType":"UpdateInformation","Entity":{"Type":"AmiProduct@1.0","Identifier":"prod-1"}}]}""");
+        Function<String, Set<String>> own = name -> checks.stream()
+                .filter(check -> check.resource().endsWith("AWSMarketplace/" + name))
+                .map(check -> check.action() + " " + check.context().get("aws:ResourceTag/team"))
+                .collect(Collectors.toSet());
+
+        assertEquals(Set.of("aws-marketplace:StartChangeSet [set]", "aws-marketplace:TagResource [set]"),
+                own.apply("ChangeSet/*"));
+        assertEquals(Set.of("aws-marketplace:StartChangeSet [new]", "aws-marketplace:TagResource [new]"),
+                own.apply("SaaSProduct/*"));
+        assertEquals(Set.of("aws-marketplace:StartChangeSet null"), own.apply("AmiProduct/prod-1"));
     }
 
     @Test

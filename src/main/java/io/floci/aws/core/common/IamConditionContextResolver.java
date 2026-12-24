@@ -2288,7 +2288,7 @@ public class IamConditionContextResolver {
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
                     filled, has, named, found, spelling), Map.of()));
         }
-        List<Set<String>> resources = RequestResources.ofEntries(operation == null ? action : operation, list, ctx,
+        List<Set<String>> resources = RequestResources.ofEntries(operation == null ? action : operation, ctx,
                 regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
                 storedResourceFinder(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
         ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each), resources));
@@ -5195,7 +5195,7 @@ public class IamConditionContextResolver {
             alone.putArray(list).add(entry);
             each.add(Objects.requireNonNullElse(jsonRequestConditions(action, alone, region, accountId), Map.of()));
         }
-        List<Set<String>> resources = RequestResources.ofEntries(action, list, request,
+        List<Set<String>> resources = RequestResources.ofEntries(action, request,
                 regionResolver.partitionForRegion(region), region, accountId,
                 storedResourceFinder(action.substring(0, action.indexOf(':'))));
         if (resources.size() == each.size() && resources.stream().anyMatch(named -> named.contains(resource))) {

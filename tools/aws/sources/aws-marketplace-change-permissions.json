@@ -3,7 +3,7 @@
     "page": "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html",
     "fetcher": "tools/aws/fetch_marketplace_change_permissions.py",
     "retrieved": "2026-12-24",
-    "note": "What the page says a request changing entities is also authorized on, the ARNs its sample policies allow it on, and its sample requests without the details of their changes."
+    "note": "What the page says a request changing entities is also authorized on, the ARNs its sample policies allow it on, its sample requests without the details of their changes, and whose tags a condition compares for what a request makes."
   },
   "changes": {
     "action": "aws-marketplace:StartChangeSet",
@@ -58,6 +58,13 @@
           }
         ]
       }
-    ]
+    ],
+    "tags": {
+      "key": "aws:ResourceTag/",
+      "sentence": "This policy condition must match both the tag on the newly created entity and the tag on the newly created change set resulting from the creation request.",
+      "entity": "EntityTags",
+      "made": "ChangeSetTags",
+      "membersSentence": "The request adds tags to both the entity resource and change set resource created with this request by including the tags in the EntityTags and ChangeSetTags properties."
+    }
   }
 }

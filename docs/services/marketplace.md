@@ -148,10 +148,13 @@ to the list of resources."
   (`$CreateProductChange.Entity.Identifier`) needs the same.
 - Each change's type must be allowed on the entity that change names, and every change's type on
   `AWSMarketplace/ChangeSet/*`.
-- The `ChangeSetTags` need `aws-marketplace:TagResource` on `AWSMarketplace/ChangeSet/*`. A change's `EntityTags` are
-  not kept on its entity, and are not checked.
-- `aws:ResourceTag` gives the tags of an entity Floci holds. The new change set and a new entity have none there, so an
-  allow that requires one refuses the request; AWS compares it with the tags the request gives them.
+- The `ChangeSetTags` need `aws-marketplace:TagResource` on `AWSMarketplace/ChangeSet/*`, and a change's `EntityTags`
+  need it on that change's entity. An entity gets the `EntityTags` of the change that makes it. A change of an entity
+  that is there already does not tag it: the guide gives those tags to entities made by the request alone.
+- `aws:ResourceTag` gives the tags of an entity Floci holds. For the new change set and a new entity it gives the tags
+  the request gives each, as the guide says of such a condition: it "must match both the tag on the newly created entity
+  and the tag on the newly created change set". A change that names the entity an earlier change of its request makes
+  has none there, so an allow that requires one refuses the request, as no AWS page says what it holds.
 
 ## Configuration
 

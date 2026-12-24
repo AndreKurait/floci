@@ -176,6 +176,70 @@ class MarketplaceRequestResourceIamIntegrationTest {
         change(caller, offer, on(stored)).statusCode(403);
     }
 
+    /**
+     * The guide's policy for creating "entities and change sets only with tags": its condition on the resource's tag
+     * holds for the change set and for an entity the request makes with the tags it gives each, and for an entity that
+     * is there already with that entity's own.
+     */
+    @Test
+    void aResourceTagConditionComparesTheTagsARequestGivesWhatItMakes() {
+        String user = uniqueName("marketplace-tags");
+        String caller = user(user);
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":[\"" + START + "\",\"aws-marketplace:TagResource\"],"
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/product-team\":\"team-xyz\"}}}");
+        String product = tagged(NEW, "team-xyz");
+
+        String made = tagged(caller, "team-xyz", product).statusCode(200).extract().path("ChangeSetId");
+        tagged(caller, "team-other", product).statusCode(403);
+        tagged(caller, "team-xyz", tagged(NEW, "team-other")).statusCode(403);
+        tagged(caller, "team-xyz", NEW).statusCode(403);
+        tagged(caller, "team-xyz", product, NEW.replace("SaaSProduct", "AmiProduct")).statusCode(403);
+        change(caller, product).statusCode(403);
+
+        String own = as(ACCOUNT).get("/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=" + made).then()
+                .statusCode(200).extract().path("ChangeSet[0].EntityArn");
+        tagged(caller, "team-xyz", on(own)).statusCode(200);
+        change(caller, on(own)).statusCode(403);
+        tagged(caller, "team-xyz", on(entity())).statusCode(403);
+
+        policy(user, statement("Allow", START, "*") + "," + statement("Allow", "aws-marketplace:TagResource", "*")
+                + ",{\"Effect\":\"Deny\",\"Action\":\"" + START + "\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/product-team\":\"team-other\"}}}");
+        tagged(caller, "team-xyz", product).statusCode(200);
+        tagged(caller, "team-xyz", tagged(NEW, "team-other")).statusCode(403);
+        tagged(caller, "team-other", product).statusCode(403);
+    }
+
+    /** The tags a change gives an entity need the tagging action on that entity, those of the change set on it. */
+    @Test
+    void theTagsOfAnEntityNeedTheTaggingActionOnIt() {
+        String user = uniqueName("marketplace-tagging");
+        String caller = user(user);
+        String entities = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/";
+        String start = statement("Allow", START, "*") + ",";
+        String product = tagged(NEW, "team-xyz");
+        String ami = NEW.replace("SaaSProduct", "AmiProduct");
+
+        policy(user, start + statement("Allow", "aws-marketplace:TagResource", CHANGE_SETS));
+        tagged(caller, "team-xyz", NEW).statusCode(200);
+        change(caller, product).statusCode(403).body(containsString("aws-marketplace:TagResource"));
+        policy(user, start + statement("Allow", "aws-marketplace:TagResource", entities + "SaaSProduct/*"));
+        change(caller, product).statusCode(200);
+        change(caller, product, ami).statusCode(200);
+        change(caller, product, tagged(ami, "team-xyz")).statusCode(403);
+        tagged(caller, "team-xyz", product).statusCode(403);
+    }
+
+    private static String tagged(String change, String team) {
+        return change.substring(0, change.length() - 1) + ",\"EntityTags\":[{\"Key\":\"product-team\",\"Value\":\"" + team
+                + "\"}]}";
+    }
+
+    private ValidatableResponse tagged(String principal, String team, String... changes) {
+        return as(principal).body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSetTags\":[{\"Key\":\"product-team\",\"Value\":\""
+                + team + "\"}],\"ChangeSet\":[" + String.join(",", changes) + "]}").post("/StartChangeSet").then();
+    }
+
     private static String allowOf(String resource, String changeType) {
         return "{\"Effect\":\"Allow\",\"Action\":\"" + START + "\",\"Resource\":\"" + resource
                 + "\",\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"" + changeType + "\"}}}";

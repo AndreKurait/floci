@@ -210,7 +210,7 @@
     "aws-marketplace:ListTagsForResource": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "aws-marketplace:PutDeploymentParameter": {"tagging": ["aws-marketplace:TagResource"], "requestTags": true, "tags": [{"member": "tags{}"}]},
     "aws-marketplace:StartAssessment": {"tagging": ["aws-marketplace:TagResource"], "requestTags": true, "tags": [{"member": "Tags{}"}]},
-    "aws-marketplace:StartChangeSet": {"tagging": ["aws-marketplace:TagResource"], "requestTags": true, "tags": [{"member": "ChangeSetTags[]", "key": "Key", "value": "Value"}]},
+    "aws-marketplace:StartChangeSet": {"tagging": ["aws-marketplace:TagResource"], "requestTags": true, "madeTagKeys": ["aws:ResourceTag/"], "tags": [{"member": "ChangeSetTags[]", "key": "Key", "value": "Value"}, {"member": "ChangeSet[].EntityTags[]", "key": "Key", "value": "Value"}]},
     "aws-marketplace:StartDeploymentConfigurationJob": {"tagging": [], "requestTags": true, "tags": [{"member": "tags{}"}]},
     "aws-marketplace:TagResource": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}, {"member": "tags{}"}]},
     "aws-marketplace:UntagResource": {"tagging": [], "requestTags": true, "tagKeys": [{"member": "TagKeys[]"}, {"member": "tagKeys[]"}, {"member": "tagKeys[]", "location": "querystring"}]},

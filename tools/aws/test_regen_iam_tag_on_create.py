@@ -54,8 +54,8 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES", "MEASURED_ON_OPERATION",
-                 "GUIDE_TAGGING_FETCHERS"):
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "MADE_TAG_SOURCES", "QUERY_SERVICES",
+                 "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -677,6 +677,61 @@ def test_a_document_gives_the_request_s_tags_only_the_keys_its_source_names(corr
     assert r.validate(document) == [problem.format(["svc:ThingTag/"])]
     del document["operations"]["svc:A"]["requestTagKeys"]
     assert r.validate(document) == [problem.format([])]
+
+
+def made_tag_source(corrections, tmp_path, operation: str = "svc:StartChanges", entity: str = "ItemTags"):
+    """A vendored source granted for svc, saying which members hold the tags of what a request makes."""
+    path = tmp_path / "svc-changes.json"
+    path.write_text(json.dumps({"changes": {"action": operation, "tags": {
+        "key": "aws:ResourceTag/", "entity": entity, "made": "Tags"}}}), encoding="utf-8")
+    corrections.setattr(r, "MADE_TAG_SOURCES", {"svc": path})
+
+
+CHANGE_SHAPES = {**TAG_SHAPES, "ChangeList": {"type": "list", "member": {"shape": "Change"}},
+                 "Change": structure(Kind="String", ItemTags="TagList")}
+CHANGES = {"svc": model({"StartChanges": "In"}, {
+    **CHANGE_SHAPES, "In": structure(Name="String", Changes="ChangeList", Tags="TagList")})}
+
+
+def test_the_tags_each_entry_gives_what_it_makes_are_read_where_a_guide_says_so(corrections, tmp_path):
+    given = upstream("svc:TagResource", request_tags=True)
+    own = {"member": "Tags[]", "key": "Key", "value": "Value"}
+    # A structure's tags are something else's until a page says whose they are.
+    assert r.entry_for("svc:StartChanges", given, CHANGES)["tags"] == [own]
+    made_tag_source(corrections, tmp_path)
+    # A client whose model lacks the operation gives nothing.
+    entry = r.entry_for("svc:StartChanges", given, {**CHANGES, "other": model({"CreateThing": "In"}, {"In": structure()})})
+    assert entry == {"tagging": ["svc:TagResource"], "requestTags": True, "madeTagKeys": ["aws:ResourceTag/"],
+                     "tags": [{"member": "Changes[].ItemTags[]", "key": "Key", "value": "Value"}, own]}
+    write_models(tmp_path, CHANGES)
+    document = r.build([reference("svc", {"StartChanges": ["svc:TagResource"]},
+                                  keys={"StartChanges": ["aws:RequestTag/${TagKey}", "aws:ResourceTag/${TagKey}"]})],
+                       "test", tmp_path, "botocore test")
+    assert document["operations"]["svc:StartChanges"] == entry
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+    del document["operations"]["svc:StartChanges"]["madeTagKeys"]
+    assert r.validate(document) == ["svc:StartChanges gives what it makes its tags as [], not the key MADE_TAG_SOURCES "
+                                    "gives an operation whose own action takes the request's tags"]
+
+
+def test_a_guide_naming_members_the_request_does_not_carry_fails(corrections, tmp_path):
+    given = upstream("svc:TagResource", request_tags=True)
+    made_tag_source(corrections, tmp_path, entity="OtherTags")
+    with pytest.raises(ValueError, match="makes in OtherTags, which 0 lists of its request carry"):
+        r.entry_for("svc:StartChanges", given, CHANGES)
+    made_tag_source(corrections, tmp_path)
+    untagged = {"svc": model({"StartChanges": "In"}, {**CHANGE_SHAPES, "In": structure(Changes="ChangeList")})}
+    with pytest.raises(ValueError, match="gives the tags of what it makes in Tags, which this file does not read"):
+        r.entry_for("svc:StartChanges", given, untagged)
+
+
+def test_a_guide_s_key_the_reference_does_not_give_the_action_fails(corrections, tmp_path):
+    write_models(tmp_path, CHANGES)
+    made_tag_source(corrections, tmp_path)
+    with pytest.raises(ValueError, match="MADE_TAG_SOURCES gives svc:StartChanges aws:ResourceTag/, which the reference"):
+        r.build([reference("svc", {"StartChanges": ["svc:TagResource"]},
+                           keys={"StartChanges": ["aws:RequestTag/${TagKey}"]})], "test", tmp_path, "botocore test")
 
 
 def test_verify_fails_when_a_vendored_source_s_page_says_something_else(corrections, tmp_path):
