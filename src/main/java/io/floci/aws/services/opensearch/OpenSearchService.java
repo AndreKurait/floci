@@ -555,15 +555,15 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     }
 
     /**
-     * The domain a request's host names, in any account. The only domain of that name in the Region is it whatever the
-     * id, so an address copied from AWS, whose id no one can know beforehand, leads to the domain Floci serves in its
-     * place; the id decides between two accounts' domains.
+     * The domain a request's host names, in any account. An id Floci gave leads to its own domain only. An address
+     * copied from AWS, whose id no one can know beforehand, leads to the domain Floci serves in its place: the only
+     * one of that name in the Region.
      */
     Optional<Domain> findDomainByHost(OpenSearchDomainHost host) {
         List<Domain> named = allDomains().stream()
                 .filter(domain -> !domain.isDeleted() && host.namesOneLike(domain)).toList();
-        return named.size() == 1 ? Optional.of(named.getFirst())
-                : named.stream().filter(host::hasIdOf).findFirst();
+        return host.hasOwnId() ? named.stream().filter(host::hasIdOf).findFirst()
+                : named.size() == 1 ? Optional.of(named.getFirst()) : Optional.empty();
     }
 
     /**

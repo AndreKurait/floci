@@ -170,6 +170,7 @@ class OpenSearchServiceTest {
         foreign.setDeleted(true);
         domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
         assertEquals(own.getArn(), service.findDomainByHost(copiedFromAws).orElseThrow().getArn());
+        assertTrue(service.findDomainByHost(foreignHost).isEmpty(), "the only domain of that name is another account's");
     }
 
     @Test

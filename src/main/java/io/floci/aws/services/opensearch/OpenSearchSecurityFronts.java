@@ -73,7 +73,7 @@ public class OpenSearchSecurityFronts {
         int port = running != null ? running.port() : reservePort(domain);
         OpenSearchSecurityFront front = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(),
                 domain.getDomainName(), AwsArnUtils.parse(domain.getArn()).region(),
-                domain.getSecurityPluginSigningKey(), domain.getEndpoint(), OpenSearchSecurityFront.MAX_BODY_BYTES);
+                domain.getSecurityPluginSigningKey(), domain.getEndpoint(), OpenSearchRequestBody.MAX_BYTES);
         try {
             String arn = domain.getArn();
             front.start(port, listenerAddresses.resolve(LISTENER),

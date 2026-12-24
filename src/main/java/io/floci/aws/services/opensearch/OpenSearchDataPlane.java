@@ -117,12 +117,8 @@ public class OpenSearchDataPlane {
             return;
         }
         URI backend = URI.create(node);
-        request.body()
-                .onSuccess(body -> HttpRelay.forward(client, request, body, backend.getHost(), backend.getPort(),
-                        HttpRelay.endToEnd(request.headers())))
-                .onFailure(e -> request.response().reset());
-        // The server holds a request's body back until something asks for it, which reading it whole doesn't count as.
-        request.resume();
+        OpenSearchRequestBody.read(request, OpenSearchRequestBody.MAX_BYTES, body -> HttpRelay.forward(client, request,
+                body, backend.getHost(), backend.getPort(), HttpRelay.endToEnd(request.headers())));
     }
 
     /** A domain that is still starting, or is only simulated, has no node that could answer. */

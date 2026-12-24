@@ -32,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -193,6 +194,24 @@ class OpenSearchDataPlaneTest {
             assertEquals(new Answered(201, "indexed"), answer(over, options), version.name());
             assertTrue(nodeHeaders.get().get("Authorization").startsWith("Bearer "), version.name());
         }
+    }
+
+    @Test
+    void aBodyOverTheNodesOwnLimitIsRefusedWithAFrontAndWithout() throws Exception {
+        for (boolean front : List.of(false, true)) {
+            if (front) {
+                startFront();
+            }
+            String answer;
+            try (Socket socket = new Socket("127.0.0.1", flociPort)) {
+                socket.setSoTimeout(10_000);
+                socket.getOutputStream().write(("POST /_bulk HTTP/1.1\r\nHost: " + host + "\r\nContent-Length: "
+                        + (OpenSearchRequestBody.MAX_BYTES + 1L) + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+            }
+            assertTrue(answer.startsWith("HTTP/1.1 413 "), "front " + front + ": " + answer);
+        }
+        assertNull(nodeSaw.get());
     }
 
     @Test

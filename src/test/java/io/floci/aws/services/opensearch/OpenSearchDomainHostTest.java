@@ -23,7 +23,7 @@ class OpenSearchDomainHostTest {
     void aDomainKeepsAHostOfItsOwnInAwssForm() {
         String host = OpenSearchDomainHost.of(domain("my-logs", ACCOUNT, REGION));
 
-        assertTrue(host.matches("search-my-logs-[0-9a-v]{26}\\.eu-west-1\\.es\\.amazonaws\\.com"), host);
+        assertTrue(host.matches("search-my-logs-00[0-9a-v]{24}\\.eu-west-1\\.es\\.amazonaws\\.com"), host);
         assertEquals(host, OpenSearchDomainHost.of(domain("my-logs", ACCOUNT, REGION)), "after a restart");
         assertNotEquals(host, OpenSearchDomainHost.of(domain("my-logs", "111111111111", REGION)),
                 "another account's domain of that name");
@@ -53,6 +53,9 @@ class OpenSearchDomainHostTest {
         assertFalse(named.namesOneLike(domain("logs", ACCOUNT, REGION)));
         assertFalse(named.namesOneLike(domain("my-logs", ACCOUNT, "eu-west-2")));
         assertFalse(named.hasIdOf(domain("my-logs", "111111111111", REGION)));
+        assertTrue(named.hasOwnId());
+        assertFalse(OpenSearchDomainHost.parse("search-my-logs-u7ly3ifw6cq2367bzbf4cdly64.eu-west-1.es.amazonaws.com")
+                .orElseThrow().hasOwnId(), "an id of AWS's");
     }
 
     @Test
