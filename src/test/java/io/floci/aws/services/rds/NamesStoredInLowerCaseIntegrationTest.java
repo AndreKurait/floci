@@ -11,6 +11,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -134,6 +135,24 @@ class NamesStoredInLowerCaseIntegrationTest {
         assertEquals(List.of(), found(kind, name));
         assertEquals(200, create(kind, name).statusCode());
         assertEquals(List.of(lowerCase), found(kind, name));
+    }
+
+    /**
+     * AWS answers {@code CacheCluster not found:} with the id in the letters of the request (wire/elasticache/
+     * tgwc-traj-cache-cluster-id-form-mistakes.json of its evaluation suite).
+     */
+    @Test
+    void aMissingCacheClusterIsNamedAsTheRequestNamesIt() {
+        String name = name();
+
+        for (String verb : List.of("Describe", "Delete")) {
+            Response missing = send(Kind.CACHE_CLUSTER, verb, Kind.CACHE_CLUSTER.member, name);
+
+            assertEquals(404, missing.statusCode(), missing.asString());
+            assertEquals("CacheClusterNotFound", missing.xmlPath().getString("ErrorResponse.Error.Code"));
+            assertEquals("CacheCluster not found: " + name,
+                    missing.xmlPath().getString("ErrorResponse.Error.Message"));
+        }
     }
 
     private Response create(Kind kind, String name) {

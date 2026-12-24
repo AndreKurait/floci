@@ -71,7 +71,14 @@ public class ElastiCacheQueryHandler {
         this.serverlessHandler = serverlessHandler;
     }
 
+    /** A request that gives its names as they are stored. */
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+        return handle(action, params, params, region);
+    }
+
+    /** The request {@code params} gives with its names as they are stored, and {@code sent} in the letters it came. */
+    public Response handle(String action, MultivaluedMap<String, String> params, MultivaluedMap<String, String> sent,
+                           String region) {
         LOG.debugv("ElastiCache action: {0}", action);
         return switch (action) {
             case "ValidateIamAuthToken"       -> handleValidateIamAuthToken(params);
@@ -93,8 +100,8 @@ public class ElastiCacheQueryHandler {
             case "CreateCacheCluster"         -> handleCreateCacheCluster(params, region);
             case "CreateServerlessCache", "DescribeServerlessCaches", "ModifyServerlessCache", "DeleteServerlessCache" ->
                     serverlessHandler.handle(action, params);
-            case "DescribeCacheClusters"      -> handleDescribeCacheClusters(params);
-            case "DeleteCacheCluster"         -> handleDeleteCacheCluster(params);
+            case "DescribeCacheClusters"      -> handleDescribeCacheClusters(params, sent);
+            case "DeleteCacheCluster"         -> handleDeleteCacheCluster(params, sent);
             case "CreateCacheSubnetGroup"     -> handleCreateCacheSubnetGroup(params);
             case "DescribeCacheSubnetGroups"  -> handleDescribeCacheSubnetGroups(params);
             case "ModifyCacheSubnetGroup"     -> handleModifyCacheSubnetGroup(params);
@@ -659,7 +666,8 @@ public class ElastiCacheQueryHandler {
         return AuthMode.NO_AUTH;
     }
 
-    private Response handleDescribeCacheClusters(MultivaluedMap<String, String> params) {
+    private Response handleDescribeCacheClusters(MultivaluedMap<String, String> params,
+                                                 MultivaluedMap<String, String> sent) {
         String filterId = params.getFirst("CacheClusterId");
         boolean showNodeInfo = "true".equalsIgnoreCase(params.getFirst("ShowCacheNodeInfo"));
         boolean filtered = filterId != null && !filterId.isBlank();
@@ -682,8 +690,15 @@ public class ElastiCacheQueryHandler {
             xml.end("CacheClusters");
             return Response.ok(AwsQueryResponse.envelope("DescribeCacheClusters", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
-            return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
+            return cacheClusterError(e, sent);
         }
+    }
+
+    /** {@code e}, a missing cluster named in the letters of the request, as ElastiCache answers. */
+    private static Response cacheClusterError(AwsException e, MultivaluedMap<String, String> sent) {
+        String message = "CacheClusterNotFound".equals(e.getErrorCode())
+                ? "CacheCluster not found: " + sent.getFirst("CacheClusterId") : e.getMessage();
+        return AwsQueryResponse.error(e.getErrorCode(), message, AwsNamespaces.EC, e.getHttpStatus());
     }
 
     private String memberCacheClusterXml(ElastiCacheService.MemberCacheCluster member, boolean showNodeInfo) {
@@ -759,7 +774,8 @@ public class ElastiCacheQueryHandler {
         return g.getStatus().wireName();
     }
 
-    private Response handleDeleteCacheCluster(MultivaluedMap<String, String> params) {
+    private Response handleDeleteCacheCluster(MultivaluedMap<String, String> params,
+                                              MultivaluedMap<String, String> sent) {
         String clusterId = params.getFirst("CacheClusterId");
         if (clusterId == null || clusterId.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue",
@@ -774,7 +790,7 @@ public class ElastiCacheQueryHandler {
             return Response.ok(AwsQueryResponse.envelope("DeleteCacheCluster", AwsNamespaces.EC,
                     cacheClusterXml(cluster, false))).build();
         } catch (AwsException e) {
-            return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
+            return cacheClusterError(e, sent);
         }
     }
 

@@ -379,6 +379,8 @@ Names are stored in lower case, as AWS stores them
 and a request finds the resource whatever letters it gives. One saved by an older build under a name with
 capitals keeps it, in its ARN, its container and a stack that made it, and is found, changed and deleted by
 exactly it; the name in lower case is another resource. A request is checked on the ARN of the resource it finds.
+`DescribeCacheClusters` and `DeleteCacheCluster` name a cluster that does not exist as the request does:
+`CacheCluster not found: My-Cache`.
 
 A user whose authentication mode is IAM signs in only when the credential that signed its token may
 connect, as the ElastiCache guide says: "The IAM identity needs an associated policy to grant the

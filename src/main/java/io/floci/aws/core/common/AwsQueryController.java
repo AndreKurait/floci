@@ -221,8 +221,8 @@ public class AwsQueryController {
         formParams.keySet().forEach(parameter -> form.put(parameter, formParams.getFirst(parameter)));
         StoredResourceArns stored = storedResourceArns.stream()
                 .filter(candidate -> namespace.equals(candidate.namespace())).findFirst().orElse(null);
-        MultivaluedMap<String, String> named = new MultivaluedHashMap<>();
-        named.putAll(formParams);
+        // Copies the lists too, so that the request keeps the letters it came in.
+        MultivaluedMap<String, String> named = new MultivaluedHashMap<>(formParams);
         RequestResources.storedNames(namespace, form, regionResolver.partitionForRegion(region), region,
                 regionResolver.getAccountId(), stored).forEach(named::putSingle);
         return named;
@@ -249,17 +249,18 @@ public class AwsQueryController {
                             "The identifier is already being created.", 400);
                 }
                 try {
-                    return dispatchOwnedIdentifier(service, action, formParams, authorization, region);
+                    return dispatchOwnedIdentifier(service, action, formParams, request, authorization, region);
                 } finally {
                     FAMILY_CREATES.remove(identity);
                 }
             }
         }
-        return dispatchOwnedIdentifier(service, action, formParams, authorization, region);
+        return dispatchOwnedIdentifier(service, action, formParams, request, authorization, region);
     }
 
     private Response dispatchOwnedIdentifier(String service, String action,
                                              MultivaluedMap<String, String> formParams,
+                                             MultivaluedMap<String, String> request,
                                              String authorization, String region) {
         if (Set.of("rds", "docdb", "neptune").contains(service)) {
             Response ambiguity = ambiguousSnapshotFamily(action, formParams, region);
@@ -281,7 +282,7 @@ public class AwsQueryController {
             case "sns" -> snsQueryHandler.handle(action, formParams, region, authorization);
             case "iam" -> iamQueryHandler.handle(action, formParams, authorization);
             case "sts" -> stsQueryHandler.handle(action, formParams);
-            case "elasticache" -> elastiCacheQueryHandler.handle(action, formParams, region);
+            case "elasticache" -> elastiCacheQueryHandler.handle(action, formParams, request, region);
             case "rds" -> {
                 // Neptune signs requests with "rds" credential scope (same wire protocol).
                 // Route to Neptune when Engine=neptune (create ops), when the cluster/instance

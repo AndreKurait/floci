@@ -1297,6 +1297,25 @@ class ElastiCacheQueryHandlerTest {
         assertEquals(404, handler.handle("DescribeCacheClusters", p, "us-east-1").getStatus());
     }
 
+    /** AWS names the cluster in the letters of the request, though it looks for it in lower case. */
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeCacheClusters", "DeleteCacheCluster"})
+    void aMissingCacheClusterIsNamedAsTheRequestNamesIt(String action) {
+        AwsException missing = new AwsException("CacheClusterNotFound", "Cache cluster absent not found.", 404);
+        when(memcachedService.listCacheClusters("absent")).thenThrow(missing);
+        when(memcachedService.deleteCacheCluster("absent")).thenThrow(missing);
+        MultivaluedMap<String, String> stored = params();
+        stored.add("CacheClusterId", "absent");
+        MultivaluedMap<String, String> sent = params();
+        sent.add("CacheClusterId", "Absent");
+
+        Response response = handler.handle(action, stored, sent, "us-east-1");
+
+        assertEquals(404, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Message>CacheCluster not found: Absent</Message>"), body);
+    }
+
     @Test
     void deleteCacheCluster_routesToTheServiceThatHoldsTheCluster() {
         CacheCluster cluster = redisCacheCluster("tf-redis");
