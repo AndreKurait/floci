@@ -447,6 +447,11 @@ whose botocore shape takes an alias as well as the type's ARN, named for the typ
 (`IncomingKeyIdentifier`), names a resource of the type, which its service resolves. A type named by its variables takes one no member fills from the ARN of another type the action acts
 on whose format is that variable alone, given by the one top-level ARN member named after that type: a permission
 set an IAM Identity Center create makes has the id of the instance its `InstanceArn` names.
+A request none of these rules reads a resource from names one by each of its identifiers, at any depth, whose botocore
+pattern takes the ARN of one type the action acts on and no other's (`with_patterned_identifiers`: the keys of Payment
+Cryptography's TranslateKeyMaterial). One that names none of the one type its action acts on, and whose answer holds
+the ARN of that type beside a member the request requires, names it `through` that member (`with_answered_through`:
+the approval team associated with the `Action` of Payment Cryptography's DisassociateMpaTeam).
 
 DeleteDeliverySource retains the fork's source-scoped authorization. The API refuses deletion while deliveries
 exist, and the CloudWatch Logs guide grants deletion on scoped delivery/source/destination ARNs, without `*`.
@@ -9119,8 +9124,87 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_map_keys(resources, types, formats, models, name)
     resources = with_launch_specifications(resources, operation, types, formats, models)
     resources = with_resource_names(resources, types, formats, models, name)
+    resources = with_patterned_identifiers(resources, types, formats, models, name)
+    resources = with_answered_through(resources, types, formats, models, name)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
+
+
+def with_patterned_identifiers(resources: list[dict], types: list[str], formats: dict[str, str],
+                               models: dict[str, dict], operation: str) -> list[dict]:
+    """The resources, or, for a request no other rule reads one from, the one each of its identifiers names, at any
+    depth of its structures, whose botocore pattern takes the ARN of the one type the action acts on it is of:
+    Payment Cryptography's TranslateKeyMaterial names no key at its top, but the key pair, the certificate
+    authority's key and the wrapping key it works with by `IncomingKeyMaterial.DiffieHellmanTr31KeyBlock
+    .PrivateKeyIdentifier` and two more of the same shape. A word the pattern also takes without an ARN before it is
+    another name of the resource, no type of its own: `arn:...:(key/...|alias/...)$|^alias/...` takes a key, by its
+    ARN or an alias. A pattern taking two types (Bedrock's base model, `custom-model` or `foundation-model`) tells
+    neither."""
+    if resources:
+        return resources
+    words = {}
+    for kind in types:
+        part = RESOURCE_PART_RE.match(formats.get(kind, ""))
+        variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+        if part is not None and len(variables) == 1:
+            words[part.group(1)] = (kind, variables[0])
+    added: list[dict] = []
+    for path, pattern in _identifiers(models, operation):
+        bare = set(re.findall(r"(?:^|\|)\^?([a-z][a-z-]*)\\?/", re.sub(r"\([^()]*\)", "", pattern)))
+        named = [words[word] for word in sorted(set(re.findall(r"([a-z][a-z-]*)\\?/", pattern)) - bare)
+                 if word in words]
+        if "arn:" in pattern and len(named) == 1:
+            row = {"type": named[0][0], "fill": {named[0][1]: path}}
+            added += [row] if row not in added else []
+    return added
+
+
+def _identifiers(models: dict[str, dict], operation: str) -> list[tuple[str, str]]:
+    """The path of each identifier the operation's request holds as a string, at its top or in a structure of it at
+    any depth, one inside itself left out, with the pattern botocore gives it."""
+    found: list[tuple[str, str]] = []
+
+    def walk(shapes: dict, shape_name: str, prefix: str, seen: frozenset) -> None:
+        for name, member in shapes[shape_name].get("members", {}).items():
+            shape = shapes[member["shape"]]
+            if shape["type"] == "structure" and member["shape"] not in seen:
+                walk(shapes, member["shape"], f"{prefix}{name}.", seen | {member["shape"]})
+            elif shape["type"] == "string" and kind_of(name) == "identifier" and shape.get("pattern"):
+                found.append((prefix + name, shape["pattern"]))
+
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is not None and "input" in spec and _reading(model) == "all":
+            walk(model["shapes"], spec["input"]["shape"], "", frozenset({spec["input"]["shape"]}))
+    return found
+
+
+def with_answered_through(resources: list[dict], types: list[str], formats: dict[str, str], models: dict[str, dict],
+                          operation: str) -> list[dict]:
+    """The resources, or, for a request naming none of the one type the action acts on, the one its service holds
+    under what the request does name: the operation answers a structure holding the ARN of one of that type, by the
+    pattern botocore gives it, beside a member the request requires, of the same name and shape. Payment
+    Cryptography's DisassociateMpaTeam gives the `Action` it ends the association of, and answers its
+    `MpaTeamAssociation`, that `Action` and the `MpaTeamArn` of the approval team associated with it."""
+    if resources or len(types) != 1 or types[0] not in formats:
+        return resources
+    part = RESOURCE_PART_RE.match(formats[types[0]])
+    through: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if part is None or spec is None or "input" not in spec or "output" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]]
+        for answered in shapes[spec["output"]["shape"]].get("members", {}).values():
+            record = shapes[answered["shape"]]
+            fields = record.get("members", {}) if record["type"] == "structure" else {}
+            if any(only_arn(shapes[field["shape"]].get("pattern"))
+                   and part.group(1) in pattern_words(shapes[field["shape"]]["pattern"]) for field in fields.values()):
+                through |= {name for name in request.get("required", [])
+                            if name in fields and fields[name]["shape"] == request["members"][name]["shape"]
+                            and shapes[fields[name]["shape"]]["type"] == "string"}
+    return [{"types": list(types), "through": through.pop()}] if len(through) == 1 else resources
 
 
 # A top-level member's documentation saying a request with a structure of a list gives it there instead: RunInstances'

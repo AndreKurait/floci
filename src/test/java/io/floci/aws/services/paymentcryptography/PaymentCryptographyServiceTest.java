@@ -1773,6 +1773,20 @@ class PaymentCryptographyServiceTest {
         assertEquals("ResourceNotFoundException", refused.getErrorCode());
     }
 
+    /** A request gives the protected operation, by which IAM finds the team it is checked on. */
+    @Test
+    void theAssociatedTeamIsReachedThroughTheProtectedOperation() {
+        service.associateMpaTeam("us-east-1", MPA_OPERATION, MPA_TEAM);
+
+        assertEquals(List.of(MPA_TEAM), service.through("Action", MPA_OPERATION, "us-east-1"));
+        assertEquals(List.of(), service.through("Action", MPA_OPERATION, "us-west-2"));
+        assertEquals(List.of(), service.through("Action", "EXPORT_KEY", "us-east-1"));
+        assertEquals(List.of(), service.through("MpaTeamArn", MPA_OPERATION, "us-east-1"));
+
+        service.disassociateMpaTeam("us-east-1", MPA_OPERATION);
+        assertEquals(List.of(), service.through("Action", MPA_OPERATION, "us-east-1"));
+    }
+
     @Test
     void theRemovalDoesNotChangeTheAssociationALookupHolds() {
         // The state DELETE_PENDING belongs to the answer of the removal alone: the store

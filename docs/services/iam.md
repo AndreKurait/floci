@@ -5416,6 +5416,14 @@ floci populates:
   `DeleteNetworkInterfacePermission` names a permission by its `NetworkInterfacePermissionId`, and botocore's record of
   it holds the id of the `network-interface` that it is on, so the request is checked on that interface, held in the
   caller's account and Region.
+- What a Payment Cryptography request acts on without a member of its own for it: `DisassociateMpaTeam` and
+  `GetMpaTeamAssociation` name only the protected `Action`, and the Service Authorization Reference requires the
+  `approval-team` for both. The table reads the team `through` that action, and the service answers with the one that
+  the caller's account has associated in the Region, so the check is on that team's ARN. An action with no team
+  associated links nothing: the request is checked on `*`, and nothing is found or changed. `TranslateKeyMaterial`
+  names its keys inside `IncomingKeyMaterial` and `OutgoingKeyMaterial`: the key pair, the certificate authority's
+  key and the wrapping key. The request is checked on each of them, so a deny on one holds and a grant has to cover
+  all.
 - A launch from a launch template: botocore documents RunInstances' `LaunchTemplate` as "The launch template. Any
   additional parameters that you specify for the new instance overwrite the corresponding parameters included in the
   launch template.", so `RunInstances` is checked on the resources the launch takes from the template where the

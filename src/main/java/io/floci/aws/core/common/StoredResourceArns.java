@@ -27,7 +27,8 @@ import java.util.Optional;
  * <p>Implemented by the service that owns such resources or whose requests name them (EventBridge, for its
  * connections and API destinations; Application Auto Scaling, for its scalable targets and their tags; Redshift
  * Data, for the Redshift Serverless workgroups it runs statements on and the targets of its sessions; Payment
- * Cryptography, for the key an alias names and the tags of a key; KMS, for the key an id, an alias or an
+ * Cryptography, for the key an alias names, the tags of a key and the approval team associated with a protected
+ * operation; KMS, for the key an id, an alias or an
  * ARN names, the key an alias points at, a grant is on or a ciphertext was encrypted under, and the tags of a key;
  * EMR, for the clusters of its instance groups and a
  * tag call's resource and the tags of a cluster or a session; IAM, for the user, group, role, instance profile or

@@ -1447,6 +1447,17 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     }
 
     /**
+     * The ARN of the Multi-Party Approval team associated with the protected operation a request
+     * gives as its {@code Action}, which it reads or ends the association of; none when no team
+     * is, or for another member.
+     */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return "Action".equals(member) ? mpaTeamStore.get(storageKey(region, value))
+                .map(PaymentCryptographyMpaTeamAssociation::getMpaTeamArn).stream().toList() : List.of();
+    }
+
+    /**
      * The ARN of the alias of the name in the Region, which the name gives whether or not the
      * alias exists yet, as a create names the alias it makes.
      */

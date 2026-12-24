@@ -10254,3 +10254,77 @@ def test_a_variable_no_member_names_takes_each_value_the_guide_gives_beside_a_po
     for wrong in ({"RoleName": []}, {"RoleName": ["Admin", "Admin"]}, {"EnvironmentName": ["a"]}, {}):
         assert any("takes one of" in problem for problem in
                    r._resource_problems("svc:Login", {**row, "oneOf": wrong}, {"rbac-role"}, formats)), wrong
+
+
+def translation_model(pattern: str) -> dict:
+    """A model of Payment Cryptography's TranslateKeyMaterial, its keys named inside its structures by identifiers of
+    the pattern given, beside an EncryptData naming its key at its top."""
+    service = model({"Translate": {"Incoming": "Incoming", "Outgoing": "Outgoing", "Algorithm": "String"}},
+                    "rest-json")
+    service["shapes"].update({
+        "KeyIdentifier": {"type": "string", "pattern": pattern},
+        "Incoming": {"type": "structure", "members": {"KeyBlock": {"shape": "KeyBlock"}, "Nested": {"shape": "Incoming"}}},
+        "KeyBlock": {"type": "structure", "members": {"PrivateKeyIdentifier": {"shape": "KeyIdentifier"},
+                                                      "AuthorityIdentifier": {"shape": "KeyIdentifier"},
+                                                      "RequestIdentifier": {"shape": "String"}}},
+        "Outgoing": {"type": "structure", "members": {"WrappingKeyIdentifier": {"shape": "KeyIdentifier"}}}})
+    return service
+
+
+def test_identifiers_inside_a_requests_structures_name_the_type_their_pattern_takes(tmp_path):
+    types = ["alias", "key"]
+    formats = {"alias": "arn:${Partition}:svc:${Region}:${Account}:alias/${Alias}",
+               "key": "arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"}
+    arn = "arn:aws:svc:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:"
+    write_models(tmp_path, {"svc": translation_model(arn + "(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$"
+                                                           "|^alias/[a-zA-Z0-9/_-]+")})
+    models = r.load_models(tmp_path, {"svc"})
+    named = [{"type": "key", "fill": {"KeyId": path}} for path in (
+        "Incoming.KeyBlock.PrivateKeyIdentifier", "Incoming.KeyBlock.AuthorityIdentifier",
+        "Outgoing.WrappingKeyIdentifier")]
+    assert r.with_patterned_identifiers([], types, formats, models, "Translate") == named
+    # A request another rule reads a resource from keeps its rows alone.
+    at_top = [{"type": "key", "fill": {"KeyId": "KeyIdentifier"}}]
+    assert r.with_patterned_identifiers(at_top, types, formats, models, "Translate") == at_top
+    # The pattern has to take the one type's ARN: not two types', none of the action's, or a bare name alone.
+    for index, pattern in enumerate((arn + "(key/[a-z]+|alias/[a-z]+)", arn + "vault/[a-z]+", "key/[a-z]+")):
+        write_models(tmp_path / str(index), {"svc": translation_model(pattern)})
+        assert r.with_patterned_identifiers([], types, formats, r.load_models(tmp_path / str(index), {"svc"}),
+                                            "Translate") == [], pattern
+
+
+def team_association_model(team: str = "arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+",
+                      required: tuple[str, ...] = ("Action",)) -> dict:
+    """A model of Payment Cryptography's DisassociateMpaTeam, answering the association it ends."""
+    service = model({"Disassociate": {"Action": "Operation", "Comment": "String"}})
+    service["operations"]["Disassociate"]["output"] = {"shape": "DisassociateOut"}
+    service["shapes"]["DisassociateIn"]["required"] = list(required)
+    service["shapes"].update({
+        "Operation": {"type": "string", "enum": ["IMPORT_KEY"]},
+        "TeamArn": {"type": "string", "pattern": team},
+        "Association": {"type": "structure", "members": {"Action": {"shape": "Operation"},
+                                                         "TeamArn": {"shape": "TeamArn"},
+                                                         "Comment": {"shape": "TeamArn"}}},
+        "DisassociateOut": {"type": "structure", "members": {"Association": {"shape": "Association"}}}})
+    return service
+
+
+def test_what_an_operation_answers_names_the_resource_held_under_what_its_request_gives(tmp_path):
+    formats = {"approval-team": "arn:${Partition}:mpa:${Region}:${Account}:approval-team/${ApprovalTeamId}",
+               "key": "arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"}
+
+    def answered(name: str, resources=(), types=("approval-team",), **changed):
+        write_models(tmp_path / name, {"svc": team_association_model(**changed)})
+        return r.with_answered_through(list(resources), list(types), formats, r.load_models(tmp_path / name, {"svc"}),
+                                      "Disassociate")
+
+    through = [{"types": ["approval-team"], "through": "Action"}]
+    assert answered("one") == through
+    # `Comment` holds another shape in the answer than in the request, so it is no key of the record.
+    assert answered("two", required=("Action", "Comment")) == through
+    named = [{"types": ["approval-team"], "arn": "MpaTeamArn"}]
+    assert answered("named", resources=named) == named
+    # An optional member, an answer holding no ARN of the type and an action on more types tell nothing.
+    assert answered("optional", required=()) == []
+    assert answered("other", team="arn:aws:mpa:[a-z0-9-]{1,20}:[0-9]{12}:session/[a-z]+") == []
+    assert answered("types", types=("approval-team", "key")) == []
