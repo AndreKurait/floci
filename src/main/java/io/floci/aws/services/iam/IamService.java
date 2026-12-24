@@ -8147,6 +8147,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /**
+     * Marks a session of {@link #registerLambdaExecutionRoleSession} as one of a role that a service other than Lambda
+     * assumed for its workload, such as an EMR Serverless job run. STS issued it to that service, so it verifies as
+     * every session of AssumeRole does, for as long as the workload has it.
+     */
+    public void markAssumedForWorkload(String accountId, String accessKeyId) {
+        for (SessionCredential session : issuedSessionCandidates(accessKeyId)) {
+            if (session.isLambdaExecutionRole() && accountId.equals(session.getOriginAccountId())) {
+                session.setAssumedForWorkload(true);
+            }
+        }
+    }
+
     /** Attaches only native launch metadata to the exact current execution-role session. */
     public void bindLambdaExecution(String accountId, String accessKeyId,
                                     LambdaExecutionBinding binding) {

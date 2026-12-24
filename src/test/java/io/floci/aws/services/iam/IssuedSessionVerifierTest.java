@@ -121,6 +121,41 @@ class IssuedSessionVerifierTest {
         assertEquals(1, verifier.current(KEY).size());
     }
 
+    @Test
+    void verifiesTheSessionOfAJobsRoleForAsLongAsTheJobHasIt() throws Exception {
+        issueToAJob();
+        assertThrows(RuntimeException.class, () -> verifier.verify(proof()), "a function's session is not one");
+
+        iam.markAssumedForWorkload(ACCOUNT, KEY);
+
+        Identity identity = verifier.verify(proof());
+        assertEquals("ASSUMED_ROLE", identity.kind());
+        assertEquals("job-1", identity.roleSessionName());
+        assertTrue(identity.principalArn().endsWith(":assumed-role/worker/job-1"));
+        assertEquals("2026-10-08T13:00:00Z", identity.expiresAt(), "an hour from the answer");
+        assertEquals(identity.expiresAt(), verifier.lookup(Map.of("correlationId", "test-1",
+                "principalArn", identity.principalArn())).expiresAt());
+        assertEquals(1, verifier.current(KEY).size());
+
+        iam.unregisterSession(ACCOUNT, KEY);
+        assertThrows(RuntimeException.class, () -> verifier.verify(proof()));
+    }
+
+    @Test
+    void marksOnlyTheSessionsOfTheWorkloadsOwnAccount() throws Exception {
+        issueToAJob();
+
+        iam.markAssumedForWorkload("999999999999", KEY);
+
+        assertThrows(RuntimeException.class, () -> verifier.verify(proof()));
+    }
+
+    private void issueToAJob() {
+        sessions.delete(KEY);
+        iam.registerLambdaExecutionRoleSession(ACCOUNT, KEY, "dummy-secret", "dummy-token", role.getArn(), "job-1",
+                role.getRoleId() + ":job-1");
+    }
+
     private SessionCredential issueInstanceProfile() {
         sessions.delete(KEY);
         SessionCredential session = new SessionCredential(KEY, "dummy-secret", "dummy-token",

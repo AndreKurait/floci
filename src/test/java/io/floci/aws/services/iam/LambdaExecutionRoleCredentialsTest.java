@@ -17,6 +17,7 @@ import java.util.Optional;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -76,6 +77,15 @@ class LambdaExecutionRoleCredentialsTest {
         assertEquals(
                 "arn:aws:sts::000000000000:assumed-role/LambdaExecutionRole/function",
                 iamService.resolveCallerArn(session.accessKeyId()).orElseThrow());
+    }
+
+    @Test
+    void onlyARoleThatAnotherServiceAssumedForItsJobIsMarkedAsSuch() {
+        SessionCreds function = credentials.forFunction(function(ROLE_ARN)).orElseThrow();
+        SessionCreds job = credentials.forRole(ROLE_ARN, ACCOUNT_ID, "job-1").orElseThrow();
+
+        assertFalse(iamService.issuedSessionCandidates(function.accessKeyId()).getFirst().isAssumedForWorkload());
+        assertTrue(iamService.issuedSessionCandidates(job.accessKeyId()).getFirst().isAssumedForWorkload());
     }
 
     @Test

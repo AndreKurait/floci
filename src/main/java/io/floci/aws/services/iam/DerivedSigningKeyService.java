@@ -97,7 +97,7 @@ final class DerivedSigningKeyService {
         response.put("service", request.get("service"));
         response.put("level", request.get("level"));
         response.put("derivedKey", Base64.getEncoder().encodeToString(key));
-        response.put("credentialExpiresAt", session.expiry().toString());
+        response.put("credentialExpiresAt", verifier.stated(session.expiry()).toString());
         return response;
     }
 
