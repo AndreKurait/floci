@@ -168,6 +168,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final Pattern ALIAS_FUNCTION_VERSION_PATTERN = Pattern.compile("(\\$LATEST(\\.PUBLISHED)?|[0-9]+)");
     private static final int DEFAULT_SQS_BATCH_SIZE = 10;
     private static final int DEFAULT_STREAM_BATCH_SIZE = 100;
+    private static final int MAX_BATCH_SIZE = 10_000;
     // The model's own Role pattern, which AWS quotes verbatim in its validation message; it
     // already accepts every partition.
     private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
@@ -2398,6 +2399,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             validateSourceAccess(sourceAccess);
         }
         List<String> requestedQueues = EventSourceMappingSettings.requestedQueues(request);
+        validateBatchSize(request);
 
         String eventSourceArn;
         String resolvedRegion;
@@ -3187,6 +3189,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request, Caller caller) {
         validateEventSourceMappingStructures(request);
+        validateBatchSize(request);
 
         EventSourceMapping esm = getEventSourceMapping(uuid);
         // Another update must not put filter criteria under a key this one has been allowed to take away.
@@ -4380,6 +4383,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             access.add((Map<String, Object>) entry);
         }
         return access;
+    }
+
+    /**
+     * The range every event source has. AWS's evaluation suite records the refusal, on create before the function is
+     * looked up (https://github.com/aws/aws-emulator-evaluation-suite).
+     */
+    private static void validateBatchSize(Map<String, Object> request) {
+        if (request.get("BatchSize") instanceof Number size) {
+            // The cast stays at the largest long for a number above it, where longValue() starts again from below.
+            String violation =
+                    SmithyValidationErrors.outOfRange("batchSize", (long) size.doubleValue(), 1, MAX_BATCH_SIZE);
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
+        }
     }
 
     private static void validateSourceAccess(List<?> access) {

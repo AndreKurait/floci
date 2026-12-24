@@ -3632,6 +3632,36 @@ class LambdaServiceTest {
         assertEquals(unknownSourceAccessType(2), error.getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource({"-1, greater than or equal to 1", "0, greater than or equal to 1",
+            "10001, less than or equal to 10000", "4294967297, less than or equal to 10000"})
+    void eventSourceMapping_batchSizeOutOfRange_isRejectedOnCreateAndUpdate(long batchSize, String bound) {
+        String expected = "1 validation error detected: Value '" + batchSize + "' at 'batchSize' failed to satisfy "
+                + "constraint: Member must have value " + bound;
+        Map<String, Object> request = Map.of("FunctionName", "no-such-fn",
+                "EventSourceArn", "arn:aws:kinesis:us-east-1:000000000000:stream/orders", "BatchSize", batchSize);
+
+        AwsException created = assertThrows(AwsException.class,
+                () -> service.createEventSourceMapping(REGION, request));
+
+        assertEquals("ValidationException", created.getErrorCode());
+        assertEquals(expected, created.getMessage());
+
+        service.createFunction(REGION, baseRequest("batch-size-fn"));
+        String uuid = service.createEventSourceMapping(REGION, Map.of("FunctionName", "batch-size-fn",
+                "Topics", List.of("orders"), "BatchSize", 1, "SelfManagedEventSource", Map.of("Endpoints",
+                        Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9092"))))).getUuid();
+        AwsException updated = assertThrows(AwsException.class, () -> service.updateEventSourceMapping(uuid,
+                Map.of("BatchSize", batchSize, "Enabled", false)));
+
+        assertEquals("ValidationException", updated.getErrorCode());
+        assertEquals(expected, updated.getMessage());
+        assertEquals(1, service.getEventSourceMapping(uuid).getBatchSize());
+        assertTrue(service.getEventSourceMapping(uuid).isEnabled());
+        assertEquals(10_000,
+                service.updateEventSourceMapping(uuid, Map.of("BatchSize", 10_000)).getBatchSize());
+    }
+
     @Test
     void createEventSourceMapping_twoQueues_isRejectedBeforeTheFunctionIsLookedUp() {
         Map<String, Object> request = Map.of("FunctionName", "no-such-fn",
