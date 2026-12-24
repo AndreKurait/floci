@@ -95,6 +95,22 @@ class EventBridgeInputTransformerIntegrationTest {
                 receive(queueUrl).getString("Messages[0].Body"));
     }
 
+    @Test
+    void aWildcardInAPathDeliversWhatEachElementHas() {
+        String queueUrl = createQueue("eb-it-wildcard");
+        routeEventsTo("eb-it-wildcard", """
+                "InputTransformer":{"InputPathsMap":{"ids":"$.detail.items[*].id"},
+                 "InputTemplate":"{\\"ids\\":<ids>}"}
+                """);
+
+        call("AWSEvents.PutEvents", """
+                {"Entries":[{"Source":"eb-it-wildcard","DetailType":"t",
+                 "Detail":"{\\"items\\":[{\\"id\\":\\"a\\"},{\\"id\\":\\"b\\"}]}"}]}
+                """);
+
+        assertEquals("{\"ids\":[\"a\",\"b\"]}", receive(queueUrl).getString("Messages[0].Body"));
+    }
+
     private static String createQueue(String name) {
         return call("AmazonSQS.CreateQueue", "{\"QueueName\":\"%s\"}".formatted(name)).getString("QueueUrl");
     }

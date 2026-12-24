@@ -53,6 +53,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -88,6 +89,7 @@ public class EventBridgeInvoker {
     // AWS can't route an event from a sender bus on to a third bus; the second hop is dropped.
     private static final int MAX_BUS_TO_BUS_DEPTH = 1;
     private static final int MAX_IDLE_RATE_WINDOWS = 256;
+    private static final String EVERY_ELEMENT = "[*]";
     private static final int MAX_QUOTED_ANSWER = 1024;
     // "API destination error codes" in the EventBridge user guide, which names 429 and 5xx beside them
     private static final Set<Integer> RETRIED_CLIENT_ERRORS = Set.of(401, 407, 409);
@@ -824,16 +826,38 @@ public class EventBridgeInvoker {
             return MissingNode.getInstance();
         }
         try {
-            return objectMapper.readTree(eventJson).at(toPointer(jsonPath));
+            return nodeAt(objectMapper.readTree(eventJson), jsonPath.startsWith("$") ? jsonPath.substring(1) : jsonPath);
         } catch (Exception e) {
             LOG.warnv("Failed to extract JSONPath {0}: {1}", jsonPath, e.getMessage());
             return MissingNode.getInstance();
         }
     }
 
-    private static String toPointer(String jsonPath) {
-        return (jsonPath.startsWith("$") ? jsonPath.substring(1) : jsonPath)
-                .replace("~", "~0").replace("/", "~1")
+    /** The value at {@code path} under {@code node}; {@code [*]} gives the array of what each element has there. */
+    private JsonNode nodeAt(JsonNode node, String path) {
+        int wildcard = path.indexOf(EVERY_ELEMENT);
+        if (wildcard < 0) {
+            return node.at(toPointer(path));
+        }
+        JsonNode array = node.at(toPointer(path.substring(0, wildcard)));
+        if (!array.isArray()) {
+            return MissingNode.getInstance();
+        }
+        String rest = path.substring(wildcard + EVERY_ELEMENT.length());
+        ArrayNode values = objectMapper.createArrayNode();
+        for (JsonNode element : array) {
+            JsonNode value = nodeAt(element, rest);
+            if (rest.contains(EVERY_ELEMENT) && value.isArray()) {
+                value.forEach(values::add);
+            } else if (!value.isMissingNode()) {
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    private static String toPointer(String path) {
+        return path.replace("~", "~0").replace("/", "~1")
                 .replaceAll("\\[(\\d+)\\]", "/$1").replace('.', '/');
     }
 

@@ -215,6 +215,8 @@ Floci fills the variables of an `InputTemplate` as EventBridge does. A variable 
 a string with its quotes, and a variable inside a quoted string as the string's escaped text.
 
 - A path the event does not have gives an empty string: `""` as a value, nothing inside a string.
+- `[*]` in a path gives the array of what each element has at the rest of the path: `$.detail.items[*].id` is the list of
+  ids. An element without that member is left out, and a second `[*]` gives one flat list; both are Floci's choice.
 - A JSON `null` stays `null` as a value, and is the text `null` inside a string.
 
 ## Default Event Bus

@@ -506,6 +506,24 @@ class EventBridgeInvokerTest {
                 invoker.applyInputTransformer(transformer, "{\"detail\":{\"nul\":null}}"));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            $.detail.objs[*].id | ["o1","o2"]
+            $.detail.objs[*].v | [1]
+            $.detail.numbers[*] | [10,20]
+            $.detail.objs[*].tags[*] | ["a","b","c"]
+            $.detail.none[*] | []
+            $.detail.objs[0].id[*] | ""
+            """)
+    void applyInputTransformer_everyElementOfAnArray(String path, String rendered) {
+        String event = """
+                {"detail":{"objs":[{"id":"o1","v":1,"tags":["a","b"]},{"id":"o2","tags":["c"]}],
+                  "numbers":[10,20],"none":[]}}
+                """;
+        assertEquals("{\"v\":" + rendered + "}", invoker.applyInputTransformer(
+                new InputTransformer(Map.of("v", path), "{\"v\":<v>}"), event));
+    }
+
     @Test
     void applyInputTransformer_nullTemplate_returnsEventJson() {
         String eventJson = "{\"source\":\"aws.s3\"}";
