@@ -221,6 +221,7 @@ public class CloudFormationService implements ResourceProvider {
     private final CfnDynamicReferences dynamicReferences;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
+    private final ResourceCreation.Room creationRoom;
     private final RegionResolver regionResolver;
     private final SamTransformProcessor samTransformProcessor;
     private final AwsIncludeProcessor awsIncludeProcessor;
@@ -274,6 +275,7 @@ public class CloudFormationService implements ResourceProvider {
         this.dynamicReferences = dynamicReferences;
         this.objectMapper = objectMapper;
         this.config = config;
+        this.creationRoom = creationRoom(config);
         this.regionResolver = regionResolver;
         this.samTransformProcessor = new SamTransformProcessor(objectMapper);
         this.awsIncludeProcessor = new AwsIncludeProcessor(objectMapper, documents);
@@ -4682,6 +4684,7 @@ public class CloudFormationService implements ResourceProvider {
                 int limit = maxConcurrentResources();
                 ResourceCreation<StackResource> creation = !isCreate && limit == 1 ? null : new ResourceCreation<>(
                         sortedLogicalIds, creationDependencies(resources, sortedLogicalIds, conditions), limit,
+                        creationRoom,
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
                                 || waitConditionSignals.isCancelled(stack.getStackId())),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
@@ -8634,6 +8637,11 @@ public class CloudFormationService implements ResourceProvider {
 
     private static boolean isType(JsonNode resources, String logicalId, String type) {
         return type.equals(JsonNodes.asText(resources.path(logicalId).path("Type"), null));
+    }
+
+    private static ResourceCreation.Room creationRoom(EmulatorConfig config) {
+        return new ResourceCreation.Room(config == null || config.services() == null ? 0
+                : config.services().cloudformation().maxConcurrentResourcesOverall());
     }
 
     private int maxConcurrentResources() {
