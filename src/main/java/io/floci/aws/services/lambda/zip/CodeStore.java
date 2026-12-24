@@ -24,6 +24,9 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,6 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -88,10 +92,14 @@ public class CodeStore implements AccountPurgeable {
         }
     }
 
+    /** How long ago somebody last began a package that is not whole before nobody is at it any more. */
+    private static final Duration ABANDONED = Duration.ofHours(1);
+
     private final Path baseDir;
     /**
      * Where each account's packages stay, named by their digest, also when nobody has them any more. Null when each
-     * deployment unpacks its package into a directory of its own, which goes with the last function that has it.
+     * deployment unpacks its package into a directory of its own, which goes with the last function that has it. Several
+     * running Flocis can have the same directory here, which none can for {@link #baseDir}.
      */
     private final Path keptDir;
     private final OwnMounts mounts;
@@ -138,7 +146,8 @@ public class CodeStore implements AccountPurgeable {
             }
         }
         if (keptDir != null) {
-            entries(keptDir).forEach(this::deleteStaged);
+            FileTime abandoned = FileTime.from(Instant.now().minus(ABANDONED));
+            entries(keptDir).forEach(account -> deleteStaged(account, path -> changedBefore(path, abandoned)));
         }
         Path layers = baseDir.resolve(LAYERS_DIR);
         deleteStaged(layers);
@@ -149,10 +158,23 @@ public class CodeStore implements AccountPurgeable {
         }
     }
 
+    /** False also for a package that another Floci has finished meanwhile, and so given its name. */
+    private static boolean changedBefore(Path path, FileTime time) {
+        try {
+            return Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).compareTo(time) < 0;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private void deleteStaged(Path directory) {
+        deleteStaged(directory, path -> true);
+    }
+
+    private void deleteStaged(Path directory, Predicate<Path> unfinished) {
         for (Path path : entries(directory)) {
             String name = path.getFileName().toString();
-            if (name.contains(ZipExtractor.STAGING)) {
+            if (name.contains(ZipExtractor.STAGING) && unfinished.test(path)) {
                 LOG.infov("Deleting {0}, which a deployment of an earlier run did not finish", path);
                 deleteDirectory(path, name);
             }
@@ -221,7 +243,15 @@ public class CodeStore implements AccountPurgeable {
             return null;
         }
         Path directory = keptAt(codePath, sha256);
-        return Files.isDirectory(directory) ? directory : null;
+        return holdsPackage(directory) ? directory : null;
+    }
+
+    /**
+     * Whether a package is where one stays. An empty directory is none: Docker makes one when a function's container is
+     * made while another Floci removes its package.
+     */
+    private static boolean holdsPackage(Path directory) {
+        return !entries(directory).isEmpty();
     }
 
     private Path keptAt(Path codePath, String sha256) {
@@ -244,7 +274,7 @@ public class CodeStore implements AccountPurgeable {
             unpacking.into(staged);
             Files.move(staged, directory, StandardCopyOption.ATOMIC_MOVE);
         } catch (FileSystemException e) {
-            if (!Files.isDirectory(directory)) {
+            if (!holdsPackage(directory)) {
                 throw e;
             }
             LOG.debugv("The package at {0} was unpacked by another deployment meanwhile", directory);
@@ -436,7 +466,7 @@ public class CodeStore implements AccountPurgeable {
     /** How many functions and versions lead to a package, 0 when it is gone. Called with {@link #users} locked. */
     private int usersOf(Path directory) throws IOException {
         if (stays(directory)) {
-            return Files.isDirectory(directory) ? 1 : 0;
+            return holdsPackage(directory) ? 1 : 0;
         }
         Path account = directory.getParent().getParent();
         if (!users.containsKey(directory) && !countedAccounts.contains(account)) {
