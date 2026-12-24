@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
@@ -314,10 +315,14 @@ public class CallerCallAuthorizer {
         arns.putPrincipalKeys(context);
         context = IamConditionContextResolver.withGlobalContext(context, resourceArn, region, account, owner);
         putRequestTime(context, now);
-        ResourcePolicyDecision grant = ResourcePolicyProviders.decide(providers, evaluator, policies,
-                RequestPrincipal.caller(arns), action, resourceArn, context);
         ResourceAccountRelationship relationship = account.equals(owner)
                 ? ResourceAccountRelationship.SAME_ACCOUNT : ResourceAccountRelationship.CROSS_ACCOUNT;
+        // The owner's root calls these past the resource's policy, as IamEnforcementFilter decides them: only its own
+        // policies and the Organizations policies, both still decided below, can refuse it.
+        boolean pastPolicy = relationship == ResourceAccountRelationship.SAME_ACCOUNT
+                && IamAuthorizedActions.rootPastPolicy(arns.callerArn(), action);
+        ResourcePolicyDecision grant = ResourcePolicyProviders.decide(providers, evaluator,
+                pastPolicy ? List.of() : policies, RequestPrincipal.caller(arns), action, resourceArn, context);
         return evaluator.evaluateResolvedResourcePolicy(caller.withPrincipalArn(callerArn).withScpLevels(scps),
                 grant, relationship, action, resourceArn, context);
     }
