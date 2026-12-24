@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /** Request-local, field-wise launch overrides; never changes an AMI or template. */
 public final class Ec2BlockDevices {
@@ -52,10 +51,10 @@ public final class Ec2BlockDevices {
             return;
         }
         String type = ebs.getVolumeType();
-        if (ebs.getIops() != null && !Set.of("gp3", "io1", "io2").contains(type)) {
+        if (ebs.getIops() != null && !Ec2Service.takesIops(type)) {
             throw new AwsException("InvalidParameterCombination", "The parameter Iops is not supported for " + type, 400);
         }
-        if (ebs.getThroughput() != null && !"gp3".equals(type)) {
+        if (ebs.getThroughput() != null && !Ec2Service.takesThroughput(type)) {
             throw new AwsException("InvalidParameterCombination", "The parameter Throughput is not supported for " + type, 400);
         }
     }

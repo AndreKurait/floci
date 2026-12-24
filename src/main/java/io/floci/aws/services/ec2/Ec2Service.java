@@ -7913,7 +7913,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 : AvailabilityZoneIds.forZoneName(volume.getRegion(), volume.getAvailabilityZone()));
         copyManagedVolume(volume, volume.getManagedFilesystem(), copy);
         copy.setGuestVmBacking(volume.isGuestVmBacking());
-        if (copy.getVolumeType() == null || !VOLUME_IOPS_RANGES.containsKey(copy.getVolumeType())) {
+        if (!takesIops(copy.getVolumeType())) {
             copy.setIops(0);
         }
         return copy;
@@ -17355,9 +17355,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static void setVolumePerformance(EbsBlockDevice ebs, Volume volume) {
         String type = volume.getVolumeType();
         ebs.setVolumeType(type);
-        ebs.setIops(type != null && VOLUME_IOPS_RANGES.containsKey(type) && volume.getIops() > 0
-                ? volume.getIops() : null);
-        ebs.setThroughput(type != null && THROUGHPUT_VOLUME_TYPES.contains(type) ? volume.getThroughput() : null);
+        ebs.setIops(takesIops(type) && volume.getIops() > 0 ? volume.getIops() : null);
+        ebs.setThroughput(takesThroughput(type) ? volume.getThroughput() : null);
     }
 
     /**
@@ -17563,10 +17562,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String volumeType = ebs.getVolumeType() != null ? ebs.getVolumeType()
                     : root ? DEFAULT_ROOT_VOLUME_TYPE : null;
             // A launch keeps Iops and Throughput only for the types CreateVolume takes them for.
-            boolean takesIops = volumeType != null && VOLUME_IOPS_RANGES.containsKey(volumeType);
-            int iops = takesIops && ebs.getIops() != null ? ebs.getIops() : 0;
-            boolean takesThroughput = volumeType != null && THROUGHPUT_VOLUME_TYPES.contains(volumeType);
-            Integer throughput = takesThroughput ? ebs.getThroughput() : null;
+            int iops = takesIops(volumeType) && ebs.getIops() != null ? ebs.getIops() : 0;
+            Integer throughput = takesThroughput(volumeType) ? ebs.getThroughput() : null;
             if (snapshot != null && snapshot.isEncrypted() && Boolean.FALSE.equals(ebs.getEncrypted())) {
                 throw new AwsException("InvalidBlockDeviceMapping", "An encrypted snapshot cannot be decrypted at launch.", 400);
             }
@@ -27340,6 +27337,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterValue", "Volume of " + size + "GiB is too large for volume type "
                     + type + "; maximum is " + range.max() + "GiB", 400);
         }
+    }
+
+    /** Whether CreateVolume, and so a launch, takes {@code Iops} for a volume of {@code type}. */
+    static boolean takesIops(String type) {
+        return type != null && VOLUME_IOPS_RANGES.containsKey(type);
+    }
+
+    /** Whether CreateVolume, and so a launch, takes {@code Throughput} for a volume of {@code type}. */
+    static boolean takesThroughput(String type) {
+        return type != null && THROUGHPUT_VOLUME_TYPES.contains(type);
     }
 
     /** CreateVolume's error for a negative {@code parameter} (measured for size, iops and throughput). */
