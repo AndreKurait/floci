@@ -120,6 +120,30 @@ class TrailBucketPolicyIntegrationTest {
         status().body("LatestDeliveryError", nullValue());
     }
 
+    /** A bucket's default key is not the trail's, so its policy need not name CloudTrail. */
+    @Test
+    void logFilesAreEncryptedWithTheKeysOfS3WhateverTheBucketEncryptsWith() {
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ACCOUNT, "kms"), "alias/" + trail);
+        s3().queryParam("encryption", "").body("<ServerSideEncryptionConfiguration><Rule>"
+                        + "<ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>"
+                        + key + "</KMSMasterKeyID></ApplyServerSideEncryptionByDefault></Rule>"
+                        + "</ServerSideEncryptionConfiguration>")
+                .put("/" + logs).then().statusCode(200);
+        CloudTrailRequests.acceptLogFiles(s3(), logs);
+        create(logs).statusCode(200);
+        cleanup.register(this::delete);
+        cloudTrail("StartLogging", "{\"Name\":\"" + trail + "\"}").statusCode(200);
+        // The event the trail delivers.
+        CloudTrailRequests.acceptLogFiles(s3(), logs);
+
+        writer.flushNow();
+
+        status().body("LatestDeliveryError", nullValue());
+        String file = s3().get("/" + logs + "?list-type=2").xmlPath().getString("ListBucketResult.Contents[0].Key");
+        s3().get("/" + logs + "/" + file).then().statusCode(200)
+                .header("x-amz-server-side-encryption", equalTo("AES256"));
+    }
+
     private ValidatableResponse create(String bucket) {
         return create(bucket, trail);
     }

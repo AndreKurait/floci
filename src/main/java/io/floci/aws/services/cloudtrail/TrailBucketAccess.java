@@ -25,6 +25,11 @@ public class TrailBucketAccess {
 
     private static final String SERVICE = "cloudtrail";
     private static final String OWNER_ACL = "bucket-owner-full-control";
+    /**
+     * "If you don't enable SSE-KMS encryption, your log files and digest files are encrypted using SSE-S3 encryption"
+     * (CloudTrail user guide, "Encrypting CloudTrail log files"), whatever the bucket encrypts with by default.
+     */
+    private static final String ENCRYPTION = "AES256";
 
     private final ServiceCallAuthorizer serviceCalls;
     private final S3Service s3;
@@ -68,13 +73,14 @@ public class TrailBucketAccess {
                             + " is not authorized to perform: s3:PutObject on resource: "
                             + S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key), 403);
         }
-        s3.putObject(bucket, key, logFile, "application/x-gzip", Map.of(), new PutObjectOptions().withAcl(OWNER_ACL));
+        s3.putObject(bucket, key, logFile, "application/x-gzip", Map.of(),
+                new PutObjectOptions().withAcl(OWNER_ACL).withServerSideEncryption(ENCRYPTION));
     }
 
     private boolean mayWrite(Trail trail, String key) {
         String bucket = trail.s3BucketName();
         return mayUse(trail, "s3:PutObject", S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key),
-                Map.of("s3:x-amz-acl", List.of(OWNER_ACL)));
+                Map.of("s3:x-amz-acl", List.of(OWNER_ACL), "s3:x-amz-server-side-encryption", List.of(ENCRYPTION)));
     }
 
     private boolean mayUse(Trail trail, String action, String resourceArn, Map<String, List<String>> requestKeys) {
