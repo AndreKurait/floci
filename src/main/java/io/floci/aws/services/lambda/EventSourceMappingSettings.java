@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
 import io.floci.aws.services.lambda.model.ScalingConfig;
 
@@ -20,6 +21,8 @@ import java.util.regex.Pattern;
  */
 final class EventSourceMappingSettings {
 
+    private static final Pattern DYNAMODB_STREAM = Pattern.compile(
+            DynamoDbResourceType.TABLE.resource("[^/]+" + DynamoDbResourceType.STREAM.nestedPrefix() + "[^/]+"));
     private static final int DEFAULT_MAXIMUM_POLLERS = 200;
     private static final int MAX_MINIMUM_POLLERS = 200;
     private static final int MAX_POLLER_GROUP_NAME_LENGTH = 128;
@@ -39,9 +42,18 @@ final class EventSourceMappingSettings {
 
     /**
      * Refuses an ARN that is not of a queue, stream or cluster Floci takes a mapping for, with the text AWS's
-     * evaluation suite records for a bucket (https://github.com/aws/aws-emulator-evaluation-suite).
+     * evaluation suite records for a bucket or for a DynamoDB table
+     * (https://github.com/aws/aws-emulator-evaluation-suite).
      */
     static void requireKnownSource(String eventSourceArn) {
+        AwsArnUtils.Arn source = AwsArnUtils.parse(eventSourceArn);
+        if (AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")
+                && !DYNAMODB_STREAM.matcher(source.resource()).matches()) {
+            throw invalid("Unrecognized event source. Expected arn of format " + new AwsArnUtils.Arn(
+                    source.partition(), "dynamodb", source.region(), "123456789012",
+                    DynamoDbResourceType.TABLE.resource(
+                            "TableName" + DynamoDbResourceType.STREAM.nestedPrefix() + "StreamId")));
+        }
         if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !LambdaService.isStreamSource(eventSourceArn)
                 && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "cluster")
                 && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "vpc-connection")

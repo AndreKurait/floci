@@ -689,6 +689,28 @@ class EsmIntegrationTest {
             .body("message", equalTo("Unrecognized event source. Unsupported source arn : " + sourceArn));
     }
 
+    @ParameterizedTest
+    @Order(6)
+    @ValueSource(strings = {"table/orders", "table/orders/label/2026-01-01T00:00:00.000"})
+    void createEventSourceMappingOfATableInPlaceOfItsStream(String resource) {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "arn:aws:dynamodb:%s:%s:%s",
+                    "StartingPosition": "LATEST"
+                }
+                """.formatted(FUNCTION_NAME, REGION, ACCOUNT_ID, resource))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source. Expected arn of format "
+                    + "arn:aws:dynamodb:us-east-1:123456789012:table/TableName/stream/StreamId"));
+    }
+
     @Test
     @Order(6)
     void createEventSourceMappingWithoutASource() {
