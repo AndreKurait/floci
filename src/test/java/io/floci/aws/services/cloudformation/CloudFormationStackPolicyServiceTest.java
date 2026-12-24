@@ -50,10 +50,10 @@ class CloudFormationStackPolicyServiceTest {
     @BeforeEach
     void setUp() {
         provisioner = mock(CfnResourceDispatcher.class);
-        // The merged dispatcher includes the delegation boundary, previous engine and both update policies.
+        // The merged dispatcher includes the delegation boundary, previous engine and all three update policies.
         when(provisioner.referenceValue(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(1));
         when(provisioner.provision(anyString(), anyString(), any(), any(), anyString(), anyString(), anyString(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
                     StackResource resource = new StackResource();
                     resource.setLogicalId(invocation.getArgument(0));
                     resource.setResourceType(invocation.getArgument(1));
