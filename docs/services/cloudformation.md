@@ -3337,12 +3337,11 @@ Deviations from AWS to be aware of:
 
 - `Snapshot` deletes the resource without taking a snapshot; floci takes one only for
   `UpdateReplacePolicy: Snapshot` on an `AWS::RDS::DBInstance`, an `AWS::RDS::DBCluster`, an
-  `AWS::Redshift::Cluster` or an `AWS::DocDB::DBCluster`, and not for the Neptune cluster AWS allows it
-  on. A cluster
+  `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster` or an `AWS::Neptune::DBCluster`. A cluster
   snapshot is taken before the displaced cluster is deleted, and a snapshot that cannot be taken (an RDS
-  cluster of an engine other than PostgreSQL, a paused Redshift cluster, or a DocumentDB cluster
-  that is not available) keeps the cluster, which the stack retries deleting. The snapshot of an RDS
-  or DocumentDB cluster is named after the cluster and the cluster's resource id, cut to the 63
+  cluster of an engine other than PostgreSQL, a paused Redshift cluster, or a DocumentDB or Neptune cluster
+  that is not available) keeps the cluster, which the stack retries deleting. The snapshot of an RDS,
+  DocumentDB or Neptune cluster is named after the cluster and the cluster's resource id, cut to the 63
   characters an identifier may have, and a retry that finds it taken takes no second one. The stack's role
   needs `rds:CreateDBClusterSnapshot` or `redshift:CreateClusterSnapshot` and the action that deletes the
   cluster, which are asked before the update writes anything; `Retain` asks neither. A displaced

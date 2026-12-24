@@ -51,20 +51,23 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case DB_CLUSTER -> cluster(r, values, tags, creates, ctx);
+            case DB_CLUSTER -> cluster(r, values, tags, creates, stub, ctx);
             case DB_INSTANCE -> instance(r, values, tags, creates, ctx);
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
         }
         settle(r, tags, digest);
     }
 
-    private void cluster(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
+    private void cluster(StackResource r, JsonNode values, Map<String, String> tags, boolean creates, boolean stub,
                          ProvisionContext ctx) {
         List<String> logs = texts(values, "EnableCloudwatchLogsExports");
         List<String> roles = new ArrayList<>();
         values.path("AssociatedRoles").forEach(role -> roles.add(text(role, "RoleArn")));
         if (creates) {
             String name = name(text(values, "DBClusterIdentifier"), r, ctx);
+            if (!stub) {
+                requireDisplacedSnapshot(r, ctx, name);
+            }
             create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> createCluster(name, values, logs, tags));
             r.setPhysicalId(name);
             roles.forEach(role -> neptune.addRoleToDbCluster(name, role));
@@ -91,6 +94,54 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("Endpoint", cluster.getEndpoint());
         r.getAttributes().put("ReadEndpoint", cluster.getReaderEndpoint());
         r.getAttributes().put("Port", String.valueOf(cluster.getPort()));
+    }
+
+    /**
+     * Asks, before the update makes the new cluster, for what the cleanup after it does to the cluster it displaces
+     * under {@code UpdateReplacePolicy: Snapshot}: the delete, and the snapshot taken before it. A role that may not
+     * should fail the update before anything is made, not there.
+     */
+    private void requireDisplacedSnapshot(StackResource r, ProvisionContext ctx, String newName) {
+        String prior = ctx.priorPhysicalId();
+        if (!ctx.isUpdate() || prior.equals(newName) || !"Snapshot".equals(ctx.updateReplacePolicy())) {
+            return;
+        }
+        ctx.requireDelete(r);
+        String snapshotId = displacedSnapshotId(prior);
+        if (snapshotId != null) {
+            ctx.requireUpdateCall(r, "rds:CreateDBClusterSnapshot", MAPPER.createObjectNode()
+                    .put("DBClusterIdentifier", prior).put("DBClusterSnapshotIdentifier", snapshotId));
+        }
+    }
+
+    private String displacedSnapshotId(String clusterId) {
+        return CfnClusterSnapshots.idOf(clusterId, () -> neptune.getDbCluster(clusterId).getDbClusterResourceId());
+    }
+
+    /**
+     * What deletes a cluster a committed update displaced. Under {@code UpdateReplacePolicy: Snapshot} the cluster is
+     * deleted only once its snapshot exists, and a snapshot that cannot be taken keeps the cluster owed its delete, for
+     * the engine's retries.
+     */
+    @Override
+    ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
+        if (!"Snapshot".equals(resource.getUpdateReplacePolicy())) {
+            return super.displacedDeleter(resource);
+        }
+        return (resourceType, physicalId, region) -> {
+            if (DB_CLUSTER.equals(resourceType)) {
+                snapshotCluster(physicalId);
+            }
+            delete(resourceType, physicalId, region);
+        };
+    }
+
+    private void snapshotCluster(String clusterId) {
+        String snapshotId = displacedSnapshotId(clusterId);
+        if (snapshotId != null) {
+            CfnClusterSnapshots.take("Neptune", clusterId, snapshotId,
+                    () -> neptune.createDbClusterSnapshot(snapshotId, clusterId, Map.of()));
+        }
     }
 
     /** The members of {@code from} that {@code other} does not have. */
