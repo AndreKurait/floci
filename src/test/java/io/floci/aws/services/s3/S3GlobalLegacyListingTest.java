@@ -51,6 +51,7 @@ import java.util.function.Supplier;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -248,6 +249,23 @@ class S3GlobalLegacyListingTest {
             assertEquals(account + "\n", new String(
                     s3.getObject("floci-firehose-results", delivered.getFirst().getKey()).getData(), UTF_8));
         }
+    }
+
+    /** An annotation belongs to the object, so the bucket's owner sees one another account put on it, and removes it. */
+    @Test
+    void anAnnotationOfAnotherAccountIsStoredWithTheObject() {
+        inAccount(CALLER, () -> s3.putObjectAnnotation(BUCKET, "object.txt", "review", null,
+                "approved".getBytes(UTF_8), null, null));
+
+        assertEquals("approved", new String(s3.readObjectAnnotationPayload(
+                s3.getObjectAnnotation(BUCKET, "object.txt", "review", null)), UTF_8));
+        assertEquals(1, inAccount(CALLER, () -> s3.listObjectAnnotations(BUCKET, "object.txt", null, null, null, null))
+                .annotations().size());
+
+        s3.deleteObject(BUCKET, "object.txt");
+        s3.putObject(BUCKET, "object.txt", "again".getBytes(UTF_8), "text/plain", Map.of());
+
+        assertFalse(inAccount(CALLER, () -> s3.hasObjectAnnotations(BUCKET, "object.txt", null)));
     }
 
     private Response delete(String version) {

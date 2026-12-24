@@ -5684,10 +5684,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             annotation.setServerSideEncryption(parent.getServerSideEncryption());
 
             ObjectAnnotation toStore = annotation;
-            runInRoutedAccount(bucketName, () -> {
-                // Account-scoped, like every annotation write: in globalBucketNamespace mode a
-                // cross-account probe would let the caller bypass the per-version limit by reading
-                // another account's entry, while the put itself lands in the caller's partition.
+            runInBucketAccount(bucketName, () -> {
+                // Read and written in the bucket owner's account, so the per-version limit counts what
+                // every account put on the object.
                 boolean isUpdate = annotationStore.get(storeKey).isPresent();
                 // Check-then-act against concurrent annotation puts is safe: this method holds the
                 // bucket monitor, the same one storeObject's overwrite cleanup holds.
@@ -5718,14 +5717,14 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             versionId = normalizeNullVersionId(versionId);
             validateAnnotationName(annotationName);
             String storeKey = annotationStoreKey(parentStoreKey(bucketName, key, versionId, parent), annotationName);
-            return callInRoutedAccount(bucketName, () -> annotationStore.get(storeKey))
+            return callInBucketAccount(bucketName, () -> annotationStore.get(storeKey))
                     .orElseThrow(() -> new AwsException("NoSuchAnnotation",
                             "The specified annotation does not exist.", 404));
         }
     }
 
     public byte[] readObjectAnnotationPayload(ObjectAnnotation annotation) {
-        byte[] payload = callInRoutedAccount(annotation.getBucketName(), () -> readAnnotationPayload(annotation));
+        byte[] payload = callInBucketAccount(annotation.getBucketName(), () -> readAnnotationPayload(annotation));
         if (payload == null) {
             throw new AwsException("NoSuchAnnotation",
                     "The specified annotation does not exist.", 404);
@@ -5750,7 +5749,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             String startAfter = decodeAnnotationContinuationToken(continuationToken);
 
             String parentKey = parentStoreKey(bucketName, key, versionId, parent);
-            List<ObjectAnnotation> matches = callInRoutedAccount(bucketName,
+            List<ObjectAnnotation> matches = callInBucketAccount(bucketName,
                     () -> annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR)))
                     .stream()
                     .filter(a -> annotationPrefix == null || a.getAnnotationName().startsWith(annotationPrefix))
@@ -5776,7 +5775,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public boolean hasObjectAnnotations(String bucketName, String key, String versionId) {
         S3Object object = getStoredObject(bucketName, key, versionId);
         String parentKey = annotationParentKey(object.getBucketName(), object.getKey(), object.getVersionId());
-        return callInRoutedAccount(bucketName,
+        return callInBucketAccount(bucketName,
                 () -> !annotationStore.scan(k -> k.startsWith(parentKey + ANNOTATION_SEPARATOR)).isEmpty());
     }
 
@@ -5799,9 +5798,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             validateAnnotationName(annotationName);
             String parentKey = parentStoreKey(bucketName, key, versionId, parent);
             String storeKey = annotationStoreKey(parentKey, annotationName);
-            boolean deleted = callInRoutedAccount(bucketName, () -> {
-                // Account-scoped existence check, like the objectStore delete path: a cross-account
-                // probe would report another account's annotation, which this delete must not remove.
+            boolean deleted = callInBucketAccount(bucketName, () -> {
                 ObjectAnnotation existing = annotationStore.get(storeKey).orElse(null);
                 if (existing == null) {
                     return false;
@@ -5836,7 +5833,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /** Removes every annotation attached to one object version (metadata + payload). */
     private void deleteAllAnnotationsFor(String bucketName, String key, String versionId) {
-        runInRoutedAccount(bucketName, () -> {
+        runInBucketAccount(bucketName, () -> {
             if (annotationStore.isEmpty()) {
                 return;
             }
@@ -5849,27 +5846,34 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         });
     }
 
-    /** Removes every annotation in a bucket (metadata + payload); used by DeleteBucket. */
+    /** Removes every annotation in the caller's own bucket (metadata + payload); used by DeleteBucket. */
     private void deleteAllAnnotationsForBucket(String bucketName) {
-        runInRoutedAccount(bucketName, () -> {
-            for (ObjectAnnotation annotation : annotationStore.scan(k -> k.startsWith(bucketName + "/"))) {
-                String parentKey = parentKeyOf(annotation);
-                annotationStore.delete(annotationStoreKey(parentKey, annotation.getAnnotationName()));
-                deleteAnnotationPayload(annotation);
-            }
-        });
-    }
-
-    private <T> T callInRoutedAccount(String bucketName, Supplier<T> action) {
-        String routedAccount = routedBucketAccountId(bucketName);
-        if (routedAccount != null) {
-            return RequestScopes.callAs(routedAccount, action);
+        for (ObjectAnnotation annotation : annotationStore.scan(k -> k.startsWith(bucketName + "/"))) {
+            String parentKey = parentKeyOf(annotation);
+            annotationStore.delete(annotationStoreKey(parentKey, annotation.getAnnotationName()));
+            deleteAnnotationPayload(annotation);
         }
-        return action.get();
     }
 
-    private void runInRoutedAccount(String bucketName, Runnable action) {
-        callInRoutedAccount(bucketName, () -> {
+    /**
+     * Runs {@code action} in the account that owns the bucket the request reaches, which its objects are stored in:
+     * the one its access point is attached to or, with {@code globalBucketNamespace}, the one any caller reaches.
+     */
+    private <T> T callInBucketAccount(String bucketName, Supplier<T> action) {
+        String account = routedBucketAccountId(bucketName);
+        if (account == null && globalBucketNamespace) {
+            account = resolveBucketEntry(bucketName).map(AccountAwareStorageBackend.OwnedEntry::account)
+                    .orElse(null);
+        }
+        if (account == null || annotationStore instanceof AccountAwareStorageBackend<?> aware
+                && account.equals(aware.accountId())) {
+            return action.get();
+        }
+        return RequestScopes.callAs(account, action);
+    }
+
+    private void runInBucketAccount(String bucketName, Runnable action) {
+        callInBucketAccount(bucketName, () -> {
             action.run();
             return null;
         });
