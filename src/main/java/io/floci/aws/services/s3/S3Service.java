@@ -1674,7 +1674,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                String contentType, Map<String, String> metadata, PutObjectOptions options) {
         return createObject(bucketName, key, data, contentType, metadata,
                 (options != null ? options : new PutObjectOptions())
-                        .withStoringOperation(IamAuthorizedActions.postObjectFields()), "ObjectCreated:Post");
+                        .withStoringOperation("PutObject"), "ObjectCreated:Post");
     }
 
     /**
@@ -1686,7 +1686,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                String contentType, Map<String, String> metadata, PutObjectOptions options) {
         S3Object object = storeObject(bucketName, key, new BytesBody(data), contentType, metadata, null, null,
                 (options != null ? options : new PutObjectOptions())
-                        .withStoringOperation(IamAuthorizedActions.postObjectFields()),
+                        .withStoringOperation("PutObject"),
                 null, writerAccount == null ? ownerId() : writerAccount);
         fireNotifications(bucketName, key, "ObjectCreated:Post", object);
         return object;

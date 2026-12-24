@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.s3.model.Bucket;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -182,6 +183,19 @@ class S3DefaultPublicAccessBlockTest {
         s3Service.copyObject("copied", "source.txt", "copied", "public.txt",
                 new CopyObjectOptions().withAcl("public-read"));
         assertTrue(s3Service.getObjectAcl("copied", "public.txt", null).contains(S3AclPolicy.ALL_USERS_GROUP_URI));
+    }
+
+    /** The fields of a browser upload are those of a PutObject, which BlockPublicAcls refuses a public ACL. */
+    @Test
+    void aPublicAclOnABrowserUploadIsRefusedOnABucketNobodyConfigured() {
+        s3Service.createBucket("posted", "us-east-1");
+        s3Service.putBucketOwnershipControls("posted", OBJECT_WRITER);
+
+        AwsException refused = assertThrows(AwsException.class, () -> s3Service.postObject("posted", "public.txt",
+                "posted".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of(),
+                new PutObjectOptions().withAcl("public-read")));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
     }
 
     /**
