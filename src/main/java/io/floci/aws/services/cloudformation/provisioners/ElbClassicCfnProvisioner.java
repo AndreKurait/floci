@@ -73,24 +73,30 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> before = Map.copyOf(resource.getAttributes());
         boolean created = prior == null || !name.equals(ctx.priorPhysicalId());
         String physicalName = name;
-        if (created) {
-            ctx.requireCreate(resource, properties);
-            ClassicLoadBalancer loadBalancer = service.createLoadBalancer(ctx.region(), name, listeners,
-                    ctx.resolveStringList(props, "AvailabilityZones"), ctx.resolveStringList(props, "Subnets"),
-                    ctx.resolveStringList(props, "SecurityGroups"), scheme, ctx.resolveTags(props, "Tags"));
-            resource.setPhysicalId(loadBalancer.getLoadBalancerName());
-        } else {
-            resource.getAttributes().put(SNAPSHOT, snapshot(prior, ctx.region(),
-                    resource.getAttributes().get(ElbClassicCfnPolicies.MANAGED)).toString());
+        service.holdNodes(ctx.region(), physicalName);
+        try {
+            if (created) {
+                ctx.requireCreate(resource, properties);
+                ClassicLoadBalancer loadBalancer = service.createLoadBalancer(ctx.region(), physicalName, listeners,
+                        ctx.resolveStringList(props, "AvailabilityZones"), ctx.resolveStringList(props, "Subnets"),
+                        ctx.resolveStringList(props, "SecurityGroups"), scheme, ctx.resolveTags(props, "Tags"));
+                resource.setPhysicalId(loadBalancer.getLoadBalancerName());
+            } else {
+                resource.getAttributes().put(SNAPSHOT, snapshot(prior, ctx.region(),
+                        resource.getAttributes().get(ElbClassicCfnPolicies.MANAGED)).toString());
+            }
+            CfnRollback.guarded(resource, ctx, created,
+                    () -> service.deleteLoadBalancer(ctx.region(), physicalName),
+                    () -> restore(resource),
+                    () -> {
+                        apply(physicalName, props, listeners, ctx, created);
+                        ElbClassicCfnPolicies.apply(service, ctx.region(), physicalName, policies, resource);
+                        service.startNodes(ctx.region(), physicalName);
+                        attributes(resource, service.requireLoadBalancer(ctx.region(), physicalName));
+                    });
+        } finally {
+            service.releaseNodes(ctx.region(), physicalName);
         }
-        CfnRollback.guarded(resource, ctx, created,
-                () -> service.deleteLoadBalancer(ctx.region(), physicalName),
-                () -> restore(resource),
-                () -> {
-                    apply(physicalName, props, listeners, ctx, created);
-                    ElbClassicCfnPolicies.apply(service, ctx.region(), physicalName, policies, resource);
-                    attributes(resource, service.requireLoadBalancer(ctx.region(), physicalName));
-                });
         ReplacementCleanup.record(resource, ctx, before);
     }
 

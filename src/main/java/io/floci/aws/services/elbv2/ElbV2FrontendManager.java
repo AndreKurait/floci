@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.Attachment;
@@ -406,7 +407,7 @@ public class ElbV2FrontendManager {
 
     private static void eachAtOnce(List<Node> batch, Consumer<Node> work) {
         Node owner = batch.getFirst();
-        ElbV2VpcNetworkManager.together(owner.account, owner.region, batch.stream().<Supplier<Node>>map(node -> () -> {
+        InterfaceLaunches.together(owner.account, owner.region, batch.stream().<Supplier<Node>>map(node -> () -> {
             work.accept(node);
             return node;
         }).toList());

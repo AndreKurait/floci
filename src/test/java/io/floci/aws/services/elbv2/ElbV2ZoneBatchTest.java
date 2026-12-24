@@ -16,6 +16,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
@@ -497,8 +498,8 @@ class ElbV2ZoneBatchTest {
     void noMoreInterfacesStartAtOnceThanTheBound() {
         AtomicInteger running = new AtomicInteger();
         AtomicInteger most = new AtomicInteger();
-        CountDownLatch full = new CountDownLatch(ElbV2VpcNetworkManager.CONNECT_CONCURRENCY);
-        List<Integer> results = ElbV2VpcNetworkManager.together(ACCOUNT, REGION, Collections.nCopies(20, () -> {
+        CountDownLatch full = new CountDownLatch(InterfaceLaunches.CONCURRENCY);
+        List<Integer> results = InterfaceLaunches.together(ACCOUNT, REGION, Collections.nCopies(20, () -> {
             most.accumulateAndGet(running.incrementAndGet(), Math::max);
             full.countDown();
             await(full);
@@ -506,7 +507,7 @@ class ElbV2ZoneBatchTest {
         }));
 
         assertEquals(20, results.size());
-        assertEquals(ElbV2VpcNetworkManager.CONNECT_CONCURRENCY, most.get());
+        assertEquals(InterfaceLaunches.CONCURRENCY, most.get());
     }
 
     /** Lets a zone finish one of {@code together} only when all {@code zones} take it at the same time. */

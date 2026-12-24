@@ -23,7 +23,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -44,6 +47,7 @@ class ElbClassicMultiSubnetTest {
     private final ClassicLoadBalancer loadBalancer = new ClassicLoadBalancer();
     private final ElbClassicFrontendManager manager;
     private final AtomicInteger allocations = new AtomicInteger();
+    private volatile Consumer<String> onStart = helper -> { };
 
     ElbClassicMultiSubnetTest() {
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
@@ -70,13 +74,17 @@ class ElbClassicMultiSubnetTest {
                     eni.setSubnetId(call.getArgument(1));
                     return eni;
                 });
+        // Stubbed beforehand, as the nodes of several subnets start at the same time.
+        for (int index = 1; index <= 9; index++) {
+            String helper = "helper-eni-" + index;
+            when(docker.inspectContainerCmd(helper).exec().getName()).thenReturn(helper);
+            when(docker.inspectContainerCmd(helper).exec().getState().getRunning()).thenReturn(true);
+        }
         when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
                 .thenAnswer(call -> {
                     Map<String, String> labels = call.getArgument(6);
-                    String eni = labels.values().iterator().next();
-                    String helper = "helper-" + eni;
-                    when(docker.inspectContainerCmd(helper).exec().getName()).thenReturn(helper);
-                    when(docker.inspectContainerCmd(helper).exec().getState().getRunning()).thenReturn(true);
+                    String helper = "helper-" + labels.values().iterator().next();
+                    onStart.accept(helper);
                     return new SecurityGroupFirewallManager.Namespace(helper, "127.0.0.1", null);
                 });
         loadBalancer.setAccountId(ACCOUNT);
@@ -104,12 +112,69 @@ class ElbClassicMultiSubnetTest {
         verify(ec2).deleteNetworkInterface(REGION, "eni-2");
     }
 
+    // Catches: a load balancer in three subnets that takes three times as long to start as one in a single subnet.
+    @Test
+    void theNodesOfAllSubnetsStartAtOnce() {
+        loadBalancer.setSubnets(List.of("subnet-a", "subnet-b", "subnet-c"));
+        CountDownLatch starting = new CountDownLatch(3);
+        onStart = helper -> {
+            starting.countDown();
+            try {
+                assertTrue(starting.await(10, TimeUnit.SECONDS), "the nodes did not start together");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+        };
+
+        assertTrue(manager.reconcile(loadBalancer));
+
+        assertEquals(List.of("10.0.1.10", "10.0.2.10", "10.0.3.10"), manager.addresses(loadBalancer));
+    }
+
+    @Test
+    void aNodeThatFailsToStartTakesTheOthersWithIt() {
+        IllegalStateException failure = new IllegalStateException("no namespace");
+        onStart = helper -> {
+            if (helper.endsWith("2")) {
+                throw failure;
+            }
+        };
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> manager.reconcile(loadBalancer)));
+
+        assertTrue(manager.addresses(loadBalancer).isEmpty());
+        verify(lifecycle).removeIfExistsStrict("helper-eni-1");
+        verify(ec2).deleteNetworkInterface(REGION, "eni-1");
+        verify(ec2).deleteNetworkInterface(REGION, "eni-2");
+        assertTrue(store.scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void heldNodesStartOnceWithWhatTheLoadBalancerHasThen() {
+        manager.hold(loadBalancer);
+        assertFalse(manager.reconcile(loadBalancer));
+        loadBalancer.getAttributes().setIdleTimeout(120);
+        assertFalse(manager.reconcile(loadBalancer));
+        assertEquals(0, allocations.get());
+
+        manager.release(loadBalancer);
+        assertTrue(manager.reconcile(loadBalancer));
+        assertEquals(2, allocations.get());
+
+        manager.hold(loadBalancer);
+        loadBalancer.getAttributes().setIdleTimeout(60);
+        assertFalse(manager.reconcile(loadBalancer));
+        assertEquals(List.of("10.0.1.10", "10.0.2.10"), manager.addresses(loadBalancer));
+    }
+
     @Test
     void laterSubnetFailureRollsBackEarlierNodeAndItsDurableOwnership() {
         IllegalStateException failure = failSecondAllocation();
         assertSame(failure, assertThrows(IllegalStateException.class, () -> manager.reconcile(loadBalancer)));
         assertTrue(manager.addresses(loadBalancer).isEmpty());
-        verify(lifecycle).removeIfExistsStrict("helper-eni-1");
+        verify(firewall, never()).createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(),
+                anyMap());
         verify(ec2).deleteNetworkInterface(REGION, "eni-1");
         assertTrue(store.scanAllAccounts().isEmpty());
     }
