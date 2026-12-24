@@ -339,7 +339,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.smsStore = new InMemoryStorage<>();
         this.smsAttributesStore = new InMemoryStorage<>();
         this.smsSandboxStore = new InMemoryStorage<>();
-        registerLegacyOwners(topicStore, subscriptionStore, platformAppStore, platformEndpointStore);
+        registerLegacyOwners(topicStore, subscriptionStore);
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
@@ -452,7 +452,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.smsStore = smsStore;
         this.smsAttributesStore = smsAttributesStore;
         this.smsSandboxStore = smsSandboxStore;
-        registerLegacyOwners(topicStore, subscriptionStore, platformAppStore, platformEndpointStore);
+        registerLegacyOwners(topicStore, subscriptionStore);
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
@@ -468,17 +468,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /**
      * Tells each store whose entries carry an ARN which account owns an entry saved before accounts. The SMS
-     * stores hold no ARN, so every entry of theirs is the default account's.
+     * stores hold no ARN, so every entry of theirs is the default account's. The platform applications and endpoints
+     * were first saved after accounts kept their own, so none is without one.
      */
     private static void registerLegacyOwners(StorageBackend<String, Topic> topicStore,
-                                             StorageBackend<String, Subscription> subscriptionStore,
-                                             StorageBackend<String, PlatformApplication> platformAppStore,
-                                             StorageBackend<String, PlatformEndpoint> platformEndpointStore) {
+                                             StorageBackend<String, Subscription> subscriptionStore) {
         AccountAwareStorageBackend.registerLegacyOwner(topicStore, topic -> accountOfArn(topic.getTopicArn()));
         AccountAwareStorageBackend.registerLegacyOwner(subscriptionStore, SnsService::subscriptionHolder);
-        AccountAwareStorageBackend.registerLegacyOwner(platformAppStore, app -> accountOfArn(app.getArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(platformEndpointStore,
-                endpoint -> accountOfArn(endpoint.getArn()));
     }
 
     /** The account an ARN names, or null for a value that is no ARN: the default account's, for a legacy entry. */
