@@ -93,6 +93,11 @@ it. Two readings say which, and where:
   - `emr-containers`: a StartJobRun request is checked with the ARN of the job template it starts the run from as
     `emr-containers:JobTemplateArn`, read from its `jobTemplateId`, which gives the template by its ID: the page gives
     the key's resource type (`resources`), whose ARN the key holds (`arnKeyResources`).
+  - `ram`: a request that makes a resource share, or changes what it shares and with whom, is checked with its
+    `principals`, `resourceArns` and `permissionArns` as `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and
+    `ram:RequestedPermissionArns`, and CreateResourceShare and UpdateResourceShare with `allowExternalPrincipals` as
+    `ram:RequestedAllowsExternalPrincipals`: the user guide says what each key tests and on which actions, the API
+    reference which operations take the parameter.
   - `ses`: a CreateIngressPoint or UpdateIngressPoint request is checked with the ARNs of the traffic policy and the
     rule set it attaches as `ses:MailManagerTrafficPolicyArn` and `ses:MailManagerRuleSetArn`, read from its
     `TrafficPolicyId` and `RuleSetId`, which give them by their IDs, and a CreateIngressPoint request with the type it
@@ -231,6 +236,7 @@ import fetch_kms_attestation
 import fetch_kms_conditions
 import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
+import fetch_ram_conditions
 import fetch_route53_conditions
 import fetch_s3_conditions
 import fetch_s3tables_conditions
@@ -327,6 +333,11 @@ MEMBER_PLACE_RE = re.compile(r"\{(?P<member>[^}]+)}")
 # of resource types gives `jobTemplate` the ARN ending in `${JobTemplateId}`, and StartJobRun's API reference page
 # gives `jobTemplateId` as "The job template ID to be used to start the job run";
 # tools/aws/fetch_emr_containers_conditions.py vendors both pages and `vendored_service` reads them. And granted for
+# RAM: the user guide's list of condition keys gives `ram:RequestedAllowsExternalPrincipals` as "whether the service
+# request includes the allowExternalPrincipals parameter and whether its argument matches", and
+# `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and `ram:RequestedPermissionArns` as the principals, resources
+# and permissions "in the request", and the API reference gives the operations that take the parameter;
+# tools/aws/fetch_ram_conditions.py vendors them and `vendored_service` reads them. And granted for
 # ECS: the Service Authorization Reference's table of the keys ECS defines gives `ecs:namespace` as "the ARN of AWS
 # Cloud Map namespace", its list of services gives "AWS Cloud Map (servicediscovery)", and that service's table of
 # resource types gives `namespace` its ARN; tools/aws/fetch_ecs_conditions.py vendors the three pages and
@@ -411,6 +422,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "emr-containers": [{"model": "emr-containers",
                         "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
                         "fetcher": fetch_emr_containers_conditions}],
+    "ram": [{"model": "ram", "source": REPO_ROOT / "tools/aws/sources/ram-condition-keys.json",
+             "fetcher": fetch_ram_conditions}],
     "states": [{"model": "stepfunctions",
                 "source": REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json",
                 "fetcher": fetch_stepfunctions_version_permissions}],

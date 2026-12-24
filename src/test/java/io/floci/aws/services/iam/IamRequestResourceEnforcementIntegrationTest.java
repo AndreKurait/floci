@@ -4011,6 +4011,54 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "ram:UpdateResourceShare");
     }
 
+    /**
+     * The guardrails of AWS's example policies for RAM: a share open to accounts outside the organization, and one
+     * with a principal or a resource that is not listed, are refused.
+     */
+    @Test
+    void whatAResourceShareRequestAsksForReachesAPolicy() {
+        String share = resourceShare("res-asked-" + suffix());
+        String external = ",\"allowExternalPrincipals\":";
+        User user = user("res-ram-asked");
+        user.policy(allowOn("ram:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"ram:CreateResourceShare\","
+                + "\"Resource\":\"*\",\"Condition\":{\"BoolIfExists\":{\"ram:RequestedAllowsExternalPrincipals\":"
+                + "\"true\"}}},{\"Effect\":\"Deny\",\"Action\":\"ram:UpdateResourceShare\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"ram:RequestedAllowsExternalPrincipals\":\"true\"}}}");
+        String created = "\"name\":\"res-asked-" + suffix() + "\"";
+        refused(ram(user, "createresourceshare", created), "ram:CreateResourceShare");
+        for (String open : List.of("true", "\"true\"", "\"yes\"")) {
+            refused(ram(user, "createresourceshare", created + external + open), "ram:CreateResourceShare");
+            refused(ram(user, "updateresourceshare", named(share) + external + open), "ram:UpdateResourceShare");
+        }
+        ram(user, "updateresourceshare", named(share) + external + "1").statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+        ram(user, "updateresourceshare", named(share) + external + "false").statusCode(200);
+        ram(user, "updateresourceshare", named(share) + ",\"name\":\"res-asked\"").statusCode(200);
+
+        String subnet = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":subnet/subnet-0a1b2c3d4e5f60718";
+        user.policy(allowOn("ram:*", "*") + "," + denyOthers("StringNotEquals", "ram:RequestedPrincipals",
+                "111111111111") + "," + denyOthers("ArnNotEquals", "ram:RequestedResourceArns", subnet));
+        for (String asked : List.of("\"principals\":[\"111111111111\",\"222222222222\"]",
+                "\"resourceArns\":[\"" + subnet + "\",\"" + subnet + "9\"]")) {
+            refused(ram(user, "createresourceshare", created + external + "true," + asked), "ram:CreateResourceShare");
+            refused(ram(user, "associateresourceshare", named(share) + "," + asked), "ram:AssociateResourceShare");
+        }
+    }
+
+    private static ValidatableResponse ram(User user, String operation, String members) {
+        return user.rest("ram").contentType("application/json").body("{" + members + "}").post("/" + operation).then();
+    }
+
+    private static String named(String share) {
+        return "\"resourceShareArn\":\"" + share + "\"";
+    }
+
+    private static String denyOthers(String operator, String key, String value) {
+        return "{\"Effect\":\"Deny\",\"Action\":[\"ram:CreateResourceShare\",\"ram:AssociateResourceShare\"],"
+                + "\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:" + operator + "\":{\"" + key + "\":\"" + value
+                + "\"}}}";
+    }
+
     /** A resource share of the name an administrator creates, deleted after the test. */
     private String resourceShare(String name) {
         String arn = admin("ram").contentType("application/json").body("{\"name\":\"" + name + "\"}")

@@ -230,6 +230,16 @@ def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_e
             "EncryptionContext.*()"]
 
 
+def test_the_vendored_table_reads_what_a_ram_request_asks_for():
+    members = json.loads(OUTPUT.read_text())["members"]
+    assert members["ram:UpdateResourceShare"] == {
+        "ram:RequestedAllowsExternalPrincipals": ["allowExternalPrincipals"]}
+    asked = {"ram:RequestedPrincipals": ["principals.*"], "ram:RequestedResourceArns": ["resourceArns.*"]}
+    assert members["ram:AssociateResourceShare"] == members["ram:DisassociateResourceShare"] == asked
+    assert members["ram:CreateResourceShare"] == {
+        **members["ram:UpdateResourceShare"], **asked, "ram:RequestedPermissionArns": ["permissionArns.*"]}
+
+
 def test_a_key_a_page_gives_the_caller_s_account_on_one_operation_is_taken_on_no_other(monkeypatch, tmp_path):
     import regen_request_condition_keys as r
     page = tmp_path / "keys.json"

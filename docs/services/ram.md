@@ -74,7 +74,9 @@ A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFo
   permission of an account fails the share, because Floci has none and the share would allow more than the template says.
 - With IAM enforcement on, the stack's role, or who runs the stack operation, needs `ram:CreateResourceShare`,
   `UpdateResourceShare`, `DeleteResourceShare`, `AssociateResourceShare` and `DisassociateResourceShare` for these
-  changes, as in the direct calls.
+  changes, as in the direct calls. A policy's condition on `ram:RequestedAllowsExternalPrincipals`,
+  `ram:RequestedPrincipals` or `ram:RequestedResourceArns` holds for the stack's request too; a share made without
+  `AllowExternalPrincipals` asks as one that allows them. [IAM](iam.md) lists what the keys hold.
 - A principal outside the organization still has to accept the invitation; the stack does not wait for it.
 - `Sources`, `PermissionTemplateParameters` and `ResourceShareConfiguration` are ignored. `AWS::RAM::Permission`,
   `AWS::RAM::PermissionAssociation` and `AWS::RAM::SourceAssociation` stay stubs.

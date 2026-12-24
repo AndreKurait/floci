@@ -6194,6 +6194,19 @@ floci populates:
   it: "the job template arn present in the request", the resource type `jobTemplate` whose ARN ends in
   `${JobTemplateId}`, and `jobTemplateId` ("The job template ID to be used to start the job run."). The resource is
   in the `arnKeyResources` section of `request-condition-keys.json`, as for the keys above whose member takes a name.
+- `ram:RequestedAllowsExternalPrincipals`: the `allowExternalPrincipals` of a `CreateResourceShare` or
+  `UpdateResourceShare`, absent from a request without it, so a guardrail against sharing outside the organization
+  denies a create with `BoolIfExists`, as AWS's
+  [example policies](https://docs.aws.amazon.com/ram/latest/userguide/security-iam-policies-examples.html) do.
+  `ram:RequestedPrincipals` and `ram:RequestedResourceArns` hold every principal and resource of a
+  `CreateResourceShare`, `AssociateResourceShare` or `DisassociateResourceShare`, for `ForAnyValue` and `ForAllValues`,
+  and `ram:RequestedPermissionArns` the `permissionArns` of a `CreateResourceShare`; AWS adds to that one the default
+  permission of each resource type the request names no permission for, which Floci does not. A vendored source,
+  `tools/aws/sources/ram-condition-keys.json`, written by `tools/aws/fetch_ram_conditions.py` from the
+  [RAM User Guide](https://docs.aws.amazon.com/ram/latest/userguide/security-iam-policies.html) and the RAM API
+  reference, gives them. The keys of a resource's type (`ram:RequestedResourceTypes`, `ram:RequestedResourceType`,
+  `ram:RequestedPermissionResourceTypes`) and the keys of one value AWS recommends these over (`ram:Principal`,
+  `ram:ResourceArn`, `ram:PermissionArn`, `ram:PermissionResourceType`) are not read.
 - `secretsmanager:KmsKeyArn` and `secretsmanager:KmsKeyId`: the KMS key a `CreateSecret` or `UpdateSecret` gives the
   secret in its own `KmsKeyId`, `secretsmanager:KmsKeyId` as the request names it and `secretsmanager:KmsKeyArn` as the
   key's ARN: a key's ARN as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it

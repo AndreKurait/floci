@@ -1,0 +1,53 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/ram/latest/userguide/security-iam-policies.html",
+      "https://docs.aws.amazon.com/ram/latest/APIReference/API_AssociateResourceShare.html",
+      "https://docs.aws.amazon.com/ram/latest/APIReference/API_CreateResourceShare.html",
+      "https://docs.aws.amazon.com/ram/latest/APIReference/API_DisassociateResourceShare.html",
+      "https://docs.aws.amazon.com/ram/latest/APIReference/API_UpdateResourceShare.html"
+    ],
+    "fetcher": "tools/aws/fetch_ram_conditions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each ram:Requested key of the RAM user guide's list of condition keys, with what the guide says it tests, copied as it stands, the request parameter it names or that is named as the key is, and the operations whose page of the API reference gives that parameter, of those the guide names for the key where it names any."
+  },
+  "keys": [
+    {
+      "key": "ram:RequestedAllowsExternalPrincipals",
+      "member": "allowExternalPrincipals",
+      "operations": [
+        "CreateResourceShare",
+        "UpdateResourceShare"
+      ],
+      "said": "Tests whether the service request includes the allowExternalPrincipals parameter and whether its argument matches the value you specify in the policy."
+    },
+    {
+      "key": "ram:RequestedPermissionArns",
+      "member": "permissionArns",
+      "operations": [
+        "CreateResourceShare"
+      ],
+      "said": "Tests the ARNs of the managed permissions in the request. This key is multivalued. It is available on CreateResourceShare, AssociateResourceShare, the actions that create, change, associate, or disassociate managed permissions, GetPermission, and ListPermissionAssociations. Note the following:"
+    },
+    {
+      "key": "ram:RequestedPrincipals",
+      "member": "principals",
+      "operations": [
+        "AssociateResourceShare",
+        "CreateResourceShare",
+        "DisassociateResourceShare"
+      ],
+      "said": "Tests all of the principals specified in the request. This key is multivalued and is available on the CreateResourceShare, AssociateResourceShare, and DisassociateResourceShare actions."
+    },
+    {
+      "key": "ram:RequestedResourceArns",
+      "member": "resourceArns",
+      "operations": [
+        "AssociateResourceShare",
+        "CreateResourceShare",
+        "DisassociateResourceShare"
+      ],
+      "said": "Tests the ARNs of all of the resources specified in the request. This key is multivalued and is available on the CreateResourceShare, AssociateResourceShare, and DisassociateResourceShare actions."
+    }
+  ]
+}

@@ -103,6 +103,32 @@ class CloudFormationRamIamIntegrationTest {
         }
     }
 
+    @Test
+    void aStackOpensNoShareThatAPolicyKeepsInTheOrganization() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks", policyOf(
+                statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "ram:*", "*") + """
+                ,{"Effect": "Deny", "Action": ["ram:CreateResourceShare", "ram:UpdateResourceShare"],
+                  "Resource": "*", "Condition": {"Bool": {"ram:RequestedAllowsExternalPrincipals": "true"}}}"""));
+        try (CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String name = uniqueName("share-");
+            String open = "{\"Resources\": {\"Share\": {\"Type\": \"AWS::RAM::ResourceShare\", \"Properties\": {"
+                    + "\"Name\": \"" + name + "\", \"AllowExternalPrincipals\": true}}}}";
+            assertRefused(owner, caller, open, CREATE);
+            assertRefused(owner, caller, open.replace(", \"AllowExternalPrincipals\": true", ""), CREATE);
+            String stack = uniqueName("kept-");
+            CfnStackWaits.createStack(caller, stack, open.replace("true", "false"), "CREATE_COMPLETE");
+            CfnStackWaits.updateStack(caller, stack, open, "UPDATE_ROLLBACK_COMPLETE");
+            assertReason(owner, stack, UPDATE);
+            CfnStackWaits.deleteStack(caller, stack);
+        }
+    }
+
     private static String share(String name, String principal) {
         return """
                 {"Resources": {"Share": {"Type": "AWS::RAM::ResourceShare", "Properties": {

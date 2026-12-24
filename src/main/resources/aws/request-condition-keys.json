@@ -2031,6 +2031,69 @@
     "quicksight:CreateAccountSubscription": [
       "quicksight:Edition"
     ],
+    "ram:AssociateResourceShare": [
+      "ram:RequestedPermissionArns",
+      "ram:RequestedPrincipals",
+      "ram:RequestedResourceArns"
+    ],
+    "ram:AssociateResourceSharePermission": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:CreatePermission": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:CreatePermissionVersion": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:CreateResourceShare": [
+      "ram:RequestedAllowsExternalPrincipals",
+      "ram:RequestedPermissionArns",
+      "ram:RequestedPrincipals",
+      "ram:RequestedResourceArns"
+    ],
+    "ram:DeleteCustomerManagedPermissionPolicy": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:DeletePermission": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:DeletePermissionVersion": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:DisassociateResourceShare": [
+      "ram:RequestedPrincipals",
+      "ram:RequestedResourceArns"
+    ],
+    "ram:DisassociateResourceSharePermission": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:GetCustomerManagedPermissionPolicy": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:GetPermission": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:ListPermissionAssociations": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:PromotePermissionCreatedFromPolicy": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:PutCustomerManagedPermissionPolicy": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:ReplacePermissionAssociations": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:SetDefaultPermissionVersion": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:UpdatePermission": [
+      "ram:RequestedPermissionArns"
+    ],
+    "ram:UpdateResourceShare": [
+      "ram:RequestedAllowsExternalPrincipals"
+    ],
     "rds:CopyDBSnapshot": [
       "rds:CopyOptionGroup"
     ],
@@ -4901,6 +4964,18 @@
     "quicksight:Edition": [
       "String"
     ],
+    "ram:RequestedAllowsExternalPrincipals": [
+      "Bool"
+    ],
+    "ram:RequestedPermissionArns": [
+      "ArrayOfARN"
+    ],
+    "ram:RequestedPrincipals": [
+      "ArrayOfString"
+    ],
+    "ram:RequestedResourceArns": [
+      "ArrayOfARN"
+    ],
     "rds:BackupRetentionPeriod": [
       "Numeric"
     ],
@@ -5617,6 +5692,11 @@
       "ec2:Attribute/ResetPolicy": [
         "vpc-endpoint"
       ]
+    },
+    "ram:CreateResourceShare": {
+      "ram:RequestedAllowsExternalPrincipals": [
+        "resource-share"
+      ]
     }
   },
   "actionResourceTypes": {
@@ -5775,6 +5855,11 @@
       "security-group",
       "subnet",
       "vpc-endpoint"
+    ],
+    "ram:CreateResourceShare": [
+      "customer-managed-permission",
+      "permission",
+      "resource-share"
     ]
   },
   "members": {
@@ -9920,6 +10005,41 @@
         "Edition"
       ]
     },
+    "ram:AssociateResourceShare": {
+      "ram:RequestedPrincipals": [
+        "principals.*"
+      ],
+      "ram:RequestedResourceArns": [
+        "resourceArns.*"
+      ]
+    },
+    "ram:CreateResourceShare": {
+      "ram:RequestedAllowsExternalPrincipals": [
+        "allowExternalPrincipals"
+      ],
+      "ram:RequestedPermissionArns": [
+        "permissionArns.*"
+      ],
+      "ram:RequestedPrincipals": [
+        "principals.*"
+      ],
+      "ram:RequestedResourceArns": [
+        "resourceArns.*"
+      ]
+    },
+    "ram:DisassociateResourceShare": {
+      "ram:RequestedPrincipals": [
+        "principals.*"
+      ],
+      "ram:RequestedResourceArns": [
+        "resourceArns.*"
+      ]
+    },
+    "ram:UpdateResourceShare": {
+      "ram:RequestedAllowsExternalPrincipals": [
+        "allowExternalPrincipals"
+      ]
+    },
     "rds:CopyDBSnapshot": {
       "rds:CopyOptionGroup": [
         "CopyOptionGroup"
@@ -13276,6 +13396,23 @@
     "quicksight:CreateAccountSubscription": {
       "Edition": "Edition"
     },
+    "ram:AssociateResourceShare": {
+      "principals.*": "String",
+      "resourceArns.*": "String"
+    },
+    "ram:CreateResourceShare": {
+      "allowExternalPrincipals": "Boolean",
+      "permissionArns.*": "String",
+      "principals.*": "String",
+      "resourceArns.*": "String"
+    },
+    "ram:DisassociateResourceShare": {
+      "principals.*": "String",
+      "resourceArns.*": "String"
+    },
+    "ram:UpdateResourceShare": {
+      "allowExternalPrincipals": "Boolean"
+    },
     "rds:CopyDBSnapshot": {
       "CopyOptionGroup": "BooleanOptional"
     },
@@ -15857,6 +15994,23 @@
     "quicksight:CreateAccountSubscription": {
       "Edition": "string"
     },
+    "ram:AssociateResourceShare": {
+      "principals.*": "string",
+      "resourceArns.*": "string"
+    },
+    "ram:CreateResourceShare": {
+      "allowExternalPrincipals": "boolean",
+      "permissionArns.*": "string",
+      "principals.*": "string",
+      "resourceArns.*": "string"
+    },
+    "ram:DisassociateResourceShare": {
+      "principals.*": "string",
+      "resourceArns.*": "string"
+    },
+    "ram:UpdateResourceShare": {
+      "allowExternalPrincipals": "boolean"
+    },
     "rds:CopyDBSnapshot": {
       "CopyOptionGroup": "boolean"
     },
@@ -17379,6 +17533,10 @@
     "payment-cryptography:ExportKey": "json",
     "payment-cryptography:ImportKey": "json",
     "quicksight:CreateAccountSubscription": "rest-json",
+    "ram:AssociateResourceShare": "rest-json",
+    "ram:CreateResourceShare": "rest-json",
+    "ram:DisassociateResourceShare": "rest-json",
+    "ram:UpdateResourceShare": "rest-json",
     "rds:CopyDBSnapshot": "query",
     "rds:CreateDBCluster": "query",
     "rds:CreateDBClusterEndpoint": "query",

@@ -76,11 +76,12 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
         List<String> resources = listed(values, "ResourceArns");
         String former = r.getAttributes().get(SHARED_ATTR);
         if (creates) {
-            ObjectNode request = shared(principals, resources);
+            boolean allowed = external == null || external;
+            ObjectNode request = shared(principals, resources).put("allowExternalPrincipals", allowed);
             tags.forEach((key, value) -> request.withArray("tags").addObject().put("key", key).put("value", value));
             ctx.requireCall(r, "ram:CreateResourceShare", request);
-            r.setPhysicalId(ram.createResourceShare(name, principals, resources, external == null || external, region,
-                    account()).getResourceShareArn());
+            r.setPhysicalId(ram.createResourceShare(name, principals, resources, allowed, region, account())
+                    .getResourceShareArn());
             if (!tags.isEmpty()) {
                 tag(r.getPhysicalId(), tags, region);
             }
@@ -113,7 +114,11 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
     private static void requireUpdate(StackResource r, ResourceShare share, String name, Boolean external,
                                       ProvisionContext ctx) {
         if (!name.equals(share.getName()) || external != null && external != share.isAllowExternalPrincipals()) {
-            ctx.requireCall(r, "ram:UpdateResourceShare", request(r.getPhysicalId(), List.of(), List.of()));
+            ObjectNode request = request(r.getPhysicalId(), List.of(), List.of());
+            if (external != null) {
+                request.put("allowExternalPrincipals", external);
+            }
+            ctx.requireCall(r, "ram:UpdateResourceShare", request);
         }
     }
 
