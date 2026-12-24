@@ -1,7 +1,9 @@
 package io.floci.aws.services.ecr;
 
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -25,17 +27,22 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 
 /**
  * {@code imageTagMutability} {@code *_WITH_EXCLUSION} and {@code imageTagMutabilityExclusionFilters} on
  * {@code CreateRepository}, {@code PutImageTagMutability} and {@code DescribeRepositories}, through the AWS SDK.
- * Control plane only, so no Docker.
+ * Control plane only: it starts no registry, so it needs no Docker.
  */
 @QuarkusTest
 class EcrImageTagMutabilityExclusionIntegrationTest {
     private static final AtomicLong ACCOUNTS = new AtomicLong(741683200000L);
     private static final String REGION = "eu-west-2";
     private static final String NAME = "excl/app";
+
+    @InjectMock
+    EcrRegistryManager registry;
 
     private EcrClient client;
 
@@ -46,14 +53,21 @@ class EcrImageTagMutabilityExclusionIntegrationTest {
 
     @BeforeEach
     void openClient() {
+        when(registry.internalRepoName(anyString(), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));
         // A private account per test keeps each one's repositories to itself.
         client = AwsTestClients.create(EcrClient.builder(), String.valueOf(ACCOUNTS.incrementAndGet()),
                 Region.of(REGION));
     }
 
     @AfterEach
-    void closeClient() {
-        client.close();
+    void deleteRepositoriesAndCloseClient() {
+        try {
+            client.describeRepositories().repositories().forEach(repository ->
+                    client.deleteRepository(r -> r.repositoryName(repository.repositoryName())));
+        } finally {
+            client.close();
+        }
     }
 
     private static ImageTagMutabilityExclusionFilter wildcard(String filter) {

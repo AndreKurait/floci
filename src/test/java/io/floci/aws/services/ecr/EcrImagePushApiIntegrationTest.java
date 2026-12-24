@@ -1,24 +1,27 @@
 package io.floci.aws.services.ecr;
 
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInstance;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 
 /**
  * {@code PutImage} and the layer API's checks that come before the registry is reached: unknown
- * repositories, unknown uploads and malformed input. Needs no Docker; the push itself is covered
- * by {@code EcrImagePushApiDockerIntegrationTest}.
+ * repositories, unknown uploads and malformed input. Starts no registry, so it needs no Docker; the push
+ * itself is covered by {@code EcrImagePushApiDockerIntegrationTest}.
  */
 @QuarkusTest
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EcrImagePushApiIntegrationTest {
 
     private static final String CT = "application/x-amz-json-1.1";
@@ -28,20 +31,24 @@ class EcrImagePushApiIntegrationTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     private static final String UPLOAD_ID = "6a1f2b3c-0000-4000-8000-000000000000";
 
-    private boolean created;
+    @InjectMock
+    EcrRegistryManager registry;
 
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    /** Once, but per test: RestAssured has its port only once a test starts. */
     @BeforeEach
     void createRepository() {
-        if (!created) {
-            call("CreateRepository", "{\"repositoryName\":\"" + REPO + "\"}").statusCode(200);
-            created = true;
-        }
+        when(registry.internalRepoName(anyString(), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));
+        call("CreateRepository", "{\"repositoryName\":\"" + REPO + "\"}").statusCode(200);
+    }
+
+    @AfterEach
+    void deleteRepository() {
+        call("DeleteRepository", "{\"repositoryName\":\"" + REPO + "\"}").statusCode(200);
     }
 
     @Test

@@ -155,6 +155,8 @@ class EcrRegistrySettingsIntegrationTest {
         String region = "eu-west-3";
         when(registryManager.getRepositoryUri("000000000000", region, "batch-scan-present"))
                 .thenReturn("localhost:4566/batch-scan-present");
+        when(registryManager.internalRepoName("000000000000", region, "batch-scan-present"))
+                .thenReturn("000000000000/" + region + "/batch-scan-present");
         call("CreateRepository", """
                 {"repositoryName":"batch-scan-present","imageScanningConfiguration":{"scanOnPush":true}}
                 """, region).statusCode(200);
@@ -177,6 +179,10 @@ class EcrRegistrySettingsIntegrationTest {
                 .body("scanningConfigurations", hasSize(0))
                 .body("failures", hasSize(1))
                 .body("failures[0].failureCode", equalTo("REPOSITORY_NOT_FOUND"));
+
+        call("DeleteRepository", """
+                {"repositoryName":"batch-scan-present"}
+                """, region).statusCode(200);
     }
 
     private static String quote(String text) {
