@@ -15,6 +15,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
@@ -47,6 +48,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.anySmsRole;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -80,7 +84,8 @@ class CognitoSignUpTriggerReentrancyTest {
         InMemoryStorageFactory storageFactory = new InMemoryStorageFactory("000000000000");
         EmulatorConfig config = new SmallRyeConfigBuilder().withMapping(EmulatorConfig.class)
                 .build().getConfigMapping(EmulatorConfig.class);
-        sns = new SnsService(storageFactory, config, regionResolver, null, null, null, MAPPER, null, null);
+        sns = new SnsService(storageFactory, config, regionResolver, null, null, null, MAPPER, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         codes = new VerificationCodeService(storageFactory, Clock.systemUTC());
         service = serviceWithSns(sns);
         callbackExecutor = Executors.newSingleThreadExecutor();
@@ -91,8 +96,8 @@ class CognitoSignUpTriggerReentrancyTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
-                regionResolver, lambdaService, null, codes,
-                new CognitoMessageDispatcher(null, smsService, regionResolver), null);
+                regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()), null, codes,
+                new CognitoMessageDispatcher(null, smsService, regionResolver, anySmsRole()), null);
     }
 
     @AfterEach
@@ -161,8 +166,8 @@ class CognitoSignUpTriggerReentrancyTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), userStore,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
-                regionResolver, lambdaService, null, codes,
-                new CognitoMessageDispatcher(null, sns, regionResolver), null);
+                regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()), null, codes,
+                new CognitoMessageDispatcher(null, sns, regionResolver, anySmsRole()), null);
         UserPool pool = pool(Map.of("PostConfirmation", FUNCTION));
         UserPoolClient client = client(pool);
         service.signUp(client.getClientId(), "alice", "Perm1234!", Map.of("phone_number", PHONE), Map.of(), Map.of());

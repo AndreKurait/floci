@@ -62,6 +62,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.anySmsRole;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -110,7 +112,8 @@ class CognitoLambdaTriggersTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), // revokedTokenStore
-                "http://localhost:4566", regionResolver, lambdaService, mock(AcmService.class));
+                "http://localhost:4566", regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                mock(AcmService.class));
     }
 
     /**
@@ -131,8 +134,9 @@ class CognitoLambdaTriggersTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 users, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                "http://localhost:4566", regionResolver, lambdaService, mock(AcmService.class),
-                verificationCodeService, new CognitoMessageDispatcher(ses, sns, regionResolver),
+                "http://localhost:4566", regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                mock(AcmService.class),
+                verificationCodeService, new CognitoMessageDispatcher(ses, sns, regionResolver, anySmsRole()),
                 mock(TlsCertificateManager.class));
     }
 
@@ -458,7 +462,7 @@ class CognitoLambdaTriggersTest {
         request.put("Username", "alice");
         request.put("ConfirmationCode", "123456");
         request.putObject("ClientMetadata").put("source", "confirm-sign-up");
-        new CognitoJsonHandler(service, MAPPER).handle("ConfirmSignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("ConfirmSignUp", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
@@ -481,7 +485,7 @@ class CognitoLambdaTriggersTest {
         request.put("UserPoolId", pool.getId());
         request.put("Username", "alice");
         request.putObject("ClientMetadata").put("source", "admin-confirm");
-        new CognitoJsonHandler(service, MAPPER).handle("AdminConfirmSignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("AdminConfirmSignUp", request, "us-east-1");
 
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
                 payload.capture(), eq(InvocationType.RequestResponse));
@@ -504,7 +508,7 @@ class CognitoLambdaTriggersTest {
                 request.put("ClientId", client.getClientId());
                 request.put("Username", "alice");
                 request.put("ConfirmationCode", "123456");
-                new CognitoJsonHandler(service, MAPPER).handle("ConfirmSignUp", request, "us-east-1");
+                new CognitoJsonHandler(service, MAPPER, null, null, null).handle("ConfirmSignUp", request, "us-east-1");
             } else {
                 service.adminConfirmSignUp(pool.getId(), "alice");
             }
@@ -537,7 +541,7 @@ class CognitoLambdaTriggersTest {
         request.put("ConfirmationCode", "123456");
         request.put("Password", "NewPass1234!");
         request.putObject("ClientMetadata").put("source", "forgot-password");
-        new CognitoJsonHandler(svc, MAPPER).handle("ConfirmForgotPassword", request, "us-east-1");
+        new CognitoJsonHandler(svc, MAPPER, null, null, null).handle("ConfirmForgotPassword", request, "us-east-1");
 
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
                 payload.capture(), eq(InvocationType.RequestResponse));
@@ -615,7 +619,7 @@ class CognitoLambdaTriggersTest {
         request.putArray("UserAttributes").addObject().put("Name", "email").put("Value", "alice@example.com");
         request.putArray("ValidationData").addObject().put("Name", "inviteCode").put("Value", "abc123");
         request.putObject("ClientMetadata").put("source", "signup-form");
-        new CognitoJsonHandler(service, MAPPER).handle("SignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("SignUp", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
@@ -650,7 +654,7 @@ class CognitoLambdaTriggersTest {
         request.put("Password", "Perm1234!");
         request.putArray("UserAttributes").addObject().put("Name", "email").put("Value", "alice@example.com");
         request.putObject("ClientMetadata").put("source", "signup-form");
-        new CognitoJsonHandler(service, MAPPER).handle("SignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("SignUp", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService, times(2)).invoke(anyString(), anyString(),
@@ -805,7 +809,7 @@ class CognitoLambdaTriggersTest {
         request.putArray("UserAttributes").addObject().put("Name", "email").put("Value", "alice@example.com");
         request.putArray("ValidationData").addObject().put("Name", "inviteCode").put("Value", "abc123");
         request.putObject("ClientMetadata").put("source", "admin-console");
-        new CognitoJsonHandler(service, MAPPER).handle("AdminCreateUser", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("AdminCreateUser", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
@@ -859,6 +863,29 @@ class CognitoLambdaTriggersTest {
         assertEquals("FORCE_CHANGE_PASSWORD", user.getUserStatus());
         assertNull(user.getAttributes().get("email_verified"));
         assertNull(user.getAttributes().get("phone_number_verified"));
+    }
+
+    @Test
+    void duplicateUsernameIsRefusedBeforePreSignUpAndPreservesItsHolder() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "duplicate-trigger-pool",
+                "UsernameAttributes", List.of("email"),
+                "LambdaConfig", Map.of("PreSignUp", "arn:aws:lambda:::pre-signup")), "us-east-1");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), any())).thenReturn(ok(Map.of()));
+        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
+                Map.of("email_verified", "true"), null, "SUPPRESS");
+        clearInvocations(lambdaService);
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.adminCreateUser(pool.getId(),
+                "alice@example.com", Map.of("email_verified", "true"), null, "SUPPRESS", true));
+
+        assertEquals("UsernameExistsException", failure.getErrorCode());
+        verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class), any());
+        CognitoUser after = service.adminGetUser(pool.getId(), holder.getUsername());
+        assertEquals("alice@example.com", after.getAttributes().get("email"));
+        assertEquals("true", after.getAttributes().get("email_verified"));
+        assertEquals(holder.getUsername(), service.adminGetUser(pool.getId(), "alice@example.com").getUsername());
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
     }
 
     @Test
@@ -1994,6 +2021,71 @@ class CognitoLambdaTriggersTest {
         assertTrue(user.isEnabled());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void userMigrationAnswerRepeatingTheRequestUsernameCreatesTheUserWithoutStoringIt() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        Map<String, Object> migrationResp = Map.of(
+                "userAttributes", Map.of("username", "newcomer", "email", "newcomer@example.com"),
+                "finalUserStatus", "CONFIRMED",
+                "messageAction", "SUPPRESS");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(migrationResp));
+
+        Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!"));
+
+        assertNotNull(((Map<String, Object>) result.get("AuthenticationResult")).get("AccessToken"));
+        CognitoUser user = service.adminGetUser(pool.getId(), "newcomer");
+        assertEquals("newcomer@example.com", user.getAttributes().get("email"));
+        assertFalse(user.getAttributes().containsKey("username"));
+    }
+
+    @Test
+    void userMigrationAnswerNamingAnotherUsernameIsRefusedInAPoolWithoutAliases() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        Map<String, Object> migrationResp = Map.of(
+                "userAttributes", Map.of("username", "someone-else", "email", "newcomer@example.com"),
+                "finalUserStatus", "CONFIRMED",
+                "messageAction", "SUPPRESS");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(migrationResp));
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                        Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!")));
+
+        assertEquals("UserNotFoundException", ex.getErrorCode());
+        assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "newcomer"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void userMigrationAnswerWithAnotherUsernameIsAcceptedInAPoolWithAliasAttributes() {
+        Map<String, Object> req = new HashMap<>();
+        req.put("PoolName", "alias-trigger-pool");
+        req.put("AliasAttributes", List.of("email"));
+        req.put("LambdaConfig", Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPool pool = service.createUserPool(req, "us-east-1");
+        UserPoolClient client = createClient(pool);
+        Map<String, Object> migrationResp = Map.of(
+                "userAttributes", Map.of("username", "newcomer", "email", "newcomer@example.com"),
+                "finalUserStatus", "CONFIRMED",
+                "messageAction", "SUPPRESS");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(migrationResp));
+
+        Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "newcomer@example.com", "PASSWORD", "MyPassword1!"));
+
+        assertNotNull(((Map<String, Object>) result.get("AuthenticationResult")).get("AccessToken"));
+        CognitoUser user = service.adminGetUser(pool.getId(), "newcomer@example.com");
+        assertEquals("newcomer@example.com", user.getAttributes().get("email"));
+        assertFalse(user.getAttributes().containsKey("username"));
+    }
+
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"ENABLED", "LEGACY"})
@@ -2211,6 +2303,89 @@ class CognitoLambdaTriggersTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void customAuthNamedDefineChallengeAcceptsCustomChallengeResponse(boolean configureCreate) throws Exception {
+        Map<String, Object> config = new HashMap<>(Map.of(
+                "DefineAuthChallenge", "arn:aws:lambda:::define",
+                "VerifyAuthChallengeResponse", "arn:aws:lambda:::verify"));
+        if (configureCreate) {
+            config.put("CreateAuthChallenge", "arn:aws:lambda:::create");
+            when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any()))
+                    .thenReturn(ok(Map.of()));
+        }
+        UserPool pool = createPoolWithLambdaConfig(config);
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createClient(pool);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::define"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("issueTokens", true)));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::verify"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("answerCorrect", true)));
+
+        Map<String, Object> started = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
+                Map.of("USERNAME", "alice"));
+        assertEquals("MY_CHALLENGE", started.get("ChallengeName"));
+        assertEquals(Map.of("USERNAME", "alice"), started.get("ChallengeParameters"));
+        assertFalse(((String) started.get("Session")).isBlank());
+        Map<String, Object> completed = service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) started.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "blue"));
+        assertTrue(completed.containsKey("AuthenticationResult"));
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::verify"), payload.capture(), any());
+        JsonNode request = MAPPER.readTree(payload.getValue()).path("request");
+        assertEquals("blue", request.path("challengeAnswer").asText());
+        assertEquals(MAPPER.createObjectNode(), request.path("privateChallengeParameters"));
+        verify(lambdaService, times(configureCreate ? 1 : 0))
+                .invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void customAuthNamedDefineChallengeCanRetryWrongAnswer(boolean configureCreate) throws Exception {
+        Map<String, Object> config = new HashMap<>(Map.of(
+                "DefineAuthChallenge", "arn:aws:lambda:::define",
+                "VerifyAuthChallengeResponse", "arn:aws:lambda:::verify"));
+        if (configureCreate) {
+            config.put("CreateAuthChallenge", "arn:aws:lambda:::create");
+            when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any()))
+                    .thenReturn(ok(Map.of()));
+        }
+        UserPool pool = createPoolWithLambdaConfig(config);
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createClient(pool);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::define"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("issueTokens", true)));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::verify"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("answerCorrect", false)))
+                .thenReturn(ok(Map.of("answerCorrect", true)));
+
+        Map<String, Object> started = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
+                Map.of("USERNAME", "alice"));
+        assertEquals("MY_CHALLENGE", started.get("ChallengeName"));
+        assertEquals(Map.of("USERNAME", "alice"), started.get("ChallengeParameters"));
+        assertFalse(((String) started.get("Session")).isBlank());
+        Map<String, Object> retry = service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) started.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "wrong"));
+        assertEquals("MY_CHALLENGE", retry.get("ChallengeName"));
+        assertFalse(retry.containsKey("AuthenticationResult"));
+        assertNotEquals(started.get("Session"), retry.get("Session"));
+        assertThrows(AwsException.class, () -> service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) started.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "blue")));
+        Map<String, Object> completed = service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) retry.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "blue"));
+        assertTrue(completed.containsKey("AuthenticationResult"));
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService, times(2)).invoke(anyString(), eq("arn:aws:lambda:::verify"), payload.capture(), any());
+        JsonNode request = MAPPER.readTree(payload.getValue()).path("request");
+        assertEquals("blue", request.path("challengeAnswer").asText());
+        assertEquals(MAPPER.createObjectNode(), request.path("privateChallengeParameters"));
+        verify(lambdaService, times(configureCreate ? 2 : 0))
+                .invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"lambdaError", "malformed", "invocation"})
     void configuredCreateAuthChallengeFailuresRemainErrors(String failure) {
         UserPool pool = createPoolWithLambdaConfig(Map.of(
@@ -2274,7 +2449,9 @@ class CognitoLambdaTriggersTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                "http://localhost:4566", "cloudfront.net", regionResolver, lambdaService, mock(AcmService.class),
+                "http://localhost:4566", "cloudfront.net", regionResolver,
+                new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                mock(AcmService.class),
                 null, null, mock(TlsCertificateManager.class), clock);
     }
 
@@ -2604,6 +2781,8 @@ class CognitoLambdaTriggersTest {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         if (purpose != null) {
             when(verificationCodeService.issue(any(), any(), eq(purpose), any())).thenReturn(code);
+            when(verificationCodeService.issueTrackedFor(any(), any(), eq(purpose), any(), any()))
+                    .thenReturn(new VerificationCodeService.IssuedCode(code, "test-hash"));
             when(verificationCodeService.issueTo(any(), any(), eq(purpose), any(), any())).thenReturn(code);
             when(verificationCodeService.issueTracked(any(), any(), eq(purpose), any()))
                     .thenReturn(new VerificationCodeService.IssuedCode(code, "test-hash"));
@@ -3081,8 +3260,8 @@ class CognitoLambdaTriggersTest {
         VerificationCodeService codes = inlineMock(VerificationCodeService.class);
         when(codes.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any(), any()))
                 .thenReturn("111222");
-        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
-                .thenReturn("333444");
+        when(codes.issueTrackedFor(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any(), any()))
+                .thenReturn(new VerificationCodeService.IssuedCode("333444", "reset-hash"));
         CognitoService svc = createServiceWithMessaging(mock(SesService.class), mock(SnsService.class), codes);
         UserPoolClient client = customMessageClient(svc,
                 customMessagePool(svc, Map.of("AutoVerifiedAttributes", List.of("email"))));
