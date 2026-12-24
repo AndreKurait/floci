@@ -1,7 +1,9 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.cloudwatch.metrics.AlarmEvaluator;
 import io.floci.aws.services.cloudwatch.metrics.AlarmEvaluatorTestAccess;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -26,7 +28,9 @@ import static org.hamcrest.Matchers.equalTo;
  * <p>The alarm has the 5 minute period of a typical queue-depth alarm. Each publication is the
  * publisher's tick, run 10 and 5 minutes before the queue was created, so the evaluator sees two
  * complete periods at once whatever minute the test starts in. The test configuration turns the
- * scheduled tick off, so these two are the only publications for the queue.
+ * scheduled tick off, so these two are the only publications for the queue. The publisher is the
+ * test's own: one publishes no minute before its last, and another class may have had the server's
+ * publish the current one.
  */
 @QuarkusTest
 class SqsQueueMetricsIntegrationTest {
@@ -36,7 +40,13 @@ class SqsQueueMetricsIntegrationTest {
     private static final String ALARM = "metrics-alarm-queue-depth";
 
     @Inject
-    SqsMetricsPublisher publisher;
+    SqsService sqsService;
+
+    @Inject
+    CloudWatchMetricsService metricsService;
+
+    @Inject
+    EmulatorConfig config;
 
     @Inject
     AlarmEvaluator alarmEvaluator;
@@ -61,6 +71,7 @@ class SqsQueueMetricsIntegrationTest {
 
     @Test
     void queueDepthAlarmFiresOnASentMessageAndClearsAfterAPurge() {
+        SqsMetricsPublisher publisher = new SqsMetricsPublisher(sqsService, metricsService, config);
         Instant created = Instant.now();
         String queueUrl = call("AmazonSQS.CreateQueue", "{\"QueueName\":\"" + QUEUE + "\"}")
                 .jsonPath().getString("QueueUrl");
