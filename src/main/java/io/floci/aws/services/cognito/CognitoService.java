@@ -2176,6 +2176,26 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * Resolves a request {@code Host} to the domain whose managed login it asks for: a custom domain,
+     * or a prefix domain, for whoever lets its AWS name lead to Floci.
+     */
+    public Optional<UserPoolDomain> findServedDomain(String hostname) {
+        return findCustomDomain(hostname).or(() -> allDomains().stream().filter(domain -> {
+            // An ID that somebody chose may name no region.
+            int regionEnd = domain.getUserPoolId().indexOf('_');
+            String region = regionEnd > 0 ? domain.getUserPoolId().substring(0, regionEnd)
+                    : regionResolver.getDefaultRegion();
+            return !domain.isCustomDomain() && prefixDomainName(domain, region).equalsIgnoreCase(hostname);
+        }).findFirst());
+    }
+
+    /** The name AWS serves a prefix domain at: {@code <prefix>.auth.<region>.amazoncognito.<partition suffix>}. */
+    private static String prefixDomainName(UserPoolDomain domain, String region) {
+        return domain.getDomain() + ".auth." + region + "."
+                + AwsRegions.dnsSuffixFor(region).replaceFirst("^amazonaws", "amazoncognito");
+    }
+
+    /**
      * Resolves a request {@code Host} to the custom domain it names. An OAuth call carries no
      * SigV4 account, so the lookup spans every account rather than the request's default one.
      */
@@ -5454,10 +5474,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
         }
         if (!domains.isEmpty()) {
-            // A prefix domain is <prefix>.auth.<region>.amazoncognito.<partition suffix>.
-            String region = regionResolver.regionOf(pool.getArn());
-            return domains.get(0).getDomain() + ".auth." + region + "."
-                    + AwsRegions.dnsSuffixFor(region).replaceFirst("^amazonaws", "amazoncognito");
+            return prefixDomainName(domains.getFirst(), regionResolver.regionOf(pool.getArn()));
         }
         throw new AwsException("WebAuthnConfigurationMissingException",
                 "The user pool has no relying party ID and no domain to default it to. Set "

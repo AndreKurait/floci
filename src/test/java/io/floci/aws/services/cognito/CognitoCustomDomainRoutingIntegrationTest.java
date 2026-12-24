@@ -300,6 +300,10 @@ class CognitoCustomDomainRoutingIntegrationTest {
                 customDomain(DOMAIN_B, poolInB, requestCertificateAs(ACCOUNT_B, DOMAIN_B)));
 
         assertNull(expect(200, DOMAIN_B, clientInB, secretInB, "/oauth2/token"));
+        // So does one on the AWS name of the account's prefix domain.
+        awsJsonAs(ACCOUNT_B, COGNITO, "CreateUserPoolDomain",
+                "{\"Domain\": \"routing-b\", \"UserPoolId\": \"" + poolInB + "\"}");
+        assertNull(expect(200, "routing-b.auth.us-east-1.amazoncognito.com", clientInB, secretInB, "/oauth2/token"));
 
         given()
                 .header("Authorization", basic(clientInB, secretInB))

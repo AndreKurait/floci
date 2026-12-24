@@ -41,7 +41,7 @@ class CognitoCustomDomainFilterTest {
     @Test
     void rewritesAnOauthPathOnACustomDomainAndPinsThePool() {
         ContainerRequestContext request = request("POST", "http://" + DOMAIN + ":4566/oauth2/token?x=1", DOMAIN + ":4566");
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
 
         filter.filter(request);
 
@@ -54,7 +54,7 @@ class CognitoCustomDomainFilterTest {
     @Test
     void fallsBackToTheRequestAuthorityWithoutAHostHeader() {
         ContainerRequestContext request = request("GET", "https://" + DOMAIN + "/oauth2/userInfo", null);
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
 
         filter.filter(request);
 
@@ -63,7 +63,7 @@ class CognitoCustomDomainFilterTest {
 
     @Test
     void rewritesManagedLoginPathsOnACustomDomainAndPinsThePool() {
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         for (String path : MANAGED_LOGIN_PATHS) {
             String query = "?client_id=c&state=a%2525%26b%2F";
             ContainerRequestContext request = request("GET", "https://" + DOMAIN + path + query, DOMAIN);
@@ -93,7 +93,7 @@ class CognitoCustomDomainFilterTest {
     /** Without a custom domain, /login is an S3 bucket path and /logout the SSO portal's. */
     @Test
     void leavesManagedLoginPathsOfOtherHostsAlone() {
-        when(cognitoService.findCustomDomain("localhost")).thenReturn(Optional.empty());
+        when(cognitoService.findServedDomain("localhost")).thenReturn(Optional.empty());
         for (String path : MANAGED_LOGIN_PATHS) {
             ContainerRequestContext request = request("GET", "http://localhost:4566" + path, "localhost:4566");
 
@@ -106,7 +106,7 @@ class CognitoCustomDomainFilterTest {
 
     @Test
     void leavesUnknownHostsAlone() {
-        when(cognitoService.findCustomDomain("nobody.localhost.floci.io")).thenReturn(Optional.empty());
+        when(cognitoService.findServedDomain("nobody.localhost.floci.io")).thenReturn(Optional.empty());
         for (String path : new String[] {"/oauth2/token", "/oauth2/no-such-path"}) {
             ContainerRequestContext request = request("GET", "http://nobody.localhost.floci.io" + path,
                     "nobody.localhost.floci.io");
@@ -121,7 +121,7 @@ class CognitoCustomDomainFilterTest {
 
     @Test
     void rewritesEveryPathCognitoServesWithItsMethods() {
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         for (String route : new String[] {"POST /oauth2/token", "POST /oauth2/revoke", "GET /oauth2/authorize",
                 "GET /oauth2/idpresponse", "GET /oauth2/userInfo", "POST /oauth2/userInfo", "GET /login",
                 "POST /login", "GET /signup", "POST /signup", "GET /confirm", "POST /confirm",
@@ -141,7 +141,7 @@ class CognitoCustomDomainFilterTest {
     /** OPTIONS is left to the CORS filter and the existing routing, unchanged by the method check. */
     @Test
     void passesAPreflightToAServedPathThrough() {
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         ContainerRequestContext request = request("OPTIONS", "https://" + DOMAIN + "/oauth2/token", DOMAIN);
 
         filter.filter(request);
@@ -153,7 +153,7 @@ class CognitoCustomDomainFilterTest {
     /** AWS's answer, which otherwise S3 would give, as a key of a bucket named cognito-idp. */
     @Test
     void answersAnOauthPathCognitoDoesNotServeWithAJsonNotFound() {
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         for (String path : new String[] {"/oauth2/no-such-path", "/oauth2/revoke/x", "/oauth2/", "/oauth2/Token"}) {
             ContainerRequestContext request = request("POST", "https://" + DOMAIN + path, DOMAIN);
 
@@ -169,7 +169,7 @@ class CognitoCustomDomainFilterTest {
 
     @Test
     void answersAServedPathCalledWithAnotherMethodWithAnEmptyMethodNotAllowed() {
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         for (String route : new String[] {"GET /oauth2/token POST", "GET /oauth2/revoke POST",
                 "HEAD /oauth2/revoke POST", "DELETE /oauth2/token POST", "POST /oauth2/authorize GET, HEAD",
                 "POST /oauth2/idpresponse GET, HEAD", "DELETE /oauth2/userInfo GET, HEAD, POST",
@@ -191,7 +191,7 @@ class CognitoCustomDomainFilterTest {
 
     @Test
     void rewritesConfirmUserWithATrailingSlashOntoTheSameHandler() {
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         String query = "?client_id=c&user_name=a%40b.com&confirmation_code=123456";
         ContainerRequestContext request = request("GET", "https://" + DOMAIN + "/confirmUser/" + query, DOMAIN);
 
@@ -204,7 +204,7 @@ class CognitoCustomDomainFilterTest {
     /** AWS answers HEAD as GET on these paths, so the filter serves it with the GET handler. */
     @Test
     void servesAHeadWithTheGetHandler() {
-        when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
+        when(cognitoService.findServedDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         for (String path : new String[] {"/oauth2/authorize", "/oauth2/idpresponse", "/oauth2/userInfo", "/login",
                 "/confirmUser"}) {
             ContainerRequestContext request = request("HEAD", "https://" + DOMAIN + path, DOMAIN);
