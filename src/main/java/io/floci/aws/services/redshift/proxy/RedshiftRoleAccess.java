@@ -54,7 +54,8 @@ public final class RedshiftRoleAccess {
     // S3Service's signed-request authorization only checks the bucket's resource policy: for a
     // genuine HTTP request the identity-policy gate already happened upstream in
     // IamEnforcementFilter before the request ever reached S3Service. This in-process call never
-    // goes through that filter, so the role's identity policy is evaluated here explicitly.
+    // goes through that filter, so the role's identity policy is evaluated here explicitly. What the bucket's
+    // policy says, S3 decides with the evaluator that knows the members of the service principals it names.
     // Stateless (only needs an ObjectMapper), so a local instance avoids threading a new
     // dependency through the whole proxy chain for this one check.
     private static final IamPolicyEvaluator ROLE_POLICY_EVALUATOR = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
@@ -329,12 +330,9 @@ public final class RedshiftRoleAccess {
                                                             Map<String, List<String>> context) {
         List<List<String>> scpLevels = accountId == null ? null : iamService.effectiveScpLevels(accountId);
         CallerContext capped = scpLevels == null ? caller : caller.withScpLevels(scpLevels);
-        Optional<String> bucketPolicy = accountId == null ? Optional.empty()
-                : s3.policyOfBucketOwnedBy(S3ResourceArns.bucketOf(resourceArn), accountId);
-        ResourcePolicyDecision bucketDecision = bucketPolicy
-                .map(policy -> ROLE_POLICY_EVALUATOR.evaluateResourcePolicyFor(List.of(policy), principal, action,
-                        resourceArn, context))
-                .orElse(ResourcePolicyDecision.NEUTRAL);
+        ResourcePolicyDecision bucketDecision = accountId == null ? ResourcePolicyDecision.NEUTRAL
+                : s3.policyDecisionOfBucketOwnedBy(accountId, principal, action, resourceArn, context)
+                        .orElse(ResourcePolicyDecision.NEUTRAL);
         return ROLE_POLICY_EVALUATOR.evaluateResolvedResourcePolicy(capped, bucketDecision,
                 ResourceAccountRelationship.SAME_ACCOUNT, action, resourceArn, context)
                 == IamPolicyEvaluator.Decision.ALLOW;

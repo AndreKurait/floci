@@ -1,6 +1,8 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -26,6 +28,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -183,9 +186,9 @@ class RedshiftRoleAccessTest {
         String roleArn = "arn:aws:iam::111111111111:role/spectrum-role";
         S3Service s3 = mock(S3Service.class);
         when(s3.checksAccess()).thenReturn(true);
-        when(s3.policyOfBucketOwnedBy("bucket", "111111111111")).thenReturn(Optional.of("""
+        bucketPolicy(s3, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
-                 "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}""".formatted(roleArn)));
+                 "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}""".formatted(roleArn));
         IamService iamService = mock(IamService.class);
         when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of()));
 
@@ -201,11 +204,11 @@ class RedshiftRoleAccessTest {
         String roleArn = "arn:aws:iam::111111111111:role/spectrum-role";
         S3Service s3 = mock(S3Service.class);
         when(s3.checksAccess()).thenReturn(true);
-        when(s3.policyOfBucketOwnedBy("bucket", "111111111111")).thenReturn(Optional.of("""
+        bucketPolicy(s3, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
                  "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"},
                  {"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"arn:aws:s3:::bucket/*",
-                  "Condition":{"StringNotEquals":{"aws:ResourceAccount":"111111111111"}}}]}""".formatted(roleArn)));
+                  "Condition":{"StringNotEquals":{"aws:ResourceAccount":"111111111111"}}}]}""".formatted(roleArn));
         IamService iamService = mock(IamService.class);
         when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of()));
 
@@ -214,6 +217,14 @@ class RedshiftRoleAccessTest {
         when(s3.principalRequestContext("s3:GetObject", "arn:aws:s3:::bucket/key"))
                 .thenReturn(Map.of("aws:ResourceAccount", List.of("111111111111")));
         RedshiftRoleAccess.authorizeRoleAction(s3, iamService, roleArn, "s3:GetObject", "arn:aws:s3:::bucket/key");
+    }
+
+    /** The policy of the account's bucket {@code bucket}, decided on as S3 does. */
+    private static void bucketPolicy(S3Service s3, String policy) {
+        when(s3.policyDecisionOfBucketOwnedBy(eq("111111111111"), any(), anyString(), startsWith("arn:aws:s3:::bucket/"),
+                any())).thenAnswer(call -> Optional.of(new IamPolicyEvaluator(JacksonConfig.jsonMapper())
+                        .evaluateResourcePolicyFor(List.of(policy), call.getArgument(1), call.getArgument(2),
+                                call.getArgument(3), call.getArgument(4))));
     }
 
     @Test
