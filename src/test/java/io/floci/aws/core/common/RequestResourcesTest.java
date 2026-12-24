@@ -2652,6 +2652,15 @@ class RequestResourcesTest {
         assertEquals(List.of(), of("codepipeline:DeleteCustomActionType", json("{}")));
     }
 
+    /** A structure of an action type's four fields names it, wherever the request holds it. */
+    @Test
+    void anActionTypeIsNamedByTheStructureOfItsFields() {
+        String id = "{\"category\":\"Build\",\"owner\":\"Custom\",\"provider\":\"MyProvider\",\"version\":\"1\"}";
+        List<String> named = List.of("arn:aws:codepipeline:us-east-1:000000000000:actiontype:Custom/Build/MyProvider/1");
+        assertEquals(named, of("codepipeline:PollForJobs", json("{\"actionTypeId\":" + id + "}")));
+        assertEquals(named, of("codepipeline:UpdateActionType", json("{\"actionType\":{\"id\":" + id + "}}")));
+    }
+
     /**
      * A Cloud Map service is created in the namespace {@code NamespaceId} names, or {@code DnsConfig.NamespaceId}
      * when it names none or gives a JSON null, as the handler reads them, and tags go on the service it creates,

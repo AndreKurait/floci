@@ -5426,6 +5426,9 @@ floci populates:
   names its keys inside `IncomingKeyMaterial` and `OutgoingKeyMaterial`: the key pair, the certificate authority's
   key and the wrapping key. The request is checked on each of them, so a deny on one holds and a grant has to cover
   all.
+- An action type a structure names: CodePipeline's `PollForJobs` gives the `category`, `owner`, `provider` and
+  `version` of the action type in its `actionTypeId`, and `UpdateActionType` in its `actionType.id`. Those four are the
+  variables of the `actiontype` ARN, so each is checked on `actiontype:<owner>/<category>/<provider>/<version>`.
 - A launch from a launch template: botocore documents RunInstances' `LaunchTemplate` as "The launch template. Any
   additional parameters that you specify for the new instance overwrite the corresponding parameters included in the
   launch template.", so `RunInstances` is checked on the resources the launch takes from the template where the

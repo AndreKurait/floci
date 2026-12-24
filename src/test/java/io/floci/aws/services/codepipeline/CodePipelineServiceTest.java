@@ -881,6 +881,27 @@ class CodePipelineServiceTest {
         assertEquals("changed", tags.get(0).path("value").asString());
     }
 
+    /** botocore's {@code UpdateActionType} names the action type by {@code actionType.id} and declares it whole. */
+    @Test
+    void anActionTypeIsUpdatedUnderItsIdAndReadBackAsDeclared() throws Exception {
+        handle("CreateCustomActionType", customActionTypeRequest("UpdatedProvider", 1));
+        String id = "{\"category\": \"Build\", \"owner\": \"Custom\", \"provider\": \"UpdatedProvider\", \"version\": \"1\"}";
+        String declared = """
+                {"id": %s, "description": "updated",
+                 "inputArtifactDetails": {"minimumCount": 0, "maximumCount": 2},
+                 "outputArtifactDetails": {"minimumCount": 0, "maximumCount": 1}}
+                """.formatted(id);
+
+        handle("UpdateActionType", "{\"actionType\": " + declared + "}");
+
+        assertEquals(mapper.readTree(declared), handle("GetActionType", id).path("actionType"));
+        assertEquals(1, handle("ListTagsForResource", "{\"resourceArn\": \"arn:aws:codepipeline:us-east-1:000000000000:"
+                + "actiontype:Custom/Build/UpdatedProvider/1\"}").path("tags").size());
+        AwsException missing = assertThrows(AwsException.class, () -> handle("UpdateActionType",
+                "{\"actionType\": " + declared.replace("UpdatedProvider", "OtherProvider") + "}"));
+        assertEquals("ActionTypeNotFoundException", missing.getErrorCode());
+    }
+
     @Test
     void secondCreateOfACustomActionTypeWaitsForTheFirstAndIsRefused() throws Exception {
         String request = customActionTypeRequest("RaceProvider", 0);

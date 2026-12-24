@@ -1378,14 +1378,17 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private ObjectNode updateActionType(JsonNode request, String region, String account) {
-        JsonNode identifier = request.path("actionType");
+        JsonNode actionType = request.path("actionType");
+        JsonNode identifier = actionType.path("id");
         String id = actionTypeId(JsonNodes.asText(identifier.path("category")), JsonNodes.asText(identifier.path("owner")),
                 JsonNodes.asText(identifier.path("provider")), JsonNodes.asText(identifier.path("version")));
-        CodePipelineStoredItem existing = requireItem(account, region, "action", id, "ActionTypeNotFoundException");
-        existing.setData(request.deepCopy());
-        existing.setUpdated(now());
-        putItem(existing);
-        return mapper.createObjectNode();
+        return actionTypeLocks.withLock(account + ":" + itemKey(region, "action", id), () -> {
+            CodePipelineStoredItem existing = requireItem(account, region, "action", id, "ActionTypeNotFoundException");
+            existing.setData(actionType.deepCopy());
+            existing.setUpdated(now());
+            putItem(existing);
+            return mapper.createObjectNode();
+        });
     }
 
     private ObjectNode getActionType(JsonNode request, String region, String account) {

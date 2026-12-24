@@ -447,7 +447,9 @@ whose botocore shape takes an alias as well as the type's ARN, named for the typ
 (`IncomingKeyIdentifier`), names a resource of the type, which its service resolves. A type named by its variables takes one no member fills from the ARN of another type the action acts
 on whose format is that variable alone, given by the one top-level ARN member named after that type: a permission
 set an IAM Identity Center create makes has the id of the instance its `InstanceArn` names.
-A request none of these rules reads a resource from names one by each of its identifiers, at any depth, whose botocore
+A request none of these rules reads a resource from names one by each structure of it, at any depth, whose fields are
+the variables of the format of one type the action acts on and no others (`with_identifying_structure`: the action type
+of CodePipeline's PollForJobs, by its `actionTypeId`). Else it names one by each of its identifiers whose botocore
 pattern takes the ARN of one type the action acts on and no other's (`with_patterned_identifiers`: the keys of Payment
 Cryptography's TranslateKeyMaterial). One that names none of the one type its action acts on, and whose answer holds
 the ARN of that type beside a member the request requires, names it `through` that member (`with_answered_through`:
@@ -9217,10 +9219,54 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_map_keys(resources, types, formats, models, name)
     resources = with_launch_specifications(resources, operation, types, formats, models)
     resources = with_resource_names(resources, types, formats, models, name)
+    resources = with_identifying_structure(resources, types, formats, models, name)
     resources = with_patterned_identifiers(resources, types, formats, models, name)
     resources = with_answered_through(resources, types, formats, models, name)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
+
+
+def with_identifying_structure(resources: list[dict], types: list[str], formats: dict[str, str],
+                               models: dict[str, dict], operation: str) -> list[dict]:
+    """The resources, or, for a request no other rule reads one from, the one each structure of it identifies, at any
+    depth: its fields are the variables of the format of one type the action acts on, two or more, and no others.
+    CodePipeline's PollForJobs names the action type it asks for jobs of by its `actionTypeId`, a `category`, an
+    `owner`, a `provider` and a `version`, and UpdateActionType the one it changes by its `actionType.id`."""
+    if resources:
+        return resources
+    variables = {kind: {v.lower(): v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES}
+                 for kind in types}
+    added: list[dict] = []
+    for path, fields in _structures(models, operation):
+        named = [kind for kind, wanted in variables.items()
+                 if len(wanted) > 1 and set(wanted) == {field.lower() for field in fields}]
+        if len(named) == 1:
+            fill = {variables[named[0]][field.lower()]: f"{path}.{field}" for field in fields}
+            row = {"type": named[0], "fill": dict(sorted(fill.items()))}
+            added += [row] if row not in added else []
+    return added
+
+
+def _structures(models: dict[str, dict], operation: str) -> list[tuple[str, list[str]]]:
+    """The path of each structure of strings the operation's request holds, at its top or in another at any depth, one
+    inside itself left out, with its fields."""
+    found: list[tuple[str, list[str]]] = []
+
+    def walk(shapes: dict, shape_name: str, prefix: str, seen: frozenset) -> None:
+        for name, member in shapes[shape_name].get("members", {}).items():
+            shape = shapes[member["shape"]]
+            if shape["type"] != "structure" or member["shape"] in seen:
+                continue
+            fields = shape.get("members", {})
+            if fields and all(shapes[field["shape"]]["type"] == "string" for field in fields.values()):
+                found.append((prefix + name, list(fields)))
+            walk(shapes, member["shape"], f"{prefix}{name}.", seen | {member["shape"]})
+
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is not None and "input" in spec and _reading(model) == "all":
+            walk(model["shapes"], spec["input"]["shape"], "", frozenset({spec["input"]["shape"]}))
+    return found
 
 
 def with_patterned_identifiers(resources: list[dict], types: list[str], formats: dict[str, str],

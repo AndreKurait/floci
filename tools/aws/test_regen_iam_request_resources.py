@@ -10393,3 +10393,32 @@ def test_a_variable_no_member_fills_takes_the_one_value_its_thing_is_documented_
     assert r.single_values({"svc": entity_catalog_model(), "other": entity_catalog_model(
         catalog="<p>The only value at this time is <code>AnotherMarket</code>.</p>")}) == {}
     assert r.single_values({"svc": entity_catalog_model(catalog="<p>The catalog, such as <code>TheMarket</code>.</p>")}) == {}
+
+
+def test_a_structure_of_a_types_variables_names_the_resource_wherever_the_request_holds_it(tmp_path):
+    types, formats = ["actiontype"], {
+        "actiontype": "arn:${Partition}:svc:${Region}:${Account}:actiontype:${Owner}/${Category}/${Provider}/${Version}",
+        "pipeline": "arn:${Partition}:svc:${Region}:${Account}:${PipelineName}"}
+
+    def identified(name: str, fields: tuple[str, ...], resources=(), kinds=tuple(types)):
+        service = model({"PollForJobs": {"actionTypeId": "ActionTypeId", "size": "String"},
+                         "UpdateActionType": {"actionType": "Declaration"}})
+        service["shapes"].update({
+            "ActionTypeId": {"type": "structure", "members": {field: {"shape": "String"} for field in fields}},
+            "Declaration": {"type": "structure", "members": {"id": {"shape": "ActionTypeId"},
+                                                             "description": {"shape": "String"}}}})
+        write_models(tmp_path / name, {"svc": service})
+        models = r.load_models(tmp_path / name, {"svc"})
+        return [r.with_identifying_structure(list(resources), list(kinds), formats, models, operation)
+                for operation in ("PollForJobs", "UpdateActionType")]
+
+    whole = ("category", "owner", "provider", "version")
+    assert identified("whole", whole) == [
+        [{"type": "actiontype", "fill": {field.capitalize(): f"{path}.{field}" for field in whole}}]
+        for path in ("actionTypeId", "actionType.id")]
+    named = [{"types": ["actiontype"], "arn": "actionTypeArn"}]
+    assert identified("named", whole, named) == [named, named]
+    # A field short or one too many, and a type of one variable, say nothing of what the structure is.
+    assert identified("short", whole[:3]) == [[], []]
+    assert identified("more", (*whole, "name")) == [[], []]
+    assert identified("one", ("PipelineName",), kinds=("pipeline",)) == [[], []]
