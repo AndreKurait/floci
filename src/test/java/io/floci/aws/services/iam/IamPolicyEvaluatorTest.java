@@ -369,8 +369,8 @@ class IamPolicyEvaluatorTest {
     }
 
     @Test
-    void aRootWithoutACeilingIsRefusedByAnExplicitDenyAndByAnotherAccountsMissingAllow() {
-        CallerContext root = CallerContext.accountRootWithoutCeiling()
+    void aRootIsRefusedByAnExplicitDenyAndByAMissingAllowTheResourceHasToGive() {
+        CallerContext root = CallerContext.accountRoot()
                 .withPrincipalArn("arn:aws:iam::111111111111:root");
 
         assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.NEUTRAL,
@@ -382,9 +382,11 @@ class IamPolicyEvaluatorTest {
                 ResourceAccountRelationship.CROSS_ACCOUNT));
         assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.EXPLICIT_DENY,
                 ResourceAccountRelationship.SAME_ACCOUNT));
-        assertEquals(Decision.ALLOW, rootReads(root, ResourcePolicyDecision.MISSING_REQUIRED_ALLOW,
+        assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.MISSING_REQUIRED_ALLOW,
                 ResourceAccountRelationship.SAME_ACCOUNT));
-        assertEquals(Decision.DENY, rootReads(CallerContext.accountRoot(), ResourcePolicyDecision.EXPLICIT_DENY,
+        assertEquals(Decision.ALLOW, rootReads(root, ResourcePolicyDecision.ALLOW_ACCOUNT,
+                ResourceAccountRelationship.SAME_ACCOUNT));
+        assertEquals(Decision.ALLOW, rootReads(root, ResourcePolicyDecision.NEUTRAL,
                 ResourceAccountRelationship.SAME_ACCOUNT));
     }
 

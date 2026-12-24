@@ -308,15 +308,14 @@ class IamEnforcementFilterRootPastPolicyTest {
 
     /**
      * A key whose policy has to allow the root and doesn't refuses it, as a policy denying everyone refuses what it
-     * names: a signed caller, checked as the root, always, and a second resource of a request under a ceiling alone,
-     * where no ceiling leaves an explicit deny the only thing that refuses the root in its own account.
+     * names, with a ceiling over the root and without one.
      */
     @Test
     void aKeyPolicySilentOnTheRootStillRefusesIt() {
-        assertTrue(refusal(Entry.SIGNED_CALLER, ACCOUNT, "kms:Decrypt", KEY).isPresent(),
-                "the key's policy gives the root nothing");
-        assertFalse(refusal(Entry.ADDITIONAL_RESOURCE, ACCOUNT, "kms:Decrypt", KEY).isPresent(),
-                "nothing limits the root of its own account but an explicit deny");
+        for (Entry entry : List.of(Entry.SIGNED_CALLER, Entry.ADDITIONAL_RESOURCE)) {
+            assertTrue(refusal(entry, ACCOUNT, "kms:Decrypt", KEY).isPresent(),
+                    "the key's policy gives the root nothing (" + entry + ")");
+        }
 
         when(iamService.effectiveScpLevels(ACCOUNT)).thenReturn(List.of(List.of(ALLOWS_EVERYTHING)));
         for (Entry entry : List.of(Entry.SIGNED_CALLER, Entry.ADDITIONAL_RESOURCE)) {

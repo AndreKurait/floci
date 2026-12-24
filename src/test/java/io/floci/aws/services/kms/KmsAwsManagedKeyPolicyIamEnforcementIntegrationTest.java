@@ -41,7 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code kms:Get*}, {@code kms:List*} and {@code kms:RevokeGrant} alone. The developer guide: "you cannot use AWS
  * managed keys in cryptographic operations directly; the service that creates them uses them on your behalf". So a
  * direct cryptographic request on {@code alias/aws/ebs} is refused whatever the caller's own policies allow, and the
- * same request made through EC2, whose endpoint the guide's table gives EBS as its ViaService name, is allowed.
+ * same request made through EC2, whose endpoint the guide's table gives EBS as its ViaService name, is allowed. The
+ * account's root is refused the same way, as the policy gives it no more than its metadata.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -55,6 +56,9 @@ class KmsAwsManagedKeyPolicyIamEnforcementIntegrationTest {
 
     @Inject
     IamEnforcementFilter iamEnforcementFilter;
+
+    @Inject
+    KmsService kmsService;
 
     private static final String ACCOUNT_ID = "000000000000";
     private static final String REGION = "us-east-1";
@@ -96,9 +100,15 @@ class KmsAwsManagedKeyPolicyIamEnforcementIntegrationTest {
     @Test
     void aDirectCryptographicRequestOnAnAwsManagedKeyIsRefusedWhateverTheCallersPoliciesAllow() {
         String caller = createUserWithPolicy("managed-direct", EVERY_KMS_ACTION);
-        // The account's own root key is not checked in its own account, so it makes a ciphertext under the key.
-        String ciphertext = kms(ACCOUNT_ID, "Encrypt", encrypting()).statusCode(200).extract().path("CiphertextBlob");
+        // The key's policy gives the account's root no direct use either, so the ciphertext comes from the service.
+        ebsKey("KeyId");
+        String ciphertext = Base64.getEncoder().encodeToString(inRequestContext(() ->
+                kmsService.encrypt(EBS_KEY, "volume key".getBytes(StandardCharsets.UTF_8), REGION)));
 
+        kms(ACCOUNT_ID, "Encrypt", encrypting()).statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"));
+        kms(ACCOUNT_ID, "Decrypt", "{\"CiphertextBlob\":\"" + ciphertext + "\"}").statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"));
         kms(caller, "GenerateDataKey", "{\"KeyId\":\"" + EBS_KEY + "\",\"KeySpec\":\"AES_256\"}").statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"));
         kms(caller, "Encrypt", encrypting()).statusCode(400)

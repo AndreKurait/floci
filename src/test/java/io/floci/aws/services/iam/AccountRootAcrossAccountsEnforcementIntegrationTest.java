@@ -29,7 +29,10 @@ import static org.hamcrest.Matchers.lessThan;
  * An account's root, signing with the account's id and limited by no service control policy, reaches another account's
  * resource only when that account's resource policy allows it: "AWS allows the request only if both account policy
  * evaluations allow the request" (IAM User Guide, "Cross-account policy evaluation logic"). In its own account it needs
- * no resource policy's allow, but an explicit deny in one refuses it as anyone else.
+ * no resource policy's allow, but an explicit deny in one refuses it as anyone else. A KMS key is the one resource
+ * whose policy has to allow it there too: "No AWS principal, including the account root user or key creator, has any
+ * permissions to a KMS key unless they are explicitly allowed, and never denied, in a key policy, IAM policy, or grant"
+ * (KMS developer guide, "Key policies in AWS KMS").
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -188,18 +191,104 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
     }
 
     @Test
-    void itsOwnAccountsKeyRefusesTheRootOnlyWhatItsPolicyDenies() {
-        String key = kms("CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.KeyId");
+    void itsOwnAccountsKeyRefusesTheRootWhatItsPolicyDenies() {
+        String key = createKey();
         String encrypt = "{\"KeyId\":\"" + key + "\",\"Plaintext\":\"aGVsZA==\"}";
         kms("Encrypt", encrypt).statusCode(200);
 
-        String root = "{\"AWS\":\"" + OWNER_ROOT + "\"}";
-        kms("PutKeyPolicy", "{\"KeyId\":\"" + key + "\",\"PolicyName\":\"default\",\"Policy\":\""
-                + quoted(principalStatement("Allow", root, "kms:*", "*") + ","
-                        + principalStatement("Deny", root, "kms:Encrypt", "*")) + "\"}").statusCode(200);
+        putKeyPolicy(OWNER, key, principalStatement("Allow", principalOf(OWNER_ROOT), "kms:*", "*") + ","
+                + principalStatement("Deny", principalOf(OWNER_ROOT), "kms:Encrypt", "*")).statusCode(200);
 
-        kms("Encrypt", encrypt).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        denied(kms("Encrypt", encrypt));
         kms("DescribeKey", "{\"KeyId\":\"" + key + "\"}").statusCode(200);
+    }
+
+    // Catches: a key policy that does not allow the root leaving it every operation on the key, as the default
+    // policy does; the guide says "Unless the key policy explicitly allows it" the root has no permission to a key.
+    @Test
+    void aKeyPolicyNotAllowingTheRootRefusesItTheKeyUntilAnAllowedPrincipalRestoresIt() {
+        String user = uniqueName("root-across");
+        String userKey = EnforcementFixtures.createUser(cleanup, port(), auth(OWNER, "iam"), user).accessKeyId();
+        String key = createKey();
+        String named = "{\"KeyId\":\"" + key + "\"}";
+        String encrypt = "{\"KeyId\":\"" + key + "\",\"Plaintext\":\"aGVsZA==\"}";
+        String restore = principalStatement("Allow", principalOf(OWNER_ROOT), "kms:*", "*");
+        kms("Encrypt", encrypt).statusCode(200);
+        putKeyPolicy(OWNER, key, principalStatement("Allow",
+                principalOf("arn:aws:iam::" + OWNER + ":user/" + user), "kms:*", "*")).statusCode(200);
+
+        denied(kms("Encrypt", encrypt));
+        denied(kms("DescribeKey", named));
+        denied(kms("GetKeyPolicy", named));
+        denied(kms("ScheduleKeyDeletion", named));
+        denied(putKeyPolicy(OWNER, key, restore));
+        kms("CreateKey", "{}").statusCode(200);
+        kms("ListKeys", "{}").statusCode(200);
+        kms("GenerateRandom", "{\"NumberOfBytes\":8}").statusCode(200);
+
+        kms(userKey, "Encrypt", encrypt).statusCode(200);
+        putKeyPolicy(userKey, key, restore).statusCode(200);
+        kms("Encrypt", encrypt).statusCode(200);
+        kms("DescribeKey", named).statusCode(200);
+    }
+
+    @Test
+    void aKeyPolicyAllowingTheRootOneActionRefusesItTheOthers() {
+        String key = createKey();
+        String encrypt = "{\"KeyId\":\"" + key + "\",\"Plaintext\":\"aGVsZA==\"}";
+        // It leaves its caller no later PutKeyPolicy, which KMS refuses unless the request says to skip that check.
+        kms("PutKeyPolicy", "{\"KeyId\":\"" + key + "\",\"PolicyName\":\"default\",\"Policy\":\""
+                + quoted(principalStatement("Allow", principalOf(OWNER), "kms:Encrypt", "*"))
+                + "\",\"BypassPolicyLockoutSafetyCheck\":true}").statusCode(200);
+
+        kms("Encrypt", encrypt).statusCode(200);
+        denied(kms("DescribeKey", "{\"KeyId\":\"" + key + "\"}"));
+        denied(kms("GenerateDataKey", "{\"KeyId\":\"" + key + "\",\"KeySpec\":\"AES_256\"}"));
+    }
+
+    @Test
+    void aGrantNamingTheRootGivesItTheKeyOnlyForTheOperationsItNames() {
+        String user = uniqueName("root-across");
+        String userKey = EnforcementFixtures.createUser(cleanup, port(), auth(OWNER, "iam"), user).accessKeyId();
+        String key = createKey();
+        String encrypt = "{\"KeyId\":\"" + key + "\",\"Plaintext\":\"aGVsZA==\"}";
+        putKeyPolicy(OWNER, key, principalStatement("Allow",
+                principalOf("arn:aws:iam::" + OWNER + ":user/" + user), "kms:*", "*")).statusCode(200);
+        denied(kms("Encrypt", encrypt));
+
+        kms(userKey, "CreateGrant", "{\"KeyId\":\"" + key + "\",\"GranteePrincipal\":\"" + OWNER_ROOT
+                + "\",\"Operations\":[\"Encrypt\"]}").statusCode(200);
+
+        kms("Encrypt", encrypt).statusCode(200);
+        denied(kms("DescribeKey", "{\"KeyId\":\"" + key + "\"}"));
+    }
+
+    // Catches: the root using an AWS managed key directly; its policy gives the account's root only the metadata
+    // actions, and use of the key only through the service that created it.
+    @Test
+    void anAwsManagedKeyLeavesTheRootItsMetadataAndNoDirectUse() {
+        String ebs = "{\"KeyId\":\"alias/aws/ebs\"}";
+
+        String keyId = kms("DescribeKey", ebs).statusCode(200).extract().path("KeyMetadata.KeyId");
+        kms("GetKeyPolicy", "{\"KeyId\":\"" + keyId + "\"}").statusCode(200);
+        denied(kms("Encrypt", "{\"KeyId\":\"alias/aws/ebs\",\"Plaintext\":\"aGVsZA==\"}"));
+    }
+
+    private String createKey() {
+        return kms("CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.KeyId");
+    }
+
+    private static String principalOf(String principal) {
+        return "{\"AWS\":\"" + principal + "\"}";
+    }
+
+    private ValidatableResponse putKeyPolicy(String caller, String key, String statements) {
+        return kms(caller, "PutKeyPolicy", "{\"KeyId\":\"" + key + "\",\"PolicyName\":\"default\",\"Policy\":\""
+                + quoted(statements) + "\"}");
+    }
+
+    private static void denied(ValidatableResponse response) {
+        response.statusCode(400).body("__type", equalTo("AccessDeniedException"));
     }
 
     private static String principalStatement(String effect, String principal, String action, String resource) {
@@ -213,7 +302,11 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
     }
 
     private ValidatableResponse kms(String operation, String body) {
-        return given().port(baseUri.getPort()).header("Authorization", auth(OWNER, "kms"))
+        return kms(OWNER, operation, body);
+    }
+
+    private ValidatableResponse kms(String caller, String operation, String body) {
+        return given().port(baseUri.getPort()).header("Authorization", auth(caller, "kms"))
                 .header("X-Amz-Target", "TrentService." + operation)
                 .contentType("application/x-amz-json-1.1").body(body)
                 .post("/").then();

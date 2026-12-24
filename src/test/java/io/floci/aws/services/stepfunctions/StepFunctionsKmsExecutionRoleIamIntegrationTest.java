@@ -1,9 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.stepfunctions.StepFunctionsService.UpdateStateMachineRequest;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsTestClient;
+import io.quarkus.arc.Arc;
+import io.quarkus.arc.ManagedContext;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -51,6 +56,12 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
 
     @Inject
     ExecutionLogs executionLogs;
+
+    @Inject
+    StepFunctionsService stepFunctions;
+
+    @Inject
+    RequestContext requestContext;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -136,7 +147,8 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     void aRoleNeedsPermissionOnAnAwsManagedKeyToo() {
         key = "alias/aws/sqs";
 
-        Response response = start("StartExecution", encryptedMachine("STANDARD", role(allow("*", "sqs:*"))));
+        Response response = start("StartExecution",
+                machineEncryptedWithAnAwsManagedKey("STANDARD", role(allow("*", "sqs:*"))));
 
         assertEquals(400, response.statusCode());
         assertTrue(response.jsonPath().getString("message").contains("is not authorized to perform: kms:Decrypt"),
@@ -314,7 +326,7 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     @Test
     void aTaskNeedsPermissionOnAnAwsManagedKeyToo() throws Exception {
         key = "alias/aws/sqs";
-        String child = encryptedMachine("EXPRESS", role(allow("*", "kms:Decrypt")));
+        String child = machineEncryptedWithAnAwsManagedKey("EXPRESS", role(allow("*", "kms:Decrypt")));
 
         Response refused = runStartSync(child, "", allow("*", "states:StartSyncExecution"));
 
@@ -358,6 +370,27 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     private String encryptedMachine(String type, String role) {
         String machine = states.createMachine(ACCOUNT, "kms-role-", DEFINITION, type, role);
         encrypt(machine);
+        return machine;
+    }
+
+    /**
+     * The key's policy gives the account's root no direct use of it, so the account cannot ask Step Functions to
+     * encrypt a machine with it, as AWS refuses it too: the update is made without the check of its caller.
+     */
+    private String machineEncryptedWithAnAwsManagedKey(String type, String role) {
+        String machine = states.createMachine(ACCOUNT, "kms-role-", DEFINITION, type, role);
+        JsonNode encryption = JacksonConfig.jsonMapper().valueToTree(
+                Map.of("type", "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId", key));
+        ManagedContext context = Arc.container().requestContext();
+        context.activate();
+        try {
+            requestContext.setAccountId(ACCOUNT);
+            requestContext.setRegion("us-east-1");
+            stepFunctions.updateStateMachine(machine, new UpdateStateMachineRequest(DEFINITION, null, null, false,
+                    null, false, encryption, true, false, null), stored -> { });
+        } finally {
+            context.terminate();
+        }
         return machine;
     }
 

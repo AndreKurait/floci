@@ -4696,11 +4696,12 @@ identity policies, permission boundary, or session policy attaches to it. When i
 has an effective SCP ceiling (`effectiveScpLevels != null`: it is a non-management member
 under a root with the SCP policy type enabled and at least one attached SCP), the SCP chain
 and the resource's own policy limit it. Without one (the management account, an account
-outside any organization, or the SCP type disabled), an explicit deny in a resource's policy
-is all that refuses it in its own account, as on AWS. AWS also refuses the root where a
-resource's policy has to allow the request and doesn't, as a KMS key's has to; floci checks
-that only under a ceiling. On another account's resource that account's policy has to allow it
-either way, as it has to allow any caller. An S3 ACL grants it as such a policy naming its account does: the S3 user guide's ACL overview
+outside any organization, or the SCP type disabled), the resource's policy is the only
+limit besides its own account's identity, which allows everything: an explicit deny in it
+refuses the root in its own account, as on AWS, and so does a policy that has to allow the
+request and doesn't, as a KMS key's has to (see [KMS](kms.md#a-key-policy-without-the-account-root)).
+On another account's resource that account's policy has to allow it, as it has to allow any
+caller. An S3 ACL grants it as such a policy naming its account does: the S3 user guide's ACL overview
 says "Each bucket and object has an ACL attached to it as a subresource. It defines which AWS
 accounts or groups are granted access", so a grant to the account's canonical user, or to the
 `AllUsers` or `AuthenticatedUsers` group where Block Public Access does not ignore it, of a
@@ -6788,7 +6789,7 @@ the emulator cannot reason about:
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3. Once Floci has removed an expired session it no longer knows the key, and answers as for one that exists nowhere. |
 | `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone, and a declared REST management route also rejects unreadable Basic or Bearer headers, with modeled Bearer operations retaining their token contract. Endpoint-owned alternative authentication remains separate. |
 | Known credential with no mappable caller context | Allowed. A stored session carrying no role ARN is a real credential, so it is not treated as unauthenticated. |
-| Bare account-id key with no SCP ceiling | Allowed in its own account, except what a resource's policy explicitly denies. On another account's resource it is enforced as the account root: that account's resource policy has to allow it. |
+| Bare account-id key with no SCP ceiling | Enforced as the account root with an allow-everything identity: a resource's policy refuses it where it explicitly denies it, and a KMS key's policy refuses it where the policy does not allow it. On another account's resource that account's resource policy has to allow it. |
 | Bare account-id key **with** an SCP ceiling | Enforced as the account root, bounded by the SCP chain and the resource's own policy. |
 
 ## Service-linked roles
