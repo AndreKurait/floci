@@ -539,6 +539,27 @@ Request acceptance of `true` without a group transformer was verified on AWS. Ac
 See [Metric-filter contract verification](cloudwatch-metric-filters-verification.md) for the
 scenarios tagged **Verified on Live AWS**, the recorded fixtures and their evidence boundaries.
 
+### Metrics in log events (embedded metric format) {#embedded-metric-format}
+
+A log event in CloudWatch's
+[embedded metric format](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format_Specification.html)
+publishes the metrics that it declares, in the account and Region of its log group. It needs no filter and no
+`x-amzn-logs-format` header. This holds for every event that is stored: from `PutLogEvents`, and from the Lambda functions
+and containers whose output Floci sends to CloudWatch Logs.
+
+- Both forms are read: the specified one with its declarations in `_aws`, and the older `"Version": "0"` with them at the
+  root, which the performance log events of Container Insights have.
+- AWS's rules hold. An event publishes nothing when it is not one JSON document, declares more than 100 metrics, has an array
+  of more than 100 values, or has a timestamp more than 14 days old or more than 2 hours ahead. A namespace, set of
+  dimensions or metric that breaks a rule of its own is left out alone.
+- A metric is a number, an array of numbers, or the statistics `Min`, `Max`, `Sum` and `Count` of several samples, perhaps
+  with their `Values` and `Counts`. The specification does not name the statistics. The OpenTelemetry Collector's exporter
+  for CloudWatch writes histograms and summaries that way.
+- An unknown unit counts as `None`. `StorageResolution` changes nothing, as Floci keeps each sample with its own second.
+- A service can log metrics at every call, so each namespace keeps at most
+  `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` samples for each account. The oldest go first.
+- AWS counts events that it cannot read in `EMFValidationErrors` and `EMFParsingErrors` of `AWS/Logs`. Floci has neither.
+
 ### Logs Insights {#logs-insights}
 
 `StartQuery` accepts log group names and canonical log group ARNs in `logGroupIdentifiers`.
