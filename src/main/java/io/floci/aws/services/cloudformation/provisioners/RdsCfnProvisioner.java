@@ -269,11 +269,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         if ("AWS::RDS::DBCluster".equals(resource.getResourceType())
                 && "false".equals(DB_CLUSTER_DELETE_BACKUPS.read(resource.getAttributes()))) {
-            CfnDeletes.safeDelete("DB cluster", id, () -> rdsService.deleteDbCluster(id, region, false),
-                    "DBClusterNotFoundFault");
+            deleteClusterKeepingBackups(id, region);
             return;
         }
         delete(resource.getResourceType(), id, region);
+    }
+
+    private void deleteClusterKeepingBackups(String id, String region) {
+        CfnDeletes.safeDelete("DB cluster", id, () -> rdsService.deleteDbCluster(id, region, false),
+                "DBClusterNotFoundFault");
     }
 
     private void deleteInstanceKeepingBackups(String id, String region) {
@@ -311,15 +315,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
         boolean snapshot = "Snapshot".equals(resource.getUpdateReplacePolicy());
         return (resourceType, physicalId, region) -> {
-            if (!"AWS::RDS::DBInstance".equals(resourceType)) {
+            boolean instance = "AWS::RDS::DBInstance".equals(resourceType);
+            if (!instance && !"AWS::RDS::DBCluster".equals(resourceType)) {
                 delete(resourceType, physicalId, region);
                 return;
             }
             if (snapshot) {
-                snapshotDisplacedInstance(physicalId, region);
+                if (instance) {
+                    snapshotDisplacedInstance(physicalId, region);
+                } else {
+                    snapshotDisplacedCluster(physicalId, region);
+                }
             }
             if ("false".equals(ReplacementCleanup.noted(resource, physicalId, KEEP_BACKUPS_NOTE))) {
-                deleteInstanceKeepingBackups(physicalId, region);
+                if (instance) {
+                    deleteInstanceKeepingBackups(physicalId, region);
+                } else {
+                    deleteClusterKeepingBackups(physicalId, region);
+                }
             } else {
                 delete(resourceType, physicalId, region);
             }
@@ -362,6 +375,37 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
             LOG.debugv("Snapshot {0} of DB instance {1} is already taken", snapshotId, instanceId);
+        }
+    }
+
+    /** Like {@link #displacedInstanceSnapshotId}, for a cluster, which has the data of its members. */
+    private String displacedClusterSnapshotId(String clusterId, String region) {
+        DbCluster cluster;
+        try {
+            cluster = rdsService.getDbCluster(clusterId, region);
+        } catch (AwsException notFound) {
+            if (!"DBClusterNotFoundFault".equals(notFound.getErrorCode())) {
+                throw notFound;
+            }
+            return null;
+        }
+        String resourceId = cluster.getDbClusterResourceId();
+        return clusterId + "-" + (resourceId == null ? "replaced"
+                : resourceId.replace("cluster-", "").toLowerCase(Locale.ROOT));
+    }
+
+    private void snapshotDisplacedCluster(String clusterId, String region) {
+        String snapshotId = displacedClusterSnapshotId(clusterId, region);
+        if (snapshotId == null) {
+            return;
+        }
+        try {
+            rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region);
+        } catch (AwsException failure) {
+            if (!"DBClusterSnapshotAlreadyExistsFault".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            LOG.debugv("Snapshot {0} of DB cluster {1} is already taken", snapshotId, clusterId);
         }
     }
 
@@ -725,6 +769,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         ctx.requireDelete(r);
         return true;
+    }
+
+    /** Asks for the snapshot the cleanup takes of a displaced cluster under {@code UpdateReplacePolicy: Snapshot}. */
+    private void requireDisplacedClusterSnapshot(StackResource r, ProvisionContext ctx, String region) {
+        if (!"Snapshot".equals(ctx.updateReplacePolicy())) {
+            return;
+        }
+        String clusterId = ctx.priorPhysicalId();
+        String snapshotId = displacedClusterSnapshotId(clusterId, region);
+        if (snapshotId != null) {
+            ctx.requireUpdateCall(r, "rds:CreateDBClusterSnapshot", MAPPER.createObjectNode()
+                    .put("DBClusterIdentifier", clusterId).put("DBClusterSnapshotIdentifier", snapshotId));
+        }
     }
 
     /** Asks for the snapshot the cleanup takes of a displaced instance under {@code UpdateReplacePolicy: Snapshot}. */
@@ -1657,6 +1714,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean created = cluster == null;
         if (created) {
             ctx.requireCreate(r, props);
+            if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
+                requireDisplacedClusterSnapshot(r, ctx, region);
+            }
         }
         String backupWindow = resolveOptional(props, "PreferredBackupWindow", engine);
         String maintenanceWindow = resolveOptional(props, "PreferredMaintenanceWindow", engine);
@@ -1794,6 +1854,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // A provision that left the resource with a new physical id replaced the cluster: the
         // displaced one is deleted once the update commits, or restored if the update rolls back.
         ReplacementCleanup.record(r, ctx, attributesBefore);
+        if ("false".equals(DB_CLUSTER_DELETE_BACKUPS.read(attributesBefore))) {
+            ReplacementCleanup.note(r, priorPhysicalId, KEEP_BACKUPS_NOTE, "false");
+        }
     }
 
     /**

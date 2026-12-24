@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -18,6 +19,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -39,6 +41,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(RedshiftClusterCfnProvisioner.class);
     private static final String CLUSTER_IDENTIFIER_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftClusterIdentifier";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The snapshot a displaced cluster gets under {@code UpdateReplacePolicy: Snapshot}, noted on its cleanup entry. */
+    private static final String DISPLACED_SNAPSHOT_NOTE = "displacedSnapshotId";
+    /** Carries the snapshot id asked for from the provision to the cleanup record; never left on the resource. */
+    private static final String DISPLACED_SNAPSHOT_PLAN_ATTR = CfnRollback.USES_ATTR_PREFIX + "DisplacedSnapshotPlan";
     private static final String SNAPSHOT_IDENTIFIER_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftSnapshotIdentifier";
     private static final String SNAPSHOT_SOURCE_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftSnapshotSource";
     private static final String RESTORE_MASTER_USERNAME_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftRestoreMasterUsername";
@@ -76,8 +83,16 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         switch (r.getResourceType()) {
             case CLUSTER -> {
                 Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
-                provisionCluster(r, props, ctx, attributesBefore);
+                String plannedSnapshot;
+                try {
+                    provisionCluster(r, props, ctx, attributesBefore);
+                } finally {
+                    plannedSnapshot = r.getAttributes().remove(DISPLACED_SNAPSHOT_PLAN_ATTR);
+                }
                 ReplacementCleanup.record(r, ctx, attributesBefore);
+                if (plannedSnapshot != null) {
+                    ReplacementCleanup.note(r, ctx.priorPhysicalId(), DISPLACED_SNAPSHOT_NOTE, plannedSnapshot);
+                }
             }
             case PARAMETER_GROUP -> {
                 Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
@@ -103,7 +118,59 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
+        boolean snapshot = "Snapshot".equals(resource.getUpdateReplacePolicy());
+        return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) -> {
+            if (snapshot && CLUSTER.equals(resourceType)) {
+                snapshotDisplacedCluster(resource, physicalId);
+            }
+            delete(resourceType, physicalId, region);
+        });
+    }
+
+    /**
+     * Takes the snapshot an {@code UpdateReplacePolicy: Snapshot} cluster is deleted after. Its id is noted on the
+     * cleanup entry before it is taken, so a retry after a failed delete finds it taken and a later cluster of the
+     * same name gets its own; a snapshot that cannot be taken keeps the cluster owed its delete.
+     */
+    private void snapshotDisplacedCluster(StackResource resource, String clusterId) {
+        if (findExistingCluster(clusterId) == null) {
+            return;
+        }
+        String snapshotId = ReplacementCleanup.noted(resource, clusterId, DISPLACED_SNAPSHOT_NOTE);
+        if (snapshotId == null) {
+            snapshotId = newDisplacedSnapshotId(clusterId);
+            ReplacementCleanup.note(resource, clusterId, DISPLACED_SNAPSHOT_NOTE, snapshotId);
+        }
+        try {
+            redshiftService.createSnapshot(snapshotId, clusterId);
+        } catch (AwsException failure) {
+            if (!"ClusterSnapshotAlreadyExists".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            LOG.debugv("Snapshot {0} of Redshift cluster {1} is already taken", snapshotId, clusterId);
+        }
+    }
+
+    private static String newDisplacedSnapshotId(String clusterId) {
+        return clusterId + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** Asks for what the cleanup does to the displaced cluster once the update commits. */
+    private void requireDisplacedCluster(StackResource r, ProvisionContext ctx, String newId, Cluster prior,
+                                         Map<String, String> attributesBefore) {
+        String priorId = ctx.priorPhysicalId();
+        if (!ctx.isUpdate() || priorId.equals(newId) || CfnResourceDispatcher.isStub(priorId, attributesBefore)
+                || "Retain".equals(ctx.updateReplacePolicy())) {
+            return;
+        }
+        ctx.requireDelete(r);
+        if (prior == null || !"Snapshot".equals(ctx.updateReplacePolicy())) {
+            return;
+        }
+        String snapshotId = newDisplacedSnapshotId(priorId);
+        r.getAttributes().put(DISPLACED_SNAPSHOT_PLAN_ATTR, snapshotId);
+        ctx.requireUpdateCall(r, "redshift:CreateClusterSnapshot", MAPPER.createObjectNode()
+                .put("ClusterIdentifier", priorId).put("SnapshotIdentifier", snapshotId));
     }
 
     @Override
@@ -180,6 +247,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         Cluster cluster;
         if (!ctx.reusesPriorEntity(id)) {
             ctx.requireCreate(r, props);
+            requireDisplacedCluster(r, ctx, id, prior, attributesBefore);
         }
         if (ctx.reusesPriorEntity(id)) {
             String passwordToApply = null;

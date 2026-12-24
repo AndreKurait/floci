@@ -3327,8 +3327,15 @@ Deviations from AWS to be aware of:
 - A delete that arrives during a create does not interrupt the resource being created; that
   resource finishes, and is then deleted with the rest.
 
-- `Snapshot` deletes the resource without taking a snapshot; floci has no snapshot support for the
-  types AWS allows it on, except `UpdateReplacePolicy: Snapshot` on an `AWS::RDS::DBInstance`.
+- `Snapshot` deletes the resource without taking a snapshot; floci takes one only for
+  `UpdateReplacePolicy: Snapshot` on an `AWS::RDS::DBInstance`, an `AWS::RDS::DBCluster` or an
+  `AWS::Redshift::Cluster`, and not for the DocumentDB and Neptune clusters AWS allows it on. A cluster
+  snapshot is taken before the displaced cluster is deleted, is named after the cluster, and a snapshot
+  that cannot be taken (an RDS cluster of an engine other than PostgreSQL, or a paused Redshift cluster)
+  keeps the cluster, which the stack retries deleting. The stack's role needs `rds:CreateDBClusterSnapshot`
+  or `redshift:CreateClusterSnapshot` and the action that deletes the cluster, which are asked before the
+  update writes anything; `Retain` asks neither. A displaced `AWS::RDS::DBCluster` whose template said
+  `DeleteAutomatedBackups: false` keeps its automated backups.
 - Every resource defaults to `Delete`. AWS instead defaults `AWS::RDS::DBCluster`, and
   `AWS::RDS::DBInstance` without a `DBClusterIdentifier`, to `Snapshot`.
 - Unrecognized values are treated as `Delete`.

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -41,9 +42,13 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -63,6 +68,10 @@ class RedshiftClusterCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return new ProvisionContext(engine(), "us-east-1", "000000000000", "test-stack", priorPhysicalId);
+    }
+
+    private static CloudFormationTemplateEngine engine() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode n = inv.getArgument(0);
@@ -78,7 +87,7 @@ class RedshiftClusterCfnProvisionerTest {
             }
             return out;
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "test-stack", priorPhysicalId);
+        return engine;
     }
 
     private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stack");
@@ -895,6 +904,82 @@ class RedshiftClusterCfnProvisionerTest {
         verify(service).modifyCluster(eq("my-cluster"), eq("ra3.4xlarge"), isNull(), eq("NewSecret9"),
                 isNull(), anyList(), isNull(), isNull(), isNull(), eq(CALLER));
         verify(service, never()).createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList());
+    }
+
+    private static final String REPLACEMENT_CLUSTER = """
+            {"ClusterIdentifier":"new-name","NodeType":"ra3.large","MasterUsername":"admin",
+             "MasterUserPassword":"Secret123"}""";
+
+    private RedshiftService serviceReplacing() {
+        RedshiftService service = service();
+        when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList()))
+                .thenReturn(availableCluster("new-name"));
+        when(service.describeClusters("old-name")).thenReturn(List.of(availableCluster("old-name")));
+        return service;
+    }
+
+    @Test
+    void aReplacedClusterUnderSnapshotIsSnapshotBeforeItIsDeleted() {
+        RedshiftService service = serviceReplacing();
+        RedshiftClusterCfnProvisioner p = provisioner(service);
+        StackResource r = cluster("W");
+        p.provision(r, json(REPLACEMENT_CLUSTER), ctx("old-name"));
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertTrue(p.completeUpdate(r).complete());
+
+        InOrder order = inOrder(service);
+        order.verify(service).createSnapshot(startsWith("old-name-"), eq("old-name"));
+        order.verify(service).deleteCluster("old-name");
+    }
+
+    @Test
+    void aClusterSnapshotThatCannotBeTakenKeepsTheReplacedClusterOwedItsDelete() {
+        RedshiftService service = serviceReplacing();
+        doThrow(new AwsException("InvalidClusterState", "paused", 400))
+                .when(service).createSnapshot(anyString(), eq("old-name"));
+        RedshiftClusterCfnProvisioner p = provisioner(service);
+        StackResource r = cluster("W");
+        p.provision(r, json(REPLACEMENT_CLUSTER), ctx("old-name"));
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertFalse(p.completeUpdate(r).complete());
+
+        verify(service, never()).deleteCluster("old-name");
+        assertEquals("old-name", p.updateCleanupPhysicalId(r), "still owed");
+    }
+
+    @Test
+    void aRetryAfterAFailedDeleteTakesNoSecondClusterSnapshot() {
+        RedshiftService service = serviceReplacing();
+        doThrow(new AwsException("InvalidClusterState", "busy", 400)).when(service).deleteCluster("old-name");
+        RedshiftClusterCfnProvisioner p = provisioner(service);
+        StackResource r = cluster("W");
+        p.provision(r, json(REPLACEMENT_CLUSTER), ctx("old-name"));
+        r.setUpdateReplacePolicy("Snapshot");
+        assertFalse(p.completeUpdate(r).complete());
+        doThrow(new AwsException("ClusterSnapshotAlreadyExists", "taken", 400))
+                .when(service).createSnapshot(anyString(), eq("old-name"));
+        doReturn(null).when(service).deleteCluster("old-name");
+
+        assertTrue(p.completeUpdate(r).complete());
+
+        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
+        verify(service, times(2)).createSnapshot(ids.capture(), eq("old-name"));
+        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(1));
+    }
+
+    @Test
+    void aReplacedClusterWithoutSnapshotPolicyIsDeletedWithoutOne() {
+        RedshiftService service = serviceReplacing();
+        RedshiftClusterCfnProvisioner p = provisioner(service);
+        StackResource r = cluster("W");
+        p.provision(r, json(REPLACEMENT_CLUSTER), ctx("old-name"));
+
+        assertTrue(p.completeUpdate(r).complete());
+
+        verify(service, never()).createSnapshot(anyString(), anyString());
+        verify(service).deleteCluster("old-name");
     }
 
     @Test

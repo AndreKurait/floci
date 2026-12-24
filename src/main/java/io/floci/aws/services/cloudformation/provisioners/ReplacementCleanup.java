@@ -456,6 +456,7 @@ public final class ReplacementCleanup {
                             JsonNodes.asText(entry.path("region"), null));
                     continue;
                 } catch (RuntimeException deleteFailure) {
+                    adoptNotesMadeDuringDelete(r, entry);
                     entryAttempts++;
                     entry.put("cleanupAttempts", entryAttempts);
                     entry.put("cleanupFailureReason", deleteFailure.getMessage());
@@ -475,6 +476,21 @@ public final class ReplacementCleanup {
         JsonNode next = nextOwed(remaining, liveEntityId, retain);
         return new UpdateCleanupResult(true, false, JsonNodes.asText(next.path("physicalId"), null),
                 JsonNodes.asInt(next.path("cleanupAttempts"), 0), JsonNodes.asText(next.path("cleanupFailureReason"), null));
+    }
+
+    /** A note a deleter made before it failed is on the stored record, which this pass is about to overwrite. */
+    private static void adoptNotesMadeDuringDelete(StackResource r, ObjectNode entry) {
+        ObjectNode stored = read(r);
+        if (stored == null) {
+            return;
+        }
+        for (JsonNode candidate : stored.path("displaced")) {
+            if (entry.path("physicalId").equals(candidate.path("physicalId"))
+                    && candidate.path("notes") instanceof ObjectNode notes) {
+                entry.set("notes", notes);
+                return;
+            }
+        }
     }
 
     private static String liveEntityId(StackResource r) {

@@ -158,7 +158,8 @@ class RdsCfnProvisionerTest {
     private StackResource provisionReplacing(CfnResourceDispatcher dispatcher, String logicalId, String type,
                                              String json, String region, String physicalId,
                                              Map<String, String> attributes, String updateReplacePolicy) {
-        JsonNode previous = props(json.replace("newdb", "olddb").replace("new-group", "old-group"));
+        JsonNode previous = props(json.replace("newdb", "olddb").replace("new-group", "old-group")
+                .replace("newcluster", "oldcluster"));
         return dispatcher.provision(logicalId, type, props(json), engine(), region, "000000000000", "my-stack",
                 physicalId, attributes, event -> { }, previous, null, null, null, null, null, updateReplacePolicy);
     }
@@ -2586,6 +2587,113 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any(), isNull());
+    }
+
+    private StackResource renameCluster(CfnResourceDispatcher dispatcher, String updateReplacePolicy,
+                                        Map<String, String> priorAttributes) {
+        createDbClusterEchoesRequestedId();
+        return provisionReplacing(dispatcher, "Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"newcluster","Engine":"aurora-postgresql"}
+                """, "us-east-1", "oldcluster", priorAttributes, updateReplacePolicy);
+    }
+
+    /** RdsService has the renamed cluster's predecessor on file, with the resource id its snapshot is named for. */
+    private void stubPredecessorClusterOnFile() {
+        DbCluster predecessor = mock(DbCluster.class);
+        when(predecessor.getDbClusterResourceId()).thenReturn("cluster-ABCDEF0123456789ABCDEF01");
+        when(rdsService.getDbCluster("oldcluster", "us-east-1")).thenReturn(predecessor);
+    }
+
+    @Test
+    void aRenamedDbClusterUnderSnapshotIsSnapshotBeforeItsPredecessorIsDeleted() {
+        stubPredecessorClusterOnFile();
+        StackResource r = renameCluster(provisioner, "Snapshot", Map.of());
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        InOrder order = inOrder(rdsService);
+        order.verify(rdsService).createDbClusterSnapshot(
+                "oldcluster-abcdef0123456789abcdef01", "oldcluster", Map.of(), "us-east-1");
+        order.verify(rdsService).deleteDbCluster("oldcluster", "us-east-1");
+    }
+
+    @Test
+    void aDbClusterSnapshotThatCannotBeTakenKeepsTheRenamedClusterOwedItsDelete() {
+        stubPredecessorClusterOnFile();
+        doThrow(new AwsException("InvalidDBClusterStateFault", "Failed to create snapshot", 400))
+                .when(rdsService).createDbClusterSnapshot(any(), eq("oldcluster"), anyMap(), any());
+        StackResource r = renameCluster(provisioner, "Snapshot", Map.of());
+        r.setUpdateReplacePolicy("Snapshot");
+
+        UpdateCleanupResult cleanup = provisioner.completeUpdate(r, "us-east-1");
+
+        assertFalse(cleanup.complete());
+        assertTrue(cleanup.failureReason().contains("Failed to create snapshot"));
+        verify(rdsService, never()).deleteDbCluster(any(), any());
+        assertEquals("oldcluster", provisioner.updateCleanupPhysicalId(r), "still owed");
+    }
+
+    @Test
+    void aDbClusterSnapshotAnEarlierAttemptTookIsNotTakenAgain() {
+        stubPredecessorClusterOnFile();
+        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "already exists", 400))
+                .when(rdsService).createDbClusterSnapshot(any(), eq("oldcluster"), anyMap(), any());
+        StackResource r = renameCluster(provisioner, "Snapshot", Map.of());
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        verify(rdsService).deleteDbCluster("oldcluster", "us-east-1");
+    }
+
+    @Test
+    void aRenamedDbClusterIsRefusedBeforeItIsMadeWhenNobodyMayDeleteOrSnapshotItsPredecessor() {
+        stubPredecessorClusterOnFile();
+
+        StackResource noDelete = renameCluster(dispatcherAllowing("rds:CreateDBCluster"), "Delete", Map.of());
+        assertRefusedFor(noDelete, "rds:DeleteDBCluster");
+
+        StackResource noSnapshot = renameCluster(
+                dispatcherAllowing("rds:CreateDBCluster", "rds:DeleteDBCluster"), "Snapshot", Map.of());
+        assertRefusedFor(noSnapshot, "rds:CreateDBClusterSnapshot");
+
+        StackResource retained = renameCluster(dispatcherAllowing("rds:CreateDBCluster"), "Retain", Map.of());
+        assertEquals("CREATE_COMPLETE", retained.getStatus(), retained.getStatusReason());
+        StackResource allowed = renameCluster(dispatcherAllowing(
+                "rds:CreateDBCluster", "rds:DeleteDBCluster", "rds:CreateDBClusterSnapshot"), "Snapshot", Map.of());
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        verify(rdsService, never()).createDbClusterSnapshot(any(), any(), anyMap(), any());
+    }
+
+    @Test
+    void undoingARenamedDbClusterDoesNotAskForTheSnapshotItNeverTakes() {
+        stubPredecessorClusterOnFile();
+        StackResource renamed = renameCluster(dispatcherAllowing(
+                "rds:CreateDBCluster", "rds:DeleteDBCluster", "rds:CreateDBClusterSnapshot"), "Snapshot", Map.of());
+        assertEquals("CREATE_COMPLETE", renamed.getStatus(), renamed.getStatusReason());
+
+        provisioner.rollbackUpdate(renamed, "us-east-1", event -> { });
+
+        verify(rdsService, never()).createDbClusterSnapshot(any(), any(), anyMap(), any());
+    }
+
+    @Test
+    void aDisplacedDbClusterThatKeptItsBackupsKeepsThemThroughARetryAndASnapshot() {
+        stubPredecessorClusterOnFile();
+        doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
+                .when(rdsService).deleteDbCluster("oldcluster", "us-east-1", false);
+        StackResource r = renameCluster(provisioner, "Snapshot",
+                Map.of("__FlociDbClusterDeleteAutomatedBackups", "false"));
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertFalse(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        doNothing().when(rdsService).deleteDbCluster("oldcluster", "us-east-1", false);
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        verify(rdsService, times(2)).deleteDbCluster("oldcluster", "us-east-1", false);
+        verify(rdsService, never()).deleteDbCluster("oldcluster", "us-east-1");
     }
 
     @Test
