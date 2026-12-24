@@ -131,11 +131,11 @@ record SsmInstanceInformationFilters(Map<String, List<String>> values, boolean m
             Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
     private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
 
-    boolean matches(InstanceInformation info) {
+    boolean matches(InstanceInformation info, String pingStatus) {
         Map<String, List<String>> filters = values;
         return !matchesNothing && matches(filters.get("InstanceIds"), info.getInstanceId())
                 && matches(filters.get("AgentVersion"), info.getAgentVersion())
-                && matches(filters.get("PingStatus"), info.getPingStatus())
+                && matches(filters.get("PingStatus"), pingStatus)
                 && matches(filters.get("PlatformTypes"), info.getPlatformType())
                 && matches(filters.get("ResourceType"), info.getResourceType())
                 && matches(filters.get("AssociationStatus"), info.getAssociationStatus());

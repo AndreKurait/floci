@@ -2380,7 +2380,7 @@ public class SsmJsonHandler {
     private ObjectNode instanceInfoToNode(InstanceInformation info) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("InstanceId", info.getInstanceId());
-        node.put("PingStatus", info.getPingStatus());
+        node.put("PingStatus", commandService.pingStatus(info));
         node.put("AgentVersion", info.getAgentVersion());
         if (info.getPlatformType() != null) node.put("PlatformType", info.getPlatformType());
         if (info.getPlatformName() != null) node.put("PlatformName", info.getPlatformName());

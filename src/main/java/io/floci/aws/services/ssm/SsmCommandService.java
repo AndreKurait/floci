@@ -25,6 +25,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -57,6 +58,8 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
     private static final int MAX_INSTANCE_IDS = 50;
     /** Both spellings that AWS documents. IAM enforcement checks the nodes of these two (iam-request-resources.json). */
     static final Set<String> NODE_ID_TARGETS = Set.of("InstanceIds", "instanceids");
+    /** Two pings of the agent, which sends one every five minutes. */
+    private static final Duration SILENT = Duration.ofMinutes(10);
     private static final int DEFAULT_SHELL_EXECUTION_TIMEOUT_SECONDS = 3600;
     private static final int MAX_SHELL_EXECUTION_TIMEOUT_SECONDS = 172800;
     static final int MAX_STDOUT_CHARS = 24000;
@@ -189,6 +192,12 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
     public List<InstanceInformation> describeInstanceInformation(String region) {
         String prefix = region + "::";
         return instanceStore.scan(k -> k.startsWith(prefix));
+    }
+
+    /** {@code ConnectionLost} as soon as the node's agent is silent: one that hangs or is cut off does not say so itself. */
+    String pingStatus(InstanceInformation node) {
+        Instant last = node.getLastPingDateTime();
+        return last != null && last.isBefore(clock.instant().minus(SILENT)) ? "ConnectionLost" : node.getPingStatus();
     }
 
     void requireManagedInstance(String instanceId, String region) {

@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
+import io.floci.aws.services.ssm.model.InstanceInformation;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.AfterEach;
@@ -71,6 +72,19 @@ class SsmCommandDeliveryTimeoutTest {
         assertEquals("TimedOut", expired.getStatus());
         assertEquals("Delivery Timed Out", expired.getStatusDetails());
         assertEquals(deadline, expired.getExecutionEndDateTime());
+    }
+
+    @Test
+    void aNodeHasLostItsConnectionOnceItsAgentIsSilentForMoreThanTenMinutes() {
+        InstanceInformation node = service.describeInstanceInformation(REGION).getFirst();
+        clock.advance(Duration.ofMinutes(10));
+        assertEquals("Online", service.pingStatus(node));
+
+        clock.advance(Duration.ofNanos(1));
+        assertEquals("ConnectionLost", service.pingStatus(node));
+
+        service.updateInstanceInformation(mapper.createObjectNode().put("InstanceId", INSTANCE), REGION);
+        assertEquals("Online", service.pingStatus(service.describeInstanceInformation(REGION).getFirst()));
     }
 
     @Test

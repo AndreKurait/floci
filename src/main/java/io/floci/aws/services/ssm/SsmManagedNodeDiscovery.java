@@ -51,7 +51,7 @@ public class SsmManagedNodeDiscovery {
                         .map(instance -> !Set.of("stopped", "shutting-down", "terminated")
                                 .contains(instance.getState().getName()))
                         .orElse(true))
-                .filter(filters::matches).toList();
+                .filter(node -> filters.matches(node, managedNodes.pingStatus(node))).toList();
         ObjectNode scope = JsonNodeFactory.instance.objectNode();
         new TreeMap<>(filters.values()).forEach((key, values) ->
                 new TreeSet<>(values).forEach(scope.putArray(key)::add));
