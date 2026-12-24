@@ -22,7 +22,7 @@ class ElbClassicProxyConfigTest {
     void listenersUseTheirOwnCertificateAndNativeBackendPortWithoutPreemptingHealthAdmission() {
         ClassicLoadBalancer loadBalancer = loadBalancer("HTTPS", "HTTPS");
         CertificateMaterial material = new CertificateMaterial("owned", "certificate", "private-key", "chain");
-        ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer, "10.9.1.5",
+        ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer, List.of("10.9.1.5"),
                 List.of(new ElbClassicProxyConfig.Backend("instance", "10.9.1.8")), reference -> {
                     assertEquals("owned", reference);
                     return material;
@@ -38,9 +38,21 @@ class ElbClassicProxyConfigTest {
     }
 
     @Test
+    void aListenerIsServedAtEveryAddressOfTheNodeWithTheSameOptions() {
+        ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer("HTTPS", "HTTP"),
+                List.of("10.9.1.5", "172.18.0.9"), List.of(),
+                reference -> new CertificateMaterial("owned", "certificate", "private-key", null));
+        String config = new String(result.files().get("haproxy.cfg"), StandardCharsets.UTF_8);
+        String options = " ssl crt /usr/local/etc/haproxy/listener-443.pem no-alpn proto h1";
+        assertTrue(config.contains("listen listener_443\n    bind 10.9.1.5:443" + options), config);
+        assertTrue(config.contains("\n    bind 172.18.0.9:443" + options), config);
+        assertEquals(1, config.split("listen listener_", -1).length - 1);
+    }
+
+    @Test
     void tcpForwardingAddsNoHttpHeadersOrTls() {
         ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer("TCP", "TCP"),
-                "10.9.1.5", List.of(new ElbClassicProxyConfig.Backend("instance", "10.9.1.8")),
+                List.of("10.9.1.5"), List.of(new ElbClassicProxyConfig.Backend("instance", "10.9.1.8")),
                 reference -> { throw new AssertionError("TCP must not read certificates"); });
         String config = new String(result.files().get("haproxy.cfg"), StandardCharsets.UTF_8);
         assertTrue(config.contains("mode tcp"));
@@ -86,7 +98,7 @@ class ElbClassicProxyConfigTest {
     @Test
     void plainHttpPinsHttp1WithoutLoadingCertificatesOrTlsPolicies() {
         ClassicLoadBalancer loadBalancer = loadBalancer("HTTP", "HTTP");
-        ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer, "10.9.1.5",
+        ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer, List.of("10.9.1.5"),
                 List.of(), reference -> { throw new AssertionError("HTTP must not read certificates"); });
         String config = new String(result.files().get("haproxy.cfg"), StandardCharsets.UTF_8);
 
@@ -99,7 +111,7 @@ class ElbClassicProxyConfigTest {
     @ValueSource(strings = {"backend.example", "10.9.1.8\n    bind :9999", "::1", "999.9.1.8"})
     void rejectsHostnamesIpv6AndConfigInjectionInBackendAddresses(String address) {
         assertThrows(IllegalArgumentException.class, () -> ElbClassicProxyConfig.render(
-                loadBalancer("HTTP", "HTTP"), "10.9.1.5",
+                loadBalancer("HTTP", "HTTP"), List.of("10.9.1.5"),
                 List.of(new ElbClassicProxyConfig.Backend("instance", address)), reference -> null));
     }
 
@@ -116,7 +128,7 @@ class ElbClassicProxyConfigTest {
     }
 
     private static String renderedConfig(ClassicLoadBalancer loadBalancer) {
-        ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer, "10.9.1.5",
+        ElbClassicProxyConfig.Rendered result = ElbClassicProxyConfig.render(loadBalancer, List.of("10.9.1.5"),
                 List.of(), reference -> new CertificateMaterial("owned", "certificate", "private-key", null));
         return new String(result.files().get("haproxy.cfg"), StandardCharsets.UTF_8);
     }

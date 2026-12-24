@@ -106,7 +106,7 @@ class ElbClassicProxyPacketTest {
                 listener.setLoadBalancerPort(18080);
                 listener.setInstancePort(18081);
                 lb.setListeners(List.of(listener));
-                ElbClassicProxyConfig.Rendered rendered = ElbClassicProxyConfig.render(lb, "127.0.0.1",
+                ElbClassicProxyConfig.Rendered rendered = ElbClassicProxyConfig.render(lb, List.of("127.0.0.1"),
                         List.of(new ElbClassicProxyConfig.Backend("owned", "127.0.0.1")), reference -> {
                             assertEquals("owned", reference);
                             return material;
