@@ -720,8 +720,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   `MutualTlsAuthentication` an action of their own, `apigateway:UpdateRestApiPolicy` and
   `apigateway:AddCertificateToDomain`.
 - Attaching an `AWS::Organizations::Policy` to a target and detaching it from one need `organizations:AttachPolicy` and
-  `organizations:DetachPolicy`, and its `Content` needs `organizations:UpdatePolicy`. An `AWS::Organizations::Account`
-  that the template puts elsewhere than at the root needs `organizations:MoveAccount` besides.
+  `organizations:DetachPolicy` on the policy and on that target, and its `Content` needs `organizations:UpdatePolicy`. An
+  `AWS::Organizations::Account` that the template puts elsewhere than at the root needs `organizations:MoveAccount`
+  besides, on the account and on the parents it leaves and goes to.
 - The instances of an `AWS::CloudFormation::StackSet` need `cloudformation:CreateStackInstances` where a create or an
   update adds a target or a Region, and `cloudformation:DeleteStackInstances` where an update or a delete takes one away.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the

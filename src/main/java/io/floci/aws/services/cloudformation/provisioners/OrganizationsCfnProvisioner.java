@@ -16,6 +16,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
@@ -197,6 +198,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             account = organizationsService.describeAccount(ctx.accountId(), status.getAccountId());
             if (desiredParent != null && !desiredParent.equals(account.getParentId())) {
                 ctx.requireUpdate(r, props);
+                requireMove(r, account, desiredParent, ctx);
                 organizationsService.moveAccount(
                         ctx.accountId(), account.getId(), account.getParentId(), desiredParent);
                 account = organizationsService.describeAccount(ctx.accountId(), account.getId());
@@ -237,6 +239,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         if (!moves && !retags) {
             return account;
         }
+        if (moves) {
+            requireMove(r, account, parent, ctx);
+        }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreAccount(r), () -> {
             ObjectNode snapshot = MAPPER.createObjectNode().put("caller", caller);
             if (moves) {
@@ -254,6 +259,12 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             }
         });
         return moves ? organizationsService.describeAccount(caller, id) : account;
+    }
+
+    /** Requires the move of the account to {@code parent}, which names the parent it is in too, as moving it back does. */
+    private static void requireMove(StackResource r, OrganizationAccount account, String parent, ProvisionContext ctx) {
+        ctx.requireCall(r, "organizations:MoveAccount", MAPPER.createObjectNode().put("AccountId", account.getId())
+                .put("SourceParentId", account.getParentId()).put("DestinationParentId", parent));
     }
 
     /**
@@ -373,7 +384,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         Set<String> desiredTargets = new LinkedHashSet<>(ctx.resolveStringList(props, "TargetIds"));
 
         OrganizationPolicy policy;
-        if (r.getPhysicalId() != null) {
+        boolean made = r.getPhysicalId() == null;
+        if (!made) {
+            requireTargets(r, targets(ctx.accountId(), r.getPhysicalId()), desiredTargets, ctx);
             policy = organizationsService.updatePolicy(
                     ctx.accountId(), r.getPhysicalId(), name, description, content);
             replaceTags(ctx.accountId(), policy.getId(), tags);
@@ -386,12 +399,33 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         // Same ordering as provisionAccount: the policy already exists once createPolicy returns,
         // so claim the id before reconcileTargets, whose attach/detach calls can throw.
         r.setPhysicalId(policy.getId());
+        if (made) {
+            requireTargets(r, List.of(), desiredTargets, ctx);
+        }
 
         reconcileTargets(ctx.accountId(), policy, desiredTargets);
 
         r.getAttributes().put("Id", policy.getId());
         r.getAttributes().put("Arn", policy.getArn());
         r.getAttributes().put("AwsManaged", String.valueOf(policy.isAwsManaged()));
+    }
+
+    /** Requires each request {@link #reconcileTargets} is about to make, on the target it names. */
+    private static void requireTargets(StackResource r, List<String> current, Set<String> desired,
+                                       ProvisionContext ctx) {
+        desired.stream().filter(target -> !current.contains(target)).forEach(target ->
+                ctx.requireUpdateCall(r, "organizations:AttachPolicy", targetRequest(r.getPhysicalId(), target)));
+        current.stream().filter(target -> !desired.contains(target)).forEach(target ->
+                ctx.requireUpdateCall(r, "organizations:DetachPolicy", targetRequest(r.getPhysicalId(), target)));
+    }
+
+    private static ObjectNode targetRequest(String policyId, String target) {
+        return MAPPER.createObjectNode().put("PolicyId", policyId).put("TargetId", target);
+    }
+
+    private List<String> targets(String caller, String policyId) {
+        return organizationsService.listTargetsForPolicy(caller, policyId).stream()
+                .map(OrganizationsService.PolicyTarget::targetId).toList();
     }
 
     /** Attaches targets the template added and detaches the ones it dropped. */
@@ -411,9 +445,26 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
     private void deletePolicy(String caller, String policyId) {
         // DeletePolicy refuses while the policy is still attached, so drop the attachments first.
-        organizationsService.listTargetsForPolicy(caller, policyId)
-                .forEach(target -> organizationsService.detachPolicy(caller, policyId, target.targetId()));
+        targets(caller, policyId).forEach(target -> organizationsService.detachPolicy(caller, policyId, target));
         organizationsService.deletePolicy(caller, policyId);
+    }
+
+    /** A policy is taken off each of its targets before it is deleted; one that is gone has none. */
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        if (!POLICY.equals(resource.getResourceType())) {
+            return Map.of();
+        }
+        ArrayNode requests = MAPPER.createArrayNode();
+        try {
+            targets(regionResolver.getAccountId(), resource.getPhysicalId())
+                    .forEach(target -> requests.add(targetRequest(resource.getPhysicalId(), target)));
+        } catch (AwsException e) {
+            if (!isNotFound(e)) {
+                throw e;
+            }
+        }
+        return Map.of("organizations:DetachPolicy", requests);
     }
 
     // ──────────────────────────── Resource policy ────────────────────────────

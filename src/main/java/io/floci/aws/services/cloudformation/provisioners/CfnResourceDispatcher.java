@@ -716,8 +716,11 @@ public class CfnResourceDispatcher {
             return Optional.empty();
         }
         for (Map.Entry<String, JsonNode> request : owner.deleteRequests(resource, region).entrySet()) {
+            JsonNode bodies = request.getValue();
             try {
-                access.require(request.getKey(), request.getValue(), region);
+                for (JsonNode body : bodies.isArray() ? bodies : List.of(bodies)) {
+                    access.require(request.getKey(), body, region);
+                }
             } catch (AwsException refused) {
                 if (!"AccessDenied".equals(refused.getErrorCode())) {
                     throw refused;

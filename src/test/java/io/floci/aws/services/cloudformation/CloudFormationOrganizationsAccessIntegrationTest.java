@@ -62,7 +62,9 @@ class CloudFormationOrganizationsAccessIntegrationTest {
 
     @AfterEach
     void removeTheOrganization() {
-        CfnStackWaits.deleteStack(root, stack);
+        if (root.describeStacks().stacks().stream().anyMatch(each -> stack.equals(each.stackName()))) {
+            CfnStackWaits.deleteStack(root, stack);
+        }
         deployer.close();
         root.close();
         organizations.cleanup();
@@ -94,18 +96,75 @@ class CloudFormationOrganizationsAccessIntegrationTest {
     /** An account is made at the root, so putting it elsewhere is a request of its own. */
     @Test
     void anAccountIsMadeInAUnitOnlyByWhoMayMoveIt() {
-        String member = """
-                {"Resources": {"Member": {"Type": "AWS::Organizations::Account", "DeletionPolicy": "Delete",
-                 "Properties": {"AccountName": "Member", "Email": "%s@example.com", "ParentIds": ["%s"]}}}}
-                """.formatted(stack, first);
-
         grant("organizations:CreateAccount", "organizations:CloseAccount");
-        CfnStackWaits.createStack(deployer, stack, member, "ROLLBACK_COMPLETE");
+        CfnStackWaits.createStack(deployer, stack, member(first), "ROLLBACK_COMPLETE");
         assertReason("CREATE_FAILED", "organizations:MoveAccount");
         CfnStackWaits.deleteStack(root, stack);
 
         grant("organizations:CreateAccount", "organizations:MoveAccount");
-        CfnStackWaits.createStack(deployer, stack, member, "CREATE_COMPLETE");
+        CfnStackWaits.createStack(deployer, stack, member(first), "CREATE_COMPLETE");
+    }
+
+    /** The policy and what it is attached to are both resources of each request. */
+    @Test
+    void aPolicyIsAttachedAndDetachedOnlyWhereItsCallerMayDoThat() {
+        String attach = "organizations:AttachPolicy";
+        String detach = "organizations:DetachPolicy";
+        String policies = "arn:aws:organizations::" + ACCOUNT + ":policy/*";
+        String create = statement("Allow", "organizations:CreatePolicy", "*") + ","
+                + statement("Allow", "organizations:DeletePolicy", "*");
+        grantStatements(create, statement("Allow", attach, "*"), statement("Deny", attach, arn(first)));
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", attach + " on resource: " + arn(first));
+        CfnStackWaits.deleteStack(root, stack);
+        grantStatements(create, statement("Allow", attach, policies), statement("Allow", attach, arn(first)));
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "CREATE_COMPLETE");
+
+        grantStatements(statement("Allow", attach, "*"), statement("Allow", detach, "*"),
+                statement("Deny", detach, arn(first)));
+        CfnStackWaits.updateStack(deployer, stack, policy("ec2:*", second), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", detach + " on resource: " + arn(first));
+        assertEquals(List.of(first), targets());
+
+        String delete = statement("Allow", "organizations:DeletePolicy", policies);
+        grantStatements(delete, statement("Allow", detach, policies), statement("Allow", detach, arn(second)));
+        deployer.deleteStack(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(root, stack, "DELETE_FAILED");
+        assertReason("DELETE_FAILED", detach + " on resource: " + arn(first));
+        grantStatements(delete, statement("Allow", detach, policies), statement("Allow", detach, arn(first)));
+        CfnStackWaits.deleteStack(deployer, stack);
+    }
+
+    /** A move names the unit an account leaves and the one it goes to. */
+    @Test
+    void anAccountIsMovedOnlyByWhoMayTakeItFromOneUnitToTheOther() {
+        String move = "organizations:MoveAccount";
+        String create = statement("Allow", "organizations:CreateAccount", "*") + ","
+                + statement("Allow", "organizations:CloseAccount", "*");
+        grantStatements(create, statement("Allow", move, "*"), statement("Deny", move, arn(first)));
+        CfnStackWaits.createStack(deployer, stack, member(first), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", move + " on resource: " + arn(first));
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, member(second), "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, member(first), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", move + " on resource: " + arn(first));
+        grantStatements(statement("Allow", move, "arn:aws:organizations::" + ACCOUNT + ":account/*"),
+                statement("Allow", move, arn(first)), statement("Allow", move, arn(second)));
+        CfnStackWaits.updateStack(deployer, stack, member(first), "UPDATE_COMPLETE");
+    }
+
+    private String member(String unit) {
+        return """
+                {"Resources": {"Member": {"Type": "AWS::Organizations::Account", "DeletionPolicy": "Delete",
+                 "Properties": {"AccountName": "Member", "Email": "%s@example.com", "ParentIds": ["%s"]}}}}
+                """.formatted(stack, unit);
+    }
+
+    private String arn(String unit) {
+        return organizations.request(ACCOUNT, "DescribeOrganizationalUnit",
+                "{\"OrganizationalUnitId\":\"" + unit + "\"}").post("/").then().statusCode(200).extract()
+                .path("OrganizationalUnit.Arn");
     }
 
     private static String policy(String denied, String... targets) {
@@ -126,9 +185,13 @@ class CloudFormationOrganizationsAccessIntegrationTest {
     }
 
     private void grant(String... actions) {
+        grantStatements(Stream.of(actions).map(action -> statement("Allow", action, "*")).toArray(String[]::new));
+    }
+
+    private void grantStatements(String... statements) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "p", policyOf(
-                Stream.concat(Stream.of("cloudformation:*"), Stream.of(actions))
-                        .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","))));
+                Stream.concat(Stream.of(statement("Allow", "cloudformation:*", "*")), Stream.of(statements))
+                        .collect(Collectors.joining(","))));
     }
 
     private void assertReason(String status, String action) {
