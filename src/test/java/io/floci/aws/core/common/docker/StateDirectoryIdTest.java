@@ -186,6 +186,7 @@ class StateDirectoryIdTest {
         EmulatorConfig moved = StateDirectories.start(directory, null, 4577, absent);
 
         assertEquals(Optional.empty(), StateDirectoryId.of(moved));
+        assertEquals("4566", FlociOwnership.namePort(moved));
         verify(absent, never()).removeVolumeCmd(anyString());
         assertTrue(StateDirectoryId.of(StateDirectories.start(directory, null, 4577, docker)).isPresent());
         assertEquals(1, volumes.size());

@@ -103,6 +103,8 @@ public class StateDirectoryId {
             // A Docker that is not there comes as one of no more specific type.
             LOG.warnv("Could not note in Docker that the state directory was used on another API port before: {0}."
                     + " Floci does not look for the containers and volumes it created then.", e.getMessage());
+            // The names stay, so that the next start with the ID finds what this run creates under them.
+            RUNS.put(config.storage().persistentPath(), new Run(null, kept.namePort(), dockerClient));
             return;
         }
         RUNS.put(config.storage().persistentPath(), new Run(kept.id(), kept.namePort(), dockerClient));
@@ -241,7 +243,7 @@ public class StateDirectoryId {
         return kept;
     }
 
-    /** What this process found at its start, both null without a file, and the Docker it asks. */
+    /** What this process found at its start: both are null without a file, the ID alone when Docker failed. */
     private record Run(String id, String namePort, DockerClient docker) {
     }
 
