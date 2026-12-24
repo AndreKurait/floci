@@ -121,6 +121,11 @@ certificate covers. An internal load balancer's names stay inside its VPC.
 The load balancer's security groups are not evaluated on that port, as they are not for an HTTPS listener there: a client
 that can reach Floci's HTTPS port reaches the listener. Its frontends enforce them.
 
+A target of a Network Load Balancer sees the load balancer's address as the peer of its connections, also where AWS
+preserves the client's. With the attribute `proxy_protocol_v2.enabled` on its target group each connection begins with a
+proxy protocol header, version 2, that has the client's address and port and those of the listener, as on AWS. On a health
+check it has none. The header does not name a VPC endpoint that the client came through.
+
 HTTPS listeners require a default certificate. Supply one when creating a listener or changing an HTTP listener to HTTPS; an omitted certificate list on an existing HTTPS listener keeps its default.
 
 Listener responses carry the listener's default certificate in `Certificates`, and omit the

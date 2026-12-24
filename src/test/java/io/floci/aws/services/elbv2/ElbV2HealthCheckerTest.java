@@ -2,6 +2,9 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
@@ -15,10 +18,13 @@ import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
+import io.vertx.core.net.PemKeyCertOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -254,6 +260,53 @@ class ElbV2HealthCheckerTest {
                     .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                     .untilAsserted(() -> assertEquals("healthy",
                             checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort())));
+        } finally {
+            server.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void tcpProbeOfATargetThatReadsTheProxyProtocolSendsItsHeaderAlone() throws Exception {
+        CompletableFuture<Buffer> received = new CompletableFuture<>();
+        Buffer bytes = Buffer.buffer();
+        NetServer server = vertx.createNetServer().connectHandler(socket -> socket.handler(bytes::appendBuffer)
+                        .closeHandler(ignored -> received.complete(bytes)))
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        try {
+            TargetGroup group = tcpTargetGroup(server.actualPort());
+            group.setAttributes(Map.of("proxy_protocol_v2.enabled", "true"));
+            healthChecker().addTargets(group.getTargetGroupArn(), List.of(target("127.0.0.1", server.actualPort())), group);
+            assertEquals(Buffer.buffer(ElbV2ProxyProtocol.healthCheck()), received.get(2, TimeUnit.SECONDS));
+        } finally {
+            server.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Such a target takes no connection without the header, a health check's included. */
+    @ParameterizedTest
+    @CsvSource({"HTTP, true, 200, healthy", "HTTPS, true, 200, healthy", "HTTP, true, 404, unhealthy", "HTTP, false, 200, unhealthy"})
+    void httpProbeOfATargetThatReadsTheProxyProtocolBeginsWithItsHeader(String protocol, boolean enabled, int status,
+                                                                        String state) throws Exception {
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "target.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        HttpServer server = vertx.createHttpServer(new HttpServerOptions().setUseProxyProtocol(true)
+                        .setSsl("HTTPS".equals(protocol)).setKeyCertOptions(new PemKeyCertOptions()
+                                .addCertValue(Buffer.buffer(certificate.certificatePem()))
+                                .addKeyValue(Buffer.buffer(certificate.privateKeyPem()))))
+                .requestHandler(request -> request.response().setStatusCode(
+                        "/ping".equals(request.path()) ? status : 500).end())
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try {
+            TargetGroup group = targetGroup(server.actualPort(), "200", 1, 1);
+            group.setProtocol("TCP");
+            group.setHealthCheckProtocol(protocol);
+            group.setHealthCheckPath("/ping");
+            group.setAttributes(Map.of("proxy_protocol_v2.enabled", String.valueOf(enabled)));
+            TargetDescription target = target("127.0.0.1", server.actualPort());
+            ElbV2HealthChecker checker = healthChecker();
+            checker.addTargets(group.getTargetGroupArn(), List.of(target), group);
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(state,
+                    checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort())));
         } finally {
             server.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         }
