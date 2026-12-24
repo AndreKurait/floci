@@ -115,6 +115,7 @@
     "AWS::EC2::IPAMPoolCidr": "AWS::EC2::IPAMPoolCidr",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
+    "AWS::EC2::SecurityGroupVpcAssociation": "AWS::EC2::SecurityGroupVpcAssociation",
     "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
     "AWS::EC2::SnapshotBlockPublicAccess": "AWS::EC2::SnapshotBlockPublicAccess",
     "AWS::EC2::SubnetCidrBlock": "AWS::EC2::SubnetCidrBlock",
@@ -13263,6 +13264,23 @@
         "Min": "Integer",
         "Max": "Integer"
       }
+    },
+    "AWS::EC2::SecurityGroupVpcAssociation": {
+      "type": "structure",
+      "members": {
+        "GroupId": "String",
+        "VpcId": "String",
+        "VpcOwnerId": "String",
+        "State": "AWS::EC2::SecurityGroupVpcAssociation/SecurityGroupVpcAssociationState",
+        "StateReason": "String"
+      },
+      "required": [
+        "GroupId",
+        "VpcId"
+      ]
+    },
+    "AWS::EC2::SecurityGroupVpcAssociation/SecurityGroupVpcAssociationState": {
+      "type": "string"
     },
     "AWS::EC2::Snapshot": {
       "type": "structure",

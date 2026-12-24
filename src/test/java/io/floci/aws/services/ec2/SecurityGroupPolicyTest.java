@@ -72,6 +72,26 @@ class SecurityGroupPolicyTest {
         assertFalse(SecurityGroupPolicy.inCidr("10.42.7.9", "invalid/16"));
     }
 
+    /** Whoever asks compares peers of the interface's own VPC only, so the group has to be in use there too. */
+    @Test
+    void aReferenceCoversPeersInTheVpcsTheGroupIsAssociatedWith() {
+        SecurityGroup group = group("sg-peer");
+        IpPermission byGroup = tcp(80);
+        UserIdGroupPair reference = new UserIdGroupPair();
+        reference.setGroupId("sg-peer");
+        byGroup.getUserIdGroupPairs().add(reference);
+        group.getIpPermissions().add(byGroup);
+        SecurityGroupPolicy.Peer other = new SecurityGroupPolicy.Peer("10.42.7.9", "000000000000", "vpc-2",
+                Set.of("sg-peer"));
+
+        assertFalse(SecurityGroupPolicy.allows(List.of(group), false, "tcp", 80, -1, other, Map.of()));
+        group.setAssociatedVpcIds(List.of("vpc-2"));
+        assertTrue(SecurityGroupPolicy.allows(List.of(group), false, "tcp", 80, -1, other, Map.of()));
+        assertTrue(SecurityGroupPolicy.allows(List.of(group), false, "tcp", 80, -1, peer("10.42.7.9"), Map.of()));
+        assertFalse(SecurityGroupPolicy.allows(List.of(group), false, "tcp", 80, -1, new SecurityGroupPolicy.Peer(
+                "10.42.7.9", "000000000000", null, Set.of("sg-peer")), Map.of()));
+    }
+
     @ParameterizedTest
     @CsvSource({
         "10.42.7.9, 10.42.0.0/16, true",

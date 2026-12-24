@@ -95,7 +95,7 @@ public final class SecurityGroupPolicy {
             return true;
         }
         if (permission.getUserIdGroupPairs() != null && peer.groupIds() != null
-                && Objects.equals(group.getVpcId(), peer.vpcId())) {
+                && group.usableIn(peer.vpcId())) {
             return permission.getUserIdGroupPairs().stream().anyMatch(reference ->
                     peer.groupIds().contains(reference.getGroupId())
                             && Objects.equals(reference.getUserId() == null

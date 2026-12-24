@@ -164,6 +164,7 @@ RESOURCE_TYPES = [
     'AWS::EC2::IPAMPoolCidr',
     'AWS::EC2::Instance',
     'AWS::EC2::LaunchTemplate',
+    'AWS::EC2::SecurityGroupVpcAssociation',
     'AWS::EC2::Snapshot',
     'AWS::EC2::SnapshotBlockPublicAccess',
     'AWS::EC2::SubnetCidrBlock',

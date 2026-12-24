@@ -283,6 +283,27 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     }
 
     @Test
+    void aGroupIsUsedInAnotherVpcOnlyByWhoMayLinkTheTwo() {
+        String associate = "ec2:AssociateSecurityGroupVpc";
+        String home = ec2.createVpc(request -> request.cidrBlock("10.14.0.0/16")).vpc().vpcId();
+        String other = ec2.createVpc(request -> request.cidrBlock("10.15.0.0/16")).vpc().vpcId();
+        String group = ec2.createSecurityGroup(request -> request.vpcId(home).groupName("shared-" + suffix)
+                .description("shared")).groupId();
+        String template = resource("AWS::EC2::SecurityGroupVpcAssociation", "\"GroupId\":\"" + group
+                + "\",\"VpcId\":\"" + other + "\"");
+        for (String linked : List.of(arn("security-group/" + group), arn("vpc/" + other))) {
+            assertCreateRefused(deployer(allow(associate), statement("Deny", associate, linked)), template, associate,
+                    linked);
+            deleteStack(root);
+        }
+        deploy("CreateStack", deployer(statement("Allow", associate, arn("security-group/" + group)),
+                statement("Allow", associate, arn("vpc/" + other))), template, "CREATE_COMPLETE");
+        deleteStack(root);
+        assertDeletedOnlyByWhoMay("ec2:DisassociateSecurityGroupVpc", template, "security-group/" + group,
+                "vpc/" + other);
+    }
+
+    @Test
     void aGatewayGetsAnotherRouteTableOnlyByWhoMayGiveItThat() {
         String associate = "ec2:AssociateRouteTable";
         String replace = "ec2:ReplaceRouteTableAssociation";

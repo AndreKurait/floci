@@ -71,6 +71,7 @@ AWS::EC2::Route	update not yet on the engine's changes (#6606)
 AWS::EC2::SecurityGroup	update not yet on the engine's changes (#6606)
 AWS::EC2::SecurityGroupEgress	update not yet on the engine's changes (#6606)
 AWS::EC2::SecurityGroupIngress	update not yet on the engine's changes (#6606)
+AWS::EC2::SecurityGroupVpcAssociation	compares the two IDs that are its identifier
 AWS::EC2::SubnetNetworkAclAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::SubnetRouteTableAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::TransitGatewayRoute	compares the route table and destination that are its identifier, and the target the route has

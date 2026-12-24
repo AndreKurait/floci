@@ -993,6 +993,10 @@
     "GroupId",
     "CidrIpv6"
   ],
+  "AWS::EC2::SecurityGroupVpcAssociation": [
+    "GroupId",
+    "VpcId"
+  ],
   "AWS::EC2::Snapshot": [
     "Description",
     "VolumeId"

@@ -7487,7 +7487,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     requireSubnet(region, finalSubnetId);
                 }
                 for (GroupIdentifier group : sgIdentifiers) {
-                    getRequiredSecurityGroup(region, group.getGroupId());
+                    // Deleted, or disassociated from the VPC, since the unlocked read above.
+                    if (!getRequiredSecurityGroup(region, group.getGroupId()).usableIn(vpcId)) {
+                        throw groupOfAnotherNetwork(group.getGroupId(), finalSubnetId);
+                    }
                 }
                 synchronized (privateIpAllocationLock) {
                     int requested = !config.services().ec2().enforceVcpuQuotas() || spot || "host".equals(tenancy)
@@ -11403,7 +11406,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<SecurityGroup> groups = new ArrayList<>();
         for (String groupId : groupIds) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-            if (!Objects.equals(inst.getVpcId(), sg.getVpcId())) {
+            if (!sg.usableIn(inst.getVpcId())) {
                 throw new AwsException("InvalidGroup.NotFound", "Security group is not in the instance VPC", 400);
             }
             groups.add(sg);
@@ -12540,7 +12543,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         boolean hasDependents = !vpcSubnetIds.isEmpty()
                 || securityGroups.scan(k -> k.startsWith(region + "::")).stream()
                         .anyMatch(group -> vpcId.equals(group.getVpcId())
-                                && !"default".equals(group.getGroupName()))
+                                && !"default".equals(group.getGroupName())
+                                || group.getAssociatedVpcIds().contains(vpcId))
                 || routeTables.scan(k -> k.startsWith(region + "::")).stream()
                         .anyMatch(table -> vpcId.equals(table.getVpcId())
                                 && table.getAssociations().stream().noneMatch(association -> association.isMain()))
@@ -15232,7 +15236,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         getRequiredVpc(region, vpcId);
         return securityGroups.scan(k -> true).stream()
                 .filter(sg -> sg.getRegion().equals(region))
-                .filter(sg -> vpcId.equals(sg.getVpcId()))
+                .filter(sg -> sg.usableIn(vpcId))
                 .filter(sg -> matchesFilters(sg, filters, region))
                 .collect(Collectors.toList());
     }
@@ -15350,40 +15354,152 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private boolean hasSecurityGroupDependencies(String region, SecurityGroup selected) {
         String groupId = selected.getGroupId();
-        if (pendingSecurityGroupAssignments.containsKey(callerAccountId() + "::" + key(region, groupId))) {
-            return true;
-        }
-        if (networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
-                .anyMatch(eni -> nullToEmpty(eni.getGroups()).stream().anyMatch(group -> groupId.equals(group.getGroupId())))) {
-            return true;
-        }
-        if (instances.scan(k -> k.startsWith(region + "::")).stream()
-                .filter(instance -> instance.getState() == null || !"terminated".equals(instance.getState().getName()))
-                .anyMatch(instance -> nullToEmpty(instance.getSecurityGroups()).stream()
-                        .anyMatch(group -> groupId.equals(group.getGroupId())))) {
-            return true;
-        }
-        if (listExternalInstances(callerAccountId(), region).stream()
-                .anyMatch(instance -> nullToEmpty(instance.getSecurityGroups()).stream()
-                        .anyMatch(group -> groupId.equals(group.getGroupId())))) {
-            return true;
-        }
-        if (vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream()
-                .anyMatch(endpoint -> nullToEmpty(endpoint.getSecurityGroupIds()).contains(groupId))) {
-            return true;
-        }
-        if (instanceConnectEndpoints.scan(k -> k.startsWith(region + "::")).stream()
-                .anyMatch(endpoint -> nullToEmpty(endpoint.getSecurityGroupIds()).contains(groupId))) {
+        if (!selected.getAssociatedVpcIds().isEmpty() || securityGroupUsedIn(region, groupId, vpcId -> true)) {
             return true;
         }
         return securityGroups.scan(k -> k.startsWith(region + "::")).stream()
-                .filter(group -> !groupId.equals(group.getGroupId())
-                        && Objects.equals(selected.getVpcId(), group.getVpcId()))
+                .filter(group -> !groupId.equals(group.getGroupId()) && selected.sharesVpcWith(group))
                 .flatMap(group -> Stream.concat(
                         nullToEmpty(group.getIpPermissions()).stream(), nullToEmpty(group.getIpPermissionsEgress()).stream()))
                 .flatMap(permission -> nullToEmpty(permission.getUserIdGroupPairs()).stream())
                 .anyMatch(pair -> groupId.equals(pair.getGroupId())
                         && (pair.getUserId() == null || Objects.equals(selected.getOwnerId(), pair.getUserId())));
+    }
+
+    /** Whether an interface, instance or endpoint in one of the {@code vpcs} has the group, or is being given it. */
+    private boolean securityGroupUsedIn(String region, String groupId, Predicate<String> vpcs) {
+        return pendingSecurityGroupAssignments.containsKey(callerAccountId() + "::" + key(region, groupId))
+                || networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
+                        .anyMatch(eni -> vpcs.test(eni.getVpcId()) && names(eni.getGroups(), groupId))
+                || instances.scan(k -> k.startsWith(region + "::")).stream()
+                        .filter(instance -> instance.getState() == null
+                                || !"terminated".equals(instance.getState().getName()))
+                        .anyMatch(instance -> usesGroup(instance, groupId, vpcs))
+                || listExternalInstances(callerAccountId(), region).stream()
+                        .anyMatch(instance -> usesGroup(instance, groupId, vpcs))
+                || vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream()
+                        .anyMatch(endpoint -> vpcs.test(endpoint.getVpcId())
+                                && nullToEmpty(endpoint.getSecurityGroupIds()).contains(groupId))
+                || instanceConnectEndpoints.scan(k -> k.startsWith(region + "::")).stream()
+                        .anyMatch(endpoint -> vpcs.test(endpoint.getVpcId())
+                                && nullToEmpty(endpoint.getSecurityGroupIds()).contains(groupId));
+    }
+
+    /** By the instance's own groups or those of its interfaces, which may be stored with the instance only. */
+    private static boolean usesGroup(Instance instance, String groupId, Predicate<String> vpcs) {
+        return vpcs.test(instance.getVpcId()) && names(instance.getSecurityGroups(), groupId)
+                || nullToEmpty(instance.getNetworkInterfaces()).stream()
+                        .anyMatch(eni -> vpcs.test(eni.getVpcId()) && names(eni.getGroups(), groupId));
+    }
+
+    private static boolean names(List<GroupIdentifier> groups, String groupId) {
+        return nullToEmpty(groups).stream().anyMatch(group -> groupId.equals(group.getGroupId()));
+    }
+
+    /**
+     * Lets interfaces of another VPC of the account have the group. "You cannot use this feature with default security
+     * groups" nor "with the default VPC":
+     * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateSecurityGroupVpc.html. No reference names the
+     * errors.
+     */
+    public void associateSecurityGroupVpc(String region, String groupId, String vpcId, boolean dryRun) {
+        changeSecurityGroupVpcs(region, groupId, dryRun, group -> {
+            Vpc vpc = getRequiredVpc(region, vpcId);
+            if (DEFAULT_SECURITY_GROUP_NAME.equals(group.getGroupName())) {
+                throw new AwsException("InvalidParameterValue", "The default security group '" + groupId
+                        + "' cannot be associated with another VPC.", 400);
+            }
+            if (vpc.isDefault()) {
+                throw new AwsException("InvalidParameterValue", "The default VPC '" + vpcId
+                        + "' cannot be associated with a security group.", 400);
+            }
+            if (group.usableIn(vpcId)) {
+                throw new AwsException("Resource.AlreadyAssociated", "The security group '" + groupId
+                        + "' is already in or associated with the VPC '" + vpcId + "'.", 400);
+            }
+            List<String> vpcIds = new ArrayList<>(group.getAssociatedVpcIds());
+            vpcIds.add(vpcId);
+            return vpcIds;
+        });
+    }
+
+    /**
+     * "You cannot disassociate the security group if any Elastic network interfaces in the associated VPC are still
+     * associated with the security group":
+     * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DisassociateSecurityGroupVpc.html. No reference names
+     * the errors.
+     */
+    public void disassociateSecurityGroupVpc(String region, String groupId, String vpcId, boolean dryRun) {
+        changeSecurityGroupVpcs(region, groupId, dryRun, group -> {
+            if (!group.getAssociatedVpcIds().contains(vpcId)) {
+                throw new AwsException("InvalidAssociationID.NotFound", "The security group '" + groupId
+                        + "' is not associated with the VPC '" + vpcId + "'.", 400);
+            }
+            if (securityGroupUsedIn(region, groupId, vpcId::equals)) {
+                throw new AwsException("DependencyViolation", "Network interfaces of the VPC '" + vpcId
+                        + "' still use the security group '" + groupId + "'.", 400);
+            }
+            return group.getAssociatedVpcIds().stream().filter(held -> !held.equals(vpcId)).toList();
+        });
+    }
+
+    /** Under the locks that whatever takes a group into use, or changes or deletes it, holds as well. */
+    private void changeSecurityGroupVpcs(String region, String groupId, boolean dryRun,
+                                         Function<SecurityGroup, List<String>> change) {
+        ensureDefaultResources(region);
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (lockFor(key(region, groupId))) {
+                SecurityGroup group = getRequiredSecurityGroup(region, groupId);
+                List<String> vpcIds = change.apply(group);
+                if (dryRun) {
+                    throw dryRunOperation();
+                }
+                group.setAssociatedVpcIds(new ArrayList<>(vpcIds));
+                securityGroups.put(key(region, groupId), group);
+            }
+        }
+    }
+
+    /** A group used in a VPC other than its own, and who owns the two. */
+    public record SecurityGroupVpcAssociation(String groupId, String groupOwnerId, String vpcId, String vpcOwnerId) {
+        /** Associations are made and ended at once, so one that exists is in effect. */
+        public static final String STATE = "associated";
+
+        /** Also what CloudFormation names the association by. */
+        public String id() {
+            return groupId + "|" + vpcId;
+        }
+    }
+
+    static final Set<String> DESCRIBE_SECURITY_GROUP_VPC_ASSOCIATIONS_FILTER_NAMES = Set.of(
+            "group-id", "group-owner-id", "state", "vpc-id", "vpc-owner-id");
+
+    public PaginatedResult<SecurityGroupVpcAssociation> describeSecurityGroupVpcAssociations(
+            String region, List<Map.Entry<String, List<String>>> filters, Integer maxResults, String nextToken) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_SECURITY_GROUP_VPC_ASSOCIATIONS_FILTER_NAMES);
+        if (maxResults != null && (maxResults < 5 || maxResults > 1000)) {
+            throw new AwsException("InvalidParameterValue", "Value (" + maxResults
+                    + ") for parameter MaxResults is invalid. Expecting a value between 5 and 1000.", 400);
+        }
+        ensureDefaultResources(region);
+        List<SecurityGroupVpcAssociation> matching = securityGroups.scan(k -> k.startsWith(region + "::")).stream()
+                .flatMap(group -> group.getAssociatedVpcIds().stream().map(vpcId -> new SecurityGroupVpcAssociation(
+                        group.getGroupId(), group.getOwnerId(), vpcId,
+                        // Only the account's own VPCs can be associated.
+                        group.getOwnerId())))
+                .filter(association -> filters.stream().allMatch(filter -> matchesFilterValue(filter.getValue(),
+                        switch (filter.getKey()) {
+                            case "group-id" -> association.groupId();
+                            case "group-owner-id" -> association.groupOwnerId();
+                            case "vpc-id" -> association.vpcId();
+                            case "vpc-owner-id" -> association.vpcOwnerId();
+                            default -> SecurityGroupVpcAssociation.STATE;
+                        })))
+                .sorted(Comparator.comparing(SecurityGroupVpcAssociation::id))
+                .toList();
+        return Pagination.paginate(matching, SecurityGroupVpcAssociation::id, maxResults == null ? 1000 : maxResults,
+                nextToken, "security-group-vpc-associations",
+                invalid -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
     }
 
     public List<SecurityGroupRule> authorizeSecurityGroupIngress(String region, String groupId, List<IpPermission> permissions) {
@@ -16052,6 +16168,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setIpPermissionsEgress(mergedPermissions(group.getIpPermissionsEgress(), List.of()));
         copy.setTags(group.getTags());
         copy.setMaxRules(group.getMaxRules());
+        copy.setAssociatedVpcIds(group.getAssociatedVpcIds());
         return copy;
     }
 
@@ -16158,8 +16275,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * A rule may only name a group that exists in the account it names, the caller's own when it names none: AWS
      * refuses a missing one with {@code InvalidGroup.NotFound} before anything is authorized, whether the id is made up,
      * another account's, or one of the caller's own claimed under a foreign owner (measured in us-east-1).
-     * A group of the caller's own account in a different VPC than the authorized group,
-     * with no active peering between the two, is another network and is refused the same way.
+     * A group of the caller's own account that no VPC of the authorized group can use, with no active peering between
+     * their VPCs, is another network and is refused the same way.
      */
     private void requireReferencedGroupsExist(String region, SecurityGroup group, IpPermission permission) {
         for (UserIdGroupPair pair : nullToEmpty(permission.getUserIdGroupPairs())) {
@@ -16176,7 +16293,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The security group '" + pair.getGroupId() + "' does not exist", 400);
             }
             if (own && held.getVpcId() != null && group.getVpcId() != null
-                    && !held.getVpcId().equals(group.getVpcId()) && !vpcsPeered(group.getVpcId(), held.getVpcId())) {
+                    && !held.sharesVpcWith(group) && !vpcsPeered(group.getVpcId(), held.getVpcId())) {
                 throw new AwsException("InvalidGroup.NotFound",
                         "You have specified two resources that belong to different networks.", 400);
             }
@@ -25323,7 +25440,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         } else {
             for (String groupId : securityGroupIds) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-                if (!subnet.getVpcId().equals(sg.getVpcId())) {
+                if (!sg.usableIn(subnet.getVpcId())) {
                     throw new AwsException("InvalidParameter", "Security group " + groupId
                             + " does not belong to VPC " + subnet.getVpcId() + ".", 400);
                 }
@@ -29519,6 +29636,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return ni;
     }
 
+    private static AwsException groupOfAnotherNetwork(String groupId, String subnetId) {
+        return new AwsException("InvalidParameter", "Security group " + groupId + " and subnet " + subnetId
+                + " belong to different networks.", 400);
+    }
+
     private List<GroupIdentifier> resolveSecurityGroups(String region, String vpcId, List<String> securityGroupIds,
                                                         String launchSubnetId) {
         List<GroupIdentifier> sgIdentifiers = new ArrayList<>();
@@ -29529,10 +29651,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 new AwsException("InvalidSecurityGroupID.NotFound",
                                         "The securityGroup ID '" + sgId + "' does not exist", 400))
                         : getRequiredSecurityGroup(region, sgId);
-                if (!vpcId.equals(sg.getVpcId())) {
+                if (!sg.usableIn(vpcId)) {
                     if (launchSubnetId != null) {
-                        throw new AwsException("InvalidParameter", "Security group " + sgId + " and subnet "
-                                + launchSubnetId + " belong to different networks.", 400);
+                        throw groupOfAnotherNetwork(sgId, launchSubnetId);
                     }
                     throw new AwsException("InvalidGroup.NotFound",
                             "Security group " + sgId + " does not belong to the subnet VPC", 400);
@@ -29636,7 +29757,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     SecurityGroup sg = securityGroups.get(key(region, sgId)).orElseThrow(() ->
                             new AwsException("InvalidSecurityGroupID.NotFound",
                                     "The securityGroup ID '" + sgId + "' does not exist", 400));
-                    if (!subnet.getVpcId().equals(sg.getVpcId())) {
+                    if (!sg.usableIn(subnet.getVpcId())) {
                         throw new AwsException("InvalidGroup.NotFound",
                                 "Security group " + sgId + " does not belong to the subnet VPC", 400);
                     }
@@ -30240,7 +30361,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<GroupIdentifier> identifiers = new ArrayList<>();
         for (String groupId : change.groupIds()) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-            if (!Objects.equals(vpcId, sg.getVpcId())) {
+            if (!sg.usableIn(vpcId)) {
                 throw new AwsException("InvalidGroup.NotFound",
                         "Security group " + groupId + " does not belong to the network interface VPC", 400);
             }

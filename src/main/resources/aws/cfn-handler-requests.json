@@ -12803,6 +12803,34 @@
         ]
       }
     },
+    "AWS::EC2::SecurityGroupVpcAssociation": {
+      "identifier": [
+        "GroupId",
+        "VpcId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateSecurityGroupVpc",
+            "call": "ec2:AssociateSecurityGroupVpc",
+            "members": {
+              "GroupId": "GroupId",
+              "VpcId": "VpcId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateSecurityGroupVpc",
+            "call": "ec2:DisassociateSecurityGroupVpc",
+            "members": {
+              "GroupId": "GroupId",
+              "VpcId": "VpcId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::EC2::Snapshot": {
       "identifier": [
         "Arn"

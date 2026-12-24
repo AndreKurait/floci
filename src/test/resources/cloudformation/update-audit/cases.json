@@ -2230,6 +2230,13 @@
     "a": {"ReservationType": "prefix", "Description": "for prefixes", "Tags": [{"Key": "use", "Value": "a"}, {"Key": "gone", "Value": "x"}]},
     "b": {"ReservationType": "explicit", "Description": "for named addresses", "Tags": [{"Key": "use", "Value": "b"}]}
   },
+  "Ec2SecurityGroupVpcAssociation": {
+    "type": "AWS::EC2::SecurityGroupVpcAssociation",
+    "extra": {"One": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.43.0.0/16"}}, "Two": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.44.0.0/16"}}},
+    "fixed": {"GroupId": "@{SgA}"},
+    "a": {"VpcId": {"Ref": "One"}},
+    "b": {"VpcId": {"Ref": "Two"}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

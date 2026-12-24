@@ -153,6 +153,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkInterfaceCfnP
 import io.floci.aws.services.cloudformation.provisioners.Ec2PlacementGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupVpcAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SubnetCidrBlockCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TaggedResourceCfnProvisioner;
@@ -1209,6 +1210,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service));
+                discovered.add(new Ec2SecurityGroupVpcAssociationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2GatewayRouteTableCfnProvisioner(ec2Service, mock(Ec2VpnGatewayService.class)));
             }
             if (route53Service != null) {

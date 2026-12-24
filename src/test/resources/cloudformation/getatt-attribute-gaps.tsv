@@ -40,6 +40,7 @@ AWS::EC2::NatGateway	AutoScalingIps	regional NAT gateways are not emulated
 AWS::EC2::NatGateway	RouteTableId	regional NAT gateways are not emulated
 AWS::EC2::NetworkInterface	PrimaryIpv6Address	Floci does not mark an IPv6 address as primary
 AWS::EC2::NetworkInterface	PublicIpDnsNameOptions	an object, which attributes as Floci keeps them (text) cannot hold, and not on the reference page
+AWS::EC2::SecurityGroupVpcAssociation	StateReason	says why an association failed, and one that fails is not made
 AWS::EC2::Subnet	BlockPublicAccessStates	VPC block public access is not emulated
 AWS::EC2::Subnet	NetworkAclAssociationId	the subnet's default network ACL association is not created with the subnet
 AWS::EC2::TransitGatewayPeeringAttachment	AccepterAllowMultipathResilience	Floci has no multipath resilience

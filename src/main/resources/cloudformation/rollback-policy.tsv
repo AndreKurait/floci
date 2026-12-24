@@ -228,6 +228,7 @@ AWS::EC2::RouteTable	own
 AWS::EC2::SecurityGroup	own
 AWS::EC2::SecurityGroupEgress	none:no property is updated in place
 AWS::EC2::SecurityGroupIngress	none:no property is updated in place
+AWS::EC2::SecurityGroupVpcAssociation	own
 AWS::EC2::Snapshot	own
 AWS::EC2::SnapshotBlockPublicAccess	own
 AWS::EC2::Subnet	own

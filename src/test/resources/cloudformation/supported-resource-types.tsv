@@ -228,6 +228,7 @@ AWS::EC2::RouteTable	Ec2NetworkCfnProvisioner
 AWS::EC2::SecurityGroup	Ec2SecurityGroupCfnProvisioner
 AWS::EC2::SecurityGroupEgress	Ec2SecurityGroupRuleCfnProvisioner
 AWS::EC2::SecurityGroupIngress	Ec2SecurityGroupRuleCfnProvisioner
+AWS::EC2::SecurityGroupVpcAssociation	Ec2SecurityGroupVpcAssociationCfnProvisioner
 AWS::EC2::Snapshot	Ec2SnapshotCfnProvisioner
 AWS::EC2::SnapshotBlockPublicAccess	Ec2SnapshotCfnProvisioner
 AWS::EC2::Subnet	Ec2NetworkCfnProvisioner

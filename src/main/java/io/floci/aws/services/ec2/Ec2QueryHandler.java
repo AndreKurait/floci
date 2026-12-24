@@ -533,6 +533,10 @@ public class Ec2QueryHandler {
                 case "DescribeRouteTables" -> handleDescribeRouteTables(params, region);
                 case "DeleteRouteTable" -> handleDeleteRouteTable(params, region);
                 case "AssociateRouteTable" -> handleAssociateRouteTable(params, region);
+                case "AssociateSecurityGroupVpc" -> handleAssociateSecurityGroupVpc(params, region);
+                case "DisassociateSecurityGroupVpc" -> handleDisassociateSecurityGroupVpc(params, region);
+                case "DescribeSecurityGroupVpcAssociations" ->
+                        handleDescribeSecurityGroupVpcAssociations(params, region);
                 case "CreateSubnetCidrReservation" -> handleCreateSubnetCidrReservation(params, region);
                 case "DeleteSubnetCidrReservation" -> handleDeleteSubnetCidrReservation(params, region);
                 case "GetSubnetCidrReservations" -> handleGetSubnetCidrReservations(params, region);
@@ -4683,6 +4687,41 @@ public class Ec2QueryHandler {
         }
         xml.end("securityGroupForVpcSet").end("GetSecurityGroupsForVpcResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Response handleAssociateSecurityGroupVpc(MultivaluedMap<String, String> p, String region) {
+        service.associateSecurityGroupVpc(region, requiredParam(p, "GroupId"), requiredParam(p, "VpcId"), dryRun(p));
+        return endResponse(startResponse("AssociateSecurityGroupVpc").elem("state", "associating"),
+                "AssociateSecurityGroupVpc");
+    }
+
+    private Response handleDisassociateSecurityGroupVpc(MultivaluedMap<String, String> p, String region) {
+        service.disassociateSecurityGroupVpc(region, requiredParam(p, "GroupId"), requiredParam(p, "VpcId"),
+                dryRun(p));
+        return endResponse(startResponse("DisassociateSecurityGroupVpc").elem("state", "disassociating"),
+                "DisassociateSecurityGroupVpc");
+    }
+
+    private Response handleDescribeSecurityGroupVpcAssociations(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
+        PaginatedResult<Ec2Service.SecurityGroupVpcAssociation> page = service.describeSecurityGroupVpcAssociations(
+                region, getFiltersList(p), maxResults, p.getFirst("NextToken"));
+        XmlBuilder xml = startResponse("DescribeSecurityGroupVpcAssociations").start("securityGroupVpcAssociationSet");
+        for (Ec2Service.SecurityGroupVpcAssociation association : page.items()) {
+            xml.start("item")
+                    .elem("groupId", association.groupId())
+                    .elem("groupOwnerId", association.groupOwnerId())
+                    .elem("vpcId", association.vpcId())
+                    .elem("vpcOwnerId", association.vpcOwnerId())
+                    .elem("state", Ec2Service.SecurityGroupVpcAssociation.STATE)
+                    .end("item");
+        }
+        xml.end("securityGroupVpcAssociationSet");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
+        return endResponse(xml, "DescribeSecurityGroupVpcAssociations");
     }
 
     private Response handleDeleteSecurityGroup(MultivaluedMap<String, String> p, String region) {
