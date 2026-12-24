@@ -13301,9 +13301,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (endpointTags != null && !endpointTags.isEmpty()) {
                 putTags(region, endpoint.getVpcEndpointId(), new ArrayList<>(endpointTags));
             }
-            vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
+            storeWithInterfaceAddresses(region, endpoint);
         }
         return endpoint;
+    }
+
+    /**
+     * Stores the endpoint with an address for its interface in each of its subnets that nothing else there holds,
+     * another endpoint's interface included. An interface that has its address keeps it, as on AWS, whatever comes
+     * and goes beside it. Both happen under the lock of every other allocation, so nobody takes the address in between.
+     */
+    private void storeWithInterfaceAddresses(String region, VpcEndpoint endpoint) {
+        synchronized (privateIpAllocationLock) {
+            if ("Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
+                Map<String, Set<String>> inUse = privateIpsBySubnet(region);
+                Map<String, Set<Long>> occupied = new HashMap<>();
+                for (String subnetId : endpoint.getSubnetIds()) {
+                    Set<String> taken = new HashSet<>(inUse.getOrDefault(subnetId, Set.of()));
+                    taken.addAll(endpointPrivateIpsIn(region, subnetId, Set.copyOf(taken),
+                            endpoint.getVpcEndpointId()));
+                    occupied.put(subnetId, addressValues(taken));
+                }
+                Map<String, String> addresses = new HashMap<>();
+                for (NetworkInterface ni : endpointNetworkInterfacesOf(endpoint, occupied)) {
+                    addresses.put(ni.getSubnetId(), ni.getPrivateIpAddress());
+                }
+                endpoint.setInterfaceAddresses(addresses);
+            }
+            vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
+        }
     }
 
     /** Floci stopped while the network of these endpoints was made. A start makes that of every endpoint again. */
@@ -13556,7 +13582,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         applyVpcEndpointDnsOptions(endpoint, dnsOptions);
 
-        vpcEndpoints.put(key(region, endpointId), endpoint);
+        storeWithInterfaceAddresses(region, endpoint);
         return endpoint;
     }
 
@@ -13581,7 +13607,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 restored.setPrivateDnsEnabled(before.isPrivateDnsEnabled());
                 restored.setIpAddressType(before.getIpAddressType());
                 restored.setDnsOptions(before.getDnsOptions());
-                vpcEndpoints.put(key(region, id), restored);
+                storeWithInterfaceAddresses(region, restored);
             }
         }
         syncPrivateLink(callerAccountId(), restored);
@@ -14003,9 +14029,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * @param occupiedBySubnet per-subnet memo of the addresses persisted resources hold (see
-     *                         {@link #persistedAddressValuesInUse}); filled lazily and shareable
-     *                         across endpoints so a regional enumeration scans each subnet once
+     * @param occupiedBySubnet per-subnet memo of the addresses an interface without one of its own must not get, those
+     *                         persisted resources hold (see {@link #persistedAddressValuesInUse}) where the caller
+     *                         names none; filled lazily and shareable across endpoints so a regional enumeration
+     *                         scans each subnet once
      */
     private List<NetworkInterface> endpointNetworkInterfacesOf(VpcEndpoint endpoint,
                                                                Map<String, Set<Long>> occupiedBySubnet) {
@@ -14019,6 +14046,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<EndpointSubnetInterface> subnetInterfaces = new ArrayList<>();
         List<NetworkInterface> fallbackInterfaces = new ArrayList<>();
         Set<Long> usedAddresses = new HashSet<>();
+        for (String subnetId : endpoint.getSubnetIds()) {
+            String pinned = endpointPinnedIpv4(endpoint, subnetId);
+            if (pinned != null) {
+                usedAddresses.add(Ipv4Cidrs.addressValue(pinned));
+            }
+        }
         for (String subnetId : endpoint.getSubnetIds()) {
             Subnet subnet = AccountAwareStorageBackend.readInAccount(subnets, account, key(region, subnetId))
                     .orElse(null);
@@ -14053,10 +14086,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 ni.getGroups().add(group);
             }
             String pinned = endpointPinnedIpv4(endpoint, subnetId);
+            String kept = endpoint.getInterfaceAddresses().get(subnetId);
             Optional<Cidr4> cidr = endpointSubnetCidr(subnet);
             if (pinned != null) {
                 ni.setPrivateIpAddress(pinned);
-                usedAddresses.add(Ipv4Cidrs.addressValue(pinned));
+            } else if (kept != null && usedAddresses.add(Ipv4Cidrs.addressValue(kept))) {
+                ni.setPrivateIpAddress(kept);
             } else if (cidr.isPresent()) {
                 subnetInterfaces.add(new EndpointSubnetInterface(ni, cidr.get()));
             } else {
@@ -14064,8 +14099,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             result.add(ni);
         }
-        // Pinned addresses are reserved first, then each subnet's own range is probed in subnet
-        // order, then the synthetic fallback, so the outcome is independent of request order.
+        // Pinned addresses are reserved first and the ones interfaces have already next, then each
+        // subnet's own range is probed in subnet order, then the synthetic fallback, so the outcome
+        // is independent of request order.
         // A subnet with no address left for the interface (one too small to hold any, stored
         // before CreateVpcEndpoint refused those, or one other resources have filled) degrades
         // to the synthetic fallback: this runs on every read, including the regional enumeration
@@ -14084,7 +14120,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         fallbackInterfaces.sort(Comparator.comparing(NetworkInterface::getSubnetId));
         for (NetworkInterface ni : fallbackInterfaces) {
-            ni.setPrivateIpAddress(endpointFallbackPrivateIp(endpoint, ni.getSubnetId(), usedAddresses));
+            ni.setPrivateIpAddress(endpointFallbackPrivateIp(endpoint, ni.getSubnetId(), usedAddresses,
+                    occupiedBySubnet.getOrDefault(ni.getSubnetId(), Set.of())));
         }
         return result;
     }
@@ -14239,29 +14276,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * A stable interface address inside the subnet's own block, honouring its prefix length.
+     * An interface address inside the subnet's own block, honouring its prefix length, for an interface that has none
+     * yet: {@link #storeWithInterfaceAddresses} keeps what this answers.
      *
      * <p>Only offsets AWS lets a resource hold are candidates: the first four addresses and the
      * last one of every subnet are reserved. The preferred offset comes from the endpoint id and
      * sits clear of the instance counter, which starts at offset 10 and climbs: for a block of 256
      * addresses or more it is 200..249 above the network address, which keeps every /24 answering
      * with the address it always has, and for a smaller block it is the top of the usable range.
-     * Starting there, the usable range is walked in order until an address held neither by
-     * another interface of the same endpoint nor by a persisted resource of the subnet turns up,
-     * so a pinned address or a second subnet over the same range can never be reported twice,
-     * and an instance, network interface or NAT gateway already on the preferred address in a
-     * small subnet pushes the endpoint to the next free one instead of sharing it.
+     * Starting there, the usable range is walked in order until an address turns up that neither
+     * another interface of the same endpoint nor anything else in the subnet holds. So a pinned
+     * address or a second subnet over the same range can never be reported twice, and an instance,
+     * network interface, NAT gateway or other endpoint already on the preferred address pushes the
+     * endpoint to the next free one instead of sharing it. Of 50 preferred offsets, two endpoints
+     * of one subnet have the same one now and then.
      *
-     * <p>The other direction holds too: {@link #assignPrivateIp} treats these derived addresses
-     * as taken, so a resource allocated after the endpoint never lands on its address, and the
-     * endpoint keeps answering with the same one. The remaining trade-off comes from the address
-     * not being stored: an endpoint that was pushed off its preferred address (the resource got
-     * there first, or was given that address explicitly) moves back to it once that resource is
-     * removed. In a /24 or larger, where instances count up from offset 10 and the endpoint sits
-     * at 200..249, that needs the preferred address taken before the endpoint is created, so
-     * those subnets keep reporting the address they always have unless something was there first.
+     * <p>The other direction holds too: {@link #assignPrivateIp} treats these addresses as taken,
+     * so a resource allocated after the endpoint never lands on its address.
      *
-     * @param occupied addresses persisted resources hold in the subnet; never modified
+     * @param occupied addresses held in the subnet; never modified
      * @return the address, or {@code null} when none is left, for the caller to degrade
      */
     private static String endpointSubnetPrivateIp(VpcEndpoint endpoint, Cidr4 cidr, Set<Long> usedAddresses,
@@ -14325,12 +14358,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * persisted resources hold there ({@code persistedInUse}, already read by the caller).
      */
     private Set<String> endpointPrivateIpsIn(String region, String subnetId, Set<String> persistedInUse) {
+        return endpointPrivateIpsIn(region, subnetId, persistedInUse, null);
+    }
+
+    /** As above, without the interfaces of the endpoint {@code except}. */
+    private Set<String> endpointPrivateIpsIn(String region, String subnetId, Set<String> persistedInUse,
+                                             String except) {
         Set<String> addresses = new HashSet<>();
         Map<String, Set<Long>> occupiedBySubnet = new HashMap<>();
         occupiedBySubnet.put(subnetId, addressValues(persistedInUse));
         for (VpcEndpoint endpoint : endpointsOnTheNetwork(region)) {
             if (!region.equals(endpoint.getRegion())
                     || !"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
+                    || endpoint.getVpcEndpointId().equals(except)
                     || !endpoint.getSubnetIds().contains(subnetId)) {
                 continue;
             }
@@ -14347,13 +14387,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static String endpointFallbackPrivateIp(VpcEndpoint endpoint, String subnetId,
-                                                   Set<Long> usedAddresses) {
+                                                   Set<Long> usedAddresses, Set<Long> occupied) {
         int network = Math.floorMod(subnetId.hashCode(), 256);
         int hostOffset = Math.floorMod(endpoint.getVpcEndpointId().hashCode(), 50);
         for (int offset = 0; offset < 256 * 50; offset++) {
             String address = "172.31." + Math.floorMod(network + offset, 256) + "."
                     + (200 + Math.floorMod(hostOffset + offset / 256, 50));
-            if (usedAddresses.add(Ipv4Cidrs.addressValue(address))) {
+            long value = Ipv4Cidrs.addressValue(address);
+            if (!occupied.contains(value) && usedAddresses.add(value)) {
                 return address;
             }
         }

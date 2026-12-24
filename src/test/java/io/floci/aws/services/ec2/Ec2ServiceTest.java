@@ -7930,6 +7930,59 @@ class Ec2ServiceTest {
         assertEquals("InsufficientFreeAddressesInSubnet", full.getErrorCode());
     }
 
+    @Test
+    void interfaceEndpointsOfOneSubnetNeverShareAnAddress() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.69.0.0/16", false).getVpcId();
+        String first = service.createSubnet("us-east-1", vpcId, "10.69.1.0/24", "us-east-1a").getSubnetId();
+        String second = service.createSubnet("us-east-1", vpcId, "10.69.2.0/24", "us-east-1b").getSubnetId();
+        // An endpoint's ID prefers one of 50 addresses of a subnet, so at least two of these prefer the same one.
+        List<String> endpoints = new ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            endpoints.add(service.createVpcEndpoint("us-east-1", vpcId, "com.amazonaws.us-east-1.ecs", "Interface",
+                    List.of(), List.of(first), List.of(), null, null, List.of()).getVpcEndpointId());
+        }
+        for (String endpoint : endpoints) {
+            service.modifyVpcEndpoint("us-east-1", endpoint, List.of(), List.of(), List.of(second), List.of(),
+                    List.of(), List.of(), null, null, null, List.of());
+        }
+
+        Map<String, String> addresses = endpointAddressesByInterface(service);
+        assertEquals(102, addresses.size());
+        assertEquals(102, Set.copyOf(addresses.values()).size(), "two interfaces share an address: " + addresses);
+        addresses.values().forEach(address -> assertUsableEndpointAddress(
+                address.startsWith("10.69.1.") ? "10.69.1.0/24" : "10.69.2.0/24", address));
+
+        service.deleteVpcEndpoints("us-east-1", endpoints.subList(0, 25));
+        Map<String, String> left = endpointAddressesByInterface(service);
+        assertEquals(52, left.size());
+        left.forEach((id, address) -> assertEquals(addresses.get(id), address, "an interface keeps its address"));
+    }
+
+    @Test
+    void anEndpointKeepsItsAddressWhenTheInstancesItGaveWayToAreGone() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.70.0.0/16", false).getVpcId();
+        String subnetId = service.createSubnet("us-east-1", vpcId, "10.70.1.0/28", "us-east-1a").getSubnetId();
+        // Ten of the eleven assignable addresses, so that the endpoint takes the last one, whichever it prefers.
+        launchAddresses(service, subnetId, 10);
+        String endpoint = service.createVpcEndpoint("us-east-1", vpcId, "com.amazonaws.us-east-1.ecs", "Interface",
+                List.of(), List.of(subnetId), List.of(), null, null, List.of()).getVpcEndpointId();
+        String address = endpointAddressesBySubnet(service).get(subnetId);
+
+        service.terminateInstances("us-east-1", instancesIn(service, subnetId).stream()
+                .map(Instance::getInstanceId).toList());
+        assertEquals(address, endpointAddressesBySubnet(service).get(subnetId));
+        service.modifyVpcEndpoint("us-east-1", endpoint, List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), "{}", null, null, List.of());
+        assertEquals(address, endpointAddressesBySubnet(service).get(subnetId));
+    }
+
+    private static Map<String, String> endpointAddressesByInterface(Ec2Service service) {
+        return service.endpointNetworkInterfaces("us-east-1").stream().collect(Collectors.toMap(
+                NetworkInterface::getNetworkInterfaceId, NetworkInterface::getPrivateIpAddress));
+    }
+
     private static List<String> launchAddresses(Ec2Service service, String subnetId, int count) {
         return service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
                         count, count, null, List.of(), subnetId, null, List.of(), null, null)
