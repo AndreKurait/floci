@@ -125,6 +125,32 @@ class GlueRegionScopingIntegrationTest {
                 .statusCode(200).body("Table.Name", equalTo("orders"));
     }
 
+    @Test
+    void theTagCallsReachAJobOnlyByItsOwnArn() {
+        create("us-east-1", KINDS.get(2));
+        create("eu-west-1", KINDS.get(2));
+        String arn = "arn:aws:glue:us-east-1:" + account + ":job/etl";
+
+        glue("eu-west-1", "TagResource", tagging(arn))
+                .statusCode(400).body("__type", equalTo("InvalidInputException"))
+                .body("message", equalTo("Arn passed doesn't belong to this region."));
+        glue("eu-west-1", "GetTags", "{\"ResourceArn\":\"" + arn + "\"}")
+                .statusCode(400).body("__type", equalTo("EntityNotFoundException"))
+                .body("message", equalTo("Job not found."));
+        glue("us-east-1", "TagResource", tagging(arn.replace(account, "111122223333")))
+                .statusCode(400).body("__type", equalTo("EntityNotFoundException"));
+        glue("us-east-1", "TagResource", tagging(arn)).statusCode(200);
+
+        glue("us-east-1", "GetTags", "{\"ResourceArn\":\"" + arn + "\"}")
+                .statusCode(200).body("Tags.team", equalTo("red"));
+        glue("eu-west-1", "GetTags", "{\"ResourceArn\":\"" + arn.replace("us-east-1", "eu-west-1") + "\"}")
+                .statusCode(200).body("Tags.size()", equalTo(0));
+    }
+
+    private static String tagging(String arn) {
+        return "{\"ResourceArn\":\"" + arn + "\",\"TagsToAdd\":{\"team\":\"red\"}}";
+    }
+
     /** Creates one resource of each kind in {@code region}, each deleted after the test. */
     private void createAll(String region) {
         KINDS.forEach(kind -> create(region, kind));

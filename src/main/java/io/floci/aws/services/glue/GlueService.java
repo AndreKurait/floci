@@ -3465,6 +3465,7 @@ public class GlueService {
         } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.tagResource(arn, tags, region);
         } else {
+            requireArnInRegion(arn, region);
             validateResourceExists(arn, region);
             resourceGroupsTaggingService.tagResources(List.of(storedArn(arn)), tags, region);
         }
@@ -3477,6 +3478,7 @@ public class GlueService {
         } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.untagResource(arn, tagKeys, region);
         } else {
+            requireArnInRegion(arn, region);
             validateResourceExists(arn, region);
             resourceGroupsTaggingService.untagResources(List.of(storedArn(arn)), tagKeys, region);
         }
@@ -3524,6 +3526,12 @@ public class GlueService {
         }
     }
 
+    private static void requireArnInRegion(String arn, String region) {
+        if (AwsArnUtils.isArnFor(arn, "glue") && !region.equals(AwsArnUtils.parse(arn).region())) {
+            throw GlueErrors.arnOfAnotherRegion();
+        }
+    }
+
     /** Refuses an ARN that is not of a resource the caller's account holds in the Region: it names none of them. */
     private void validateResourceExists(String arn, String region) {
         // At most six parts: a job, table or other name may itself contain ':'.
@@ -3564,6 +3572,9 @@ public class GlueService {
                     return;
                 }
             }
+        }
+        if (AwsArnUtils.isArnFor(arn, "glue", "job")) {
+            throw GlueErrors.jobNotFound();
         }
         throw new AwsException("EntityNotFoundException", "Resource " + arn + " not found or not supported.", 400);
     }

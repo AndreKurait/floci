@@ -88,6 +88,11 @@ final class GlueErrors {
         return notFound(partitionNotFoundMessage(values));
     }
 
+    /** TagResource with an ARN of another Region, which it refuses before looking for the resource. */
+    static AwsException arnOfAnotherRegion() {
+        return invalidInput("Arn passed doesn't belong to this region.");
+    }
+
     static AwsException jobNotFound() {
         return notFound("Job not found.");
     }
