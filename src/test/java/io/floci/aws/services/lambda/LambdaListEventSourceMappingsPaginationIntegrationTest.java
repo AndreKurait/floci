@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -116,8 +117,8 @@ class LambdaListEventSourceMappingsPaginationIntegrationTest {
 
     @Test
     void aMarkerIsBoundToTheEventSourceArnFilter() {
-        String source = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + functionName + "-shared";
-        String otherSource = source + "-other";
+        String source = queue(functionName + "-shared");
+        String otherSource = queue(functionName + "-shared-other");
         createMapping(functionName, source);
         createMapping(functionName, source);
         createMapping(functionName, otherSource);
@@ -157,9 +158,15 @@ class LambdaListEventSourceMappingsPaginationIntegrationTest {
     private List<String> createMappings(String function, int count) {
         List<String> uuids = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            uuids.add(createMapping(function, "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + function + "-" + i));
+            uuids.add(createMapping(function, queue(function + "-" + i)));
         }
         return uuids;
+    }
+
+    private String queue(String name) {
+        EnforcementFixtures.createQueue(cleanup, endpoint.getPort(),
+                EnforcementFixtures.auth(ACCOUNT, REGION, "sqs"), name);
+        return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + name;
     }
 
     private String createMapping(String function, String queueArn) {

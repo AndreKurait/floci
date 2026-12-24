@@ -145,6 +145,14 @@ class LambdaStructureSerializationIntegrationTest {
     @Test
     void eventSourceMappingRejectsScalarStructureMembers() {
         createFunction("esm-structure-members");
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "structure-queue")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
 
         assertEventSourceMappingSerializationError(Map.of("ScalingConfig", 5));
         assertEventSourceMappingSerializationError(Map.of("DestinationConfig", 5));

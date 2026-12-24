@@ -383,6 +383,29 @@ class EsmIntegrationTest {
         return updateMapping(uuid, "{ \"TumblingWindowInSeconds\": " + seconds + " }");
     }
 
+    @Test
+    void createEventSourceMappingRejectsAQueueThatDoesNotExist() {
+        given()
+                .contentType("application/json")
+                .body("""
+                        {"FunctionName": "%s", "EventSourceArn": "%s-absent", "Enabled": false}
+                        """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                .when()
+                .post(LAMBDA_BASE + "/event-source-mappings/")
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", equalTo("Error occurred while ReceiveMessage. SQS Error Code: "
+                        + "AWS.SimpleQueueService.NonExistentQueue. SQS Error Message: The specified queue does not "
+                        + "exist."));
+        given()
+                .when()
+                .get(LAMBDA_BASE + "/event-source-mappings/?EventSourceArn=" + QUEUE_ARN + "-absent")
+                .then()
+                .statusCode(200)
+                .body("EventSourceMappings", empty());
+    }
+
     @ParameterizedTest
     @CsvSource({
         "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling, -1",

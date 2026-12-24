@@ -87,6 +87,30 @@ class LambdaSqsEventSourceMappingRoleIntegrationTest {
         }
     }
 
+    /** A queue of another account is not told apart from one the role may not read. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "ReceiveMessage DeleteMessage GetQueueAttributes"})
+    void aQueueThatDoesNotExistIsRefusedAsSuchWhateverTheRoleMayDo(String allowed) {
+        String absent = "arn:aws:sqs:" + REGION.id() + ":" + ACCOUNT + ":absent-" + UUID.randomUUID();
+        try (LambdaClient lambda = owner()) {
+            String function = function(lambda, allowed);
+
+            assertEquals("Error occurred while ReceiveMessage. SQS Error Code: "
+                    + "AWS.SimpleQueueService.NonExistentQueue. SQS Error Message: The specified queue does not exist.",
+                    refusal(lambda, function, absent));
+            assertEquals("The function execution role does not have permissions to call ReceiveMessage on SQS",
+                    refusal(lambda, function, absent.replace(ACCOUNT, "585858585859")));
+            assertEquals(0, lambda.listEventSourceMappings(r -> r.functionName(function)).eventSourceMappings().size());
+        }
+    }
+
+    private String refusal(LambdaClient lambda, String function, String queueArn) {
+        InvalidParameterValueException refused = assertThrows(InvalidParameterValueException.class,
+                () -> map(lambda, function, queueArn));
+        assertEquals(400, refused.statusCode());
+        return refused.awsErrorDetails().errorMessage();
+    }
+
     @Test
     void aRoleAllowedTheThreeQueuePermissionsIsMapped() {
         String queueArn = queue();

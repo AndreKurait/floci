@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -122,6 +123,8 @@ class StepFunctionsSdkManagementIntegrationTest {
                 "Handler", "index.handler", "Code", Map.of("ZipFile", "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==")), region);
         String function = created.path("FunctionArn");
         String source = "arn:aws:sqs:" + region + ":" + ACCOUNT + ":" + name;
+        List<String> queueUrls = Stream.of(name, name + "-second").<String>map(queue -> call("sqs",
+                "AmazonSQS.CreateQueue", Map.of("QueueName", queue), region, ACCOUNT).path("QueueUrl")).toList();
         String uuid = lambda("post", "/2015-03-31/event-source-mappings", Map.of("FunctionName", function,
                 "EventSourceArn", source, "Enabled", false), region).path("UUID");
         String secondUuid = lambda("post", "/2015-03-31/event-source-mappings", Map.of("FunctionName", function,
@@ -172,6 +175,7 @@ class StepFunctionsSdkManagementIntegrationTest {
             lambda("delete", "/2015-03-31/event-source-mappings/" + uuid, Map.of(), region);
             lambda("delete", "/2015-03-31/event-source-mappings/" + secondUuid, Map.of(), region);
             lambda("delete", "/2015-03-31/functions/" + name, Map.of(), region);
+            queueUrls.forEach(url -> call("sqs", "AmazonSQS.DeleteQueue", Map.of("QueueUrl", url), region, ACCOUNT));
         }
     }
 
@@ -225,7 +229,8 @@ class StepFunctionsSdkManagementIntegrationTest {
     }
 
     private static Response call(String service, String target, Map<String, ?> request, String region, String account) {
-        return given().contentType("states".equals(service) ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1")
+        return given()
+                .contentType("application/x-amz-json-1." + (List.of("states", "sqs").contains(service) ? 0 : 1))
                 .header("X-Amz-Target", target)
                 .header("Authorization", authorization(service, region, account)).body(request)
                 .post("/").then().statusCode(200).extract().response();

@@ -294,6 +294,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final LambdaPackageAccess packageAccess;
     // null in unit tests, where naming a key for filter criteria then fails
     private final EventSourceMappingKeyAuthorizer filterKeys;
+    // null in unit tests, which map sources nothing holds; it decides no permission
+    private final EventSourceLookup sourceLookup;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
@@ -369,6 +371,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.environmentKeys = null;
         this.packageAccess = null;
         this.filterKeys = null;
+        this.sourceLookup = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -546,7 +549,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
                 kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
-                readAccess, executionRoleTrust, null, null, null);
+                readAccess, executionRoleTrust, null, null, null, null);
     }
 
     @Inject
@@ -578,12 +581,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          LambdaExecutionRoleTrust executionRoleTrust,
                          LambdaEnvironmentKeyAuthorizer environmentKeys,
                          LambdaPackageAccess packageAccess,
-                         EventSourceMappingKeyAuthorizer filterKeys) {
+                         EventSourceMappingKeyAuthorizer filterKeys,
+                         EventSourceLookup sourceLookup) {
         this.readAccess = readAccess;
         this.executionRoleTrust = executionRoleTrust;
         this.environmentKeys = environmentKeys;
         this.packageAccess = packageAccess;
         this.filterKeys = filterKeys;
+        this.sourceLookup = sourceLookup;
         this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
         this.durableExecutionService = durableExecutionService;
@@ -2516,6 +2521,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
+        if (queueUrl != null && sourceLookup != null) {
+            sourceLookup.requireQueue(target.functionArn(), eventSourceArn, queueUrl);
+        }
         if (eventSourceArn != null) {
             requireReadableSource(target, eventSourceArn, sourceAccessConfigurations);
         }
