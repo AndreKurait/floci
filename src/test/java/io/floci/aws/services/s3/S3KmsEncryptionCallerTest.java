@@ -35,6 +35,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class S3KmsEncryptionCallerTest {
@@ -161,6 +162,30 @@ class S3KmsEncryptionCallerTest {
         verify(authorization, never()).authorizeDelegatedResource(any(), any(), any());
         assertThrows(AwsException.class, () -> encryption.decrypt(InputStream.nullInputStream(), envelope, 0,
                 new Caller.Session(null, null)));
+    }
+
+    /** A read an AWS service was admitted to asks KMS for nobody: neither the caller being served nor a session. */
+    @Test
+    void aReadAServiceWasAdmittedToAsksNoIdentitysPolicies() {
+        RequestContext request = new RequestContext();
+        request.setAccountId("222222222222");
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        when(authorization.enforces()).thenReturn(true);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        S3KmsEnvelope envelope = new S3KmsEnvelope(1, ROLE_KEY, new byte[] {1}, Map.of(),
+                new byte[S3KmsCipher.PREFIX_SIZE]);
+        when(kms.decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(ROLE_KEY)))
+                .thenReturn(new KmsService.DecryptResult(new byte[32], ROLE_KEY, "SYMMETRIC_DEFAULT"));
+        S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
+                new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null, roleAccess);
+
+        encryption.decryptAdmitted(InputStream.nullInputStream(), envelope, 0);
+
+        verify(kms).decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(ROLE_KEY));
+        verify(authorization, never()).authorizeDelegatedResource(any(), any(), any());
+        verifyNoInteractions(roleAccess);
+        assertEquals("222222222222", request.getAccountId());
     }
 
     /**

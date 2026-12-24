@@ -188,6 +188,17 @@ public class S3KmsEncryption {
     }
 
     /**
+     * As above, for a read an AWS service makes as itself, whose {@code kms:Decrypt} the key's policy has been found to
+     * allow it ({@link S3Service#openObjectForService}): S3 asks for no identity's.
+     */
+    InputStream decryptAdmitted(InputStream body, S3KmsEnvelope envelope, long size) {
+        requireEnvelope(envelope);
+        try (Material material = unwrap(envelope, AwsArnUtils.parse(envelope.keyArn()))) {
+            return S3KmsCipher.decrypt(body, material.plaintextKey(), envelope.noncePrefix(), size);
+        }
+    }
+
+    /**
      * As {@link #decrypt(InputStream, S3KmsEnvelope, long)}, for the source of a replica S3 reads as the role
      * {@code replicationRole}, whose policies decide the {@code kms:Decrypt} S3 asks for.
      */

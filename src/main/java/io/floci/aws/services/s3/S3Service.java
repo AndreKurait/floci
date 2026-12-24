@@ -3463,11 +3463,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     public S3Object getObject(String bucketName, String key, String versionId) {
-        return getObject(bucketName, key, versionId, null);
+        return getObject(bucketName, key, versionId, BodyReader.CALLER);
     }
 
-    private S3Object getObject(String bucketName, String key, String versionId, Caller.Session reader) {
+    private S3Object getObject(String bucketName, String key, String versionId, BodyReader reader) {
         S3Object object = readStoredBody(bucketName, key, versionId);
+        reader.requireAdmitted(object);
         if ("aws:kms".equals(object.getServerSideEncryption())) {
             S3KmsEncryption.requireEnvelope(object.getKmsEnvelope());
             try (InputStream plaintext = decrypted(new ByteArrayInputStream(object.getData()), object, reader)) {
@@ -3678,7 +3679,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * bytes even if the key is overwritten while the stream is read. The caller closes the result.
      */
     public ObjectRead openObject(String bucketName, String key, String versionId) {
-        return openObject(bucketName, key, versionId, null);
+        return openObject(bucketName, key, versionId, BodyReader.CALLER);
     }
 
     /**
@@ -3687,10 +3688,34 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * served. Whether it may read the object itself is for the caller to check.
      */
     public ObjectRead openObjectAs(Caller.Session reader, String bucketName, String key, String versionId) {
-        return openObject(bucketName, key, versionId, Objects.requireNonNull(reader));
+        return openObject(bucketName, key, versionId, new BodyReader(Objects.requireNonNull(reader), null));
     }
 
-    private ObjectRead openObject(String bucketName, String key, String versionId, Caller.Session reader) {
+    /**
+     * {@link #openObject} for an AWS service reading the object as itself, which no request is signed by.
+     * {@code admits} decides, on the version S3 opens, whether the policies of its bucket and of the KMS key it is
+     * encrypted with let the service read it: S3 asks no identity's, and refuses the service as it does a caller.
+     */
+    public ObjectRead openObjectForService(String bucketName, String key, String versionId,
+                                           Predicate<S3Object> admits) {
+        return openObject(bucketName, key, versionId, new BodyReader(null, Objects.requireNonNull(admits)));
+    }
+
+    /**
+     * Who reads an object: the caller of the request being served, {@code session}, an identity no request is signed
+     * by, or an AWS service, {@code admits} saying which objects it may read.
+     */
+    private record BodyReader(Caller.Session session, Predicate<S3Object> admits) {
+        private static final BodyReader CALLER = new BodyReader(null, null);
+
+        private void requireAdmitted(S3Object object) {
+            if (admits != null && !admits.test(object)) {
+                throw accessDeniedException(object.getBucketName(), object.getKey());
+            }
+        }
+    }
+
+    private ObjectRead openObject(String bucketName, String key, String versionId, BodyReader reader) {
         if (inMemory) {
             S3Object obj = getObject(bucketName, key, versionId, reader);
             return new ObjectRead(obj, new ByteArrayInputStream(obj.getData()));
@@ -3717,7 +3742,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 resolveVersionedPathForRead(bucketOwnerAccount, bucketName, key, versionId)), reader);
     }
 
-    private ObjectRead objectRead(S3Object obj, FileChannel channel, Caller.Session reader) {
+    private ObjectRead objectRead(S3Object obj, FileChannel channel, BodyReader reader) {
         try {
             long fileSize = channel.size();
             if (fileSize != S3KmsEncryption.storedSize(obj.getSize(), obj.getKmsEnvelope())) {
@@ -3734,6 +3759,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         InputStream raw = Channels.newInputStream(channel);
         try {
+            reader.requireAdmitted(obj);
             if ("aws:kms".equals(obj.getServerSideEncryption())) {
                 S3KmsEncryption.requireEnvelope(obj.getKmsEnvelope());
             }
@@ -3745,10 +3771,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
-    /** The plaintext of {@code stored}, {@code object}'s bytes, for {@code reader}, null for the request's own caller. */
-    private InputStream decrypted(InputStream stored, S3Object object, Caller.Session reader) {
-        return reader == null ? kms().decrypt(stored, object.getKmsEnvelope(), object.getSize())
-                : kms().decrypt(stored, object.getKmsEnvelope(), object.getSize(), reader);
+    /** The plaintext of {@code stored}, {@code object}'s bytes, for {@code reader}, who has been admitted to it. */
+    private InputStream decrypted(InputStream stored, S3Object object, BodyReader reader) {
+        if (reader.admits() != null) {
+            return kms().decryptAdmitted(stored, object.getKmsEnvelope(), object.getSize());
+        }
+        return reader.session() == null ? kms().decrypt(stored, object.getKmsEnvelope(), object.getSize())
+                : kms().decrypt(stored, object.getKmsEnvelope(), object.getSize(), reader.session());
     }
 
     private static FileChannel openForRead(Path path) {

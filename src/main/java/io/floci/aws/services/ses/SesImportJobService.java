@@ -150,12 +150,15 @@ public class SesImportJobService implements Resettable {
         return (bucket, key, accountId) -> {
             String partition = s3Service.bucketPartition(bucket);
             String objectArn = S3ResourceArns.object(partition, bucket, key);
-            S3Service.ObjectRead read;
             try {
-                read = s3Service.openObject(bucket, key, null);
+                return s3Service.openObjectForService(bucket, key, null, object -> {
+                    S3Service.NamedKmsKey kmsKey = s3Service.objectKmsKey(object);
+                    return serviceAccess.mayReadForImport(objectArn, object, accountId)
+                            && (kmsKey == null || serviceAccess.mayDecryptForImport(kmsKey, accountId));
+                });
             } catch (AwsException e) {
                 // S3 tells a missing bucket before it reads a policy, as it does an anonymous caller: asked first,
-                // currentObjectMissing answers it as openObject did.
+                // currentObjectMissing answers it as openObjectForService did.
                 boolean missing = s3Service.currentObjectMissing(bucket, key);
                 String bucketArn = S3ResourceArns.bucket(partition, bucket);
                 if (!serviceAccess.mayReadForImport(objectArn, null, accountId)
@@ -164,17 +167,6 @@ public class SesImportJobService implements Resettable {
                 }
                 throw e;
             }
-            S3Service.NamedKmsKey kmsKey = s3Service.objectKmsKey(read.object());
-            if (!serviceAccess.mayReadForImport(objectArn, read.object(), accountId)
-                    || kmsKey != null && !serviceAccess.mayDecryptForImport(kmsKey, accountId)) {
-                try {
-                    read.close();
-                } catch (IOException e) {
-                    LOG.debugv(e, "Could not close the import source {0}/{1}", bucket, key);
-                }
-                throw S3Service.accessDeniedException(bucket, key);
-            }
-            return read;
         };
     }
 

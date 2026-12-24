@@ -18,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -32,9 +31,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -306,31 +305,29 @@ class SesImportJobServiceTest {
         assertEquals(List.of(List.of(BUCKET, "dir/add.csv", ACCOUNT)), asked);
     }
 
-    /** A body whose closing {@code closed} records. */
-    private static InputStream closing(AtomicBoolean closed) {
-        return new ByteArrayInputStream(new byte[0]) {
-            @Override
-            public void close() {
-                closed.set(true);
+    /** S3 holding {@code object}, with {@code content}, at {@code key}, which it opens for a service let read it. */
+    private void holds(String key, S3Object object, String content) {
+        when(s3Service.openObjectForService(eq(BUCKET), eq(key), eq(null), any())).thenAnswer(invocation -> {
+            Predicate<S3Object> admits = invocation.getArgument(3);
+            if (!admits.test(object)) {
+                throw S3Service.accessDeniedException(BUCKET, key);
             }
-        };
+            return read(object, content);
+        });
     }
 
-    /** The bucket's policy decides on the version SES opened, in the bucket's partition; a refused body is closed. */
+    /** The bucket's policy decides on the version SES opens, in the bucket's partition. */
     @Test
     void sesReadsNoVersionItsBucketsPolicyRefuses() {
         SesServiceAccess access = mock(SesServiceAccess.class);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws-cn");
         S3Object opened = new S3Object();
-        AtomicBoolean closed = new AtomicBoolean();
-        when(s3Service.openObject(BUCKET, "add.csv", null)).thenReturn(new S3Service.ObjectRead(opened,
-                closing(closed)));
+        holds("add.csv", opened, "");
         SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
 
         AwsException refused = assertThrows(AwsException.class, () -> reader.open(BUCKET, "add.csv", ACCOUNT));
 
         assertEquals("Access Denied", refused.getMessage());
-        assertTrue(closed.get());
         verify(access).mayReadForImport("arn:aws-cn:s3:::imports/add.csv", opened, ACCOUNT);
         verify(access, never()).mayDecryptForImport(any(), any());
     }
@@ -343,7 +340,7 @@ class SesImportJobServiceTest {
     void aMissingObjectIsAccessDeniedUnlessTheBucketsPolicyLetsSesReadAndTellIt() {
         SesServiceAccess access = mock(SesServiceAccess.class);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
-        when(s3Service.openObject(BUCKET, "missing.csv", null)).thenThrow(
+        when(s3Service.openObjectForService(eq(BUCKET), eq("missing.csv"), eq(null), any())).thenThrow(
                 new AwsException("NoSuchKey", "The specified key does not exist.", 404));
         when(s3Service.currentObjectMissing(BUCKET, "missing.csv")).thenReturn(true);
         SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
@@ -366,7 +363,7 @@ class SesImportJobServiceTest {
         SesServiceAccess access = mock(SesServiceAccess.class);
         AwsException noSuchBucket = new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
-        when(s3Service.openObject(BUCKET, "data.csv", null)).thenThrow(noSuchBucket);
+        when(s3Service.openObjectForService(eq(BUCKET), eq("data.csv"), eq(null), any())).thenThrow(noSuchBucket);
         when(s3Service.currentObjectMissing(BUCKET, "data.csv")).thenThrow(noSuchBucket);
 
         assertEquals("NoSuchBucket", assertThrows(AwsException.class,
@@ -377,7 +374,7 @@ class SesImportJobServiceTest {
 
     /**
      * The key decided is the one the version SES opens recorded, so an object replaced after the read was asked for
-     * is never read under its predecessor's key; a refused one's body is closed.
+     * is never read under its predecessor's key.
      */
     @Test
     void sesDecidesTheKeyOfTheVersionItOpens() throws Exception {
@@ -387,15 +384,12 @@ class SesImportJobServiceTest {
         when(access.mayReadForImport("arn:aws:s3:::imports/add.csv", opened, ACCOUNT)).thenReturn(true);
         S3Service.NamedKmsKey key = new S3Service.NamedKmsKey("alias/imports", ACCOUNT, REGION, BUCKET, "add.csv",
                 false, Map.of());
-        AtomicBoolean closed = new AtomicBoolean();
-        when(s3Service.openObject(BUCKET, "add.csv", null)).thenReturn(new S3Service.ObjectRead(opened,
-                closing(closed)));
+        holds("add.csv", opened, "");
         when(s3Service.objectKmsKey(opened)).thenReturn(key);
         SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
 
         AwsException refused = assertThrows(AwsException.class, () -> reader.open(BUCKET, "add.csv", ACCOUNT));
         assertEquals("Access Denied", refused.getMessage());
-        assertTrue(closed.get());
 
         when(access.mayDecryptForImport(key, ACCOUNT)).thenReturn(true);
         assertEquals(opened, reader.open(BUCKET, "add.csv", ACCOUNT).object());
@@ -408,7 +402,7 @@ class SesImportJobServiceTest {
         SesServiceAccess access = mock(SesServiceAccess.class);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
         when(access.mayReadForImport(eq("arn:aws:s3:::imports/add.csv"), any(), eq(ACCOUNT))).thenReturn(true);
-        stubObject("add.csv", "alice@example.com,BOUNCE\n");
+        holds("add.csv", new S3Object(), "alice@example.com,BOUNCE\n");
 
         try (S3Service.ObjectRead read = SesImportJobService.readAsSes(s3Service, access)
                 .open(BUCKET, "add.csv", ACCOUNT)) {
