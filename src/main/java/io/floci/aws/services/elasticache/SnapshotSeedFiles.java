@@ -4,11 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
-import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceReaderKeyAccess;
 import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -32,18 +31,16 @@ class SnapshotSeedFiles {
     private static final List<String> BUCKET_ACTIONS = List.of("s3:GetBucketAcl", "s3:ListBucket");
 
     private final S3Service s3;
-    private final KmsService kms;
+    private final ServiceReaderKeyAccess keys;
     private final ServiceCallAuthorizer serviceCalls;
-    private final IamConditionContextResolver conditions;
     private final RegionResolver regions;
 
     @Inject
-    SnapshotSeedFiles(S3Service s3, KmsService kms, ServiceCallAuthorizer serviceCalls,
-                      IamConditionContextResolver conditions, RegionResolver regions) {
+    SnapshotSeedFiles(S3Service s3, ServiceReaderKeyAccess keys, ServiceCallAuthorizer serviceCalls,
+                      RegionResolver regions) {
         this.s3 = s3;
-        this.kms = kms;
+        this.keys = Objects.requireNonNull(keys);
         this.serviceCalls = Objects.requireNonNull(serviceCalls);
-        this.conditions = conditions;
         this.regions = regions;
     }
 
@@ -63,7 +60,8 @@ class SnapshotSeedFiles {
             throw S3Service.accessDeniedException(bucket, key);
         }
         try (S3Service.ObjectRead read = s3.openObjectForService(bucket, key, null,
-                object -> mayRead(principal, objectArn, object) && mayDecrypt(principal, partition, object))) {
+                object -> mayRead(principal, objectArn, object)
+                        && keys.mayDecrypt(object, principal, null, regions.getAccountId()))) {
             return read.body().readAllBytes();
         } catch (AwsException e) {
             if ("NoSuchKey".equals(e.getErrorCode()) && !allows(principal, GET_OBJECT, objectArn, Map.of())) {
@@ -79,18 +77,6 @@ class SnapshotSeedFiles {
         Map<String, List<String>> tags =
                 IamConditionContextResolver.existingObjectTags(GET_OBJECT, object.getTags());
         return allows(principal, GET_OBJECT, objectArn, tags == null ? Map.of() : tags);
-    }
-
-    /** Whether the policy of the key {@code object} is encrypted with, if any, lets the service have it decrypted. */
-    private boolean mayDecrypt(String principal, String partition, S3Object object) {
-        S3Service.NamedKmsKey key = s3.objectKmsKey(object);
-        if (key == null) {
-            return true;
-        }
-        String keyArn = kms.findKeyArnOfAccount(key.name(), key.account(), key.region()).orElse(key.name());
-        return IamAuthorizedActions.forwarded(GET_OBJECT).stream().allMatch(use -> allows(principal, use.action(),
-                keyArn, conditions.forwardedConditions(use, keyArn, key.region(), partition, regions.getAccountId(),
-                        s3.forwardedKmsRequest(use.context(), key))));
     }
 
     private boolean allows(String principal, String action, String resourceArn, Map<String, List<String>> keys) {

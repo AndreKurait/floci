@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudfront;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
@@ -24,6 +25,7 @@ import io.floci.aws.services.s3.ByteRange;
 import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceReaderKeyAccess;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.HttpServer;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -70,9 +72,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Serves viewer requests routed to a CloudFront distribution (via {@link CloudFrontDistributionFilter})
@@ -147,6 +151,7 @@ public class CloudFrontServingController {
     private final TlsProxyServer tlsProxyServer;
     private final S3PresignRelay presignRelay;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final ServiceReaderKeyAccess originKeys;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -157,10 +162,12 @@ public class CloudFrontServingController {
                                        ApiGatewayExecuteApiHostFilter executeApiHostFilter,
                                        EmulatorConfig emulatorConfig, CurrentVertxRequest currentVertxRequest,
                                        HttpServer httpServer, TlsProxyServer tlsProxyServer,
-                                       S3PresignRelay presignRelay, IamEnforcementFilter iamEnforcementFilter) {
+                                       S3PresignRelay presignRelay, IamEnforcementFilter iamEnforcementFilter,
+                                       ServiceReaderKeyAccess originKeys) {
         this.service = service;
         this.presignRelay = presignRelay;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.originKeys = Objects.requireNonNull(originKeys);
         this.s3Service = s3Service;
         this.lambdaWebService = lambdaWebService;
         this.apiGatewayService = apiGatewayService;
@@ -698,12 +705,14 @@ public class CloudFrontServingController {
         }
         OriginResponse response;
         try {
-            authorizeS3OriginRead(
+            Optional<Predicate<S3Object>> decryptable = authorizeS3OriginRead(
                     distribution, origin, bucket, key, viewerAuthorization);
             if (includeBody) {
                 // The body is streamed to the viewer, so an object of any size is served without
                 // being read into the heap; the metadata and the stream come from one snapshot.
-                response = s3ObjectResponse(s3Service.openObject(bucket, key, null), viewerRange);
+                response = s3ObjectResponse(decryptable.isPresent()
+                        ? s3Service.openObjectForService(bucket, key, null, decryptable.get())
+                        : s3Service.openObject(bucket, key, null), viewerRange);
             } else {
                 response = s3HeadResponse(s3Service.headObject(bucket, key), viewerRange);
             }
@@ -782,7 +791,14 @@ public class CloudFrontServingController {
         }
     }
 
-    private void authorizeS3OriginRead(
+    /**
+     * Refuses the read of an S3 origin its requester may not make. S3 asks AWS KMS for the key of an encrypted object
+     * as that requester too, which the result answers, told the object: CloudFront reading for {@code distribution},
+     * which the key's policy is to allow, or an origin access identity or an anonymous requester, which can read no
+     * such object. It is empty for a viewer's forwarded signature, whose principal is the caller of the request being
+     * served.
+     */
+    private Optional<Predicate<S3Object>> authorizeS3OriginRead(
             Distribution distribution,
             Origin origin,
             String bucket,
@@ -797,19 +813,20 @@ public class CloudFrontServingController {
             boolean cloudFrontSigns = "always".equalsIgnoreCase(signingBehavior)
                     || ("no-override".equalsIgnoreCase(signingBehavior) && !viewerSigned);
             if (cloudFrontSigns) {
-                s3Service.authorizeCloudFrontOacGetObject(
-                        bucket, key, distribution.getArn());
-                return;
+                String distributionArn = distribution.getArn();
+                s3Service.authorizeCloudFrontOacGetObject(bucket, key, distributionArn);
+                String account = AwsArnUtils.parse(distributionArn).accountId();
+                return Optional.of(object -> originKeys.mayDecrypt(object, "cloudfront", distributionArn, account));
             }
             if ("no-override".equalsIgnoreCase(signingBehavior) && viewerSigned) {
                 // A viewer signing with temporary credentials sends the session token beside its signature.
                 s3Service.authorizeCloudFrontViewerGetObject(bucket, key, viewerAuthorization,
                         currentVertxRequest.getCurrent().request().getHeader("X-Amz-Security-Token"));
                 authorizeViewerIdentity(bucket, key, viewerAuthorization);
-                return;
+                return Optional.empty();
             }
             s3Service.authorizeAnonymousGetObject(bucket, key);
-            return;
+            return Optional.of(this::readableWithoutKey);
         }
 
         String oaiId = originAccessIdentityId(origin);
@@ -818,9 +835,15 @@ public class CloudFrontServingController {
                     () -> service.getCloudFrontOriginAccessIdentity(oaiId));
             s3Service.authorizeCloudFrontOaiGetObject(
                     bucket, key, oaiId, oai.getS3CanonicalUserId());
-            return;
+            return Optional.of(this::readableWithoutKey);
         }
         s3Service.authorizeAnonymousGetObject(bucket, key);
+        return Optional.of(this::readableWithoutKey);
+    }
+
+    /** Whether {@code object} takes no AWS KMS key to read, which with IAM enforcement off none does. */
+    private boolean readableWithoutKey(S3Object object) {
+        return !iamEnforcementFilter.enforces() || s3Service.objectKmsKey(object) == null;
     }
 
     /**

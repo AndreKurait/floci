@@ -517,7 +517,12 @@ viewer field encryption and profile-reference deletion constraints are outside t
   `aws:PrincipalIsAWSService` true, and the OAI as its user, by its ARN. Either read carries the
   `s3:ExistingObjectTag/<key>` tags of the object it reads, as any read of the object does. OAC `always`, `never`,
   and unsigned `no-override` requests follow their documented signing behavior; signed `no-override`
-  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. Where the bucket's
+  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. Under IAM enforcement an
+  object encrypted with SSE-KMS is served to an OAC only where the key's policy lets `cloudfront.amazonaws.com`
+  `kms:Decrypt` with it, for the distribution as `AWS:SourceArn` where it says so
+  ([SSE-KMS](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)),
+  to a signed `no-override` viewer whose principal may, and never to an OAI, which does not support it, or an anonymous
+  viewer. Where the bucket's
   Block Public Access ignores public ACLs, an OAI's grant in a public ACL is ignored with the rest of that ACL.
 - CloudFront evaluates no viewer signature itself, so IAM enforcement maps no action to a viewer request.
   A signed `no-override` viewer's signature is evaluated at the S3 origin instead, as S3 evaluates it on

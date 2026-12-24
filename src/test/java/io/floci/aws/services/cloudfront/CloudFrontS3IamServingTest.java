@@ -2,16 +2,21 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * CloudFront's reads of an S3 origin, anonymous, through an origin access control or identity, and with a viewer's
@@ -20,6 +25,9 @@ import static io.restassured.RestAssured.given;
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFrontS3IamServingTest extends CloudFrontS3AuthServingTest {
+
+    @Inject
+    KmsService kmsService;
 
     @Test
     void aForwardedViewerSignatureNeedsItsPrincipalsIdentityGrant() {
@@ -121,6 +129,98 @@ class CloudFrontS3IamServingTest extends CloudFrontS3AuthServingTest {
         given().header("Host", distribution.getDomainName())
                 .header("Authorization", viewerAuthorization(sessionKey))
                 .when().get("/index.html").then().statusCode(403);
+    }
+
+    /**
+     * S3 asks AWS KMS for the key of an encrypted object as CloudFront, for the distribution, whoever views it, so the
+     * key's policy decides: "you must make sure that the CloudFront distribution has permission to use the AWS KMS
+     * key" (Amazon CloudFront developer guide, "Restrict access to an Amazon S3 origin").
+     */
+    @Test
+    void anOacReadOfAnEncryptedObjectNeedsTheKeysPolicyToAllowTheDistribution() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-key-" + suffix;
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
+        s3Service.putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                 "Principal":{"Service":"cloudfront.amazonaws.com"},"Action":"s3:GetObject",
+                 "Resource":"arn:aws:s3:::%s/*"}}""".formatted(bucket));
+        String key = encryptedObject(bucket, "secret.html");
+
+        for (String viewer : new String[] {null, viewerAuthorization("000000000000")}) {
+            assertEquals(403, view(distribution, "/secret.html", viewer).statusCode());
+        }
+
+        letCloudFrontDecrypt(key, "arn:aws:cloudfront::000000000000:distribution/EANOTHER");
+        assertEquals(403, view(distribution, "/secret.html", null).statusCode());
+
+        letCloudFrontDecrypt(key, distribution.getArn());
+        Response served = view(distribution, "/secret.html", null);
+        assertEquals(200, served.statusCode());
+        assertEquals("SECRET", served.asString());
+    }
+
+    /** An origin access identity "doesn't support [...] SSE-KMS", and S3 takes no unsigned read of such an object. */
+    @Test
+    void noOtherOriginReadIsServedAnEncryptedObjectAsItsViewer() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-anonymous-key-" + suffix;
+        Distribution distribution = distribution(bucket, true, null, null);
+        encryptedObject(bucket, "secret.html");
+
+        assertEquals(200, view(distribution, "/index.html", null).statusCode());
+        for (String viewer : new String[] {null, viewerAuthorization("000000000000")}) {
+            assertEquals(403, view(distribution, "/secret.html", viewer).statusCode());
+        }
+    }
+
+    /** S3 asks AWS KMS as the principal whose signature is forwarded to it. */
+    @Test
+    void aForwardedViewerSignatureReadsAnEncryptedObjectWithItsPrincipalsUseOfTheKey() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-viewer-key-" + suffix;
+        Distribution distribution =
+                distribution(bucket, false, originAccessControl(suffix, "no-override").getId(), null);
+        String key = encryptedObject(bucket, "secret.html");
+        IamUser user = iamService.createUser("cf-viewer-key-" + suffix, "/");
+        String viewer = viewerAuthorization(iamService.createAccessKey(user.getUserName()).getAccessKeyId());
+
+        iamService.putUserPolicy(user.getUserName(), "read", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""");
+        assertEquals(403, view(distribution, "/secret.html", viewer).statusCode());
+
+        iamService.putUserPolicy(user.getUserName(), "read", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"},
+                 {"Effect":"Allow","Action":"kms:Decrypt","Resource":"%s"}]}""".formatted(key));
+        assertEquals("SECRET", view(distribution, "/secret.html", viewer).asString());
+    }
+
+    private static Response view(Distribution distribution, String path, String viewerAuthorization) {
+        RequestSpecification viewer = given().header("Host", distribution.getDomainName());
+        if (viewerAuthorization != null) {
+            viewer.header("Authorization", viewerAuthorization);
+        }
+        return viewer.get(path);
+    }
+
+    /** Stores an object encrypted with a key of its own, and returns the key's ARN. */
+    private String encryptedObject(String bucket, String name) {
+        String key = kmsService.createKey("", "us-east-1").getArn();
+        given().header("Authorization", EnforcementFixtures.auth("000000000000", "s3"))
+                .header("x-amz-server-side-encryption", "aws:kms")
+                .header("x-amz-server-side-encryption-aws-kms-key-id", key)
+                .body("SECRET").put("/" + bucket + "/" + name).then().statusCode(200);
+        return key;
+    }
+
+    private void letCloudFrontDecrypt(String key, String distributionArn) {
+        kmsService.putKeyPolicy(key, """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"kms:*",
+                  "Resource":"*"},
+                 {"Effect":"Allow","Principal":{"Service":"cloudfront.amazonaws.com"},"Action":"kms:Decrypt",
+                  "Resource":"*","Condition":{"StringEquals":{"AWS:SourceArn":"%s"}}}]}"""
+                .formatted(distributionArn), "us-east-1");
     }
 
     /**
