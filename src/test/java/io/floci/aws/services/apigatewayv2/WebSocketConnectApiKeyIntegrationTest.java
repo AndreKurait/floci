@@ -3,9 +3,11 @@ package io.floci.aws.services.apigatewayv2;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.net.http.WebSocketHandshakeException;
 import java.util.concurrent.ExecutionException;
@@ -50,8 +52,10 @@ class WebSocketConnectApiKeyIntegrationTest {
 
     private void assertRefused(String apiId, String keyValue) {
         ExecutionException refused = assertThrows(ExecutionException.class, () -> connect(apiId, keyValue));
-        assertEquals(403, assertInstanceOf(WebSocketHandshakeException.class, refused.getCause())
-                .getResponse().statusCode());
+        HttpResponse<?> response =
+                assertInstanceOf(WebSocketHandshakeException.class, refused.getCause()).getResponse();
+        assertEquals(403, response.statusCode());
+        assertEquals("Forbidden", JsonPath.from(String.valueOf(response.body())).getString("message"));
     }
 
     private WebSocket connect(String apiId, String keyValue) throws Exception {

@@ -41,6 +41,7 @@ import java.util.concurrent.Callable;
 import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
 
 class WebSocketHandlerFailureTest {
@@ -122,7 +123,7 @@ class WebSocketHandlerFailureTest {
             verifyNoInteractions(response, invoker, connections);
             completeTask();
             verify(response).setStatusCode(500);
-            verify(response).end();
+            verify(response).end(startsWith("{\"message\":\"Internal server error\",\"connectionId\":\""));
             verify(request, never()).toWebSocket();
             verifyNoInteractions(invoker, connections);
         });
@@ -142,7 +143,7 @@ class WebSocketHandlerFailureTest {
             verifyNoInteractions(response, invoker, connections);
             completeTask();
             verify(response).setStatusCode(500);
-            verify(response).end();
+            verify(response).end(startsWith("{\"message\":\"Internal server error\",\"connectionId\":\""));
             verify(request, never()).toWebSocket();
             verifyNoInteractions(connections);
         });
@@ -223,6 +224,22 @@ class WebSocketHandlerFailureTest {
                 "connection", failure.getMessage());
     }
 
+    /** What the $connect integration refuses with reaches the client: its status and its body. */
+    @Test
+    void connectRefusalKeepsTheIntegrationsStatusAndBody() {
+        route("$connect");
+        when(invoker.invoke(eq(REGION), eq("api"), eq("prod"), anyString(),
+                same(integration), nullable(String.class), anyMap(), anyMap(), anyMap()))
+                .thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(403, "denied", null, Map.of()));
+
+        upgrade();
+        completeTask();
+
+        verify(response).setStatusCode(403);
+        verify(response).end("denied");
+        verify(request, never()).toWebSocket();
+    }
+
     @Test
     void modeledAuthorizerDenialDoesNotInvokeOrLogFailure() {
         Route route = route("$connect");
@@ -235,7 +252,7 @@ class WebSocketHandlerFailureTest {
             upgrade();
             completeTask();
             verify(response).setStatusCode(403);
-            verify(response).end();
+            verify(response).end(startsWith("{\"message\":\"Forbidden\",\"connectionId\":\""));
             verifyNoInteractions(invoker, connections);
         });
         assertNoFailureWarning(records);

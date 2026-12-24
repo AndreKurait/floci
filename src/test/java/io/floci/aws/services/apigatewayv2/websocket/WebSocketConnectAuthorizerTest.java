@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -70,7 +71,7 @@ class WebSocketConnectAuthorizerTest {
         handler.connect(ctx, customRoute(), connection, null, Map.of());
 
         verify(response).setStatusCode(403);
-        verify(response).end();
+        verify(response).end(startsWith("{\"message\":\"Forbidden\",\"connectionId\":\""));
         verify(handler, never()).completeUpgrade(any(), any());
     }
 
@@ -95,7 +96,7 @@ class WebSocketConnectAuthorizerTest {
         handler.connect(ctx, route, connection, null, Map.of());
 
         verify(response).setStatusCode(500);
-        verify(response).end();
+        verify(response).end(startsWith("{\"message\":\"Internal server error\",\"connectionId\":\""));
         verify(handler, never()).completeUpgrade(any(), any());
         verifyNoInteractions(authorizerService);
     }
@@ -109,7 +110,7 @@ class WebSocketConnectAuthorizerTest {
         handler.connect(ctx, customRoute(), connection, null, Map.of());
 
         verify(response).setStatusCode(500);
-        verify(response).end();
+        verify(response).end(startsWith("{\"message\":\"Internal server error\",\"connectionId\":\""));
         verify(handler, never()).completeUpgrade(any(), any());
     }
 
@@ -130,7 +131,7 @@ class WebSocketConnectAuthorizerTest {
         handler.connect(ctx, route, connection, null, Map.of());
 
         verify(response).setStatusCode(500);
-        verify(response).end();
+        verify(response).end(startsWith("{\"message\":\"Internal server error\",\"connectionId\":\""));
         verify(handler, never()).completeUpgrade(any(), any());
         verifyNoInteractions(authorizerService);
     }

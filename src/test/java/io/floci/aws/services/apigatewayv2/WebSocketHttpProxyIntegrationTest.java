@@ -312,9 +312,11 @@ class WebSocketHttpProxyIntegrationTest {
     }
 
     @Test
-    void connectRoutePropagatesBackendRejectionStatusCode() throws Exception {
-        assertEquals(401, rejectedUpgradeStatus("/ws/" + apiId + "/beta?token=reject"));
-        assertEquals(403, rejectedUpgradeStatus("/ws/" + apiId + "/beta?token=forbidden"));
+    void connectRoutePropagatesBackendRejectionStatusCodeAndBody() throws Exception {
+        UpgradeRejectedException unauthorized = rejectedUpgrade("/ws/" + apiId + "/beta?token=reject");
+        assertEquals(401, unauthorized.getStatus());
+        assertEquals("{\"detail\":\"Unauthorized\"}", unauthorized.getBody().toString());
+        assertEquals(403, rejectedUpgrade("/ws/" + apiId + "/beta?token=forbidden").getStatus());
     }
 
     @Test
@@ -393,12 +395,12 @@ class WebSocketHttpProxyIntegrationTest {
                         .target("integrations/" + connectIntegration));
             }
 
-            assertEquals(500, rejectedUpgradeStatus("/ws/" + badBackendApiId + "/beta"));
+            assertEquals(500, rejectedUpgrade("/ws/" + badBackendApiId + "/beta").getStatus());
             serverThread.join(5000);
         }
     }
 
-    private int rejectedUpgradeStatus(String uri) throws Exception {
+    private UpgradeRejectedException rejectedUpgrade(String uri) throws Exception {
         WebSocketClient client = vertx.createWebSocketClient();
         try {
             WebSocketConnectOptions options = new WebSocketConnectOptions()
@@ -407,7 +409,7 @@ class WebSocketHttpProxyIntegrationTest {
                     .setURI(uri);
             ExecutionException failure = assertThrows(ExecutionException.class, () ->
                     client.connect(options).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS));
-            return assertInstanceOf(UpgradeRejectedException.class, failure.getCause()).getStatus();
+            return assertInstanceOf(UpgradeRejectedException.class, failure.getCause());
         } finally {
             client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }

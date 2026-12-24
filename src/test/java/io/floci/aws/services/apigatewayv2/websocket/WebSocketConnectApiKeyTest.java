@@ -20,6 +20,7 @@ import java.util.concurrent.Callable;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -132,7 +133,7 @@ class WebSocketConnectApiKeyTest {
 
     private void assertRefused() {
         verify(response).setStatusCode(403);
-        verify(response).end();
+        verify(response).end(startsWith("{\"message\":\"Forbidden\",\"connectionId\":\""));
         verify(handler, never()).completeUpgrade(any(), any());
     }
 

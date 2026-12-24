@@ -30,6 +30,7 @@ import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.ext.web.Router;
@@ -259,8 +260,7 @@ public class WebSocketHandler {
         if (webSocketDomain) {
             // A domain's mappings are all WebSocket or none are, so no other API serves the path: AWS refuses it.
             LOG.debugv("WebSocket upgrade rejected: no API mapping of {0} covers {1}", host, ctx.request().path());
-            ctx.response().setStatusCode(403).putHeader("Content-Type", "application/json")
-                    .end("{\"message\":\"Forbidden\"}");
+            refuseUnknown(ctx);
             return;
         }
         if (mapping == null || mapping.getStage() == null || mapping.getStage().isEmpty()
@@ -314,7 +314,7 @@ public class WebSocketHandler {
 
         String stageName = ctx.pathParam("stage");
         if (stageName == null || stageName.isEmpty()) {
-            ctx.response().setStatusCode(403).end();
+            refuseUnknown(ctx);
             return;
         }
 
@@ -353,7 +353,7 @@ public class WebSocketHandler {
         String[] segments = pathAfterPrefix.split("/", 2);
 
         if (segments.length < 2 || segments[0].isEmpty() || segments[1].isEmpty()) {
-            ctx.response().setStatusCode(403).end();
+            refuseUnknown(ctx);
             return;
         }
 
@@ -379,23 +379,25 @@ public class WebSocketHandler {
             api = apiGatewayV2Service.getApi(region, apiId);
         } catch (AwsException e) {
             LOG.debugv("WebSocket upgrade rejected: API {0} not found in region {1}", apiId, region);
-            ctx.response().setStatusCode(403).end();
+            refuseUnknown(ctx);
             return;
         }
 
         if (!"WEBSOCKET".equals(api.getProtocolType())) {
             LOG.debugv("WebSocket upgrade rejected: API {0} is not WEBSOCKET protocol (is {1})",
                     apiId, api.getProtocolType());
-            ctx.response().setStatusCode(403).end();
+            refuseUnknown(ctx);
             return;
         }
+
+        // Generate a unique connectionId (AWS format: base64-encoded random bytes, ~10-14 chars)
+        String connectionId = WebSocketProxyEventBuilder.newId();
 
         // A client reaching the default execute-api endpoint of an API that disabled it "will receive a 403 Forbidden
         // status code"; a connection through a custom domain mapped to the API is not a call to that endpoint.
         if (domainName == null && api.isDisableExecuteApiEndpoint()) {
             LOG.debugv("WebSocket upgrade rejected: API {0} disabled its default execute-api endpoint", apiId);
-            ctx.response().setStatusCode(403).putHeader("Content-Type", "application/json")
-                    .end("{\"message\":\"Forbidden\"}");
+            refuseConnection(ctx, 403, connectionId);
             return;
         }
 
@@ -405,7 +407,7 @@ public class WebSocketHandler {
             stage = apiGatewayV2Service.getStage(region, apiId, stageName);
         } catch (AwsException e) {
             LOG.debugv("WebSocket upgrade rejected: stage {0} not found on API {1}", stageName, apiId);
-            ctx.response().setStatusCode(403).end();
+            refuseUnknown(ctx);
             return;
         }
 
@@ -413,8 +415,6 @@ public class WebSocketHandler {
         ExecuteApiSigV4Authorizer.Request signedRequest = ExecuteApiSigV4Authorizer.Request.of(ctx.request());
         String method = ctx.request().method().name();
 
-        // Generate a unique connectionId (AWS format: base64-encoded random bytes, ~10-14 chars)
-        String connectionId = WebSocketProxyEventBuilder.newId();
         long connectedAt = clock.millis();
 
         // Extract source IP and user agent from the upgrade request
@@ -447,14 +447,14 @@ public class WebSocketHandler {
                             LOG.debugv("WebSocket upgrade refused by AWS_IAM on API {0}: {1}", apiId,
                                     check.refusal());
                             count(connection, WebSocketMetric.CLIENT_ERROR);
-                            ctx.response().setStatusCode(403).end();
+                            refuse(ctx, 403, errorBody(iamMessage(check.verified()), connectionId));
                             return;
                         }
                         keepCaller(ctx, check.verified(), connectRoute);
                         connect(ctx, connectRoute, connection, upgrade, stageVariables);
                     }).onFailure(e -> {
                         LOG.warnv(e, "AWS_IAM check of a WebSocket upgrade failed for API {0}", apiId);
-                        ctx.response().setStatusCode(500).end();
+                        refuseConnection(ctx, 500, connection.getConnectionId());
                     });
             return;
         }
@@ -465,6 +465,49 @@ public class WebSocketHandler {
 
     /** The caller a {@code $connect} route's IAM check verified, and why the check refused it, null when it did not. */
     private record ConnectCheck(ExecuteApiSigV4Authorizer.Result verified, String refusal) {
+    }
+
+    /** Refuses an upgrade that names no stage of a WebSocket API, so there is no connection to name. */
+    private static void refuseUnknown(RoutingContext ctx) {
+        refuse(ctx, 403, ApiGatewayExecuteApiHostFilter.FORBIDDEN_BODY);
+    }
+
+    /**
+     * Refuses a connection that has its id: AWS says why in {@code message}, with the ids of the connection and the
+     * request beside it.
+     */
+    private static void refuseConnection(RoutingContext ctx, int status, String connectionId) {
+        String message = switch (status) {
+            case 401 -> "Unauthorized";
+            case 403 -> "Forbidden";
+            default -> "Internal server error";
+        };
+        refuse(ctx, status, errorBody(message, connectionId));
+    }
+
+    private static void refuse(RoutingContext ctx, int status, String body) {
+        HttpServerResponse response = ctx.response();
+        response.setStatusCode(status);
+        response.putHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
+        response.end(body);
+    }
+
+    private static String errorBody(String message, String connectionId) {
+        return String.format("{\"message\":\"%s\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
+                message, connectionId, UUID.randomUUID());
+    }
+
+    /**
+     * What AWS tells a client the IAM check of a {@code $connect} route refuses. For a signature that does not match
+     * AWS goes on with the canonical request and the string to sign, which Floci leaves out as it does for a REST API.
+     */
+    private static String iamMessage(ExecuteApiSigV4Authorizer.Result verified) {
+        return switch (verified.failure()) {
+            case MISSING -> "Missing Authentication Token";
+            case MISMATCH -> "The request signature we calculated does not match the signature you provided. Check your"
+                    + " AWS Secret Access Key and signing method. Consult the service documentation for details.";
+            case null, default -> "Forbidden";
+        };
     }
 
     /** The upgrade request's signature, checked as a REST or HTTP API request's is. */
@@ -526,7 +569,7 @@ public class WebSocketHandler {
                 // A WebSocket route has no other authorization type: one stored as another is refused, not served.
                 LOG.warnv("$connect route of WebSocket API {0} names authorization type {1}, which a WebSocket route "
                         + "does not have; refusing the connection", apiId, connectRoute.getAuthorizationType());
-                ctx.response().setStatusCode(500).end();
+                refuseConnection(ctx, 500, connection.getConnectionId());
                 return;
             }
             if ("CUSTOM".equals(connectRoute.getAuthorizationType())
@@ -534,7 +577,7 @@ public class WebSocketHandler {
                 // A route under CUSTOM authorization connects only on its authorizer's decision, and it names none.
                 LOG.warnv("$connect route of WebSocket API {0} uses CUSTOM authorization and names no authorizer; "
                         + "refusing the connection", apiId);
-                ctx.response().setStatusCode(500).end();
+                refuseConnection(ctx, 500, connection.getConnectionId());
                 return;
             }
             // Check if the $connect route has a Lambda REQUEST authorizer configured
@@ -557,12 +600,12 @@ public class WebSocketHandler {
                         if (authResult.statusCode() / 100 == 4) {
                             count(connection, WebSocketMetric.CLIENT_ERROR);
                         }
-                        ctx.response().setStatusCode(authResult.statusCode()).end();
+                        refuseConnection(ctx, authResult.statusCode(), connection.getConnectionId());
                         return;
                     }
                     if (lacksRequiredApiKey(ctx, connectRoute, connection, authResult.usageIdentifierKey())) {
                         count(connection, WebSocketMetric.CLIENT_ERROR);
-                        ctx.response().setStatusCode(403).end();
+                        refuseConnection(ctx, 403, connection.getConnectionId());
                         return;
                     }
                     // Authorizer allowed — the connection keeps what it returned for every later event
@@ -576,11 +619,11 @@ public class WebSocketHandler {
                 }).onFailure(e -> {
                     LOG.warnv(e, "Lambda authorizer invocation failed for API {0}: {1}",
                             apiId, e.getMessage());
-                    ctx.response().setStatusCode(500).end();
+                    refuseConnection(ctx, 500, connection.getConnectionId());
                 });
             } else if (lacksRequiredApiKey(ctx, connectRoute, connection, null)) {
                 count(connection, WebSocketMetric.CLIENT_ERROR);
-                ctx.response().setStatusCode(403).end();
+                refuseConnection(ctx, 403, connection.getConnectionId());
             } else if (connectRoute.getTarget() == null) {
                 // No authorizer and no integration
                 completeUpgrade(ctx, connection);
@@ -648,7 +691,7 @@ public class WebSocketHandler {
         } catch (AwsException e) {
             LOG.warnv("$connect integration {0} not found for API {1}", integrationId, apiId);
             count(connection, WebSocketMetric.EXECUTION_ERROR);
-            ctx.response().setStatusCode(500).end();
+            refuseConnection(ctx, 500, connectionId);
             return;
         }
 
@@ -669,26 +712,28 @@ public class WebSocketHandler {
             // Check for function error (Lambda invocation error)
             if (result.functionError() != null) {
                 logFunctionError("$connect", connectionId, result.functionError());
-                ctx.response().setStatusCode(500).end();
+                refuseConnection(ctx, 500, connectionId);
                 return;
             }
             // Check the response status code
             if (result.statusCode() >= 200 && result.statusCode() <= 299) {
                 // 2xx — complete the WebSocket upgrade with response headers from Lambda
                 completeUpgradeWithHeaders(ctx, connection, result.headers());
+            } else if (result.statusCode() >= 400 && result.statusCode() <= 599) {
+                // The client gets the refusal as the backend gave it: its status code and its body
+                LOG.debugv("$connect route refused the upgrade with status {0} for API {1}", result.statusCode(),
+                        apiId);
+                ctx.response().setStatusCode(result.statusCode());
+                ctx.response().end(result.body() == null ? "" : result.body());
             } else {
-                // Non-2xx: reject the upgrade with the backend's 4xx/5xx status code
-                int rejectStatus = (result.statusCode() >= 400 && result.statusCode() <= 599)
-                        ? result.statusCode()
-                        : 502;
-                LOG.debugv("$connect route returned status {0}, rejecting upgrade with {1} for API {2}",
-                        result.statusCode(), rejectStatus, apiId);
-                ctx.response().setStatusCode(rejectStatus).end();
+                LOG.debugv("$connect route returned status {0}, rejecting upgrade with 502 for API {1}",
+                        result.statusCode(), apiId);
+                refuseConnection(ctx, 502, connectionId);
             }
         }).onFailure(e -> {
             LOG.warnv(e, "$connect integration invocation failed for API {0}: {1}", apiId, e.getMessage());
             count(connection, WebSocketMetric.EXECUTION_ERROR);
-            ctx.response().setStatusCode(500).end();
+            refuseConnection(ctx, 500, connectionId);
         });
     }
 
@@ -896,20 +941,9 @@ public class WebSocketHandler {
         // If no route found (no match and no $default)
         if (route == null) {
             count(connection, WebSocketMetric.CLIENT_ERROR);
-            String requestId = UUID.randomUUID().toString();
-            if (routeKey == null) {
-                // Message is non-JSON or field not found, and no $default
-                String errorFrame = String.format(
-                        "{\"message\":\"Could not route message\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
-                        connectionId, requestId);
-                safeWriteTextMessage(ws, errorFrame, connectionId);
-            } else {
-                // Route key extracted but no matching route and no $default
-                String errorFrame = String.format(
-                        "{\"message\":\"No route found\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
-                        connectionId, requestId);
-                safeWriteTextMessage(ws, errorFrame, connectionId);
-            }
+            // No route key: the message is not JSON or lacks the field the selection expression reads
+            String error = routeKey == null ? "Could not route message" : "No route found";
+            safeWriteTextMessage(ws, errorBody(error, connectionId), connectionId);
             return;
         }
 
@@ -930,11 +964,7 @@ public class WebSocketHandler {
             LOG.warnv("Integration {0} not found for route {1}: {2}",
                     integrationId, route.getRouteKey(), e.getMessage());
             count(connection, WebSocketMetric.EXECUTION_ERROR);
-            String requestId = UUID.randomUUID().toString();
-            String errorFrame = String.format(
-                    "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
-                    connectionId, requestId);
-            safeWriteTextMessage(ws, errorFrame, connectionId);
+            sendIntegrationError(ws, connectionId);
             return;
         }
 
@@ -1061,11 +1091,7 @@ public class WebSocketHandler {
     }
 
     private void sendIntegrationError(ServerWebSocket ws, String connectionId) {
-        String requestId = UUID.randomUUID().toString();
-        String errorFrame = String.format(
-                "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
-                connectionId, requestId);
-        safeWriteTextMessage(ws, errorFrame, connectionId);
+        safeWriteTextMessage(ws, errorBody("Internal server error", connectionId), connectionId);
     }
 
     /**

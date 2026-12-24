@@ -10,6 +10,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +26,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -134,7 +136,7 @@ class WebSocketConnectIamIntegrationTest {
     void aCallerWhosePoliciesDoNotAllowTheConnectRouteIsRefused() {
         String role = role("connect-refused", NO_EXECUTE_API_GRANT);
 
-        assertRefused(() -> connect(signed(session(role), apiId)));
+        assertRefused("Forbidden", () -> connect(signed(session(role), apiId)));
     }
 
     /** The route is named as the guide names a WebSocket route: a grant for another route does not cover it. */
@@ -143,12 +145,12 @@ class WebSocketConnectIamIntegrationTest {
         String role = role("connect-other-route", invoking(
                 "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/" + STAGE + "/$default"));
 
-        assertRefused(() -> connect(signed(session(role), apiId)));
+        assertRefused("Forbidden", () -> connect(signed(session(role), apiId)));
     }
 
     @Test
     void anUnsignedClientIsRefused() {
-        assertRefused(() -> connect(null));
+        assertRefused("Missing Authentication Token", () -> connect(null));
     }
 
     /** A signature binds the API it was made for: one made for another API's path does not open this one. */
@@ -156,7 +158,9 @@ class WebSocketConnectIamIntegrationTest {
     void aSignatureForAnotherApiIsRefused() {
         String role = role("connect-other-api", invoking(connectArn(apiId)));
 
-        assertRefused(() -> connect(signed(session(role), "otherapi")));
+        assertRefused("The request signature we calculated does not match the signature you provided. Check your AWS"
+                + " Secret Access Key and signing method. Consult the service documentation for details.",
+                () -> connect(signed(session(role), "otherapi")));
     }
 
     /**
@@ -177,15 +181,18 @@ class WebSocketConnectIamIntegrationTest {
         deletions.push(() -> apiGateway().delete("/restapis/" + restApiId).then().statusCode(202));
         assertEquals(apiId, restApiId);
 
-        assertRefused(() -> connect(signed(session(role), apiId)));
+        assertRefused("Forbidden", () -> connect(signed(session(role), apiId)));
     }
 
-    /** The upgrade is refused with a {@code 403} handshake, not a failure inside Floci. */
-    private static void assertRefused(Executable connect) {
+    /** The upgrade is refused with a {@code 403} handshake that gives the reason, not a failure inside Floci. */
+    private static void assertRefused(String message, Executable connect) {
         ExecutionException refused = assertThrows(ExecutionException.class, connect);
         WebSocketHandshakeException handshake = assertInstanceOf(WebSocketHandshakeException.class,
                 refused.getCause());
         assertEquals(403, handshake.getResponse().statusCode());
+        JsonPath body = JsonPath.from(String.valueOf(handshake.getResponse().body()));
+        assertEquals(Set.of("message", "connectionId", "requestId"), body.getMap("").keySet());
+        assertEquals(message, body.getString("message"));
     }
 
     /** A WebSocket API of {@code region} with the stage and an {@code AWS_IAM} {@code $connect} route to a mock. */
