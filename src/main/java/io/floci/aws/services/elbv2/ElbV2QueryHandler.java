@@ -2,6 +2,8 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.core.common.AwsQueryLists.IndexedMember;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -28,6 +30,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 
 @ApplicationScoped
@@ -78,6 +81,7 @@ public class ElbV2QueryHandler {
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
         LOG.debugv("ELBv2 action: {0}", action);
         try {
+            AwsQueryLists.requireIndexes(params);
             return switch (action) {
                 // Load Balancers
                 case "CreateLoadBalancer"            -> handleCreateLoadBalancer(params, region);
@@ -198,7 +202,7 @@ public class ElbV2QueryHandler {
 
     private Response handleModifyLoadBalancerAttributes(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
-        Map<String, String> attrs = parseAttributes(p, "Attributes");
+        Map<String, String> attrs = AwsQueryLists.keyValues(p, "Attributes");
         service.modifyLoadBalancerAttributes(region, arn, attrs);
 
         XmlBuilder xml = new XmlBuilder()
@@ -438,7 +442,7 @@ public class ElbV2QueryHandler {
 
     private Response handleModifyTargetGroupAttributes(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("TargetGroupArn");
-        Map<String, String> attrs = parseAttributes(p, "Attributes");
+        Map<String, String> attrs = AwsQueryLists.keyValues(p, "Attributes");
         service.modifyTargetGroupAttributes(region, arn, attrs);
 
         XmlBuilder xml = new XmlBuilder()
@@ -562,7 +566,7 @@ public class ElbV2QueryHandler {
 
     private Response handleModifyListenerAttributes(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("ListenerArn");
-        Map<String, String> attrs = parseAttributes(p, "Attributes");
+        Map<String, String> attrs = AwsQueryLists.keyValues(p, "Attributes");
         service.modifyListenerAttributes(region, arn, attrs);
 
         XmlBuilder xml = new XmlBuilder()
@@ -678,17 +682,16 @@ public class ElbV2QueryHandler {
 
     private Response handleSetRulePriorities(MultivaluedMap<String, String> p, String region) {
         Map<String, Integer> arnToPriority = new LinkedHashMap<>();
-        int i = 1;
-        while (true) {
-            String arn = p.getFirst("RulePriorities.member." + i + ".RuleArn");
-            String priorityStr = p.getFirst("RulePriorities.member." + i + ".Priority");
-            if (arn == null) break;
-            if (priorityStr == null) {
-                throw new AwsException("ValidationError",
-                        "RulePriorities.member." + i + ".Priority is required.", 400);
+        for (IndexedMember rule : AwsQueryLists.members(p, "RulePriorities", null)) {
+            String arn = p.getFirst(rule.prefix() + ".RuleArn");
+            if (arn == null) {
+                continue;
             }
-            arnToPriority.put(arn, parseInt(priorityStr));
-            i++;
+            String priority = p.getFirst(rule.prefix() + ".Priority");
+            if (priority == null) {
+                throw new AwsException("ValidationError", rule.prefix() + ".Priority is required.", 400);
+            }
+            arnToPriority.put(arn, parseInt(priority));
         }
         service.setRulePriorities(region, arnToPriority);
 
@@ -1199,85 +1202,39 @@ public class ElbV2QueryHandler {
                 "ValidationError", "Marker");
     }
 
-    private List<String> memberList(MultivaluedMap<String, String> p, String prefix) {
-        return memberList(p, prefix, "");
+    /** The values of a list of the request: every one it numbers, past a gap, as IAM reads the list. */
+    private static List<String> memberList(MultivaluedMap<String, String> p, String list) {
+        return AwsQueryLists.sentValues(p, list, null);
     }
 
-    private List<String> memberList(MultivaluedMap<String, String> p, String prefix, String suffix) {
-        List<String> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String val = p.getFirst(prefix + ".member." + i + suffix);
-            if (val == null) {
-                break;
-            }
-            result.add(val);
-            i++;
-        }
-        return result;
+    /** As {@link #memberList(MultivaluedMap, String)}, a list nested in a member whose own keys are {@code keys}. */
+    private static List<String> memberList(MultivaluedMap<String, String> p, List<String> keys, String list) {
+        return AwsQueryLists.sentValues(p, keys, list, null);
     }
 
-    private List<String> subnetMappingSubnetIds(MultivaluedMap<String, String> p) {
+    private static List<String> subnetMappingSubnetIds(MultivaluedMap<String, String> p) {
         List<String> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            boolean memberPresent = false;
-            for (String key : p.keySet()) {
-                if (key.startsWith("SubnetMappings.member." + i + ".")) {
-                    memberPresent = true;
-                    break;
-                }
-            }
-            if (!memberPresent) {
-                break;
-            }
-            String subnetId = p.getFirst("SubnetMappings.member." + i + ".SubnetId");
+        for (IndexedMember mapping : AwsQueryLists.members(p, "SubnetMappings", null)) {
+            String subnetId = p.getFirst(mapping.prefix() + ".SubnetId");
             if (subnetId == null) {
                 throw new AwsException("ValidationError",
                         "You must specify a subnet ID for each subnet mapping.", 400);
             }
             result.add(subnetId);
-            i++;
         }
         return result;
     }
 
-    private Map<String, String> parseTags(MultivaluedMap<String, String> p) {
-        Map<String, String> result = new LinkedHashMap<>();
-        int i = 1;
-        while (true) {
-            String key = p.getFirst("Tags.member." + i + ".Key");
-            if (key == null) break;
-            String value = p.getFirst("Tags.member." + i + ".Value");
-            result.put(key, value != null ? value : "");
-            i++;
-        }
-        return result;
+    private static Map<String, String> parseTags(MultivaluedMap<String, String> p) {
+        AwsQueryLists.requireField(p, "Tags", "Key");
+        return AwsQueryLists.keyValues(p, "Tags");
     }
 
-    private Map<String, String> parseAttributes(MultivaluedMap<String, String> p, String prefix) {
-        Map<String, String> result = new LinkedHashMap<>();
-        int i = 1;
-        while (true) {
-            String key = p.getFirst(prefix + ".member." + i + ".Key");
-            if (key == null) break;
-            String value = p.getFirst(prefix + ".member." + i + ".Value");
-            result.put(key, value != null ? value : "");
-            i++;
-        }
-        return result;
-    }
-
-    private List<String> parseCertificateList(MultivaluedMap<String, String> p, String prefix) {
-        List<String> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String arn = p.getFirst(prefix + ".member." + i + ".CertificateArn");
-            if (arn == null) break;
-            result.add(arn);
-            i++;
-        }
-        return result;
+    private static List<String> parseCertificateList(MultivaluedMap<String, String> p, String list) {
+        return AwsQueryLists.members(p, list, null).stream()
+                .map(certificate -> p.getFirst(certificate.prefix() + ".CertificateArn"))
+                .filter(Objects::nonNull)
+                .toList();
     }
 
     private List<Action> parseActions(MultivaluedMap<String, String> p, String prefix) {
@@ -1291,65 +1248,68 @@ public class ElbV2QueryHandler {
      */
     private List<Action> parseActions(MultivaluedMap<String, String> p, String prefix,
                                       boolean creating) {
+        AwsQueryLists.requireField(p, prefix, "Type");
         List<Action> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String type = p.getFirst(prefix + ".member." + i + ".Type");
-            if (type == null) break;
+        for (Map.Entry<String, List<String>> member : AwsQueryLists.keysByMember(p.keySet(), prefix).entrySet()) {
+            String action = member.getKey();
+            String type = p.getFirst(action + ".Type");
             Action a = new Action();
             a.setType(type);
-            String orderStr = p.getFirst(prefix + ".member." + i + ".Order");
+            String orderStr = p.getFirst(action + ".Order");
             if (orderStr != null) a.setOrder(parseInt(orderStr));
 
             switch (type) {
                 case "forward" -> {
-                    String tgArn = p.getFirst(prefix + ".member." + i + ".TargetGroupArn");
+                    String tgArn = p.getFirst(action + ".TargetGroupArn");
                     a.setTargetGroupArn(tgArn);
                     // weighted forward via ForwardConfig
                     List<Action.TargetGroupTuple> tuples = new ArrayList<>();
-                    int j = 1;
-                    while (true) {
-                        String tgArnW = p.getFirst(prefix + ".member." + i + ".ForwardConfig.TargetGroups.member." + j + ".TargetGroupArn");
-                        if (tgArnW == null) break;
+                    String targetGroups = action + ".ForwardConfig.TargetGroups";
+                    for (IndexedMember group : AwsQueryLists.members(member.getValue(), targetGroups, null)) {
+                        String weightedArn = p.getFirst(group.prefix() + ".TargetGroupArn");
+                        if (weightedArn == null) {
+                            continue;
+                        }
                         Action.TargetGroupTuple t = new Action.TargetGroupTuple();
-                        t.setTargetGroupArn(tgArnW);
-                        String wStr = p.getFirst(prefix + ".member." + i + ".ForwardConfig.TargetGroups.member." + j + ".Weight");
-                        if (wStr != null) t.setWeight(parseInt(wStr));
+                        t.setTargetGroupArn(weightedArn);
+                        String weight = p.getFirst(group.prefix() + ".Weight");
+                        if (weight != null) {
+                            t.setWeight(parseInt(weight));
+                        }
                         tuples.add(t);
-                        j++;
                     }
                     a.setTargetGroups(tuples);
-                    String stickyEnabled = p.getFirst(prefix + ".member." + i + ".ForwardConfig.TargetGroupStickinessConfig.Enabled");
+                    String stickiness = action + ".ForwardConfig.TargetGroupStickinessConfig";
+                    String stickyEnabled = p.getFirst(stickiness + ".Enabled");
                     if (stickyEnabled != null) a.setStickinessEnabled(Boolean.parseBoolean(stickyEnabled));
-                    String stickyDuration = p.getFirst(prefix + ".member." + i + ".ForwardConfig.TargetGroupStickinessConfig.DurationSeconds");
+                    String stickyDuration = p.getFirst(stickiness + ".DurationSeconds");
                     if (stickyDuration != null) a.setStickinessDurationSeconds(parseInt(stickyDuration));
                 }
                 case "redirect" -> {
-                    a.setRedirectProtocol(p.getFirst(prefix + ".member." + i + ".RedirectConfig.Protocol"));
-                    a.setRedirectPort(p.getFirst(prefix + ".member." + i + ".RedirectConfig.Port"));
-                    a.setRedirectHost(p.getFirst(prefix + ".member." + i + ".RedirectConfig.Host"));
-                    a.setRedirectPath(p.getFirst(prefix + ".member." + i + ".RedirectConfig.Path"));
-                    a.setRedirectQuery(p.getFirst(prefix + ".member." + i + ".RedirectConfig.Query"));
-                    a.setRedirectStatusCode(p.getFirst(prefix + ".member." + i + ".RedirectConfig.StatusCode"));
+                    a.setRedirectProtocol(p.getFirst(action + ".RedirectConfig.Protocol"));
+                    a.setRedirectPort(p.getFirst(action + ".RedirectConfig.Port"));
+                    a.setRedirectHost(p.getFirst(action + ".RedirectConfig.Host"));
+                    a.setRedirectPath(p.getFirst(action + ".RedirectConfig.Path"));
+                    a.setRedirectQuery(p.getFirst(action + ".RedirectConfig.Query"));
+                    a.setRedirectStatusCode(p.getFirst(action + ".RedirectConfig.StatusCode"));
                 }
                 case "fixed-response" -> {
-                    a.setFixedResponseStatusCode(p.getFirst(prefix + ".member." + i + ".FixedResponseConfig.StatusCode"));
-                    a.setFixedResponseContentType(p.getFirst(prefix + ".member." + i + ".FixedResponseConfig.ContentType"));
-                    a.setFixedResponseMessageBody(p.getFirst(prefix + ".member." + i + ".FixedResponseConfig.MessageBody"));
+                    a.setFixedResponseStatusCode(p.getFirst(action + ".FixedResponseConfig.StatusCode"));
+                    a.setFixedResponseContentType(p.getFirst(action + ".FixedResponseConfig.ContentType"));
+                    a.setFixedResponseMessageBody(p.getFirst(action + ".FixedResponseConfig.MessageBody"));
                 }
                 case ElbV2AuthenticateActions.OIDC -> {
-                    String base = prefix + ".member." + i + ".AuthenticateOidcConfig.";
+                    String base = action + ".AuthenticateOidcConfig.";
                     ElbV2AuthenticateActions.setOidc(a, name -> p.getFirst(base + name),
                             parseAuthExtraParams(p, base), creating);
                 }
                 case ElbV2AuthenticateActions.COGNITO -> {
-                    String base = prefix + ".member." + i + ".AuthenticateCognitoConfig.";
+                    String base = action + ".AuthenticateCognitoConfig.";
                     ElbV2AuthenticateActions.setCognito(a, name -> p.getFirst(base + name),
                             parseAuthExtraParams(p, base));
                 }
             }
             result.add(a);
-            i++;
         }
         return result;
     }
@@ -1372,95 +1332,46 @@ public class ElbV2QueryHandler {
 
     private List<RuleCondition> parseConditions(MultivaluedMap<String, String> p) {
         List<RuleCondition> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String member = "Conditions.member." + i + ".";
-            if (p.keySet().stream().noneMatch(name -> name.startsWith(member))) {
-                break;
-            }
+        for (Map.Entry<String, List<String>> member : AwsQueryLists.keysByMember(p.keySet(), "Conditions").entrySet()) {
+            String condition = member.getKey();
+            List<String> keys = member.getValue();
             RuleCondition c = new RuleCondition();
-            c.setField(p.getFirst(member + "Field"));
+            c.setField(p.getFirst(condition + ".Field"));
 
             // legacy flat values
-            List<String> legacyValues = new ArrayList<>();
-            int v = 1;
-            while (true) {
-                String val = p.getFirst("Conditions.member." + i + ".Values.member." + v);
-                if (val == null) break;
-                legacyValues.add(val);
-                v++;
-            }
+            List<String> legacyValues = memberList(p, keys, condition + ".Values");
             c.setValues(legacyValues);
-            String pathConfig = "Conditions.member." + i + ".PathPatternConfig.";
-            c.setPathPatternRegexValues(readMembers(p, pathConfig + "RegexValues.member."));
+            c.setPathPatternRegexValues(memberList(p, keys, condition + ".PathPatternConfig.RegexValues"));
 
             switch (c.getField()) {
                 case "host-header" -> {
-                    List<String> vals = new ArrayList<>();
-                    int j = 1;
-                    while (true) {
-                        String val = p.getFirst("Conditions.member." + i + ".HostHeaderConfig.Values.member." + j);
-                        if (val == null) break;
-                        vals.add(val);
-                        j++;
-                    }
-                    if (!vals.isEmpty()) c.setHostHeaderValues(vals);
-                    else c.setHostHeaderValues(new ArrayList<>(legacyValues));
+                    List<String> vals = memberList(p, keys, condition + ".HostHeaderConfig.Values");
+                    c.setHostHeaderValues(vals.isEmpty() ? legacyValues : vals);
                 }
                 case "path-pattern" -> {
-                    List<String> vals = readMembers(p, pathConfig + "Values.member.");
-                    if (!vals.isEmpty()) {
-                        c.setPathPatternValues(vals);
-                    } else {
-                        c.setPathPatternValues(new ArrayList<>(legacyValues));
-                    }
+                    List<String> vals = memberList(p, keys, condition + ".PathPatternConfig.Values");
+                    c.setPathPatternValues(vals.isEmpty() ? legacyValues : vals);
                 }
                 case "http-header" -> {
-                    c.setHttpHeaderName(p.getFirst("Conditions.member." + i + ".HttpHeaderConfig.HttpHeaderName"));
-                    List<String> vals = new ArrayList<>();
-                    int j = 1;
-                    while (true) {
-                        String val = p.getFirst("Conditions.member." + i + ".HttpHeaderConfig.Values.member." + j);
-                        if (val == null) break;
-                        vals.add(val);
-                        j++;
-                    }
-                    c.setHttpHeaderValues(vals);
+                    c.setHttpHeaderName(p.getFirst(condition + ".HttpHeaderConfig.HttpHeaderName"));
+                    c.setHttpHeaderValues(memberList(p, keys, condition + ".HttpHeaderConfig.Values"));
                 }
-                case "http-request-method" -> {
-                    List<String> vals = new ArrayList<>();
-                    int j = 1;
-                    while (true) {
-                        String val = p.getFirst("Conditions.member." + i + ".HttpRequestMethodConfig.Values.member." + j);
-                        if (val == null) break;
-                        vals.add(val);
-                        j++;
-                    }
-                    c.setHttpMethodValues(vals);
-                }
-                case "source-ip" -> {
-                    List<String> vals = new ArrayList<>();
-                    int j = 1;
-                    while (true) {
-                        String val = p.getFirst("Conditions.member." + i + ".SourceIpConfig.Values.member." + j);
-                        if (val == null) break;
-                        vals.add(val);
-                        j++;
-                    }
-                    c.setSourceIpValues(vals);
-                }
+                case "http-request-method" ->
+                        c.setHttpMethodValues(memberList(p, keys, condition + ".HttpRequestMethodConfig.Values"));
+                case "source-ip" -> c.setSourceIpValues(memberList(p, keys, condition + ".SourceIpConfig.Values"));
                 case "query-string" -> {
                     List<RuleCondition.QueryStringPair> pairs = new ArrayList<>();
-                    int j = 1;
-                    while (true) {
-                        String qKey = p.getFirst("Conditions.member." + i + ".QueryStringConfig.Values.member." + j + ".Key");
-                        String qVal = p.getFirst("Conditions.member." + i + ".QueryStringConfig.Values.member." + j + ".Value");
-                        if (qKey == null && qVal == null) break;
+                    String values = condition + ".QueryStringConfig.Values";
+                    for (IndexedMember value : AwsQueryLists.members(keys, values, null)) {
+                        String qKey = p.getFirst(value.prefix() + ".Key");
+                        String qVal = p.getFirst(value.prefix() + ".Value");
+                        if (qKey == null && qVal == null) {
+                            continue;
+                        }
                         RuleCondition.QueryStringPair pair = new RuleCondition.QueryStringPair();
                         pair.setKey(qKey);
                         pair.setValue(qVal);
                         pairs.add(pair);
-                        j++;
                     }
                     c.setQueryStringValues(pairs);
                 }
@@ -1468,21 +1379,9 @@ public class ElbV2QueryHandler {
                 case null, default -> { }
             }
             result.add(c);
-            i++;
         }
         PathPatternRegexValues.validateConditions(result);
         return result;
-    }
-
-    private static List<String> readMembers(MultivaluedMap<String, String> parameters, String prefix) {
-        List<String> values = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String value = parameters.getFirst(prefix + i);
-            if (value == null) {
-                return values;
-            }
-            values.add(value);
-        }
     }
 
     /**
@@ -1494,18 +1393,17 @@ public class ElbV2QueryHandler {
     }
 
     private List<TargetDescription> parseTargets(MultivaluedMap<String, String> p) {
+        AwsQueryLists.requireField(p, "Targets", "Id");
         List<TargetDescription> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String id = p.getFirst("Targets.member." + i + ".Id");
-            if (id == null) break;
+        for (IndexedMember target : AwsQueryLists.members(p, "Targets", null)) {
             TargetDescription t = new TargetDescription();
-            t.setId(id);
-            String portStr = p.getFirst("Targets.member." + i + ".Port");
-            if (portStr != null) t.setPort(parseInt(portStr));
-            t.setAvailabilityZone(p.getFirst("Targets.member." + i + ".AvailabilityZone"));
+            t.setId(p.getFirst(target.prefix() + ".Id"));
+            String port = p.getFirst(target.prefix() + ".Port");
+            if (port != null) {
+                t.setPort(parseInt(port));
+            }
+            t.setAvailabilityZone(p.getFirst(target.prefix() + ".AvailabilityZone"));
             result.add(t);
-            i++;
         }
         return result;
     }

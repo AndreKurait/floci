@@ -2,9 +2,12 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.RequestContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -37,11 +40,11 @@ public class ElbV2ConditionKeys {
                 arns.add(form.get(parameter));
             }
         }
-        for (String parameter : List.of("ResourceArns", "TargetGroupArns", "LoadBalancerArns",
+        // Every member the request numbers, past a gap, as the handler acts on each of them.
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>(form);
+        for (String list : List.of("ResourceArns", "TargetGroupArns", "LoadBalancerArns",
                 "ListenerArns", "RuleArns")) {
-            for (int i = 1; form.containsKey(parameter + ".member." + i); i++) {
-                arns.add(form.get(parameter + ".member." + i));
-            }
+            arns.addAll(AwsQueryLists.sentValues(parameters, list, null));
         }
         List<Map<String, List<String>>> contexts = new ArrayList<>();
         for (String arn : arns) {

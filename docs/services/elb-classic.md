@@ -247,6 +247,10 @@ and [node ownership across zones](../design/classic-multiaz.md).
 - An Auto Scaling group that names Classic load balancers in `LoadBalancerNames` has its instances
   registered and deregistered automatically, so a Terraform `min_elb_capacity` wait can be
   satisfied.
+- A Query list is read at every number the request gives, past a gap and in the bare `Subnets.N`
+  spelling too, so IAM checks each subnet, security group, load balancer and tag a request acts on.
+  A member numbered 0 is refused with `MalformedInput`, and a tag without a `Key` with
+  `ValidationError`.
 - A listener's `SSLCertificateId` must name an existing certificate: an IAM server certificate ARN
   or an ACM certificate ARN. `CreateLoadBalancer` and `CreateLoadBalancerListeners` reject a
   missing one with `CertificateNotFound`, and a blank one on an HTTPS or SSL listener; an HTTP or

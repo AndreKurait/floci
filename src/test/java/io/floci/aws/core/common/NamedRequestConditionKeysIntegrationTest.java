@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -41,6 +42,7 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -262,6 +264,115 @@ class NamedRequestConditionKeysIntegrationTest {
             reached(() -> caller.applySecurityGroupsToLoadBalancer(r -> r.loadBalancerName(classic)
                     .securityGroups("sg-allowed")));
         }
+    }
+
+    /**
+     * ELBv2 takes a load balancer's subnets as {@code Subnets} or as {@code SubnetMappings}, "either subnets or subnet
+     * mappings", so {@code elasticloadbalancing:Subnet} holds the {@code SubnetId} of each mapping, past a gap in their
+     * numbers and in a request declaring no {@code Version} too. The Classic API's CreateLoadBalancer has no such
+     * member, so one added to its request gives the key nothing.
+     */
+    @Test
+    void aLoadBalancersSubnetMappingsAreReadFromEachOfThem() {
+        String balancer = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/net/missing-"
+                + suffix() + "/0123456789abcdef";
+        String onSubnet = "{\"ForAnyValue:StringEquals\":{\"elasticloadbalancing:Subnet\":\"subnet-denied\"}}";
+        UserCredentials setting = deniedWhen("elasticloadbalancing:SetSubnets", onSubnet);
+        try (ElasticLoadBalancingV2Client caller = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                setting.accessKeyId(), setting.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            denied(() -> caller.setSubnets(r -> r.loadBalancerArn(balancer).subnetMappings(
+                    m -> m.subnetId("subnet-allowed"), m -> m.subnetId("subnet-denied"))));
+            reached(() -> caller.setSubnets(r -> r.loadBalancerArn(balancer).subnetMappings(
+                    m -> m.subnetId("subnet-allowed"))));
+        }
+
+        String creating = deniedWhen("elasticloadbalancing:CreateLoadBalancer", onSubnet).accessKeyId();
+        Map<String, String> gapped = Map.of("Action", "CreateLoadBalancer", "Name", "gap-" + suffix(),
+                "SubnetMappings.member.1.SubnetId", "subnet-allowed",
+                "SubnetMappings.member.3.SubnetId", "subnet-denied");
+        elb(creating, "2015-12-01", gapped).statusCode(403).body(containsString("AccessDenied"));
+        elb(creating, null, gapped).statusCode(403).body(containsString("AccessDenied"));
+        elb(creating, "2015-12-01", Map.of("Action", "CreateLoadBalancer", "Name", "gap-" + suffix(),
+                "Subnets.member.1", "subnet-allowed", "Subnets.member.3", "subnet-denied"))
+                .statusCode(403).body(containsString("AccessDenied"));
+
+        Map<String, String> classic = Map.of("Action", "CreateLoadBalancer", "LoadBalancerName", "gap-" + suffix(),
+                "Subnets.member.1", "subnet-allowed", "SubnetMappings.member.1.SubnetId", "subnet-denied");
+        elb(creating, "2012-06-01", classic).body(not(containsString("AccessDenied")));
+        // With no Version the LoadBalancerName sends it to the Classic API, so its mapping counts for nothing there
+        // either: it is no way to meet an allow the subnet it attaches does not.
+        elb(creating, null, classic).body(not(containsString("AccessDenied")));
+        String authorization = auth(ACCOUNT, "iam");
+        String name = "only-" + suffix();
+        UserCredentials onlyDenied = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Action":"elasticloadbalancing:CreateLoadBalancer","Resource":"*","Condition":%s}]}"""
+                .formatted(onSubnet));
+        for (String version : new String[]{"2012-06-01", null, "2011-01-01"}) {
+            elb(onlyDenied.accessKeyId(), version, classic).statusCode(403).body(containsString("AccessDenied"));
+        }
+        elb(creating, "2012-06-01", Map.of("Action", "CreateLoadBalancer", "LoadBalancerName", "gap-" + suffix(),
+                "Subnets.member.1", "subnet-allowed", "Subnets.member.3", "subnet-denied"))
+                .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /**
+     * AddTags tags every resource it numbers, so each is checked on its own tags, past a gap and in the bare form: one
+     * with other tags, and one with none, which is not checked on those of the resource before it.
+     */
+    @Test
+    void aTargetGroupIsCheckedOnItsOwnTagsWhicheverNumberNamesIt() {
+        String open = targetGroup("Tags.member.1.Key", "access", "Tags.member.1.Value", "open");
+        String restricted = targetGroup("Tags.member.1.Key", "access", "Tags.member.1.Value", "restricted");
+        String untagged = targetGroup();
+        String caller = deniedWhen("elasticloadbalancing:AddTags",
+                "{\"StringEquals\":{\"aws:ResourceTag/access\":\"restricted\"}}").accessKeyId();
+        for (String second : new String[]{"ResourceArns.member.2", "ResourceArns.member.3", "ResourceArns.4"}) {
+            elb(caller, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.1", open, second, restricted,
+                    "Tags.member.1.Key", "team")).statusCode(403).body(containsString("AccessDenied"));
+        }
+        elb(caller, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.2", open,
+                "Tags.member.1.Key", "team")).statusCode(200);
+
+        String authorization = auth(ACCOUNT, "iam");
+        String name = "open-" + suffix();
+        String onlyOpen = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name)
+                .accessKeyId();
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "own-tags", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"elasticloadbalancing:AddTags",
+                "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/access":"open"}}}]}""");
+        for (String second : new String[]{"ResourceArns.member.2", "ResourceArns.member.3", "ResourceArns.4"}) {
+            elb(onlyOpen, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.1", open, second, untagged,
+                    "Tags.member.1.Key", "team")).statusCode(403).body(containsString("AccessDenied"));
+        }
+        elb(onlyOpen, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.2", open,
+                "Tags.member.1.Key", "team")).statusCode(200);
+    }
+
+    /** A target group with the {@code tags} given as name, value, name, value, deleted after the test. */
+    private String targetGroup(String... tags) {
+        Map<String, String> parameters = new LinkedHashMap<>(Map.of("Action", "CreateTargetGroup",
+                "Name", "tags-" + suffix(), "Protocol", "HTTP", "Port", "80",
+                "VpcId", Ec2Service.defaultVpcId("us-east-1", ACCOUNT)));
+        for (int i = 0; i < tags.length; i += 2) {
+            parameters.put(tags[i], tags[i + 1]);
+        }
+        String arn = elb(ACCOUNT, "2015-12-01", parameters).statusCode(200)
+                .extract().path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+        cleanup.register(() -> elb(ACCOUNT, "2015-12-01", Map.of("Action", "DeleteTargetGroup",
+                "TargetGroupArn", arn)).statusCode(200));
+        return arn;
+    }
+
+    private ValidatableResponse elb(String accessKeyId, String version, Map<String, String> parameters) {
+        RequestSpecification request = given().port(endpoint.getPort())
+                .header("Authorization", auth(accessKeyId, "elasticloadbalancing"))
+                .contentType("application/x-www-form-urlencoded").formParams(parameters);
+        if (version != null) {
+            request.formParam("Version", version);
+        }
+        return request.post("/").then();
     }
 
     /**

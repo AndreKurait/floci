@@ -56,6 +56,20 @@ class ElbV2ConditionKeysTest {
     }
 
     @Test
+    void readsEveryNumberedMemberPastAGapAndInTheBareForm() {
+        String green = ARN.replace("/blue/", "/green/");
+        when(service.describeTags(List.of(ARN))).thenReturn(Map.of(ARN, Map.of("team", "blue")));
+        when(service.describeTags(List.of(green))).thenReturn(Map.of(green, Map.of("team", "green")));
+
+        assertEquals(List.of(Map.of("aws:ResourceTag/team", List.of("blue")),
+                        Map.of("aws:ResourceTag/team", List.of("green"))),
+                keys.resourceContexts("elasticloadbalancing:AddTags", Map.of("ResourceArns.member.2", ARN,
+                        "ResourceArns.member.4", green)));
+        assertEquals(List.of(Map.of("aws:ResourceTag/team", List.of("blue"))),
+                keys.resourceContexts("elasticloadbalancing:AddTags", Map.of("ResourceArns.3", ARN)));
+    }
+
+    @Test
     void doesNotReadAnotherAccountTags() {
         requestContext.setAccountId("999999999999");
 

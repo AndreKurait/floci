@@ -91,6 +91,17 @@ class RequestChecksMemberConditionsTest {
     }
 
     @Test
+    void aLoadBalancersSubnetsAreReadFromEitherListOfAnSdkInput() throws Exception {
+        for (String operation : List.of("CreateLoadBalancer", "SetSubnets")) {
+            assertContext("elasticloadbalancing:" + operation, """
+                    {"SubnetMappings":[{"SubnetId":"subnet-a"},{"SubnetId":"subnet-b"}]}""",
+                    "elasticloadbalancing:Subnet", List.of("subnet-a", "subnet-b"));
+            assertContext("elasticloadbalancing:" + operation, "{\"Subnets\":[\"subnet-a\",\"subnet-b\"]}",
+                    "elasticloadbalancing:Subnet", List.of("subnet-a", "subnet-b"));
+        }
+    }
+
+    @Test
     void anAliasedOperationReadsItsOwnRequestMembers() throws Exception {
         assertContext("bedrock:Converse", """
                 {"modelId":"model","guardrailConfig":{
