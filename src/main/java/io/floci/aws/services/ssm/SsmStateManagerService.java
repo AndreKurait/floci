@@ -46,6 +46,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -610,41 +611,32 @@ public class SsmStateManagerService implements Resettable {
     private boolean matchesAllTargets(InstanceInformation info, List<SsmAssociation.Target> targets,
                                       String region, Map<String, Map<String, String>> ec2TagsCache) {
         for (SsmAssociation.Target target : targets) {
-            if (!matchesTarget(info, target, region, ec2TagsCache)) {
+            if (!matchesTarget(info.getInstanceId(), target, () -> ec2TagsCache.computeIfAbsent(
+                    info.getInstanceId(), id -> loadEc2InstanceTags(id, region)))) {
                 return false;
             }
         }
         return true;
     }
 
-    private boolean matchesTarget(InstanceInformation info, SsmAssociation.Target target,
-                                  String region, Map<String, Map<String, String>> ec2TagsCache) {
+    /**
+     * Whether {@code target} names the node {@code nodeId}, whose EC2 tags are {@code tags}. A key Floci does not
+     * resolve, or none, names no node.
+     */
+    static boolean matchesTarget(String nodeId, SsmAssociation.Target target, Supplier<Map<String, String>> tags) {
         String key = target.getKey();
         List<String> values = target.getValues() == null ? List.of() : target.getValues();
         if (key == null || values.isEmpty()) {
             return false;
         }
         if (SsmCommandService.NODE_ID_TARGETS.contains(key)) {
-            return values.contains("*") || values.contains(info.getInstanceId());
+            return values.contains("*") || values.contains(nodeId);
         }
         if (key.startsWith("tag:")) {
-            String tagKey = key.substring("tag:".length());
-            Map<String, String> tags = ec2TagsCache.computeIfAbsent(
-                    info.getInstanceId(), id -> loadEc2InstanceTags(id, region));
-            String actual = tags.get(tagKey);
+            String actual = tags.get().get(key.substring("tag:".length()));
             return actual != null && values.contains(actual);
         }
-        if ("tag-key".equalsIgnoreCase(key)) {
-            Map<String, String> tags = ec2TagsCache.computeIfAbsent(
-                    info.getInstanceId(), id -> loadEc2InstanceTags(id, region));
-            for (String wantedKey : values) {
-                if (tags.containsKey(wantedKey)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        return false;
+        return "tag-key".equalsIgnoreCase(key) && values.stream().anyMatch(tags.get()::containsKey);
     }
 
     private Map<String, String> loadEc2InstanceTags(String instanceId, String region) {

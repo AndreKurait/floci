@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -157,6 +158,27 @@ class SsmAgentAssociationSdkIntegrationTest {
                 assertEquals("Pending", describe(ssm, association).status().nameAsString());
                 report(ACCOUNT, REGION, updated, instance, "Success", 31).then().statusCode(200);
                 assertEquals("Success", describe(ssm, association).status().nameAsString());
+            } finally {
+                remove(ssm, ec2, association, List.of(instance));
+            }
+        }
+    }
+
+    /** A target names nodes for the agent as it does for State Manager; one Floci does not resolve names none. */
+    @ParameterizedTest
+    @CsvSource({"instanceids,node,1", "tag-key,Inventory,1", "resource-groups:Name,fleet,0", "INSTANCEIDS,node,0"})
+    void anAssociationReachesItsNodesAndStopsNoOtherNodesAgent(String key, String value, int reached) {
+        try (SsmClient ssm = ssm(ACCOUNT, REGION); Ec2Client ec2 = ec2(ACCOUNT, REGION)) {
+            String instance = node(ec2, REGION, UUID.randomUUID().toString());
+            String other = "i-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
+            register(ACCOUNT, REGION, other);
+            AssociationDescription association = association(ssm, List.of(
+                    Target.builder().key(key).values("node".equals(value) ? instance : value).build()));
+            try {
+                list(ACCOUNT, REGION, instance).then().statusCode(200).body("Associations", hasSize(reached));
+                list(ACCOUNT, REGION, other).then().statusCode(200).body("Associations", hasSize(0));
+                report(ACCOUNT, REGION, association, instance, "Success", 10).then()
+                        .statusCode(reached == 1 ? 200 : 400);
             } finally {
                 remove(ssm, ec2, association, List.of(instance));
             }

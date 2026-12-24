@@ -171,23 +171,8 @@ public class SsmAgentAssociationService {
         if (association.getTargets() == null || association.getTargets().isEmpty()) {
             return false;
         }
-        for (SsmAssociation.Target target : association.getTargets()) {
-            List<String> values = target.getValues() == null ? List.of() : target.getValues();
-            if ("InstanceIds".equals(target.getKey())) {
-                if (!values.contains(instanceId) && !values.contains("*")) {
-                    return false;
-                }
-            } else if (target.getKey() != null && target.getKey().startsWith("tag:")) {
-                String value = tags.get(target.getKey().substring(4));
-                if (value == null || !values.contains(value)) {
-                    return false;
-                }
-            } else {
-                throw new AwsException("UnsupportedOperation",
-                        "Agent association discovery supports InstanceIds and EC2 tag targets.", 400);
-            }
-        }
-        return true;
+        return association.getTargets().stream()
+                .allMatch(target -> SsmStateManagerService.matchesTarget(instanceId, target, () -> tags));
     }
 
     private static Instant executionDate(JsonNode value) {

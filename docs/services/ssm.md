@@ -250,6 +250,9 @@ evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCro
 expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
 `DescribeInstanceInformation` and recomputed when an association is deleted.
 
+A node's own agent finds its associations by the same targets. The key of node IDs is `InstanceIds` or `instanceids`; a
+target Floci does not resolve, a resource group's say, names no node.
+
 ### Service settings and maintenance windows
 
 | Action | Description |

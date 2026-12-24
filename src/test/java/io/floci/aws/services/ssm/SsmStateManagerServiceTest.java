@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -83,6 +84,15 @@ class SsmStateManagerServiceTest {
 
         assertEquals(reached ? SsmStateManagerService.LATEST_SSM_AGENT_VERSION : "3.1.0.0",
                 node.getAgentVersion());
+    }
+
+    @Test
+    void aTargetWithoutAKeyOrValuesNamesNoNode() {
+        String node = "i-0123456789abcdef0";
+        for (SsmAssociation.Target target : List.of(new SsmAssociation.Target(null, List.of(node)),
+                new SsmAssociation.Target("InstanceIds", null))) {
+            assertFalse(SsmStateManagerService.matchesTarget(node, target, Map::of));
+        }
     }
 
     @Test
