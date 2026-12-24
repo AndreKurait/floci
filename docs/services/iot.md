@@ -611,6 +611,19 @@ Supported rule behavior:
 - `republish` action republishes to another MQTT topic through `IotMqttBrokerService`.
 - `sqs` action sends to an SQS queue through Floci's SQS service boundary.
 - `sns` action publishes to an SNS topic through Floci's SNS service boundary.
+- With IAM enforcement on, every action runs as the role its `roleArn` names, as the developer guide says
+  ([Granting an AWS IoT rule the access it requires](https://docs.aws.amazon.com/iot/latest/developerguide/iot-create-role.html)):
+  a role of the rule's account that trusts `iot.amazonaws.com`, with the rule's ARN as `aws:SourceArn` and its account
+  as `aws:SourceAccount`, and is allowed the request the action sends: `iot:Publish` on the topic it republishes to,
+  `sqs:SendMessage`, `sns:Publish`, `s3:PutObject`, `kinesis:PutRecord`, `dynamodb:PutItem`, `firehose:PutRecord`
+  and `logs:CreateLogStream` and `logs:PutLogEvents`. With `batchMode` a `firehose` action sends `PutRecordBatch`, so
+  Floci asks for `firehose:PutRecordBatch`; the guide's
+  [Firehose action page](https://docs.aws.amazon.com/iot/latest/developerguide/kinesis-firehose-rule-action.html) names
+  `firehose:PutRecord` only. The guide also gives a CloudWatch Logs role `logs:DescribeLogStreams`, which Floci never
+  calls and does not ask. A `lambda` action
+  names no role: the function's policy has to let `iot.amazonaws.com` invoke it for the rule, as the
+  [Lambda action page](https://docs.aws.amazon.com/iot/latest/developerguide/lambda-rule-action.html) says. An action
+  that is refused fails like any other failed action, and the rule's `errorAction` receives it.
 - With IAM enforcement on, an `sqs`, `sns` or `kinesis` action to a queue, topic or stream encrypted with a customer
   managed KMS key is checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as
   for the [SQS](sqs.md#the-queues-kms-key), [SNS](sns.md#the-topics-kms-key) and
@@ -620,7 +633,7 @@ Supported rule behavior:
   behalf", and point to the key management section of the SQS, SNS and Kinesis guides, which name the actions. They do
   not say whose permission that is, so taking it to be the role the action names, which the pages have make the send,
   is inferred. An action the role may not make fails like any other failed action, and the rule's `errorAction`
-  receives it. The role's own `sqs:SendMessage`, `sns:Publish` or `kinesis:PutRecord` is not checked.
+  receives it.
 - `s3` action writes to the configured bucket/key through Floci's S3 service boundary.
 - `dynamoDBv2` action writes JSON object fields as DynamoDB attribute values through Floci's DynamoDB service boundary, as the account that owns the rule.
 - `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary, as the account that owns the rule.

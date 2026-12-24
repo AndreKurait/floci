@@ -27,6 +27,7 @@ import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.IotMqttBrokerService;
 import io.floci.aws.services.iot.IotPublishEventRecorder;
+import io.floci.aws.services.iot.IotRuleActionAccess;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -218,6 +219,6 @@ class DynamoDbFacadeTest {
                 mock(FirehoseService.class), mock(CloudWatchLogsService.class),
                 inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null,
                 AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
-                AllowingAuthorizers::allowStreamKeys);
+                AllowingAuthorizers::allowStreamKeys, AllowingAuthorizers.allowing(IotRuleActionAccess.class));
     }
 }

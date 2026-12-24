@@ -183,6 +183,7 @@ public class IotService {
     private final Provider<SqsKeyAuthorizer> queueKeys;
     private final Provider<SnsKeyAuthorizer> topicKeys;
     private final Provider<KinesisKeyAuthorizer> streamKeys;
+    private final IotRuleActionAccess ruleActions;
 
     @Inject
     public IotService(StorageFactory storageFactory,
@@ -204,7 +205,8 @@ public class IotService {
                         Provider<IotFleetIndexingService> fleetIndexing,
                         Provider<SqsKeyAuthorizer> queueKeys,
                         Provider<SnsKeyAuthorizer> topicKeys,
-                        Provider<KinesisKeyAuthorizer> streamKeys) {
+                        Provider<KinesisKeyAuthorizer> streamKeys,
+                        IotRuleActionAccess ruleActions) {
         this(storageFactory.create("iot", "iot-things.json", new TypeReference<Map<String, Thing>>() {}),
                 storageFactory.create("iot", "iot-certificates.json", new TypeReference<Map<String, IotCertificate>>() {}),
                 storageFactory.create("iot", "iot-policies.json", new TypeReference<Map<String, IotPolicy>>() {}),
@@ -220,7 +222,7 @@ public class IotService {
                 storageFactory.create("iot", "iot-thing-group-memberships.json", new TypeReference<Map<String, Set<String>>>() {}),
                 config, regionResolver, objectMapper, publishEventRecorder, mqttBrokerService, sqsService, snsService,
                 s3Service, kinesisService, dynamoDb, lambdaService, firehoseService, cloudWatchLogsService, certificateAuthority,
-                policyEvaluator, fleetIndexing, queueKeys, topicKeys, streamKeys);
+                policyEvaluator, fleetIndexing, queueKeys, topicKeys, streamKeys, ruleActions);
     }
 
     IotService(StorageBackend<String, Thing> thingStore,
@@ -254,7 +256,8 @@ public class IotService {
                   Provider<IotFleetIndexingService> fleetIndexing,
                   Provider<SqsKeyAuthorizer> queueKeys,
                   Provider<SnsKeyAuthorizer> topicKeys,
-                  Provider<KinesisKeyAuthorizer> streamKeys) {
+                  Provider<KinesisKeyAuthorizer> streamKeys,
+                  IotRuleActionAccess ruleActions) {
         this.thingStore = thingStore;
         this.certificateStore = certificateStore;
         this.policyStore = policyStore;
@@ -288,6 +291,7 @@ public class IotService {
         this.queueKeys = Objects.requireNonNull(queueKeys);
         this.topicKeys = Objects.requireNonNull(topicKeys);
         this.streamKeys = Objects.requireNonNull(streamKeys);
+        this.ruleActions = Objects.requireNonNull(ruleActions);
     }
 
     public String describeEndpoint(String endpointType) {
@@ -2372,11 +2376,23 @@ public class IotService {
         return null;
     }
 
+    /**
+     * Runs one action as the account that owns the rule, in the rule's Region: an MQTT publish evaluates rules with no
+     * request account or Region. The role the action names has to be allowed the very request it sends.
+     */
     private void runAction(IotTopicRule rule, String type, JsonNode action, byte[] payload, String region) {
+        String account = AwsArnUtils.accountOrDefault(rule.getRuleArn(), config.defaultAccountId());
+        RequestScopes.runAs(account, region, () -> runAction(rule, type, action, payload, account, region));
+    }
+
+    private void runAction(IotTopicRule rule, String type, JsonNode action, byte[] payload, String account,
+                           String region) {
+        String roleArn = JsonNodes.asText(action.path("roleArn"), null);
         switch (type) {
             case "republish" -> {
                 String targetTopic = JsonNodes.asText(action.path("topic"), null);
                 if (targetTopic != null && !targetTopic.isBlank()) {
+                    ruleActions.requireRole(rule, roleArn, "iot:Publish", request().put("topic", targetTopic), region);
                     handlePublish(targetTopic, payload, false, region, null, Runnable::run);
                     mqttBrokerService.publish(targetTopic, payload);
                 }
@@ -2387,23 +2403,28 @@ public class IotService {
                     String body = JsonNodes.asBoolean(action.path("useBase64"), false)
                             ? Base64.getEncoder().encodeToString(payload)
                             : new String(payload, StandardCharsets.UTF_8);
-                    queueKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
-                            queueUrl, region);
+                    ruleActions.requireRole(rule, roleArn, "sqs:SendMessage",
+                            request().put("QueueUrl", queueUrl).put("MessageBody", body), region);
+                    queueKeys.get().requireProducer(Caller.role(roleArn), queueUrl, region);
                     sqsService.sendMessage(queueUrl, body, null, region);
                 }
             }
             case "sns" -> {
                 String targetArn = JsonNodes.asText(action.path("targetArn"), null);
                 if (targetArn != null && !targetArn.isBlank()) {
-                    topicKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
-                            targetArn);
-                    snsService.publish(targetArn, null, new String(payload, StandardCharsets.UTF_8), null, region);
+                    String message = new String(payload, StandardCharsets.UTF_8);
+                    ruleActions.requireRole(rule, roleArn, "sns:Publish",
+                            request().put("TopicArn", targetArn).put("Message", message), region);
+                    topicKeys.get().requireProducer(Caller.role(roleArn), targetArn);
+                    snsService.publish(targetArn, null, message, null, region);
                 }
             }
             case "s3" -> {
                 String bucketName = JsonNodes.asText(action.path("bucketName"), null);
                 String key = JsonNodes.asText(action.path("key"), null);
                 if (bucketName != null && !bucketName.isBlank() && key != null && !key.isBlank()) {
+                    ruleActions.requireRole(rule, roleArn, "s3:PutObject",
+                            request().put("Bucket", bucketName).put("Key", key), region);
                     s3Service.putObject(bucketName, key, payload, "application/octet-stream", Map.of());
                 }
             }
@@ -2411,9 +2432,9 @@ public class IotService {
                 String streamName = JsonNodes.asText(action.path("streamName"), null);
                 String partitionKey = JsonNodes.asText(action.path("partitionKey"), "floci-iot");
                 if (streamName != null && !streamName.isBlank()) {
-                    // An MQTT publish evaluates rules with no request account, so the write names the rule's owner.
-                    String account = AwsArnUtils.accountOrDefault(rule.getRuleArn(), config.defaultAccountId());
-                    streamKeys.get().require(Caller.role(JsonNodes.asText(action.path("roleArn"), null)), "PutRecord",
+                    ruleActions.requireRole(rule, roleArn, "kinesis:PutRecord",
+                            request().put("StreamName", streamName).put("PartitionKey", partitionKey), region);
+                    streamKeys.get().require(Caller.role(roleArn), "PutRecord",
                             regionResolver.buildArn("kinesis", region, account,
                                     KinesisResourceType.STREAM.prefix() + streamName));
                     kinesisService.putRecordForAccount(account, streamName, payload, partitionKey, region);
@@ -2422,32 +2443,38 @@ public class IotService {
             case "dynamoDBv2" -> {
                 String tableName = JsonNodes.asText(action.path("putItem").path("tableName"), null);
                 if (tableName != null && !tableName.isBlank()) {
-                    // An MQTT publish evaluates rules with no request account, so the write names the rule's owner explicitly.
-                    Scope scope = new Scope(
-                            AwsArnUtils.accountOrDefault(rule.getRuleArn(), config.defaultAccountId()), region);
-                    dynamoDb.items().putItem(scope, tableName, toDynamoDbItem(payload), null, null, null);
+                    ObjectNode item = toDynamoDbItem(payload);
+                    ObjectNode request = request().put("TableName", tableName);
+                    request.set("Item", item);
+                    ruleActions.requireRole(rule, roleArn, "dynamodb:PutItem", request, region);
+                    dynamoDb.items().putItem(new Scope(account, region), tableName, item, null, null, null);
                 }
             }
             case "lambda" -> {
                 String functionArn = JsonNodes.asText(action.path("functionArn"), null);
                 if (functionArn != null && !functionArn.isBlank()) {
+                    ruleActions.requireFunction(rule, functionArn, region);
                     lambdaService.invoke(region, functionArn, payload, InvocationType.Event);
                 }
             }
             case "firehose" -> {
                 String deliveryStreamName = JsonNodes.asText(action.path("deliveryStreamName"), null);
                 if (deliveryStreamName != null && !deliveryStreamName.isBlank()) {
-                    deliverToFirehose(deliveryStreamName, action, payload);
+                    deliverToFirehose(rule, roleArn, deliveryStreamName, action, payload, region);
                 }
             }
             case "cloudwatchLogs" -> {
                 String logGroupName = JsonNodes.asText(action.path("logGroupName"), null);
                 if (logGroupName != null && !logGroupName.isBlank()) {
-                    putLogEvents(logGroupName, rule.getRuleName(), action, payload, region);
+                    putLogEvents(rule, roleArn, logGroupName, action, payload, region);
                 }
             }
             default -> LOG.debugv("Topic rule action {0} is not supported and was skipped", type);
         }
+    }
+
+    private ObjectNode request() {
+        return objectMapper.createObjectNode();
     }
 
     /** One entry of the failure document: the action kind and target as AWS names them. */
@@ -2489,10 +2516,13 @@ public class IotService {
      * array payload becomes one record per element, as the rule's SQL result would on AWS; any other
      * payload is one record either way.
      */
-    private void deliverToFirehose(String deliveryStreamName, JsonNode action, byte[] payload) {
+    private void deliverToFirehose(IotTopicRule rule, String roleArn, String deliveryStreamName, JsonNode action,
+                                   byte[] payload, String region) {
         byte[] separator = JsonNodes.asText(action.path("separator"), "").getBytes(StandardCharsets.UTF_8);
         JsonNode batch = JsonNodes.asBoolean(action.path("batchMode"), false) ? jsonArrayOrNull(payload) : null;
+        ObjectNode request = request().put("DeliveryStreamName", deliveryStreamName);
         if (batch == null) {
+            ruleActions.requireRole(rule, roleArn, "firehose:PutRecord", request, region);
             firehoseService.putRecord(deliveryStreamName, new Record(withSeparator(payload, separator)));
             return;
         }
@@ -2501,6 +2531,7 @@ public class IotService {
             records.add(new Record(withSeparator(element.toString().getBytes(StandardCharsets.UTF_8), separator)));
         }
         if (!records.isEmpty()) {
+            ruleActions.requireRole(rule, roleArn, "firehose:PutRecordBatch", request, region);
             firehoseService.putRecordBatch(deliveryStreamName, records);
         }
     }
@@ -2512,7 +2543,9 @@ public class IotService {
      * element carrying its own {@code timestamp} and {@code message} as the AWS message format
      * for batched device logs requires.
      */
-    private void putLogEvents(String logGroupName, String logStreamName, JsonNode action, byte[] payload, String region) {
+    private void putLogEvents(IotTopicRule rule, String roleArn, String logGroupName, JsonNode action, byte[] payload,
+                              String region) {
+        String logStreamName = rule.getRuleName();
         JsonNode batch = JsonNodes.asBoolean(action.path("batchMode"), false) ? jsonArrayOrNull(payload) : null;
         long now = Instant.now().toEpochMilli();
         List<Map<String, Object>> events = new ArrayList<>();
@@ -2524,6 +2557,9 @@ public class IotService {
         if (events.isEmpty()) {
             return;
         }
+        ObjectNode request = request().put("logGroupName", logGroupName).put("logStreamName", logStreamName);
+        ruleActions.requireRole(rule, roleArn, "logs:CreateLogStream", request, region);
+        ruleActions.requireRole(rule, roleArn, "logs:PutLogEvents", request, region);
         try {
             cloudWatchLogsService.createLogStream(logGroupName, logStreamName, region);
         } catch (AwsException e) {

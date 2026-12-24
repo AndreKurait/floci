@@ -125,6 +125,7 @@ class IotServiceTest {
     private final SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
     private final SnsKeyAuthorizer topicKeys = mock(SnsKeyAuthorizer.class);
     private final KinesisKeyAuthorizer streamKeys = mock(KinesisKeyAuthorizer.class);
+    private final IotRuleActionAccess ruleActions = mock(IotRuleActionAccess.class);
     private final KinesisService kinesis = mock(KinesisService.class);
     private final LambdaService lambda = mock(LambdaService.class);
     private final DynamoDbItemAccess dynamoDb = mock(DynamoDbItemAccess.class);
@@ -172,7 +173,7 @@ class IotServiceTest {
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
                 new IamPolicyEvaluator(mapper), null, () -> queueKeys, () -> topicKeys,
-                () -> streamKeys);
+                () -> streamKeys, ruleActions);
     }
 
     /**
@@ -384,6 +385,33 @@ class IotServiceTest {
 
         verify(lambda).invoke(eq(REGION), eq(FUNCTION_ARN), any(), eq(InvocationType.Event));
         verify(lambda, never()).invoke(eq(REGION), eq(ERROR_FUNCTION_ARN), any(), any());
+    }
+
+    @Test
+    void sqsAction_isMadeOnlyWhenTheRoleItNamesMaySendTheMessageItSends() throws Exception {
+        createRule("metricsRule", sqsThenLambdaRule(null));
+        JsonNode sent = json("{\"QueueUrl\":\"" + QUEUE_URL + "\",\"MessageBody\":\"{\\\"v\\\":1}\"}");
+        doThrow(new AwsException("AccessDeniedException", "the rule role may not send", 403)).doNothing()
+                .when(ruleActions).requireRole(any(), eq(RULE_ROLE_ARN), eq("sqs:SendMessage"), eq(sent), eq(REGION));
+
+        publish("{\"v\":1}");
+        verify(sqs, never()).sendMessage(anyString(), anyString(), any(), anyString());
+
+        publish("{\"v\":1}");
+        verify(sqs).sendMessage(eq(QUEUE_URL), eq("{\"v\":1}"), isNull(), eq(REGION));
+    }
+
+    @Test
+    void lambdaAction_invokesTheFunctionOnlyWhenItsPolicyLetsAwsIot() throws Exception {
+        createRule("metricsRule", sqsThenLambdaRule(null));
+        doThrow(new AwsException("AccessDeniedException", "the function's policy does not", 403)).doNothing()
+                .when(ruleActions).requireFunction(any(), eq(FUNCTION_ARN), eq(REGION));
+
+        publish("{\"v\":1}");
+        verify(lambda, never()).invoke(anyString(), anyString(), any(), any());
+
+        publish("{\"v\":1}");
+        verify(lambda).invoke(eq(REGION), eq(FUNCTION_ARN), any(), eq(InvocationType.Event));
     }
 
     @Test

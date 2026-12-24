@@ -89,6 +89,6 @@ final class IotServiceTestSupport {
                 certificateAuthority,
                 new IamPolicyEvaluator(objectMapper), () -> fleetIndexing,
                 AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
-                AllowingAuthorizers::allowStreamKeys);
+                AllowingAuthorizers::allowStreamKeys, AllowingAuthorizers.allowing(IotRuleActionAccess.class));
     }
 }
