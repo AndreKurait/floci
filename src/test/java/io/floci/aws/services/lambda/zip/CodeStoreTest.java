@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.zip;
 
+import io.floci.aws.core.common.Digests;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -9,6 +10,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystemException;
 import java.nio.file.FileSystems;
@@ -17,6 +19,8 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -593,6 +597,53 @@ class CodeStoreTest {
             store.deleteVersion(ACCOUNT_A, REGION, "fn", "1");
             assertEquals("changed", Files.readString(source.resolve("lib/index.js")));
         }
+    }
+
+    @Test
+    void aPackageStaysByItsDigestAndTheNextRunFindsIt(@TempDir Path directory) throws IOException {
+        String sha256 = Base64.getEncoder().encodeToString(Digests.sha256("a package".getBytes(StandardCharsets.UTF_8)));
+        Path kept = directory.resolve("packages");
+        CodeStore first = new CodeStore(directory.resolve("run-1"), kept, null);
+        Path a = first.getCodePath(ACCOUNT_A, REGION, "a");
+        assertNull(first.kept(a, sha256));
+
+        first.deploy(a, sha256, unpacked -> writeHandler(unpacked, "whole"));
+
+        Path stays = kept.resolve(ACCOUNT_A).resolve(HexFormat.of().formatHex(Base64.getDecoder().decode(sha256)));
+        assertEquals(stays.toRealPath(), a.toRealPath());
+        first.delete(ACCOUNT_A, REGION, "a");
+        assertFalse(Files.exists(a, LinkOption.NOFOLLOW_LINKS));
+        CodeStore next = new CodeStore(directory.resolve("run-2"), kept, null);
+        assertEquals(stays, next.kept(next.getCodePath(ACCOUNT_A, REGION, "b"), sha256));
+        assertNull(next.kept(next.getCodePath(ACCOUNT_B, REGION, "b"), sha256), "accounts share nothing");
+        assertEquals("whole", Files.readString(stays.resolve("index.js")));
+
+        next.purgeAccount(ACCOUNT_A);
+        assertFalse(Files.exists(stays));
+    }
+
+    @Test
+    void aPackageThatIsNotWholeHasNoName(@TempDir Path directory) throws IOException {
+        String sha256 = Base64.getEncoder().encodeToString(Digests.sha256("a package".getBytes(StandardCharsets.UTF_8)));
+        Path kept = directory.resolve("packages");
+        CodeStore store = new CodeStore(directory.resolve("run"), kept, null);
+        Path a = store.getCodePath(ACCOUNT_A, REGION, "a");
+
+        assertThrows(IOException.class, () -> store.deploy(a, sha256, unpacked -> {
+            writeHandler(unpacked, "half");
+            throw new IOException("the disk is full");
+        }));
+
+        assertNull(store.kept(a, sha256));
+        try (Stream<Path> left = Files.list(kept.resolve(ACCOUNT_A))) {
+            assertEquals(List.of(), left.toList());
+        }
+        // Two deployments of one package at once: the second finds it there when it is done, and takes that one.
+        store.deploy(a, sha256, unpacked -> {
+            store.deploy(store.getCodePath(ACCOUNT_A, REGION, "b"), sha256, other -> writeHandler(other, "first"));
+            writeHandler(unpacked, "second");
+        });
+        assertEquals("first", Files.readString(a.resolve("index.js")));
     }
 
     private void writeHandler(Path codePath, String content) throws IOException {

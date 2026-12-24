@@ -648,6 +648,7 @@ floci:
       runtime-api-max-port: 12499
       # runtime-api-bind-host: unset          # FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST; unset follows the API: loopback + docker0, every address only with a wildcard API (the images); outside loopback needs allow-unsafe-network-exposure
       code-path: ./data/lambda-code
+      # packages-path: /app/packages          # Optional directory, for a Docker volume of its own, in which unpacked packages outlive this Floci.
       zip-max-entries: 100000
       poll-interval-ms: 1000
       cloudwatch-metrics-enabled: true        # FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED - publish AWS/Lambda function metrics (Invocations, Errors, Throttles, Duration, ConcurrentExecutions) and the event source mapping metrics of the mappings that set MetricsConfig EventCount to CloudWatch once a minute

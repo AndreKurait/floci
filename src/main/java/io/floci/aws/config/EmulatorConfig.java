@@ -4939,6 +4939,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String codePath();
 
         /**
+         * A directory in which unpacked packages stay by their digest, also when no function has them any more. With a
+         * Docker volume of its own there, the next Floci that starts with it unpacks none of them again. Functions mount
+         * them read-only from there, which takes no copy.
+         * Env var: FLOCI_SERVICES_LAMBDA_PACKAGES_PATH
+         */
+        Optional<String> packagesPath();
+
+        /**
          * Maximum number of entries accepted in a Lambda ZIP archive.
          *
          * Env var: FLOCI_SERVICES_LAMBDA_ZIP_MAX_ENTRIES
