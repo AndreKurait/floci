@@ -73,6 +73,24 @@ public final class ResourcePolicyProviders {
     }
 
     /**
+     * The Region a call a service makes on {@code resourceArn} is made in: the resource's own
+     * ({@link #resourceRegion}), else the one {@code context}, the condition keys of the call, names, else
+     * {@code region}. The ARN of an S3 bucket or an IAM role holds none. Null when none of them gives one: a policy's
+     * Deny on {@code aws:RequestedRegion} would go unseen then, so the call is to be refused.
+     */
+    public static String regionCalled(Instance<ResourcePolicyProvider> providers, String resourceArn,
+                                      Map<String, List<String>> context, String region) {
+        String called = resourceRegion(providers, AwsArnUtils.parse(resourceArn).service(), resourceArn);
+        if (called == null) {
+            called = IamConditionContextResolver.regionCalled(context);
+        }
+        if (called == null) {
+            called = region;
+        }
+        return called == null || called.isBlank() ? null : called;
+    }
+
+    /**
      * The account that owns {@code resourceArn}: the one the first policy supplied for it names, or else the account
      * its ARN names, so a request on another account's resource that supplies no policy is judged as cross-account,
      * where the owner's resource-based policy must allow it too ("AWS allows the request only if both account policy

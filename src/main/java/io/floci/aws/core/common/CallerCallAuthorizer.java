@@ -150,7 +150,11 @@ public class CallerCallAuthorizer {
         return context;
     }
 
-    /** Includes the resource conditions resolved from the verified endpoint's backend request. */
+    /**
+     * Includes the resource conditions resolved from the verified endpoint's backend request, which name the Region the
+     * call is made in for a resource whose own is not known ({@link ResourcePolicyProviders#regionCalled}): without
+     * either the call is refused.
+     */
     public Decision authorize(String accessKey, String account, String callerArn, String action,
                               String resourceArn, String partition, Map<String, List<String>> requestContext) {
         if (!enforcementEnabled()) {
@@ -169,8 +173,12 @@ public class CallerCallAuthorizer {
                 || (!localRoot && !iam.resolveAccountId(accessKey).filter(account::equals).isPresent())) {
             return Decision.DENY;
         }
+        String region = ResourcePolicyProviders.regionCalled(providers, resourceArn, requestContext, null);
+        if (region == null) {
+            return Decision.DENY;
+        }
         return RequestScopes.callAs(account, () -> authorizeCaller(accessKey, callerArn, action,
-                resourceArn, resource, resource.region(), localRoot, requestContext));
+                resourceArn, resource, region, localRoot, requestContext));
     }
 
     /** Evaluates an action whose AWS authorization model has no resource type, against {@code *}. */

@@ -66,6 +66,47 @@ class FirehoseDeliveryRoleIntegrationTest {
 
     @Test
     void aRoleThatMayNotPutTheObjectGetsNothingDeliveredUntilItMay() {
+        createStream();
+
+        firehose.putRecord(stream, new Record("{\"n\":1}".getBytes(StandardCharsets.UTF_8)));
+        firehose.flush(stream);
+        assertTrue(s3.listObjects(bucket, "", null, 10).isEmpty());
+
+        allowPut("");
+        firehose.flush(stream);
+
+        List<S3Object> delivered = s3.listObjects(bucket, "", null, 10);
+        assertEquals(1, delivered.size());
+    }
+
+    /**
+     * A bucket's ARN names no Region, so a statement on {@code aws:RequestedRegion} is decided by the Region S3 is
+     * called in.
+     */
+    @Test
+    void aRoleMayPutTheObjectOnlyInTheRegionItsPolicyNames() {
+        createStream();
+        firehose.putRecord(stream, new Record("{\"n\":1}".getBytes(StandardCharsets.UTF_8)));
+
+        allowPut("""
+                ,"Condition":{"StringNotEquals":{"aws:RequestedRegion":"us-east-1"}}""");
+        firehose.flush(stream);
+        assertTrue(s3.listObjects(bucket, "", null, 10).isEmpty());
+
+        allowPut("""
+                },{"Effect":"Deny","Action":"s3:PutObject","Resource":"*",
+                "Condition":{"StringEquals":{"aws:RequestedRegion":"us-east-1"}}""");
+        firehose.flush(stream);
+        assertTrue(s3.listObjects(bucket, "", null, 10).isEmpty());
+
+        allowPut("""
+                ,"Condition":{"StringEquals":{"aws:RequestedRegion":"us-east-1"}}""");
+        firehose.flush(stream);
+        assertEquals(1, s3.listObjects(bucket, "", null, 10).size());
+    }
+
+    /** A stream to a new bucket in us-east-1, delivering as a new role that is allowed nothing yet. */
+    private void createStream() {
         long suffix = System.nanoTime();
         bucket = "firehose-role-" + suffix;
         role = "firehose-delivery-" + suffix;
@@ -80,17 +121,12 @@ class FirehoseDeliveryRoleIntegrationTest {
         destination.setRoleArn("arn:aws:iam::" + ACCOUNT + ":role/" + role);
         destination.setCompressionFormat("UNCOMPRESSED");
         firehose.createDeliveryStream(stream, destination);
+    }
 
-        firehose.putRecord(stream, new Record("{\"n\":1}".getBytes(StandardCharsets.UTF_8)));
-        firehose.flush(stream);
-        assertTrue(s3.listObjects(bucket, "", null, 10).isEmpty());
-
+    /** Lets the role put the bucket's objects, with {@code more} written after the statement's resource. */
+    private void allowPut(String more) {
         iam.putRolePolicy(role, "Put", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:PutObject",
-                "Resource":"arn:aws:s3:::%s/*"}]}""".formatted(bucket));
-        firehose.flush(stream);
-
-        List<S3Object> delivered = s3.listObjects(bucket, "", null, 10);
-        assertEquals(1, delivered.size());
+                "Resource":"arn:aws:s3:::%s/*"%s}]}""".formatted(bucket, more));
     }
 }

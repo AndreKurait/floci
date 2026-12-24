@@ -37,6 +37,7 @@ class ServiceRoleCallAuthorizerTest {
     private static final String INVOKE = "lambda:InvokeFunction";
     private static final String KEY = "arn:aws:kms:us-east-1:" + ACCOUNT
             + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String OBJECT = "arn:aws:s3:::orders/2026/12.json";
     private static final String GROUP = "arn:aws:codedeploy:us-east-1:" + ACCOUNT + ":deploymentgroup:orders/blue";
     private static final String ALLOW = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}";
     private static final String DENY = ALLOW.replace("Allow", "Deny");
@@ -177,6 +178,59 @@ class ServiceRoleCallAuthorizerTest {
         when(provider.refuses(FUNCTION, INVOKE, ACCOUNT)).thenReturn(true);
 
         assertEquals(Decision.DENY, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT));
+    }
+
+    /**
+     * A bucket's ARN names no Region: a statement on {@code aws:RequestedRegion} is decided by the one the call is
+     * made in, that of the resource the service makes it for or, for a call without one, the one its keys name.
+     */
+    @ParameterizedTest
+    @CsvSource({"Deny, us-east-1, DENY", "Deny, eu-west-1, ALLOW", "Allow, us-east-1, ALLOW", "Allow, eu-west-1, DENY"})
+    void aStatementOnTheRegionHoldsForAnObjectWhoseArnNamesNone(String effect, String region, Decision decision) {
+        roleMayCallOnlyWhere(effect, region);
+
+        assertEquals(decision, authorizer.authorize("events", ROLE, "s3:PutObject", OBJECT, RULE, ACCOUNT));
+        assertEquals(decision, putObject(IamConditionContextResolver.regionCalledContext("us-east-1")));
+    }
+
+    /** S3 serves a bucket at its own Region's endpoint, which is the Region a direct request on it is called in. */
+    @ParameterizedTest
+    @CsvSource({"Deny, eu-west-1, DENY", "Deny, us-east-1, ALLOW"})
+    void aBucketsOwnRegionIsTheOneCalled(String effect, String region, Decision decision) {
+        roleMayCallOnlyWhere(effect, region);
+        when(provider.resourceRegion("s3", OBJECT)).thenReturn("eu-west-1");
+
+        assertEquals(decision, authorizer.authorize("events", ROLE, "s3:PutObject", OBJECT, RULE, ACCOUNT));
+        assertEquals(decision, putObject(IamConditionContextResolver.regionCalledContext("us-east-1")));
+    }
+
+    @Test
+    void aCallInARegionNobodyNamesIsRefused() {
+        roleMayCallOnlyWhere("Deny", "us-east-1");
+
+        assertEquals(Decision.DENY, putObject(Map.of()));
+        assertTrue(sessions.isEmpty());
+    }
+
+    /** A write a role that trusts EventBridge for any source may make, with {@code keys} of the call. */
+    private Decision putObject(Map<String, List<String>> keys) {
+        role.setAssumeRolePolicyDocument("""
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},
+                "Action":"sts:AssumeRole"}}""");
+        return authorizer.authorizeWithoutSourceContext("events", ROLE, "s3:PutObject", OBJECT, ACCOUNT, "aws", keys);
+    }
+
+    /**
+     * The role's policy allows everything, only in {@code region} for an Allow and everywhere else for a Deny; the
+     * bucket is its account's and has no policy.
+     */
+    private void roleMayCallOnlyWhere(String effect, String region) {
+        when(provider.getResourcePolicies("s3", "s3:PutObject", OBJECT))
+                .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(null, ACCOUNT)));
+        String statement = "{\"Statement\":{\"Effect\":\"" + effect + "\",\"Action\":\"*\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":\"" + region + "\"}}}}";
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(
+                "Deny".equals(effect) ? List.of(ALLOW, statement) : List.of(statement)));
     }
 
     private static ResourcePolicyProvider.ResourcePolicy keyPolicy(String principal) {

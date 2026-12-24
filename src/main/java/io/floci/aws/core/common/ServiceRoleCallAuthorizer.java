@@ -150,7 +150,7 @@ public class ServiceRoleCallAuthorizer {
             return Decision.DENY;
         }
         return authorizeRole(service, roleArn, action, resourceArn, sourceAccount, source.partition(), sourceArn,
-                sourceAccount, AwsArnUtils.parse(resourceArn).region(), resourceContext,
+                sourceAccount, source.region(), resourceContext,
                 trustKeys == null ? Map.of() : Map.copyOf(trustKeys));
     }
 
@@ -209,7 +209,11 @@ public class ServiceRoleCallAuthorizer {
         }
     }
 
-    /** Includes resource conditions obtained by the calling service from its stored resource. */
+    /**
+     * Includes resource conditions obtained by the calling service from its stored resource, which name the Region the
+     * call is made in for a resource whose own is not known ({@link ResourcePolicyProviders#regionCalled}): without
+     * either the call is refused.
+     */
     public Decision authorizeWithoutSourceContext(String service, String roleArn, String action,
                                                   String resourceArn, String ownerAccount, String ownerPartition,
                                                   Map<String, List<String>> resourceContext) {
@@ -221,7 +225,7 @@ public class ServiceRoleCallAuthorizer {
             return Decision.DENY;
         }
         return authorizeRole(service, roleArn, action, resourceArn, ownerAccount,
-                ownerPartition, null, null, AwsArnUtils.parse(resourceArn).region(), resourceContext);
+                ownerPartition, null, null, null, resourceContext);
     }
 
     /**
@@ -322,15 +326,6 @@ public class ServiceRoleCallAuthorizer {
     }
 
     private Decision authorizeRole(String service, String roleArn, String action, String resourceArn,
-                                   String ownerAccount, String partition, String sourceArn, String sourceAccount) {
-        if (!AwsArnUtils.isArn(resourceArn)) {
-            return Decision.DENY;
-        }
-        return authorizeRole(service, roleArn, action, resourceArn, ownerAccount, partition,
-                sourceArn, sourceAccount, AwsArnUtils.parse(resourceArn).region(), Map.of());
-    }
-
-    private Decision authorizeRole(String service, String roleArn, String action, String resourceArn,
                                     String ownerAccount, String partition, String sourceArn, String sourceAccount,
                                     String region, Map<String, List<String>> resourceContext) {
         return authorizeRole(service, roleArn, action, resourceArn, ownerAccount, partition, sourceArn, sourceAccount,
@@ -345,10 +340,15 @@ public class ServiceRoleCallAuthorizer {
                 || !AwsArnUtils.parse(resourceArn).partition().equals(partition))) {
             return Decision.DENY;
         }
+        String calledIn = "*".equals(resourceArn) ? region
+                : ResourcePolicyProviders.regionCalled(providers, resourceArn, resourceContext, region);
+        if (calledIn == null) {
+            return Decision.DENY;
+        }
         RoleTrustSource source = new RoleTrustSource(ownerAccount, partition, sourceArn, sourceAccount, trustKeys);
         return withRoleSession(service, roleArn, source,
                 session -> evaluateSession(action, resourceArn, session.role(), session.principal(), session.caller(),
-                        session.now(), region, resourceContext), Decision.DENY);
+                        session.now(), calledIn, resourceContext), Decision.DENY);
     }
 
     /**

@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
@@ -17,6 +18,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -228,7 +230,7 @@ public class ApiGatewayIntegrationAuthorizer {
                         List.of());
                 roleNotAssumable = refusal.isPresent();
                 if (refusal.isEmpty()) {
-                    refusal = request.apply((check, context) -> {
+                    refusal = request.apply(calledIn(region, (check, context) -> {
                         if (roleCalls == null) {
                             return roleAccess.refusal(credentials, check.action(), check.resource(), region, context);
                         }
@@ -240,7 +242,7 @@ public class ApiGatewayIntegrationAuthorizer {
                         return decision == Decision.ALLOW ? Optional.empty()
                                 : Optional.of(RoleResourceAccessAuthorizer.denied(credentials,
                                         check.action(), check.resource(), null));
-                    });
+                    }));
                 }
             }
         } catch (IllegalArgumentException e) {
@@ -258,7 +260,7 @@ public class ApiGatewayIntegrationAuthorizer {
                                                    RoleResourceAccessAuthorizer.CheckDecision decision) {
         return serviceRequestRefusalAs(check -> roleAccess.requestRefusalAs(
                 catalog.canonicalCredentialScope(service) + ":" + action, request,
-                regionResolver.partitionForRegion(region), region, accountId, check), decision);
+                regionResolver.partitionForRegion(region), region, accountId, check), calledIn(region, decision));
     }
 
     /** The Query equivalent for a verified caller or an additional legacy authorization layer. */
@@ -268,7 +270,20 @@ public class ApiGatewayIntegrationAuthorizer {
                                                        RoleResourceAccessAuthorizer.CheckDecision decision) {
         return serviceRequestRefusalAs(check -> roleAccess.requestRefusalAsForm(
                 catalog.canonicalCredentialScope(service) + ":" + action, request,
-                regionResolver.partitionForRegion(region), region, accountId, check), decision);
+                regionResolver.partitionForRegion(region), region, accountId, check), calledIn(region, decision));
+    }
+
+    /**
+     * {@code decision} with {@code region}, the Region the integration calls its service in, among the keys of each
+     * check: the ARN of an S3 bucket or an IAM role names none.
+     */
+    private static RoleResourceAccessAuthorizer.CheckDecision calledIn(
+            String region, RoleResourceAccessAuthorizer.CheckDecision decision) {
+        return (check, context) -> {
+            Map<String, List<String>> keys = new LinkedHashMap<>(context);
+            IamConditionContextResolver.putRegionCalled(keys, region);
+            return decision.refusal(check, keys);
+        };
     }
 
     private Optional<String> serviceRequestRefusalAs(

@@ -208,6 +208,13 @@ class ApiGatewayIntegrationAuthorizerTest {
     }
 
     @Test
+    void aVerifiedCallerIsAskedWithTheRegionTheIntegrationCallsIn() {
+        topicCall("Publish", "TopicArn", TOPIC);
+
+        verify(caller).refusal(any(), eq(Map.of("aws:RequestedRegion", List.of("us-east-1"))));
+    }
+
+    @Test
     void aRequestTheTablesDoNotReadIsRefusedWithoutAskingTheVerifiedCaller() {
         MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
         form.putSingle("Action", "NoSuchOperation");

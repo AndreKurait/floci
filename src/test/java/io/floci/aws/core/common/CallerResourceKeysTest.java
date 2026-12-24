@@ -11,6 +11,8 @@ import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -46,7 +48,10 @@ class CallerResourceKeysTest {
             + "{\"Effect\":\"Deny\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\","
             + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"x\"}}}]}";
 
+    private static final String OBJECT = "arn:aws:s3:::orders/2026/12.json";
+
     private EmulatorConfig config;
+    private IamService iam;
     private IamConditionContextResolver conditions;
     private ResourcePolicyProvider provider;
     private CallerCallAuthorizer authorizer;
@@ -56,7 +61,7 @@ class CallerResourceKeysTest {
     void setUp() {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
-        IamService iam = mock(IamService.class);
+        iam = mock(IamService.class);
         when(iam.resolveAccountId("key")).thenReturn(Optional.of(ACCOUNT));
         when(iam.resolveCallerArns("key")).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         when(iam.resolveCallerContext(eq("key"), any()))
@@ -135,6 +140,53 @@ class CallerResourceKeysTest {
         when(provider.refuses(FUNCTION, ACTION, ACCOUNT)).thenReturn(true);
 
         assertEquals(Decision.DENY, authorizer.authorize("key", ACCOUNT, USER, ACTION, FUNCTION, "aws"));
+    }
+
+    /**
+     * A bucket's ARN names no Region: a statement on {@code aws:RequestedRegion} is decided by the one the call is
+     * made in, which its keys name.
+     */
+    @ParameterizedTest
+    @CsvSource({"Deny, us-east-1, DENY", "Deny, eu-west-1, ALLOW", "Allow, us-east-1, ALLOW", "Allow, eu-west-1, DENY"})
+    void aStatementOnTheRegionHoldsForAnObjectWhoseArnNamesNone(String effect, String region, Decision decision) {
+        callerMayPutOnlyWhere(effect, region);
+
+        assertEquals(decision, putObject(IamConditionContextResolver.regionCalledContext("us-east-1")));
+    }
+
+    /** S3 serves a bucket at its own Region's endpoint, which is the Region a direct request on it is called in. */
+    @ParameterizedTest
+    @CsvSource({"Deny, eu-west-1, DENY", "Deny, us-east-1, ALLOW"})
+    void aBucketsOwnRegionIsTheOneCalled(String effect, String region, Decision decision) {
+        callerMayPutOnlyWhere(effect, region);
+        when(provider.resourceRegion("s3", OBJECT)).thenReturn("eu-west-1");
+
+        assertEquals(decision, putObject(IamConditionContextResolver.regionCalledContext("us-east-1")));
+    }
+
+    @Test
+    void aCallInARegionNobodyNamesIsRefused() {
+        callerMayPutOnlyWhere("Deny", "us-east-1");
+
+        assertEquals(Decision.DENY, putObject(Map.of()));
+    }
+
+    private Decision putObject(Map<String, List<String>> keys) {
+        return authorizer.authorize("key", ACCOUNT, USER, "s3:PutObject", OBJECT, "aws", keys);
+    }
+
+    /**
+     * The caller's policy allows everything, only in {@code region} for an Allow and everywhere else for a Deny; the
+     * bucket is its account's and has no policy.
+     */
+    private void callerMayPutOnlyWhere(String effect, String region) {
+        when(provider.getResourcePolicies("s3", "s3:PutObject", OBJECT))
+                .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(null, ACCOUNT)));
+        String statement = "{\"Effect\":\"" + effect + "\",\"Action\":\"*\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":\"" + region + "\"}}}";
+        when(iam.resolveCallerContext(eq("key"), any())).thenReturn(CallerContext.of(List.of("{\"Statement\":["
+                + ("Deny".equals(effect) ? "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}," : "")
+                + statement + "]}")));
     }
 
     private void keyPolicyAllowing(String principal) {

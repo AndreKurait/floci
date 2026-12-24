@@ -14,6 +14,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -255,6 +257,54 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 statement("sns:TagResource", "*")));
 
         execute(apiId).statusCode(200).body(containsString("<CreateTopicResponse"));
+    }
+
+    /**
+     * An IAM role's ARN names no Region, so a statement on {@code aws:RequestedRegion} of the {@code iam:PassRole} a
+     * passed role needs is decided by the Region the integration calls its service in.
+     */
+    @ParameterizedTest
+    @CsvSource({"Deny, us-east-1, 403", "Deny, eu-west-1, 200", "Allow, us-east-1, 200", "Allow, eu-west-1, 403"})
+    void aRolesStatementOnTheRegionHoldsForTheRoleItPasses(String effect, String region, int status) {
+        String apiId = putTargetsApi(role(statement("events:PutTargets", "*"), passRoleIn(effect, region)), "NONE");
+
+        execute(apiId).statusCode(status);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Deny, us-east-1, 403", "Deny, eu-west-1, 200", "Allow, us-east-1, 200", "Allow, eu-west-1, 403"})
+    void aCallersStatementOnTheRegionHoldsForTheRoleItPasses(String effect, String region, int status)
+            throws Exception {
+        String apiId = putTargetsApi(PASSTHROUGH, "AWS_IAM");
+
+        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("events:PutTargets", "*"),
+                passRoleIn(effect, region))).statusCode(status);
+    }
+
+    /** Statements letting a role be passed in {@code region} alone, or everywhere but there for a Deny. */
+    private static String passRoleIn(String effect, String region) {
+        String conditioned = """
+                {"Effect":"%s","Action":"iam:PassRole","Resource":"*",
+                "Condition":{"StringEquals":{"aws:RequestedRegion":"%s"}}}""".formatted(effect, region);
+        return "Deny".equals(effect) ? statement("iam:PassRole", "*") + "," + conditioned : conditioned;
+    }
+
+    /** An API whose {@code POST /send} gives a rule the topic as its target, passing a role with it. */
+    private String putTargetsApi(String credentials, String authorizationType) {
+        events("PutRule", "{\"Name\":\"" + name + "\",\"ScheduleExpression\":\"rate(1 day)\"}");
+        cleanup.push(() -> events("DeleteRule", "{\"Name\":\"" + name + "\"}"));
+        cleanup.push(() -> events("RemoveTargets", "{\"Rule\":\"" + name + "\",\"Ids\":[\"t\"]}"));
+        Map<String, Object> integration = new LinkedHashMap<>();
+        integration.put("uri", "arn:aws:apigateway:" + REGION + ":events:action/PutTargets");
+        integration.put("requestTemplates", Map.of("application/json", """
+                {"Rule":"%s","Targets":[{"Id":"t","Arn":"%s","RoleArn":"arn:aws:iam::%s:role/%s-target"}]}"""
+                .formatted(name, topicArn, ACCOUNT, name)));
+        return awsApi(integration, credentials, authorizationType);
+    }
+
+    private static void events(String operation, String body) {
+        signed("events").contentType("application/x-amz-json-1.1").header("X-Amz-Target", "AWSEvents." + operation)
+                .body(body).post("/").then().statusCode(200);
     }
 
     /** An API whose {@code POST /send} creates a tagged topic through a {@code path/} URI's query request. */
