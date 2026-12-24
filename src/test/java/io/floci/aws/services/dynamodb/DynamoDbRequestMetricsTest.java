@@ -8,11 +8,14 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.Datapoint;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.MetricIdentity;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
+import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
+import io.floci.aws.services.dynamodb.backend.DynamoDbLocalBackend;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,7 +48,7 @@ class DynamoDbRequestMetricsTest {
     private final DynamoDbService tables = mock(DynamoDbService.class);
     private final CloudWatchMetricsService cloudWatch = new CloudWatchMetricsService(
             new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
-    private final DynamoDbRequestMetrics metrics = metrics("native");
+    private final DynamoDbRequestMetrics metrics = metrics(mock(NativeDynamoDbBackend.class));
 
     @Test
     void successfulRequestsCountByTableAndOperation() throws Exception {
@@ -111,7 +114,7 @@ class DynamoDbRequestMetricsTest {
         })));
         assertEquals(Set.of(metric), published());
 
-        DynamoDbRequestMetrics other = metrics("local");
+        DynamoDbRequestMetrics other = metrics(mock(DynamoDbLocalBackend.class));
         other.observing(call -> new Reply(status, json("{'__type': 'com.amazonaws.dynamodb.v20120810#" + error + "'}"),
                 Map.of())).execute(call("PutItem", "{'TableName': 'orders'}"));
         other.publish(TICK.plusSeconds(60));
@@ -152,17 +155,16 @@ class DynamoDbRequestMetricsTest {
     /** With DynamoDB Local, Floci's own engine must not start only to be asked for its tables. */
     @Test
     void anotherEngineHasNoQuotas() {
-        metrics("local").publish(Instant.parse("2026-12-24T08:06:01Z"));
+        metrics(mock(DynamoDbLocalBackend.class)).publish(Instant.parse("2026-12-24T08:06:01Z"));
 
         verifyNoInteractions(tables);
     }
 
-    private DynamoDbRequestMetrics metrics(String backend) {
+    private DynamoDbRequestMetrics metrics(DynamoDbBackendLifecycle engine) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dynamodb().enabled()).thenReturn(true);
-        when(config.services().dynamodb().backend()).thenReturn(backend);
         when(config.services().cloudwatchmetrics().enabled()).thenReturn(true);
-        return new DynamoDbRequestMetrics(tables, cloudWatch, config);
+        return new DynamoDbRequestMetrics(tables, cloudWatch, engine, config);
     }
 
     private void serve(String operation, String request, String reply) throws Exception {

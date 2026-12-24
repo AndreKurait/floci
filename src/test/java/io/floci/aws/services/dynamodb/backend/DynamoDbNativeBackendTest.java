@@ -449,7 +449,7 @@ class DynamoDbNativeBackendTest {
         RegionResolver resolver = new RegionResolver("eu-west-1", "111122223333");
         DynamoDbTableKeyAuthorizer keys = new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class),
                 resolver);
-        DynamoDbRequestMetrics metrics = new DynamoDbRequestMetrics(null, null,
+        DynamoDbRequestMetrics metrics = new DynamoDbRequestMetrics(null, null, null,
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
         JsonNode request = mapper.createObjectNode();
 

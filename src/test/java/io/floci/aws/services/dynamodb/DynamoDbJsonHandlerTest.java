@@ -22,7 +22,7 @@ import static org.mockito.Mockito.mock;
 class DynamoDbJsonHandlerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final RegionResolver REGIONS = new RegionResolver("us-east-1", "000000000000");
-    private static final DynamoDbRequestMetrics NO_METRICS = new DynamoDbRequestMetrics(null, null,
+    private static final DynamoDbRequestMetrics NO_METRICS = new DynamoDbRequestMetrics(null, null, null,
             mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
 
     @Test

@@ -9,10 +9,12 @@ import io.floci.aws.services.cloudwatch.metrics.MinuteMetricsPublisher;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
+import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -60,10 +62,11 @@ public class DynamoDbRequestMetrics {
     private Map<Series, MetricSamples> pending = new HashMap<>();
 
     @Inject
-    public DynamoDbRequestMetrics(DynamoDbService tables, CloudWatchMetricsService metrics, EmulatorConfig config) {
+    public DynamoDbRequestMetrics(DynamoDbService tables, CloudWatchMetricsService metrics,
+                                  DynamoDbBackendLifecycle engine, EmulatorConfig config) {
         this.tables = tables;
         this.enabled = config.services().dynamodb().enabled() && config.services().cloudwatchmetrics().enabled();
-        this.nativeBackend = enabled && "native".equalsIgnoreCase(config.services().dynamodb().backend().trim());
+        this.nativeBackend = enabled && engine instanceof NativeDynamoDbBackend;
         this.publisher = new MinuteMetricsPublisher<>(metrics, NAMESPACE, enabled,
                 config.services().cloudwatchmetrics().maxStoredDatapoints()) {
             @Override
