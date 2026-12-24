@@ -5745,6 +5745,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return oauthEndpoint(poolId, "userInfo");
     }
 
+    /** Where a browser signs in to the pool: the page an Application Load Balancer sends an unauthenticated user to. */
+    public String getAuthorizeEndpoint(String poolId) {
+        return oauthEndpoint(poolId, "authorize");
+    }
+
     /**
      * Returns the callback endpoint that an external identity provider uses to return its
      * authorization response to Cognito.

@@ -59,6 +59,15 @@ public class CognitoUserInfoController {
     @Path("/cognito-idp/oauth2/userInfo")
     public Response userInfo(@HeaderParam("Authorization") String authorization,
                              @Context ContainerRequestContext requestContext) {
+        return userInfoOf(authorization, (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY));
+    }
+
+    /**
+     * The user information of the Bearer token in {@code authorization}, answered as the endpoint does. A
+     * {@code domainPoolId} limits the answer to tokens of that pool, as a custom domain does; an Application Load
+     * Balancer names the pool of its {@code authenticate-cognito} action.
+     */
+    public Response userInfoOf(String authorization, String domainPoolId) {
         if (authorization == null || authorization.isBlank()
                 || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
             return bearerError(401, "invalid_token", "Bearer token required");
@@ -76,7 +85,6 @@ public class CognitoUserInfoController {
 
         String sub = verified.subject();
         String poolId = verified.poolId();
-        String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
         if (domainPoolId != null && !domainPoolId.equals(poolId)) {
             return bearerError(401, "invalid_token", "Token was not issued by the user pool of this domain");
         }

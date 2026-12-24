@@ -742,6 +742,23 @@ public class CognitoOAuthController {
         return Optional.of(metadata);
     }
 
+    /**
+     * Redeems the authorization code a user's sign-in gave an Application Load Balancer, with the client's own secret
+     * as the load balancer holds it: the token endpoint's answer for a client of {@code poolId}, or its error.
+     */
+    public Response redeemForLoadBalancer(String poolId, String clientId, String code, String redirectUri) {
+        UserPoolClient client;
+        try {
+            client = cognitoService.describeUserPoolClient(poolId, clientId);
+        } catch (AwsException e) {
+            return oauthError("invalid_client", "Client not found");
+        }
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.putSingle("code", code);
+        form.putSingle("redirect_uri", redirectUri);
+        return redeemAuthorizationCode(clientId, client.getClientSecret(), form, poolId);
+    }
+
     private Response redeemAuthorizationCode(String clientId, String clientSecret,
                                              MultivaluedMap<String, String> formParams, String domainPoolId) {
         String code = trimToNull(formParams.getFirst("code"));

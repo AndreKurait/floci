@@ -209,6 +209,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     @Inject
     ElbV2AccessLogs accessLogs;
 
+    /** Signs users in for authenticate-cognito and authenticate-oidc actions; null in unit tests, which refuse them. */
+    @Inject
+    ElbV2Authentication authentication;
+
     /** Where the shared listener ports listen; null in unit tests, which listen on loopback. */
     @Inject
     HostListenerAddresses listenerAddresses;
@@ -533,6 +537,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         ruleChains.clear();
         rrCounters.clear();
         listenerRegions.clear();
+        if (authentication != null) {
+            authentication.clear();
+        }
     }
 
     /**
@@ -557,6 +564,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             } while (!removed);
         }
         rrCounters.keySet().removeIf(owned);
+        if (authentication != null) {
+            authentication.removeListeners(owned);
+        }
     }
 
     private boolean guardedNetworkFrontend(Listener listener, String region) {
@@ -2455,6 +2465,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     private void dispatchListener(HttpServerRequest req, SocketAddress client, SocketAddress source,
                                   RoutedListener listener) {
         ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
+        if (authentication != null && ElbV2Authentication.isCallback(req)) {
+            // The identity provider's answer to a sign-in, taken by a listener with a rule that signs users in.
+            Map<String, Action> authenticating = authenticatingActions(listener);
+            if (!authenticating.isEmpty()) {
+                authentication.completeSignIn(req, authenticationListener(listener), authenticating);
+                return;
+            }
+        }
         for (CompiledRule compiled : listener.chain()) {
             if (compiled.matches(req, source)) {
                 accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
@@ -2462,8 +2480,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     refuseUnauthenticated(req, compiled.unsupported, accessLog);
                     return;
                 }
-                if (compiled.authentication != null) {
-                    refuseUnauthenticated(req, compiled.authentication, accessLog);
+                if (compiled.authentication != null && !admitted(req, listener, compiled, accessLog)) {
                     return;
                 }
                 executeAction(req, client, compiled.action, listener.region(), listener.arn(), accessLog);
@@ -2727,9 +2744,49 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     /**
-     * A rule with an authenticate-oidc or authenticate-cognito action answers 401 until the sign-in flow is
-     * served: its forward, redirect or fixed-response action is never run for a request nobody signed in. So does a
-     * rule with an action of a type that is not carried out here, such as jwt-validation.
+     * Whether a request that matched a rule with an authenticate-oidc or authenticate-cognito action may go on to the
+     * rule's own action, which only a user who is signed in, or one the rule lets through unauthenticated, may.
+     * Otherwise the answer has been written.
+     */
+    private boolean admitted(HttpServerRequest req, RoutedListener listener, CompiledRule compiled,
+                             ElbV2AccessLogEntry accessLog) {
+        accessLog.action(compiled.authentication.getType());
+        if (authentication == null) {
+            refuseUnauthenticated(req, compiled.authentication, accessLog);
+            return false;
+        }
+        return authentication.admit(req, authenticationListener(listener), ruleKey(listener, compiled),
+                compiled.authentication);
+    }
+
+    private ElbV2Authentication.ListenerRef authenticationListener(RoutedListener listener) {
+        ListenerBinding binding = listenerBindings.get(listener.arn());
+        return new ElbV2Authentication.ListenerRef(listener.arn(),
+                binding == null ? null : binding.loadBalancerArn(), listener.http());
+    }
+
+    private Map<String, Action> authenticatingActions(RoutedListener listener) {
+        Map<String, Action> actions = new LinkedHashMap<>();
+        for (CompiledRule compiled : listener.chain()) {
+            if (compiled.authentication != null && compiled.unsupported == null) {
+                actions.put(ruleKey(listener, compiled), compiled.authentication);
+            }
+        }
+        return actions;
+    }
+
+    private static String ruleKey(RoutedListener listener, CompiledRule compiled) {
+        String arn = compiled.rule.getRuleArn();
+        if (arn != null) {
+            return arn;
+        }
+        return listener.arn() + "/" + (compiled.rule.isDefault() ? "default" : compiled.rule.getPriority());
+    }
+
+    /**
+     * Where no sign-in is served, a rule with an authenticate-oidc or authenticate-cognito action answers 401: its
+     * forward, redirect or fixed-response action is never run for a request nobody signed in. So does a rule with an
+     * action that is not carried out here, such as jwt-validation.
      */
     private void refuseUnauthenticated(HttpServerRequest req, Action authentication, ElbV2AccessLogEntry accessLog) {
         accessLog.action(authentication.getType());
@@ -3542,16 +3599,22 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return "authenticate-oidc".equals(action.getType()) || "authenticate-cognito".equals(action.getType());
     }
 
-    /** The rule's first action of a type that is not carried out here, such as jwt-validation, wherever it stands. */
+    /**
+     * The rule's first action that is not carried out here, wherever it stands: one of another type, such as
+     * jwt-validation, or a second sign-in, as a request is only signed in once.
+     */
     private static Action getUnsupportedAction(Rule rule) {
         List<Action> actions = rule.getActions();
         if (actions == null) {
             return null;
         }
+        boolean authenticates = false;
         for (Action a : actions) {
-            if (!isRouting(a) && !isAuthentication(a)) {
+            boolean authentication = isAuthentication(a);
+            if (authentication ? authenticates : !isRouting(a)) {
                 return a;
             }
+            authenticates |= authentication;
         }
         return null;
     }

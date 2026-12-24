@@ -1,0 +1,183 @@
+package io.floci.aws.services.elbv2;
+
+import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.config.SelfSignedTlsProfile;
+import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.Gateway;
+import io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.Reply;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.AuthenticateCognitoActionConfig;
+import tools.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
+import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
+import static io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.encode;
+import static io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.query;
+import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A rule with an authenticate-cognito action signs the caller in through Floci's own Cognito
+ * sign-in page and token endpoint: the redirect names the pool's authorization endpoint, the
+ * hosted form takes the user's password, and the code it hands back at the callback becomes a
+ * session whose identity reaches the target.
+ */
+@QuarkusTest
+@TestProfile(SelfSignedTlsProfile.class)
+@ResourceLock(ParallelLocks.PORTS)
+class ElbV2AuthenticateCognitoIntegrationTest {
+    private static final Pattern HIDDEN_FIELD = Pattern.compile("<input type=\"hidden\" name=\"([^\"]*)\" value=\"([^\"]*)\">");
+    private static final Pattern FORM_ACTION = Pattern.compile("<form method=\"post\" action=\"([^\"]*)\">");
+    private static final String SESSION_COOKIE = "AWSELBAuthSessionCookie-0";
+    private static final String PASSWORD = "Alb-Sign1n-Pass!";
+    private static final String EMAIL = "alice@example.test";
+    private static final List<Gateway> CREATED = new ArrayList<>();
+    private static HttpServer target;
+
+    @Inject
+    AcmService acmService;
+
+    @ConfigProperty(name = "floci.tls.https-port")
+    int port;
+
+    @BeforeAll
+    static void startTarget() throws IOException {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+        target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        target.createContext("/", exchange -> {
+            ElbV2AuthenticateTestSupport.echoHeaders(exchange);
+        });
+        target.start();
+    }
+
+    @AfterAll
+    static void stopTarget() {
+        target.stop(0);
+    }
+
+    @AfterEach
+    void deleteGateways() {
+        ElbV2AuthenticateTestSupport.delete(CREATED);
+        CREATED.clear();
+    }
+
+    @Test
+    void aUserSignedInAtTheCognitoHostedFormReachesTheTargetWithTheirIdentity() throws Exception {
+        Gateway gateway = gateway("cognito-signin");
+        Reply redirect = send(gateway, "/app/page?x=1");
+        assertEquals(302, redirect.status());
+        assertTrue(URI.create(redirect.header("location")).getPath().endsWith("/oauth2/authorize"));
+
+        String callback = signInAtTheHostedForm(redirect);
+        Reply back = send(gateway, callback, "Cookie: AWSALBAuthNonce=" + redirect.cookie("AWSALBAuthNonce"));
+
+        assertEquals(302, back.status());
+        assertEquals("https://" + gateway.dns() + "/app/page?x=1", back.header("location"));
+        String session = back.cookie(SESSION_COOKIE);
+        assertNotNull(session);
+        Reply replay = send(gateway, "/app/page?x=1", "Cookie: " + SESSION_COOKIE + "=" + session);
+        assertEquals(200, replay.status());
+        assertTrue(replay.body().lines().anyMatch(line -> line.startsWith("x-amzn-oidc-identity: ")), replay.body());
+        assertTrue(replay.body().contains("x-amzn-oidc-accesstoken: "), replay.body());
+        String claims = new String(Base64.getUrlDecoder().decode(replay.body().lines()
+                .filter(line -> line.startsWith("x-amzn-oidc-data: ")).findFirst().orElseThrow()
+                .split(" ")[1].split("\\.")[1]), StandardCharsets.UTF_8);
+        assertTrue(claims.contains("\"email\":\"" + EMAIL + "\""), claims);
+    }
+
+    @Test
+    void aCodeCognitoDidNotIssueAtTheCallbackIsRefusedAndMakesNoSession() throws Exception {
+        Gateway gateway = gateway("cognito-forged");
+        Reply redirect = send(gateway, "/app");
+        String state = query(redirect.header("location")).get("state");
+
+        Reply back = send(gateway, "/oauth2/idpresponse?code=forged&state=" + encode(state),
+                "Cookie: AWSALBAuthNonce=" + redirect.cookie("AWSALBAuthNonce"));
+
+        assertEquals(401, back.status());
+        assertNull(back.cookie(SESSION_COOKIE));
+    }
+
+    /** The browser's part: follow the redirect to the hosted form, post the credentials, return the callback. */
+    private static String signInAtTheHostedForm(Reply redirect) {
+        String location = redirect.header("location");
+        Response authorize = given().redirects().follow(false).queryParams(query(location))
+                .when().get(URI.create(location).getPath());
+        authorize.then().statusCode(302);
+        String loginLocation = authorize.getHeader("Location");
+        Response page = given().redirects().follow(false).queryParams(query(loginLocation))
+                .when().get(URI.create(loginLocation).getPath());
+        page.then().statusCode(200);
+        String html = page.asString();
+        Matcher action = FORM_ACTION.matcher(html);
+        assertTrue(action.find(), html);
+        Map<String, String> fields = new LinkedHashMap<>();
+        Matcher hidden = HIDDEN_FIELD.matcher(html);
+        while (hidden.find()) {
+            fields.put(hidden.group(1), hidden.group(2).replace("&amp;", "&").replace("&quot;", "\""));
+        }
+        Response submitted = given().redirects().follow(false).cookie("XSRF-TOKEN", page.getCookie("XSRF-TOKEN"))
+                .formParams(fields).formParam("username", "alice").formParam("password", PASSWORD)
+                .when().post(action.group(1).replace("&amp;", "&"));
+        submitted.then().statusCode(302);
+        URI callback = URI.create(submitted.getHeader("Location"));
+        return callback.getRawPath() + "?" + callback.getRawQuery();
+    }
+
+    private Gateway gateway(String name) throws Exception {
+        Gateway gateway = ElbV2AuthenticateTestSupport.gateway(name, acmService, port, target.getAddress().getPort());
+        CREATED.add(gateway);
+        JsonNode pool = cognitoJson("CreateUserPool", "{\"PoolName\":\"alb-" + name + "\"}").path("UserPool");
+        String poolId = pool.path("Id").asString();
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"alb","GenerateSecret":true,"AllowedOAuthFlows":["code"],
+                 "AllowedOAuthFlowsUserPoolClient":true,"AllowedOAuthScopes":["openid","email"],
+                 "CallbackURLs":["https://%s/oauth2/idpresponse"],"SupportedIdentityProviders":["COGNITO"]}
+                """.formatted(poolId, gateway.dns())).path("UserPoolClient").path("ClientId").asString();
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"alice","UserAttributes":[{"Name":"email","Value":"%s"}]}
+                """.formatted(poolId, EMAIL)).then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId":"%s","Username":"alice","Password":"%s","Permanent":true}
+                """.formatted(poolId, PASSWORD)).then().statusCode(200);
+        ElbV2AuthenticateTestSupport.addRule(gateway, 10, "/app*", Action.builder()
+                .type(ActionTypeEnum.AUTHENTICATE_COGNITO)
+                .authenticateCognitoConfig(AuthenticateCognitoActionConfig.builder()
+                        .userPoolArn(pool.path("Arn").asString()).userPoolClientId(clientId)
+                        .userPoolDomain("alb-" + name).scope("openid email")
+                        .onUnauthenticatedRequest("authenticate").build()).build());
+        return gateway;
+    }
+
+    private Reply send(Gateway gateway, String path, String... headers) throws Exception {
+        return ElbV2AuthenticateTestSupport.send(port, gateway.dns(), path, headers);
+    }
+}
