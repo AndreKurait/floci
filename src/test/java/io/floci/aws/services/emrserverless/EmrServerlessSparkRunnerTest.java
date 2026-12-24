@@ -283,6 +283,26 @@ class EmrServerlessSparkRunnerTest {
         verify(spec, never()).withEnv(eq("FLOCI_SPARK_LOG4J2"), anyString());
     }
 
+    // Catches: a run outside us-east-1 whose tables come from, or go to, the Data Catalog of us-east-1.
+    @Test
+    void theDataCatalogsClientFindsTheRunsRegionInItsEndpointsName() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        EmrServerlessSparkRunner runner = runner(builder);
+        when(awsEnv.flociEndpoint("glue", "eu-west-1")).thenReturn("http://glue.eu-west-1.floci:4566");
+
+        runner.run(job(List.of("s3://bucket/jobs/app.jar"), Map.of()), progress);
+        runner.run(hiveJob(List.of("-e", "select 1")), progress);
+
+        verify(spec).withCmd(argThat((List<String> arguments) ->
+                arguments.contains("spark.hadoop.aws.glue.endpoint=http://glue.eu-west-1.floci:4566")
+                        && arguments.contains("spark.hadoop.fs.s3a.endpoint=http://floci:4566")));
+        verify(spec).withCmd(argThat((List<String> arguments) ->
+                arguments.contains("aws.glue.endpoint=http://glue.eu-west-1.floci:4566")
+                        && arguments.contains("fs.s3a.endpoint=http://floci:4566")));
+    }
+
     @Test
     void anEmrHiveStepRunsItsCommandOnItsClustersStorageWithItsHdfsAndMetastore() {
         ContainerBuilder builder = mock(ContainerBuilder.class);
@@ -1482,13 +1502,13 @@ class EmrServerlessSparkRunnerTest {
 
     @Test
     void aJobOnYarnKeepsItsStagingFolderInHdfsWithHdfssOwnClient() {
-        String site = EmrServerlessSparkRunner.hadoopSite(stepJob(Map.of()).onStorage(ON_YARN), ENDPOINT);
+        String site = EmrServerlessSparkRunner.hadoopSite(stepJob(Map.of()).onStorage(ON_YARN), ENDPOINT, ENDPOINT);
 
         assertTrue(site.contains("<name>fs.hdfs.impl</name>"
                 + "<value>org.apache.hadoop.hdfs.DistributedFileSystem</value>"), site);
         assertFalse(site.contains("viewfs"), site);
         // Where there is no YARN, the local job runner's staging folder needs the view.
-        assertTrue(EmrServerlessSparkRunner.hadoopSite(stepJob(Map.of()), ENDPOINT).contains("viewfs"));
+        assertTrue(EmrServerlessSparkRunner.hadoopSite(stepJob(Map.of()), ENDPOINT, ENDPOINT).contains("viewfs"));
     }
 
     @Test
@@ -1732,7 +1752,7 @@ class EmrServerlessSparkRunnerTest {
         runner(builder).run(job, progress);
 
         // S3A on Floci's S3, as the step's spark-submit gets it.
-        verify(spec).withEnv("FLOCI_HADOOP_SITE", EmrServerlessSparkRunner.hadoopSite(job, ENDPOINT));
+        verify(spec).withEnv("FLOCI_HADOOP_SITE", EmrServerlessSparkRunner.hadoopSite(job, ENDPOINT, ENDPOINT));
         verify(spec).withEnv(eq("FLOCI_HADOOP_SITE"), argThat(site -> site.startsWith(
                 "<property><name>fs.s3a.endpoint</name><value>http://floci:4566</value></property>\n")));
         verify(spec).withCmd(command);
@@ -2027,7 +2047,7 @@ class EmrServerlessSparkRunnerTest {
                 "<property><name>fs.permissions.umask-mode</name><value>077</value></property>",
                 "<property><name>floci.note</name><value>a&lt;b &amp; &quot;c&quot; &apos;d&apos;</value></property>"),
                 EmrServerlessSparkRunner.hadoopSite(
-                        clusterJob(List.of("hadoop", "fs", "-ls", "/"), coreSite, Map.of()), ENDPOINT));
+                        clusterJob(List.of("hadoop", "fs", "-ls", "/"), coreSite, Map.of()), ENDPOINT, ENDPOINT));
     }
 
     @Test
@@ -2119,7 +2139,7 @@ class EmrServerlessSparkRunnerTest {
 
         // A MapReduce job its main class starts reads mapred-site.xml from HADOOP_CONF_DIR, which spark-submit puts
         // on its class path: the image's names YARN, which the job would wait for without end.
-        verify(spec).withEnv("FLOCI_HADOOP_SITE", EmrServerlessSparkRunner.hadoopSite(job, ENDPOINT));
+        verify(spec).withEnv("FLOCI_HADOOP_SITE", EmrServerlessSparkRunner.hadoopSite(job, ENDPOINT, ENDPOINT));
         verify(spec).withEnv("FLOCI_MAPRED_SITE", EmrServerlessSparkRunner.mapredSite(job, List.of()));
         verify(spec, never()).withEnv(eq("FLOCI_SPARK_LOG4J2"), anyString());
         verify(spec, never()).withEnv(eq("FLOCI_HADOOP_LOG4J"), anyString());
@@ -2827,6 +2847,7 @@ class EmrServerlessSparkRunnerTest {
         when(docker.inspectContainerCmd("driver").exec().getState().getRunning()).thenReturn(false);
         when(docker.inspectContainerCmd("driver").exec().getState().getExitCodeLong()).thenReturn(0L);
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
+        when(awsEnv.flociEndpoint(eq("glue"), anyString())).thenReturn(ENDPOINT);
         // An image pulled only when missing is there, by its own name.
         when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));

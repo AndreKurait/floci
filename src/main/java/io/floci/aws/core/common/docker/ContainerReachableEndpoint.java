@@ -77,6 +77,19 @@ public class ContainerReachableEndpoint {
         return baseUrl(true);
     }
 
+    /**
+     * {@link #baseUrl()} with {@code service} and {@code region} in front of Floci's name, as in AWS's own endpoints,
+     * for a client that takes the Region it signs for from there. Version 1 of the AWS SDK for Java does so when it is
+     * given an endpoint without a Region, and signs for us-east-1 where the name has none. Floci's DNS server answers
+     * such a name; where it does not run, this is the base URL.
+     */
+    public String baseUrl(String service, String region) {
+        if (embeddedDnsServer.getServerIp().isEmpty()) {
+            return baseUrl();
+        }
+        return "http://" + service + "." + region + "." + host(true) + ":" + port();
+    }
+
     /** Selects the workload network before handing an address to a container with different DNS. */
     public String baseUrl(boolean useEmbeddedDns) {
         return baseUrl(useEmbeddedDns, "http");
