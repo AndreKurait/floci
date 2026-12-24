@@ -624,7 +624,7 @@ public class SsmStateManagerService implements Resettable {
         if (key == null || values.isEmpty()) {
             return false;
         }
-        if ("InstanceIds".equalsIgnoreCase(key)) {
+        if (SsmCommandService.NODE_ID_TARGETS.contains(key)) {
             return values.contains("*") || values.contains(info.getInstanceId());
         }
         if (key.startsWith("tag:")) {

@@ -56,7 +56,7 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
     private static final int MAX_TIMEOUT_SECONDS = 2_592_000;
     private static final int MAX_INSTANCE_IDS = 50;
     /** Both spellings that AWS documents. IAM enforcement checks the nodes of these two (iam-request-resources.json). */
-    private static final Set<String> NODE_ID_TARGETS = Set.of("InstanceIds", "instanceids");
+    static final Set<String> NODE_ID_TARGETS = Set.of("InstanceIds", "instanceids");
     private static final int DEFAULT_SHELL_EXECUTION_TIMEOUT_SECONDS = 3600;
     private static final int MAX_SHELL_EXECUTION_TIMEOUT_SECONDS = 172800;
     static final int MAX_STDOUT_CHARS = 24000;

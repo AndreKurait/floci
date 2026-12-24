@@ -11,6 +11,8 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
@@ -64,6 +66,23 @@ class SsmStateManagerServiceTest {
                 objectMapper,
                 clock,
                 false);
+    }
+
+    /** IAM enforcement checks the nodes of the two spellings that AWS documents, so no other spelling reaches a node. */
+    @ParameterizedTest
+    @CsvSource({"InstanceIds,true", "instanceids,true", "INSTANCEIDS,false", "instanceIds,false"})
+    void anAssociationReachesNodesOnlyThroughADocumentedTargetKey(String key, boolean reached) {
+        InstanceInformation node = managedInstance("i-0123456789abcdef0", "3.1.0.0");
+        when(commandService.describeInstanceInformation(REGION)).thenReturn(List.of(node));
+        SsmAssociation association = ssmService.createAssociation(
+                SsmStateManagerService.UPDATE_SSM_AGENT_DOCUMENT, "spelling", null, null,
+                List.of(new SsmAssociation.Target(key, List.of(node.getInstanceId()))),
+                null, "rate(1 day)", null, null, null, false, Map.of(), REGION);
+
+        stateManager.onAssociationCreated(association, REGION);
+
+        assertEquals(reached ? SsmStateManagerService.LATEST_SSM_AGENT_VERSION : "3.1.0.0",
+                node.getAgentVersion());
     }
 
     @Test
