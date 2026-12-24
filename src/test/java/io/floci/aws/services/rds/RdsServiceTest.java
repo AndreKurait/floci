@@ -9554,6 +9554,39 @@ class RdsServiceTest {
         assertNull(rdsService.snapshotImpossibleReason(cluster));
     }
 
+    @Test
+    void aDatabaseThatRanAndFailsToStartAgainIsNotTakenForOneThatNeverStarted() {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null);
+        createScalingInstance("offline", "postgres", "16.4", 20);
+        createMysqlCluster("aurora-mysql");
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RdsContainerHandle("container", "id", "localhost", 5432));
+        DbInstance instance = rdsService.ensureInstanceBackend("offline", "us-east-1");
+        DbCluster cluster = rdsService.ensureClusterBackend("mysql-cluster", "us-east-1");
+        instance.setContainerId(null);
+        instance.setContainerHost(null);
+        cluster.setContainerId(null);
+        cluster.setContainerHost(null);
+
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null);
+        when(containerManager.createPostgresSnapshot(any(), any())).thenThrow(new IllegalStateException("no container"));
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("no container"));
+        clearInvocations(containerManager);
+        instance = rdsService.ensureInstanceBackend("offline", "us-east-1");
+        cluster = rdsService.ensureClusterBackend("mysql-cluster", "us-east-1");
+
+        verify(containerManager, times(2))
+                .tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertNull(rdsService.snapshotImpossibleReason(instance));
+        assertNull(rdsService.snapshotImpossibleReason(cluster));
+        assertThrows(AwsException.class, () -> rdsService.createDbSnapshot("last", "offline"),
+                "a snapshot that fails keeps the instance under either policy");
+        assertThrows(AwsException.class, () -> rdsService.createDbClusterSnapshot("last", "mysql-cluster", Map.of()));
+    }
+
     /** A start that fails may have initialized the volume, so the cluster no longer counts as never started. */
     @Test
     void aClusterWhoseFirstStartFailedIsNotTakenForOneThatNeverStarted() {
