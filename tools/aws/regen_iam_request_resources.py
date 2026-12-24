@@ -633,6 +633,13 @@ MEASURED: dict[str, tuple[list[dict], str]] = {
         "eks:ListClusters on resource: arn:aws:eks:us-east-1:<account>:cluster/* because no identity-based policy "
         "allows the eks:ListClusters action', and a role whose one statement allows the action on cluster/* alone "
         "is allowed it; the Service Reference lists no resource type for the action"),
+    "glue:GetTags": (
+        [{"types": ["registry", "schema"], "arn": "ResourceArn"}],
+        "AWS's managed policy AWSGlueSchemaRegistryFullAccess "
+        "(https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSGlueSchemaRegistryFullAccess.html): its "
+        "statement AWSGlueSchemaRegistryTagsFullAccess allows 'glue:GetTags', 'glue:TagResource' and "
+        "'glue:UnTagResource' on 'arn:aws:glue:*:*:schema/*' and 'arn:aws:glue:*:*:registry/*'; the Service Reference "
+        "lists both types for the two others, not for GetTags"),
     **{f"states:{operation}": ([{"type": kind, "fill": {}, "find": ["taskToken"]} for kind in ("activity", "statemachine")],
                                _SEND_TASK_EVIDENCE)
        for operation in ("SendTaskSuccess", "SendTaskFailure", "SendTaskHeartbeat")},
@@ -6337,9 +6344,9 @@ def _body_members(model: dict, shape_name: str, prefix: str = "", depth: int = 0
 
 
 def measured_resources(operation: str, types: list[str], formats: dict[str, str], derived: list[dict]) -> list[dict]:
-    """The resources `MEASURED` gives the operation, refused unless its admission rules hold: its evidence links to
-    the measurement, the Service Reference lists none of its types for the action, each has an ARN format, and the
-    rules, which gave `derived`, do not already give them."""
+    """The resources `MEASURED` gives the operation, after `derived`, the ones the rules give it, refused unless its
+    admission rules hold: its evidence links to the measurement, the Service Reference lists none of its types for the
+    action, each has an ARN format, and the rules do not already give them."""
     resources = [resource for resource in MEASURED[operation][0] if "action" not in resource]
     evidence = MEASURED[operation][1]
     kinds = {kind for resource in resources for kind in _kinds(resource)}
@@ -6352,9 +6359,9 @@ def measured_resources(operation: str, types: list[str], formats: dict[str, str]
     unknown = sorted(kinds - set(formats))
     if unknown:
         raise ValueError(f"MEASURED gives {operation} {unknown}, which have no ARN format in the Service Reference")
-    if derived == resources:
+    if all(resource in derived for resource in resources):
         raise ValueError(f"MEASURED gives {operation} what the rules already give: take it out")
-    return resources
+    return [*derived, *resources]
 
 
 def measured_actions() -> dict[str, tuple[list[dict], str]]:

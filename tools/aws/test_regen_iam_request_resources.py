@@ -2848,12 +2848,28 @@ def test_a_measured_operation_takes_the_resources_aws_was_measured_to_check_wher
     isolated.setattr(r, "NAMESPACES", ("svc", "probed"))
     isolated.setattr(r, "MEASURED", {"probed:ListThings": ([{"type": "thing", "fill": {}}], PROBED)})
     document = r.build(measured_documents(tmp_path, []), "test", tmp_path, "botocore test")
-    # The measured resources replace what the rules read, keeping the reference's empty types.
+    # The reference's empty types are kept.
     assert entry_without_apis(document["operations"]["probed:ListThings"]) == {
         "action": "probed:ListThings", "types": [], "resources": [{"type": "thing", "fill": {}}]}
     assert r.reads("probed:ListThings")
     assert r.validate(with_apis_named(document)) == []
     assert r.derive(document, tmp_path) == []
+
+
+def test_a_measured_resource_joins_those_the_rules_read(isolated, tmp_path):
+    isolated.setattr(r, "NAMESPACES", ("svc", "probed"))
+    isolated.setattr(r, "MEASURED", {"probed:GetTags": ([{"types": ["part"], "arn": "ResourceArn"}], PROBED)})
+    probed = model({"GetTags": {"ResourceArn": "String"}})
+    probed["metadata"]["endpointPrefix"] = "probed"
+    write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}), "probed": probed})
+    formats = {**MEASURED_FORMATS, "part": "arn:${Partition}:probed:${Region}:${Account}:part/${PartName}"}
+    document = r.build(DOCUMENTS + [reference("probed", {"GetTags": ["thing"]}, formats)], "test", tmp_path,
+                       "botocore test")
+
+    entry = entry_without_apis(document["operations"]["probed:GetTags"])
+    assert entry["types"] == ["thing"]
+    assert [r._kinds(resource) for resource in entry["resources"]] == [["thing"], ["part"]]
+    assert r.validate(with_apis_named(document)) == []
 
 
 @pytest.mark.parametrize("measured, listed, problem", [
