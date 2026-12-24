@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.Ec2ServiceFixtures;
@@ -147,6 +148,21 @@ class Ec2TerminationCompletionTest {
         instance.setState(InstanceState.terminated());
         afterTeardown.get().run();
         waitingLonger.get(10, TimeUnit.SECONDS);
+        assertTrue(instance.getNetworkInterfaces().isEmpty());
+    }
+
+    /** As the wait above and DescribeInstances do while the teardown takes them from the instance. */
+    @Test
+    void anInstancesInterfacesCanBeReadWhileTheyGo() {
+        Instance instance = new Instance();
+        instance.setNetworkInterfaces(List.of(new InstanceNetworkInterface(), new InstanceNetworkInterface()));
+        List<InstanceNetworkInterface> read = new ArrayList<>();
+        for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
+            instance.getNetworkInterfaces().remove(eni);
+            read.add(eni);
+        }
+
+        assertEquals(2, read.size());
         assertTrue(instance.getNetworkInterfaces().isEmpty());
     }
 
