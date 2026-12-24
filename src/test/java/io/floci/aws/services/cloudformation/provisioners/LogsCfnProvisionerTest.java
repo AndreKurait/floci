@@ -10,6 +10,8 @@ import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -55,6 +57,11 @@ class LogsCfnProvisionerTest {
     private static final String WITH_POLICY = "{\"LogGroupName\": \"g\", \"ResourcePolicyDocument\": " + POLICY + "}";
     private static final String WITHOUT_POLICY = "{\"LogGroupName\": \"g\"}";
     private static final String OLD_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String INDEX = "{\"Fields\":[\"RequestId\"]}";
+    private static final String OLD_INDEX = "{\"FieldsV2\":{\"status\":{\"type\":\"FACET\"}}}";
+    private static final String WITH_INDEX = "{\"LogGroupName\": \"g\", \"FieldIndexPolicies\": [" + INDEX + "]}";
+    private static final String WITH_OLD_INDEX = "{\"LogGroupName\": \"g\", \"FieldIndexPolicies\": ["
+            + OLD_INDEX + "]}";
 
     private CloudWatchLogsService logs;
     private LogGroupKeyAuthorizer keys;
@@ -748,6 +755,8 @@ class LogsCfnProvisionerTest {
         verify(logs, never()).putLogGroupDeletionProtection(anyString(), anyBoolean(), anyString());
         verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
         verify(logs, never()).deleteResourcePolicyByArn(anyString(), anyString(), anyString());
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+        verify(logs, never()).deleteIndexPolicy(anyString(), anyString());
     }
 
     // Catches: a policy or key put back after the settings that depend on it, or one that stays when a later
@@ -814,6 +823,215 @@ class LogsCfnProvisionerTest {
         StackResource r = provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
         assertTrue(provisioner.retainsFailedUpdateState(r));
         doThrow(new AwsException("OperationAbortedException", "busy", 400)).when(logs).deleteLogGroup("g", REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+    }
+
+    private CloudWatchLogsService.IndexPolicy indexPolicy(String document) {
+        return new CloudWatchLogsService.IndexPolicy(GROUP_ARN, 5L, document);
+    }
+
+    /** What the group holds as its field index policy, none for null. */
+    private void groupIndexes(String document) {
+        when(logs.describeIndexPolicies("g", REGION))
+                .thenReturn(document == null ? List.of() : List.of(indexPolicy(document)));
+    }
+
+    /** An in-place update of the group, which holds {@code before} as its field index policy when it runs. */
+    private StackResource updateIndexing(String before, String json, String priorJson) {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes(before);
+        StackResource r = provision(json, "g", Map.of(), priorJson);
+        clearInvocations(logs);
+        return r;
+    }
+
+    @Test
+    void createPutsTheDeclaredFieldIndexPolicyOnTheNewGroup() {
+        provision(WITH_INDEX, null, Map.of());
+
+        InOrder order = inOrder(logs);
+        order.verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(false), isNull(), isNull(), eq(REGION));
+        order.verify(logs).putIndexPolicy("g", INDEX, REGION);
+    }
+
+    @Test
+    void aGroupWithoutFieldIndexPoliciesTouchesNone() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision(WITHOUT_POLICY, null, Map.of());
+        provision("{\"LogGroupName\": \"g\", \"FieldIndexPolicies\": []}", null, Map.of());
+        provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
+
+        verify(logs, never()).describeIndexPolicies(anyString(), anyString());
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+        verify(logs, never()).deleteIndexPolicy(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"RequestId\"", "[\"RequestId\"]", "[{}]", "[{\"Fields\": []}]",
+            "[{\"Fields\": [\"a\"]}, {\"Fields\": [\"b\"]}]"})
+    void aFieldIndexPolicyThatIsNotOneIsRefusedBeforeAnythingIsCreated(String policies) {
+        assertThrows(AwsException.class, () -> provision(
+                "{\"LogGroupName\": \"g\", \"FieldIndexPolicies\": " + policies + "}", null, Map.of()));
+
+        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aRefusedFieldIndexPolicyRemovesTheGroupJustCreated() {
+        when(logs.putIndexPolicy("g", INDEX, REGION))
+                .thenThrow(new AwsException("InvalidParameterException", "bad index", 400));
+
+        AwsException e = assertThrows(AwsException.class, () -> provision(WITH_INDEX, null, Map.of()));
+
+        assertEquals("bad index", e.getMessage());
+        verify(logs).deleteLogGroup("g", REGION);
+    }
+
+    @Test
+    void anUpdateAddsAFieldIndexPolicyToAGroupThatHasNone() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision(WITH_INDEX, "g", Map.of(), WITHOUT_POLICY);
+
+        verify(logs).putIndexPolicy("g", INDEX, REGION);
+    }
+
+    @Test
+    void anUpdateReplacesAChangedFieldIndexPolicy() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes(OLD_INDEX);
+
+        provision(WITH_INDEX, "g", Map.of(), WITH_OLD_INDEX);
+
+        verify(logs).putIndexPolicy("g", INDEX, REGION);
+        verify(logs, never()).deleteIndexPolicy(anyString(), anyString());
+    }
+
+    // Catches: a stack update that puts a field index policy again on every run, over one put outside the stack.
+    @Test
+    void anUpdateThatLeavesTheFieldIndexPolicyAloneLeavesWhatTheGroupHolds() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes(OLD_INDEX);
+
+        provision("{\"LogGroupName\": \"g\", \"RetentionInDays\": \"7\", \"FieldIndexPolicies\": [" + INDEX
+                + "]}", "g", Map.of(), "{\"LogGroupName\": \"g\", \"RetentionInDays\": \"3\", "
+                + "\"FieldIndexPolicies\": [" + INDEX + "]}");
+
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+        verify(logs, never()).deleteIndexPolicy(anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateLeavesAFieldIndexPolicyTheGroupAlreadyHoldsWhateverItsSpacing() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes("{ \"Fields\" : [ \"RequestId\" ] }");
+
+        provision(WITH_INDEX, "g", Map.of(), WITH_OLD_INDEX);
+
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateDeletesTheFieldIndexPolicyTheTemplateDropped() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes(INDEX);
+
+        provision(WITHOUT_POLICY, "g", Map.of(), WITH_INDEX);
+
+        verify(logs).deleteIndexPolicy("g", REGION);
+    }
+
+    @Test
+    void anUpdateDeletesTheFieldIndexPolicyTheTemplateEmptied() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes(INDEX);
+
+        provision("{\"LogGroupName\": \"g\", \"FieldIndexPolicies\": []}", "g", Map.of(), WITH_INDEX);
+
+        verify(logs).deleteIndexPolicy("g", REGION);
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateKeepsAFieldIndexPolicyPutOutsideTheStackWhenTheTemplateNeverDeclaredOne() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes(INDEX);
+
+        provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
+
+        verify(logs, never()).deleteIndexPolicy(anyString(), anyString());
+    }
+
+    @Test
+    void aDroppedFieldIndexPolicyTheGroupDoesNotHoldDeletesNothing() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        groupIndexes(null);
+
+        provision(WITHOUT_POLICY, "g", Map.of(), WITH_INDEX);
+
+        verify(logs, never()).deleteIndexPolicy(anyString(), anyString());
+    }
+
+    // Catches: a failed stack update leaving the index the update wrote, or one that the update put over another.
+    @Test
+    void aFailedUpdatePutsBackTheFieldIndexPolicyItReplaced() {
+        StackResource r = updateIndexing(OLD_INDEX, WITH_INDEX, WITH_OLD_INDEX);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        groupIndexes(INDEX);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).putIndexPolicy("g", OLD_INDEX, REGION);
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    // Catches: a field index policy the update added to a group that had none staying after the rollback.
+    @Test
+    void aFailedUpdateDeletesTheFieldIndexPolicyItAddedToAGroupThatHadNone() {
+        StackResource r = updateIndexing(null, WITH_INDEX, WITHOUT_POLICY);
+        groupIndexes(INDEX);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).deleteIndexPolicy("g", REGION);
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+    }
+
+    // Catches: a field index policy the update dropped not coming back.
+    @Test
+    void aFailedUpdatePutsBackTheFieldIndexPolicyItDropped() {
+        StackResource r = updateIndexing(INDEX, WITHOUT_POLICY, WITH_INDEX);
+        groupIndexes(null);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).putIndexPolicy("g", INDEX, REGION);
+    }
+
+    @Test
+    void aFailedUpdateLeavesAFieldIndexPolicyItNeverTouched() {
+        StackResource r = updateIndexing(OLD_INDEX, "{\"LogGroupName\": \"g\", \"RetentionInDays\": \"7\"}",
+                WITHOUT_POLICY);
+        groupIndexes(OLD_INDEX);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());
+        verify(logs, never()).deleteIndexPolicy(anyString(), anyString());
+    }
+
+    // Catches: a restore that fails being forgotten, which leaves a retry with nothing to put back.
+    @Test
+    void aFieldIndexPolicyRestoreThatFailsKeepsTheSnapshotForARetry() {
+        StackResource r = updateIndexing(OLD_INDEX, WITH_INDEX, WITH_OLD_INDEX);
+        groupIndexes(INDEX);
+        doThrow(new AwsException("InvalidParameterException", "refused", 400))
+                .when(logs).putIndexPolicy("g", OLD_INDEX, REGION);
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 

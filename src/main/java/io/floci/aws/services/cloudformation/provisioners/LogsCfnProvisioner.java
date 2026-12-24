@@ -31,11 +31,16 @@ import java.util.Set;
  * for a {@code resourceArn}: it is put on create and update, left alone when it is already what the template says,
  * and removed when an update drops the property. A group that cannot take its policy is removed again on create.
  *
+ * <p>{@code FieldIndexPolicies} is the group's own field index policy, the one {@code PutIndexPolicy} stores. It
+ * holds one policy object. It is put on create, and by an update only when the template changed it and the group does
+ * not already hold exactly it; an update that drops it, or leaves it an empty list, deletes the policy. A group that
+ * cannot take its policy is removed again on create.
+ *
  * <p>An in-place update records what it is about to change before it changes anything: the group's retention and
- * tags, and, when the update writes or drops them, its KMS key, deletion protection and resource policy. A failed
- * stack update puts them back, the resource policy and the key first because they decide who may act on the group
- * and what it stores. A policy, key or protection the update never touches is left as the group holds it. A group
- * the update created again because the one it started from was gone is deleted by the rollback.
+ * tags, and, when the update writes or drops them, its KMS key, deletion protection, resource policy and field index
+ * policy. A failed stack update puts them back, the resource policy and the key first because they decide who may
+ * act on the group and what it stores. A policy, key or protection the update never touches is left as the group
+ * holds it. A group the update created again because the one it started from was gone is deleted by the rollback.
  */
 @ApplicationScoped
 public class LogsCfnProvisioner implements CfnResourceProvisioner {
@@ -49,6 +54,8 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     private static final String KMS_KEY = "kmsKeyId";
     private static final String DELETION_PROTECTION = "deletionProtection";
     private static final String RETENTION = "retentionInDays";
+    private static final String FIELD_INDEX_POLICIES = "FieldIndexPolicies";
+    private static final String FIELD_INDEX_POLICY = "fieldIndexPolicy";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudWatchLogsService logsService;
@@ -127,6 +134,10 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             logsService.putLogGroupDeletionProtection(name,
                     JsonNodes.asBoolean(snapshot.path(DELETION_PROTECTION), false), region);
         }
+        if (snapshot.has(FIELD_INDEX_POLICY)) {
+            String held = CfnRollback.snapshotText(snapshot, FIELD_INDEX_POLICY);
+            reconcileFieldIndexPolicy(name, held, held == null, region);
+        }
         JsonNode retention = snapshot.path(RETENTION);
         if (retention.isNumber()) {
             logsService.putRetentionPolicy(name, retention.intValue(), region);
@@ -202,6 +213,8 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         boolean hasKey = kmsKeyId != null && !kmsKeyId.isBlank();
         Boolean deletionProtection = ctx.resolveOptionalBoolean(props, "DeletionProtectionEnabled");
         String resourcePolicy = resourcePolicy(props, ctx);
+        JsonNode declaredIndex = declaredFieldIndexPolicies(props, ctx);
+        String fieldIndexPolicy = fieldIndexPolicy(declaredIndex);
         boolean createdByUpdate = false;
         if (priorPhysicalId != null && priorPhysicalId.equals(name)
                 && logsService.logGroupExists(name, ctx.region())) {
@@ -212,13 +225,18 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             boolean protectionDropped = deletionProtection == null
                     && changes.dropped().contains("DeletionProtectionEnabled");
             boolean policyDropped = resourcePolicy == null && changes.dropped().contains("ResourcePolicyDocument");
+            // Only a template that changed the policy acts on it: one that left it alone keeps what the group holds.
+            boolean indexes = !ctx.leaves("AWS::Logs::LogGroup", props, FIELD_INDEX_POLICIES);
+            boolean indexDropped = indexes && fieldIndexPolicy == null
+                    && (declaredIndex != null || changes.dropped().contains(FIELD_INDEX_POLICIES));
             // Refused before the first change, so an update that is refused records nothing to put back.
             String heldKey = hasKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
             String key = hasKey
                     ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
             r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey, tags,
                     new Writes(hasKey || keyDropped, deletionProtection != null || protectionDropped,
-                            resourcePolicy != null || policyDropped), ctx.region()).toString());
+                            resourcePolicy != null || policyDropped,
+                            indexes && fieldIndexPolicy != null || indexDropped), ctx.region()).toString());
             if (hasKey) {
                 // The resource reference gives an update of KmsKeyId no interruption; what was stored under
                 // an earlier key stays encrypted with that.
@@ -236,6 +254,9 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 logsService.putLogGroupDeletionProtection(name, false, ctx.region());
             }
             reconcileResourcePolicy(name, resourcePolicy, policyDropped, ctx.region());
+            if (indexes) {
+                reconcileFieldIndexPolicy(name, fieldIndexPolicy, indexDropped, ctx.region());
+            }
         } else {
             ctx.requireCreate(r, props);
             logsService.createLogGroup(name, retentionInDays, tags, Boolean.TRUE.equals(deletionProtection),
@@ -243,6 +264,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                     logGroupClass, ctx.region());
             try {
                 reconcileResourcePolicy(name, resourcePolicy, false, ctx.region());
+                reconcileFieldIndexPolicy(name, fieldIndexPolicy, false, ctx.region());
             } catch (RuntimeException e) {
                 removeQuietly(name, ctx.region());
                 throw e;
@@ -292,6 +314,75 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         return document.toString();
     }
 
+    /** The template's {@code FieldIndexPolicies}, resolved, or null when it declares none at all. */
+    private static JsonNode declaredFieldIndexPolicies(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull(FIELD_INDEX_POLICIES)) {
+            return null;
+        }
+        JsonNode policies = ctx.engine().resolveNodeStrict(props.get(FIELD_INDEX_POLICIES));
+        if (policies == null || policies.isNull() || policies.isMissingNode()) {
+            return null;
+        }
+        CfnPropertyTypes.requireType(FIELD_INDEX_POLICIES, policies, JsonNodeType.ARRAY);
+        return policies;
+    }
+
+    /**
+     * The one policy document the list holds, or null when it is empty. The property takes one policy object, which is
+     * refused here, before anything is made or changed, when it is not a document the service would take or when
+     * the list holds more.
+     */
+    private static String fieldIndexPolicy(JsonNode policies) {
+        if (policies == null || policies.isEmpty()) {
+            return null;
+        }
+        if (policies.size() > 1) {
+            throw new AwsException("ValidationError", "AWS::Logs::LogGroup FieldIndexPolicies takes one field index "
+                    + "policy object, not " + policies.size(), 400);
+        }
+        CfnPropertyTypes.requireType(FIELD_INDEX_POLICIES, policies.get(0), JsonNodeType.OBJECT);
+        String document = policies.get(0).toString();
+        CloudWatchLogsService.requireIndexPolicyDocument(document);
+        return document;
+    }
+
+    /**
+     * Drives the log group's own field index policy to {@code document}: puts it unless the group already holds
+     * exactly it, and deletes the policy when {@code dropped} says the update took the property away.
+     */
+    private void reconcileFieldIndexPolicy(String name, String document, boolean dropped, String region) {
+        if (document == null && !dropped) {
+            return;
+        }
+        String held = heldFieldIndexPolicy(name, region);
+        if (document != null) {
+            if (!sameDocument(held, document)) {
+                logsService.putIndexPolicy(name, document, region);
+            }
+        } else if (held != null) {
+            logsService.deleteIndexPolicy(name, region);
+        }
+    }
+
+    /** The field index policy document the group holds, or null when it has none. */
+    private String heldFieldIndexPolicy(String name, String region) {
+        List<CloudWatchLogsService.IndexPolicy> held = logsService.describeIndexPolicies(name, region);
+        return held.isEmpty() ? null : held.getFirst().policyDocument();
+    }
+
+    /** Whether two policy documents say the same, whatever their spacing and member order. */
+    private static boolean sameDocument(String held, String desired) {
+        if (held == null) {
+            return false;
+        }
+        try {
+            return MAPPER.readTree(held).equals(MAPPER.readTree(desired));
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not compare field index policy documents of a log group");
+            return held.equals(desired);
+        }
+    }
+
     /**
      * Drives the log group's own resource policy to the template: puts {@code document} unless the group already holds
      * exactly it, and removes the policy when {@code dropped} says the update took the property away.
@@ -327,7 +418,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The settings of a group that an update writes or drops, which the snapshot records only for those. */
-    private record Writes(boolean key, boolean protection, boolean policy) { }
+    private record Writes(boolean key, boolean protection, boolean policy, boolean fieldIndex) { }
 
     /**
      * What an in-place update is about to change: the retention and every tag key it manages with the value the
@@ -355,6 +446,9 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (writes.policy()) {
             ResourcePolicy policy = heldPolicy(name, region);
             putText(snapshot, RESOURCE_POLICY, policy == null ? null : policy.getPolicyDocument());
+        }
+        if (writes.fieldIndex()) {
+            putText(snapshot, FIELD_INDEX_POLICY, heldFieldIndexPolicy(name, region));
         }
         return snapshot;
     }
@@ -397,7 +491,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             logsService.putLogGroupDeletionProtection(name, false, region);
             logsService.deleteLogGroup(name, region);
         } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not remove log group {0} after its resource policy was refused", name);
+            LOG.debugv(e, "Could not remove log group {0} after a policy of it was refused", name);
         }
     }
 

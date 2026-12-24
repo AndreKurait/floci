@@ -484,6 +484,56 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         }
     }
 
+    /** A log group's own field index policy: the group it applies to, when it was last put, and its document. */
+    public record IndexPolicy(String logGroupArn, long lastUpdateTime, String policyDocument) { }
+
+    /** Refuses a {@code policyDocument} that {@code PutIndexPolicy} would, without a group to put it on. */
+    public static void requireIndexPolicyDocument(String document) {
+        FieldIndexPolicyDocument.require(document);
+    }
+
+    /** Sets the group's own field index policy, replacing the one it holds. Only Standard groups take one. */
+    public IndexPolicy putIndexPolicy(String identifier, String document, String region) {
+        FieldIndexPolicyDocument.require(document);
+        synchronized (metricFilterStore) {
+            String name = transformerGroupName(identifier, region);
+            LogGroup group = requireNamedLogGroup(region, name);
+            if (!"STANDARD".equals(group.getLogGroupClass())) {
+                throw invalid("Field index policies require a STANDARD log group.");
+            }
+            group.setFieldIndexPolicy(document);
+            group.setFieldIndexPolicyUpdated(clock.getAsLong());
+            groupStore.put(groupKey(region, name), group);
+            return indexPolicyOf(group, region);
+        }
+    }
+
+    /** The group's own field index policy, none when it has none. */
+    public List<IndexPolicy> describeIndexPolicies(String identifier, String region) {
+        synchronized (metricFilterStore) {
+            LogGroup group = requireNamedLogGroup(region, transformerGroupName(identifier, region));
+            return group.getFieldIndexPolicy() == null ? List.of() : List.of(indexPolicyOf(group, region));
+        }
+    }
+
+    /** Removes the group's own field index policy; a group without one is left as it is. */
+    public void deleteIndexPolicy(String identifier, String region) {
+        synchronized (metricFilterStore) {
+            String name = transformerGroupName(identifier, region);
+            LogGroup group = requireNamedLogGroup(region, name);
+            if (group.getFieldIndexPolicy() != null) {
+                group.setFieldIndexPolicy(null);
+                group.setFieldIndexPolicyUpdated(0);
+                groupStore.put(groupKey(region, name), group);
+            }
+        }
+    }
+
+    private IndexPolicy indexPolicyOf(LogGroup group, String region) {
+        return new IndexPolicy(buildArn(group.getLogGroupName(), region), group.getFieldIndexPolicyUpdated(),
+                group.getFieldIndexPolicy());
+    }
+
     String transformerGroupArn(String identifier, String region) {
         return buildArn(transformerGroupName(identifier, region), region);
     }

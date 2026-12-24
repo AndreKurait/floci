@@ -807,9 +807,18 @@ A key that does not exist or is disabled fails the resource, as does one whose p
 Logs use it where IAM enforcement is on. The caller of the stack operation is not checked for the key.
 A key set outside the stack stays when the template never declared one.
 
+`FieldIndexPolicies` holds one policy object, the document `PutIndexPolicy` takes, and the group stores it as its own
+[field index policy](cloudwatch.md#field-index-policies). The policy is put when the group is made, and by an update only
+when the template changed the property and the group does not already hold exactly that document. An update that drops
+the property or leaves it an empty list deletes the policy, and one that never changed it leaves what the group holds.
+A list of more than one object, or a document the service would refuse, fails the resource before the group is made or
+changed, and a group whose policy is refused on create is removed again. Only a `STANDARD` group takes a policy. The
+stack's caller needs `logs:PutIndexPolicy` for a policy that is put and `logs:DeleteIndexPolicy` for one that is taken
+away, besides what the group itself needs.
+
 When a stack update fails after it changed a log group in place, the rollback puts back the retention and the
-tags, and, when the update wrote or dropped them, the key, the deletion protection and the `ResourcePolicyDocument`
-the group held before. A policy, key or protection the update never touched stays as the group holds it. A group
+tags, and, when the update wrote or dropped them, the key, the deletion protection, the `ResourcePolicyDocument` and
+the field index policy the group held before. A policy, key or protection the update never touched stays as the group holds it. A group
 the update created again because the one it started from was gone is deleted by the rollback.
 
 ## CloudWatch Logs log streams

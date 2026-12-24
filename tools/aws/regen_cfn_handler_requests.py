@@ -938,6 +938,8 @@ PAGES = {
     # "attach an index policy at log group level to optimize search and query", "delete an index policy".
     ("AWS::Logs::LogGroup", UPDATE): reference("logs", {
         "FieldIndexPolicies": ("logs:PutIndexPolicy", "logs:DeleteIndexPolicy")}),
+    # CreateLogGroup takes no index policy, and the handler lists PutIndexPolicy for a create.
+    ("AWS::Logs::LogGroup", CREATE): reference("logs", {"FieldIndexPolicies": ("logs:PutIndexPolicy",)}),
     ("AWS::NetworkFirewall::Firewall", UPDATE): FIREWALL,
     # "put a maintenance configuration on a table bucket".
     ("AWS::S3Tables::TableBucket", UPDATE): reference(
@@ -1373,6 +1375,7 @@ class Needs:
         aside = {*self.permissions[resource_type]["identifier"],
                  *PAGES.get((resource_type, CREATE), {}).get("covers", ()),
                  *(each for each, needs in granting.items() if CREATE in needs)}
+        said = PAGES.get((resource_type, CREATE), {}).get("writes", {})
         found: dict[str, list[dict]] = {}
         for each in self.properties[resource_type]:
             if each in aside or any(self.has_member(resource_type, call, each) for call in made):
@@ -1380,7 +1383,8 @@ class Needs:
             for action in self.writing(resource_type, CREATE):
                 call = next((call for call in self.calls_of(resource_type, action) or [action]
                              if not (name := call.split(":")[1]).startswith(LOSING)
-                             and self.named_after(resource_type, name, each)), None)
+                             and (action in said.get(each, ()) or self.named_after(resource_type, name, each))),
+                            None)
                 if call and action not in needed:
                     found.setdefault(each, []).append({
                         **self.request(resource_type, CREATE, action, call),

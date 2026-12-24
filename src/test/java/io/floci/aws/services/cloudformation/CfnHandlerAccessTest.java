@@ -724,7 +724,8 @@ class CfnHandlerAccessTest {
             "AWS::Redshift::Cluster, ResourceAction, redshift:ResumeCluster, redshift:RebootCluster",
             "AWS::Redshift::Cluster, ResourceAction, redshift:FailoverPrimaryCompute, redshift:ModifyCluster",
             "AWS::KinesisFirehose::DeliveryStream, S3DestinationConfiguration, firehose:UpdateDestination,"
-                    + " firehose:StopDeliveryStreamEncryption"})
+                    + " firehose:StopDeliveryStreamEncryption",
+            "AWS::Logs::LogGroup, FieldIndexPolicies, logs:PutIndexPolicy, logs:PutRetentionPolicy"})
     void aChangedPropertyNeedsAnActionThatWritesIt(String type, String property, String needed, String other) {
         assertDoesNotThrow(() -> write(needed, type, Grant.GIVE, property));
         AwsException refused = assertRefused(() -> write(other, type, Grant.GIVE, property));
@@ -740,7 +741,8 @@ class CfnHandlerAccessTest {
             "AWS::KMS::Key, Enabled, kms:EnableKey, kms:DisableKey, false",
             "AWS::Lambda::Function, ReservedConcurrentExecutions, lambda:PutFunctionConcurrency,"
                     + " lambda:DeleteFunctionConcurrency, true",
-            "AWS::Logs::LogGroup, RetentionInDays, logs:PutRetentionPolicy, logs:DeleteRetentionPolicy, true"})
+            "AWS::Logs::LogGroup, RetentionInDays, logs:PutRetentionPolicy, logs:DeleteRetentionPolicy, true",
+            "AWS::Logs::LogGroup, FieldIndexPolicies, logs:PutIndexPolicy, logs:DeleteIndexPolicy, true"})
     void aPropertyIsTakenAwayByTheActionThatDoes(String type, String property, String giving, String taking,
                                                  boolean either) {
         assertRefused(() -> write(taking, type, Grant.GIVE, property));
@@ -804,6 +806,21 @@ class CfnHandlerAccessTest {
         String rule = "{\"Name\": \"n\", \"Targets\": [{\"Id\": \"a\", \"Arn\": \"b\"}]}";
         assertTrue(assertRefused(() -> create(statement("Allow", "events:PutRule"), "AWS::Events::Rule", rule))
                 .getMessage().contains("events:PutTargets"));
+    }
+
+    /** The request that makes a log group has no index policy, so the one a template declares is put by its own. */
+    @Test
+    void aLogGroupIsMadeWithAnIndexPolicyOnlyByWhoMayPutOne() {
+        String type = "AWS::Logs::LogGroup";
+        String create = statement("Allow", "logs:CreateLogGroup");
+        String put = "logs:PutIndexPolicy";
+        String indexed = "{\"FieldIndexPolicies\": [{\"Fields\": [\"RequestId\"]}]}";
+
+        assertTrue(assertRefused(() -> create(create, type, indexed)).getMessage().contains(put));
+        assertDoesNotThrow(() -> create(create + "," + statement("Allow", put), type, indexed));
+        assertRefused(() -> create(statement("Allow", put), type, indexed));
+        assertDoesNotThrow(() -> create(create, type, "{\"FieldIndexPolicies\": []}"));
+        assertDoesNotThrow(() -> create(create, type, "{}"));
     }
 
     /** What the resource may be made with anyway does not say whether the handler makes a request for it. */

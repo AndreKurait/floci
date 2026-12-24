@@ -39,6 +39,9 @@ retain their separate authorization path.
 | `GetTransformer` | Read a group transformer with its ARN and timestamps |
 | `DeleteTransformer` | Remove a group transformer for future ingestion |
 | `TestTransformer` | Preview the supported parseJSON processor without storing events |
+| `PutIndexPolicy` | Set a Standard log group's own field index policy (see [Field index policies](#field-index-policies)) |
+| `DescribeIndexPolicies` | Read a log group's own field index policy |
+| `DeleteIndexPolicy` | Remove a log group's own field index policy |
 | `CreateExportTask` | Export a snapshot of native log events as real S3 gzip objects |
 | `DescribeExportTasks` | Describe export status and retained task history |
 | `CancelExportTask` | Cancel queued work or stop after an already claimed object |
@@ -333,6 +336,23 @@ criteria and fallback after deleting a group transformer are unsupported. This f
 transformation telemetry metrics or implement Contributor Insights, field indexes or additional
 processors. It does publish ordinary configured metric-filter metrics and delivers matching
 subscription events through the existing delivery implementation.
+
+### Field index policies {#field-index-policies}
+
+`PutIndexPolicy`, `DescribeIndexPolicies` and `DeleteIndexPolicy` keep one field index policy for a Standard log group,
+selected by its name or ARN. A put replaces the policy the group holds and records the time of the put. A group of
+another class is refused with `InvalidParameterException`, and so is a document that is not one: it is a JSON object
+of 1 to 51200 characters with a `Fields` list of names, a `FieldsV2` map from a name to `{"type": "FIELD_INDEX"}` or
+`{"type": "FACET"}`, or both, at least one field in all, and no name twice. A refused put leaves the policy the group
+holds. `DescribeIndexPolicies` takes exactly one group and returns the policy with `source` set to `LOG_GROUP`, or
+none; it does not return the account-level `FIELD_INDEX_POLICY` that real AWS falls back to, which remains stored
+metadata only. `DeleteIndexPolicy` on a group without a policy is not an error. The policy goes with its group, and
+survives a restart like the rest of the group.
+
+The policy is stored and answered; Logs Insights and `FilterLogEvents` do not use it to index or to limit what a query
+reads. The three actions are authorized against `*`, as the generated IAM data lists no resource type for them. The
+CloudFormation `FieldIndexPolicies` property of `AWS::Logs::LogGroup` puts and removes it, as
+[described there](cloudformation.md#cloudwatch-logs-log-groups).
 
 ### Vended log delivery {#vended-log-delivery}
 

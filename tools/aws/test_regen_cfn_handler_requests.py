@@ -707,6 +707,15 @@ def test_a_create_needs_the_action_of_a_property_its_request_does_not_take():
     assert created(*made, {}) == {}
 
 
+def test_a_page_says_which_action_a_create_needs_for_a_property_no_name_ties_to_it(monkeypatch):
+    made = ["CreateThing", "PutThingIndex"], ("Size", "FieldIndexes")
+    assert created(*made, {"CreateThing": ("Size",)}) == {}
+
+    monkeypatch.setattr(r, "PAGES", {(THING, "create"): {"writes": {"FieldIndexes": ("test:PutThingIndex",)}}})
+
+    assert created(*made, {"CreateThing": ("Size",)}) == {"FieldIndexes": ["PutThingIndex"]}
+
+
 def test_an_action_that_does_something_else_with_a_member_does_not_say_who_writes_it():
     members = {"StartRun": ("Variables",), "CreateThing": ("Size",), "UpdateBox": ("Colour",)}
 

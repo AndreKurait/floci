@@ -50,6 +50,7 @@ public class CloudWatchLogsHandler {
     private final CloudWatchLogsQueryDefinitionHandler queryDefinitionHandler;
     private final ObjectMapper objectMapper;
     private final CloudWatchLogsTransformerHandler transformerHandler;
+    private final CloudWatchLogsIndexPolicyHandler indexPolicyHandler;
     private final CloudWatchLogsSubscriptionAdmissionService admission;
     private final LogGroupKeyAuthorizer keys;
 
@@ -76,6 +77,7 @@ public class CloudWatchLogsHandler {
         this.queryDefinitionHandler = new CloudWatchLogsQueryDefinitionHandler(queryDefinitionService, objectMapper);
         this.objectMapper = objectMapper;
         this.transformerHandler = new CloudWatchLogsTransformerHandler(logsService, objectMapper);
+        this.indexPolicyHandler = new CloudWatchLogsIndexPolicyHandler(logsService, objectMapper);
         this.admission = Objects.requireNonNull(admission);
         this.keys = Objects.requireNonNull(keys);
     }
@@ -125,6 +127,8 @@ public class CloudWatchLogsHandler {
             case "FilterLogEvents" -> handleFilterLogEvents(request, region, caller);
             case "PutTransformer", "GetTransformer", "DeleteTransformer", "TestTransformer" ->
                     transformerHandler.handle(action, request, region);
+            case "PutIndexPolicy", "DescribeIndexPolicies", "DeleteIndexPolicy" ->
+                    indexPolicyHandler.handle(action, request, region);
             case "PutRetentionPolicy" -> handlePutRetentionPolicy(request, region);
             case "DeleteRetentionPolicy" -> handleDeleteRetentionPolicy(request, region);
             case "PutLogGroupDeletionProtection" -> handlePutLogGroupDeletionProtection(request, region);

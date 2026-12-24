@@ -192,7 +192,6 @@ AWS::Lightsail::Instance	State	its members are read-only: AWS's page has it not 
 AWS::Logs::DeliveryDestination	DeliveryDestinationPolicy	accepted and ignored: Floci has no PutDeliveryDestinationPolicy, and a delivery reaches destinations of its own account only
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
-AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
 AWS::Logs::SubscriptionFilter	ApplyOnTransformedLogs	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	EmitSystemFields	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native subscription filters do not support this property

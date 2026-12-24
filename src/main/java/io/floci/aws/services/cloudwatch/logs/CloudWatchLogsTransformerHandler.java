@@ -73,7 +73,7 @@ final class CloudWatchLogsTransformerHandler {
         return Response.ok(response).build();
     }
 
-    private static String identifier(JsonNode request) {
+    static String identifier(JsonNode request) {
         JsonNode value = request.get("logGroupIdentifier");
         if (value == null || !value.isTextual() || value.textValue().isEmpty()
                 || value.textValue().length() > 2048) {

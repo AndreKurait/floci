@@ -16,6 +16,8 @@ public class LogGroup {
     private Integer retentionInDays;
     private boolean deletionProtectionEnabled;
     private String kmsKeyId;
+    private String fieldIndexPolicy;
+    private long fieldIndexPolicyUpdated;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public LogGroup() {}
@@ -39,6 +41,15 @@ public class LogGroup {
 
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
+
+    /** The group's own field index policy document as {@code PutIndexPolicy} was given it, or null for none. */
+    public String getFieldIndexPolicy() { return fieldIndexPolicy; }
+    public void setFieldIndexPolicy(String fieldIndexPolicy) { this.fieldIndexPolicy = fieldIndexPolicy; }
+
+    public long getFieldIndexPolicyUpdated() { return fieldIndexPolicyUpdated; }
+    public void setFieldIndexPolicyUpdated(long fieldIndexPolicyUpdated) {
+        this.fieldIndexPolicyUpdated = fieldIndexPolicyUpdated;
+    }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

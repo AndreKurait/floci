@@ -24140,6 +24140,12 @@
               "logGroupIdentifier": "LogGroupName"
             }
           }
+        ],
+        "FieldIndexPolicies": [
+          {
+            "action": "logs:PutIndexPolicy",
+            "call": "logs:PutIndexPolicy"
+          }
         ]
       }
     },
