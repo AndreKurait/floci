@@ -1122,6 +1122,21 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         return installed;
     }
 
+    /**
+     * Appends {@code certificates} to the file of CA certificates {@code name} in {@code directory} of a container,
+     * started or not, so what its image trusted it still trusts. Returns false when it has no such file with
+     * certificates; a link to another file is not followed, and counts as none.
+     */
+    public boolean appendToCaFile(String containerId, String directory, String name, byte[] certificates) {
+        byte[] original = readFromContainer(containerId, directory + "/" + name);
+        if (original == null || original.length == 0) {
+            return false;
+        }
+        RetryingTarCopier.copyBytes(dockerClient, containerId, directory, name, appendBundle(original, certificates),
+                0644, RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
+        return true;
+    }
+
     private static boolean endsWith(byte[] file, byte[] end) {
         return file.length >= end.length
                 && Arrays.equals(file, file.length - end.length, file.length, end, 0, end.length);

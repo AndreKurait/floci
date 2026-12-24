@@ -3449,28 +3449,117 @@ class Ec2ContainerManagerTest {
             when(keys.trustAnchorFileStem()).thenReturn("Floci_Local_CA");
             when(harness.metadataServer().instanceConnect()).thenReturn(Optional.of(keys));
             List<String> commands = new CopyOnWriteArrayList<>();
-            stubExecsExitingWith(harness.dockerClient(), commands,
-                    command -> String.join(" ", command).contains("update-ca-certificates") ? 1L : 0L);
+            stubExecsExitingWith(harness.dockerClient(), commands, command -> 0L);
             List<String> copies = new CopyOnWriteArrayList<>();
-            AtomicReference<String> remotePath = new AtomicReference<>();
-            CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
-            when(copy.withRemotePath(anyString())).thenAnswer(invocation -> {
-                remotePath.set(invocation.getArgument(0));
-                return copy;
-            });
-            when(copy.withTarInputStream(any(InputStream.class))).thenAnswer(invocation -> {
-                copies.add(remotePath.get() + "/" + singleTarEntry(((InputStream) invocation.getArgument(0)).readAllBytes()).name());
-                return copy;
-            });
-            when(harness.dockerClient().copyArchiveToContainerCmd(TEST_CONTAINER_ID)).thenReturn(copy);
+            recordCopies(harness.dockerClient(), copies, path -> !path.startsWith("/usr/local/"));
 
-            harness.manager().installTrustAnchors(TEST_CONTAINER_ID, "i-red-hat");
+            assertEquals(Optional.of(Ec2ContainerManager.TrustStore.RED_HAT),
+                    harness.manager().installTrustAnchors(TEST_CONTAINER_ID, "i-red-hat"));
 
             assertEquals(List.of("/etc/pki/ca-trust/source/anchors/Floci_Local_CA.pem",
                     "/etc/pki/tls/certs/Floci_Local_CA.pem"), copies);
-            assertEquals(List.of(String.join(" ", Ec2ContainerManager.TrustStore.DEBIAN.probe()),
-                    String.join(" ", Ec2ContainerManager.TrustStore.RED_HAT.probe()), "update-ca-trust extract"), commands);
+            verify(harness.lifecycleManager()).appendToCaFile(TEST_CONTAINER_ID, "/etc/pki/ca-trust/extracted/pem",
+                    "tls-ca-bundle.pem", "PEM".getBytes(StandardCharsets.UTF_8));
+            assertEquals(List.of(), commands, "nothing can run in a container that has not started");
+
+            harness.manager().refreshTrustStore(TEST_CONTAINER_ID, "i-red-hat", Ec2ContainerManager.TrustStore.RED_HAT);
+            assertEquals(List.of("update-ca-trust extract"), commands);
         }
+    }
+
+    /** Records each file copied into the test container; a directory it does not have answers as Docker does. */
+    private static void recordCopies(DockerClient dockerClient, List<String> copies, Predicate<String> hasDirectory) {
+        AtomicReference<String> remotePath = new AtomicReference<>();
+        AtomicReference<String> name = new AtomicReference<>();
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
+        when(copy.withRemotePath(anyString())).thenAnswer(invocation -> {
+            remotePath.set(invocation.getArgument(0));
+            return copy;
+        });
+        when(copy.withTarInputStream(any(InputStream.class))).thenAnswer(invocation -> {
+            name.set(singleTarEntry(((InputStream) invocation.getArgument(0)).readAllBytes()).name());
+            return copy;
+        });
+        when(copy.exec()).thenAnswer(invocation -> {
+            if (!hasDirectory.test(remotePath.get())) {
+                throw new NotFoundException("Could not find the file " + remotePath.get() + " in container");
+            }
+            copies.add(remotePath.get() + "/" + name.get());
+            return null;
+        });
+        when(dockerClient.copyArchiveToContainerCmd(TEST_CONTAINER_ID)).thenReturn(copy);
+    }
+
+    /**
+     * What an instance's init starts reads the trust store in its first second, so the store has Floci's CAs before the
+     * container starts, and no command in a busy guest, however long it takes, decides whether they get there. An image
+     * with neither trust store starts without them.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"debian", "red hat", "none"})
+    void anInstancesTrustStoreHasFlocisCasBeforeItsContainerStarts(String image) throws Exception {
+        List<String> events = new CopyOnWriteArrayList<>();
+        launchConfiguredGuest(ResolvedAmiImage.minimal("ubuntu:24.04"), Map.of(), false, false, false, "127.0.0.1",
+                mocks -> {
+                    InstanceConnectKeys keys = mock(InstanceConnectKeys.class);
+                    when(keys.trustAnchorPem()).thenReturn("PEM");
+                    when(keys.trustAnchorFileStem()).thenReturn("Floci_Local_CA");
+                    when(mocks.metadataServer().instanceConnect()).thenReturn(Optional.of(keys));
+                    recordCopies(mocks.dockerClient(), events, path -> image.equals("debian")
+                            || image.equals("red hat") && !path.startsWith("/usr/local/"));
+                    when(mocks.lifecycleManager().appendToCaFile(anyString(), anyString(), anyString(), any()))
+                            .thenAnswer(invocation -> events.add(invocation.getArgument(1) + "/" + invocation.getArgument(2)));
+                    when(mocks.lifecycleManager().startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+                        events.add("start");
+                        return new ContainerLifecycleManager.ContainerInfo(TEST_CONTAINER_ID, Map.of());
+                    });
+                    when(mocks.dockerClient().execCreateCmd(TEST_CONTAINER_ID))
+                            .thenThrow(new IllegalStateException("the guest is too busy to run a command"));
+                },
+                launched -> { },
+                (docker, launched) -> { });
+
+        assertEquals(switch (image) {
+            case "debian" -> List.of("/usr/local/share/ca-certificates/Floci_Local_CA.crt",
+                    "/etc/ssl/certs/ca-certificates.crt", "start");
+            case "red hat" -> List.of("/etc/pki/ca-trust/source/anchors/Floci_Local_CA.pem",
+                    "/etc/pki/tls/certs/Floci_Local_CA.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "start");
+            default -> List.of("start");
+        }, events);
+    }
+
+    /** An instance without them would look healthy and refuse every connection to Floci. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anInstanceWhoseTrustStoreCannotTakeFlocisCasDoesNotStart(boolean bundleFails) {
+        AtomicReference<LaunchMocks> launchMocks = new AtomicReference<>();
+        AtomicReference<Instance> launchedInstance = new AtomicReference<>();
+        // The harness waits for running, which never comes.
+        assertThrows(Throwable.class, () -> launchConfiguredGuest(ResolvedAmiImage.minimal("ubuntu:24.04"), Map.of(),
+                false, false, false, "127.0.0.1",
+                mocks -> {
+                    launchMocks.set(mocks);
+                    InstanceConnectKeys keys = mock(InstanceConnectKeys.class);
+                    when(keys.trustAnchorPem()).thenReturn("PEM");
+                    when(keys.trustAnchorFileStem()).thenReturn("Floci_Local_CA");
+                    when(mocks.metadataServer().instanceConnect()).thenReturn(Optional.of(keys));
+                    IllegalStateException full = new IllegalStateException("no space left on device");
+                    if (bundleFails) {
+                        recordCopies(mocks.dockerClient(), new ArrayList<>(), path -> true);
+                        when(mocks.lifecycleManager().appendToCaFile(anyString(), anyString(), anyString(), any()))
+                                .thenThrow(full);
+                    } else {
+                        recordCopies(mocks.dockerClient(), new ArrayList<>(), path -> {
+                            throw full;
+                        });
+                    }
+                },
+                launchedInstance::set,
+                (docker, launched) -> { }));
+
+        assertFalse("running".equals(launchedInstance.get().getState().getName()));
+        verify(launchMocks.get().lifecycleManager(), timeout(2000)).removeIfExistsStrict(TEST_CONTAINER_ID);
+        verify(launchMocks.get().lifecycleManager(), never()).startCreated(eq(TEST_CONTAINER_ID), any());
     }
 
     /**
@@ -3489,8 +3578,6 @@ class Ec2ContainerManagerTest {
                     .thenReturn(withInstanceConnect ? Optional.of(keys) : Optional.empty());
             when(harness.config().tls().enabled()).thenReturn(true);
             when(harness.config().tls().extraCaCerts()).thenReturn(Optional.of(extra.certificatePath().toString()));
-            List<String> commands = new CopyOnWriteArrayList<>();
-            stubExecsExitingWith(harness.dockerClient(), commands, command -> 0L);
             Map<String, String> copied = new ConcurrentHashMap<>();
             AtomicReference<String> remotePath = new AtomicReference<>();
             CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
@@ -3507,28 +3594,24 @@ class Ec2ContainerManagerTest {
             });
             when(harness.dockerClient().copyArchiveToContainerCmd(TEST_CONTAINER_ID)).thenReturn(copy);
 
-            harness.manager().installTrustAnchors(TEST_CONTAINER_ID, "i-debian");
+            assertEquals(Optional.of(Ec2ContainerManager.TrustStore.DEBIAN),
+                    harness.manager().installTrustAnchors(TEST_CONTAINER_ID, "i-debian"));
 
             String pem = ContainerCaBundle.certificatePem(Files.readString(extra.certificatePath()));
             assertEquals(withInstanceConnect
                     ? Map.of("/usr/local/share/ca-certificates/Floci_Local_CA.crt", "PEM",
                             "/usr/local/share/ca-certificates/Floci_Extra_CA_1.crt", pem)
                     : Map.of("/usr/local/share/ca-certificates/Floci_Extra_CA_1.crt", pem), copied);
-            assertEquals("update-ca-certificates", commands.getLast());
+            verify(harness.lifecycleManager()).appendToCaFile(TEST_CONTAINER_ID, "/etc/ssl/certs",
+                    "ca-certificates.crt", (withInstanceConnect ? "PEM\n" + pem : pem).getBytes(StandardCharsets.UTF_8));
         }
     }
 
     @Test
-    void eachTrustStoreIsProbedAndRefreshedWithItsOwnCommand() {
-        assertArrayEquals(new String[]{"sh", "-c",
-                "[ -d /usr/local/share/ca-certificates ] && command -v update-ca-certificates >/dev/null"},
-                Ec2ContainerManager.TrustStore.DEBIAN.probe());
+    void eachTrustStoreIsRefreshedWithItsOwnCommand() {
         assertArrayEquals(new String[]{"update-ca-certificates"}, Ec2ContainerManager.TrustStore.DEBIAN.update());
         assertEquals(".crt", Ec2ContainerManager.TrustStore.DEBIAN.extension());
         assertNull(Ec2ContainerManager.TrustStore.DEBIAN.byNameDirectory());
-        assertArrayEquals(new String[]{"sh", "-c",
-                "[ -d /etc/pki/ca-trust/source/anchors ] && command -v update-ca-trust >/dev/null"},
-                Ec2ContainerManager.TrustStore.RED_HAT.probe());
         assertArrayEquals(new String[]{"update-ca-trust", "extract"}, Ec2ContainerManager.TrustStore.RED_HAT.update());
         assertEquals(".pem", Ec2ContainerManager.TrustStore.RED_HAT.extension());
         assertEquals("/etc/pki/tls/certs", Ec2ContainerManager.TrustStore.RED_HAT.byNameDirectory());
@@ -7859,6 +7942,7 @@ class Ec2ContainerManagerTest {
         EmulatorConfig.Ec2ServiceConfig ec2 = mappedConfig.services().ec2();
         lenient().when(config.network()).thenReturn(mappedConfig.network());
         lenient().when(config.dns()).thenReturn(mappedConfig.dns());
+        lenient().when(config.tls()).thenReturn(mappedConfig.tls());
         when(config.services()).thenReturn(services);
         when(services.ec2()).thenReturn(ec2);
 

@@ -77,6 +77,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -1192,9 +1193,7 @@ public class Ec2ContainerManager {
 
                 // A guest VM's own kernel, init and cloud-init provision it: nothing is run in its emulator's container,
                 // which is not the guest, so Floci's container bootstrap never answers for it.
-                if (!image.guestVm()) {
-                    installTrustAnchors(containerId, instanceId);
-                }
+                started.trustStore().ifPresent(store -> refreshTrustStore(containerId, instanceId, store));
 
                 // Publish security-group TCP ingress ports on the host via socat sidecars.
                 if (appPorts != null && !appPorts.ports().isEmpty()) {
@@ -1447,9 +1446,12 @@ public class Ec2ContainerManager {
                     return null;
                 }
                 recorded = true;
+                Optional<TrustStore> trustStore = Optional.empty();
                 if (image.guestVm()) {
                     stageGuestVmTrustAnchor(containerId, instanceId);
                     stageGuestVmFiles(containerId, instance);
+                } else {
+                    trustStore = installTrustAnchors(containerId, instanceId);
                 }
                 if (namespace != null) {
                     // They have learned the instance meanwhile.
@@ -1463,7 +1465,7 @@ public class Ec2ContainerManager {
                     releaseNativeGuest(instance, containerId);
                 }
                 return new StartedContainer(containerId, sshHostPort, publishedPublicAddress,
-                        vpcAddress, namespace, eniId, vpcNetwork.orElse(null));
+                        vpcAddress, namespace, eniId, vpcNetwork.orElse(null), trustStore);
             } catch (Exception e) {
                 if (nativeReleaseStarted) {
                     synchronized (instance) {
@@ -2753,7 +2755,7 @@ public class Ec2ContainerManager {
 
     private record StartedContainer(String containerId, int sshHostPort, String publishedPublicAddress,
                                     String vpcAddress, SecurityGroupFirewallManager.Namespace namespace,
-                                    String eniId, String vpcNetwork) {
+                                    String eniId, String vpcNetwork, Optional<TrustStore> trustStore) {
     }
 
     private void removeNetworkHelper(Instance instance, String helperId) {
@@ -4987,9 +4989,12 @@ public class Ec2ContainerManager {
                 instance.setDockerContainerId(newId);
             }
             swapped = true;
+            Optional<TrustStore> trustStore = Optional.empty();
             if (image.guestVm()) {
                 stageGuestVmTrustAnchor(newId, instanceId);
                 stageGuestVmFiles(newId, instance);
+            } else {
+                trustStore = installTrustAnchors(newId, instanceId);
             }
             followUsage(instance, newId);
             lifecycleManager.startCreated(newId, spec);
@@ -5007,7 +5012,7 @@ public class Ec2ContainerManager {
             refreshStartedContainerAddresses(instance, newId, protectedNamespace(instance));
             persist(instance);
             try {
-                bootstrapReplacedGuest(instance, newId, image, publicKey);
+                bootstrapReplacedGuest(instance, newId, image, publicKey, trustStore);
             } catch (RuntimeException e) {
                 // The new root already runs; a bootstrap step that fails is the guest's, as at launch.
                 LOG.warnv("Could not bootstrap the replaced guest of EC2 instance {0}: {1}", instanceId, e.getMessage());
@@ -5039,13 +5044,13 @@ public class Ec2ContainerManager {
 
     /** A fresh root has none of what launch provisioned, so the guest gets it again, as at launch. */
     private void bootstrapReplacedGuest(Instance instance, String containerId, ResolvedAmiImage image,
-                                        String publicKey) {
+                                        String publicKey, Optional<TrustStore> trustStore) {
         String instanceId = instance.getInstanceId();
         // A guest VM provisions itself, from its own kernel: nothing is run in its emulator's container.
         if (image.guestVm()) {
             return;
         }
-        installTrustAnchors(containerId, instanceId);
+        trustStore.ifPresent(store -> refreshTrustStore(containerId, instanceId, store));
         if (runsUserDataItself(image)) {
             return;
         }
@@ -5282,9 +5287,9 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * Adds to the guest's system trust store the CAs it needs for Floci. A process the guest's init or an agent on it
-     * starts has none of the variables that name the CA bundle ({@link ContainerCaBundle#env}), and reads this store as
-     * on a real instance.
+     * Adds to the guest's system trust store the CAs it needs for Floci, in its created container, before anything in
+     * it runs. A process the guest's init or an agent on it starts has none of the variables that name the CA bundle
+     * ({@link ContainerCaBundle#env}). It reads this store as on a real instance, often once and in its first second.
      *
      * <p>One is Floci's local CA, so the unmodified EC2 Instance Connect agent can verify the signer chain Floci serves
      * through IMDS. On EC2 that chain ends at a public root the AMI already trusts. The agent finds the root by its
@@ -5292,9 +5297,15 @@ public class Ec2ContainerManager {
      * {@code update-ca-certificates} gives a {@code <stem>.crt} it installs. {@code update-ca-trust} gives no such
      * name, so on Amazon Linux, RHEL and Fedora the root is also put there ({@code /etc/ssl/certs} is
      * {@code /etc/pki/tls/certs}). The others are those of {@code floci.tls.extra-ca-certs}, for the hosts they sign.
-     * Best effort: images with neither trust store are left alone.
+     *
+     * <p>They go in the store's own directory, which its command reads, and in the bundle that this command made of the
+     * image's CAs, which is what most programs read. {@link #refreshTrustStore} makes the store's other forms once the
+     * guest runs. An image with neither trust store is left alone. A store that cannot take them fails the launch: its
+     * guest would look healthy and refuse every connection to Floci.
+     *
+     * @return the guest's trust store, or empty when it has none or needs no CA
      */
-    void installTrustAnchors(String containerId, String instanceId) {
+    Optional<TrustStore> installTrustAnchors(String containerId, String instanceId) {
         try {
             Optional<InstanceConnectKeys> keys = metadataServer.instanceConnect();
             Map<String, String> anchors = new LinkedHashMap<>();
@@ -5304,56 +5315,94 @@ public class Ec2ContainerManager {
                 anchors.put("Floci_Extra_CA_" + (i + 1), extras.get(i));
             }
             if (anchors.isEmpty()) {
-                return;
+                return Optional.empty();
             }
-            TrustStore store = TrustStore.DEBIAN;
-            ContainerExec.Result probe = execInContainerForResult(containerId, store.probe(), 5);
-            if (probe.exitCode() != 0) {
-                store = TrustStore.RED_HAT;
-                probe = execInContainerForResult(containerId, store.probe(), 5);
+            for (TrustStore store : TrustStore.values()) {
+                if (!copyCertificates(containerId, store.directory(), store.archive(anchors))) {
+                    continue;
+                }
+                if (store.byNameDirectory() != null && keys.isPresent()) {
+                    copyCertificates(containerId, store.byNameDirectory(), RetryingTarCopier.singleFileTar(
+                            keys.get().trustAnchorFileStem() + ".pem",
+                            keys.get().trustAnchorPem().getBytes(StandardCharsets.UTF_8), 0644));
+                }
+                lifecycleManager.appendToCaFile(containerId, store.bundleDirectory(), store.bundleName(),
+                        String.join("\n", anchors.values()).getBytes(StandardCharsets.UTF_8));
+                return Optional.of(store);
             }
-            if (probe.exitCode() != 0) {
-                LOG.debugv("EC2 instance {0} has no update-ca-certificates or update-ca-trust trust store; what its init "
-                        + "or an agent starts trusts none of Floci''s CAs, and EC2 Instance Connect keys cannot be verified",
-                        instanceId);
-                return;
+            LOG.debugv("EC2 instance {0} has no update-ca-certificates or update-ca-trust trust store; what its init "
+                    + "or an agent starts trusts none of Floci''s CAs, and EC2 Instance Connect keys cannot be verified",
+                    instanceId);
+            return Optional.empty();
+        } catch (IOException | GeneralSecurityException | RuntimeException e) {
+            throw new IllegalStateException("EC2 instance " + instanceId
+                    + " cannot start without Floci's CA certificates: " + e.getMessage(), e);
+        }
+    }
+
+    /** Copies a tar of certificates to {@code directory} of a container. False when Docker says it has none there. */
+    private boolean copyCertificates(String containerId, String directory, byte[] archive) {
+        try {
+            RetryingTarCopier.copyArchive(dockerClient, containerId, directory, "CA certificates", archive);
+            return true;
+        } catch (RuntimeException e) {
+            if (e.getCause() instanceof NotFoundException) {
+                return false;
             }
-            RetryingTarCopier.copyArchive(dockerClient, containerId, store.directory(), "CA certificates",
-                    store.archive(anchors));
-            if (store.byNameDirectory() != null && keys.isPresent()) {
-                RetryingTarCopier.copyBytes(dockerClient, containerId, store.byNameDirectory(),
-                        keys.get().trustAnchorFileStem() + ".pem",
-                        keys.get().trustAnchorPem().getBytes(StandardCharsets.UTF_8), 0644);
-            }
-            ContainerExec.Result update = execInContainerForResult(containerId, store.update(), 60);
-            if (update.exitCode() != 0) {
-                LOG.warnv("Could not refresh the trust store of EC2 instance {0}: {1}", instanceId, update.summary());
-            }
-        } catch (Exception e) {
-            LOG.warnv("Could not install Floci''s CA certificates in EC2 instance {0}: {1}", instanceId,
-                    e.getMessage());
+            throw e;
         }
     }
 
     /**
-     * A guest's system trust store: where a CA certificate is installed and the command that takes it in. Debian and
-     * Ubuntu use {@code update-ca-certificates}; Amazon Linux, RHEL and Fedora use {@code update-ca-trust}, which does
-     * not name a root {@code <CN>.pem} under {@code /etc/ssl/certs}, so it is also put there directly.
+     * Has the guest's own command make the other forms of its trust store, such as a JVM's, from what
+     * {@link #installTrustAnchors} put there. Best effort, as what reads the store's bundle has the CAs already.
+     */
+    void refreshTrustStore(String containerId, String instanceId, TrustStore store) {
+        try {
+            ContainerExec.Result update = execInContainerForResult(containerId, store.update(), 60);
+            if (update.exitCode() != 0) {
+                LOG.warnv("Could not refresh the trust store of EC2 instance {0}: {1}", instanceId, update.summary());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not refresh the trust store of EC2 instance {0}: {1}", instanceId, e.getMessage());
+        }
+    }
+
+    /**
+     * A guest's system trust store: where a CA certificate is installed, the command that takes it in and the bundle
+     * that this makes. Debian and Ubuntu use {@code update-ca-certificates}; Amazon Linux, RHEL and Fedora use
+     * {@code update-ca-trust}, which does not name a root {@code <CN>.pem} under {@code /etc/ssl/certs}, so it is also
+     * put there directly.
      */
     enum TrustStore {
-        DEBIAN("/usr/local/share/ca-certificates", ".crt", "update-ca-certificates", null),
-        RED_HAT("/etc/pki/ca-trust/source/anchors", ".pem", "update-ca-trust", "/etc/pki/tls/certs");
+        DEBIAN("/usr/local/share/ca-certificates", ".crt", "update-ca-certificates", null,
+                "/etc/ssl/certs", "ca-certificates.crt"),
+        RED_HAT("/etc/pki/ca-trust/source/anchors", ".pem", "update-ca-trust", "/etc/pki/tls/certs",
+                "/etc/pki/ca-trust/extracted/pem", "tls-ca-bundle.pem");
 
         private final String directory;
         private final String extension;
         private final String command;
         private final String byNameDirectory;
+        private final String bundleDirectory;
+        private final String bundleName;
 
-        TrustStore(String directory, String extension, String command, String byNameDirectory) {
+        TrustStore(String directory, String extension, String command, String byNameDirectory, String bundleDirectory,
+                   String bundleName) {
             this.directory = directory;
             this.extension = extension;
             this.command = command;
             this.byNameDirectory = byNameDirectory;
+            this.bundleDirectory = bundleDirectory;
+            this.bundleName = bundleName;
+        }
+
+        String bundleDirectory() {
+            return bundleDirectory;
+        }
+
+        String bundleName() {
+            return bundleName;
         }
 
         /** Where the root must also be put as {@code <stem>.pem} for the agent to find it, or null. */
@@ -5367,10 +5416,6 @@ public class Ec2ContainerManager {
 
         String extension() {
             return extension;
-        }
-
-        String[] probe() {
-            return new String[]{"sh", "-c", "[ -d " + directory + " ] && command -v " + command + " >/dev/null"};
         }
 
         String[] update() {
