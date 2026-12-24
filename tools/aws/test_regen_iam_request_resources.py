@@ -1904,6 +1904,13 @@ def test_a_structure_named_after_the_type_gives_its_name_to_a_type_named_by_noth
     write_models(tmp_path, {"svc": service})
     models = r.load_models(tmp_path, {"svc"})
     assert r.structure_name_fields(models, "PutRecorder", ["recorder"]) == {"recorder": "Recorder.name"}
+    # Its PutStoredQuery does in StoredQuery.QueryName.
+    service = model({"PutStoredQuery": {"StoredQuery": "StoredQuery"}})
+    service["shapes"]["StoredQuery"] = {"type": "structure", "members": {"QueryName": {"shape": "String"},
+                                                                         "OtherName": {"shape": "String"}}}
+    write_models(tmp_path / "query", {"svc": service})
+    assert r.structure_name_fields(r.load_models(tmp_path / "query", {"svc"}), "PutStoredQuery", ["StoredQuery"]) == {
+        "StoredQuery": "StoredQuery.QueryName"}
     formats = {"recorder": "arn:${Partition}:svc:${Region}:${Account}:recorder/${RecorderName}/${RecorderId}"}
     assert r.with_structure_names([{"type": "recorder", "fill": {}}], formats, {"recorder": "Recorder.name"}) == [
         {"type": "recorder", "fill": {"RecorderName": "Recorder.name"}}]

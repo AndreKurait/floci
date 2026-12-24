@@ -2796,7 +2796,7 @@
     "config:PutResourceConfig": {"action": "config:PutResourceConfig", "types": [], "resources": []},
     "config:PutRetentionConfiguration": {"action": "config:PutRetentionConfiguration", "types": [], "resources": []},
     "config:PutServiceLinkedConfigurationRecorder": {"action": "config:PutServiceLinkedConfigurationRecorder", "types": [], "resources": [], "makes": [{"type": "ConfigurationRecorder", "fill": {}}]},
-    "config:PutStoredQuery": {"action": "config:PutStoredQuery", "types": ["StoredQuery"], "resources": [{"types": ["StoredQuery"], "arn": "StoredQuery.QueryArn", "apis": ["json/2014-11-12"]}, {"type": "StoredQuery", "fill": {}, "made": true, "apis": ["json/2014-11-12"]}]},
+    "config:PutStoredQuery": {"action": "config:PutStoredQuery", "types": ["StoredQuery"], "resources": [{"types": ["StoredQuery"], "arn": "StoredQuery.QueryArn", "apis": ["json/2014-11-12"]}, {"type": "StoredQuery", "fill": {"StoredQueryName": "StoredQuery.QueryName"}, "made": true, "apis": ["json/2014-11-12"]}]},
     "config:PutThirdPartyServiceLinkedConfigurationRecorder": {"action": "config:PutThirdPartyServiceLinkedConfigurationRecorder", "types": ["Connector"], "resources": [{"types": ["Connector"], "arn": "ConnectorArn", "apis": ["json/2014-11-12"]}]},
     "config:SelectAggregateResourceConfig": {"action": "config:SelectAggregateResourceConfig", "types": ["ConfigurationAggregator"], "resources": [{"type": "ConfigurationAggregator", "fill": {}, "find": ["ConfigurationAggregatorName"], "apis": ["json/2014-11-12"]}]},
     "config:SelectResourceConfig": {"action": "config:SelectResourceConfig", "types": [], "resources": []},

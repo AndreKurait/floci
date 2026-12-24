@@ -4652,8 +4652,9 @@ def with_type_named_members(resources: list[dict], types: list[str], formats: di
 
 def structure_name_fields(models: dict[str, dict], operation: str, types: list[str]) -> dict[str, str]:
     """By type, the `name` field of the operation's request's top-level structure member named after the type
-    (PutConfigurationRecorder's `ConfigurationRecorder.name`), the name the structure gives the resource; a type with
-    no such structure, or two, is left out."""
+    (PutConfigurationRecorder's `ConfigurationRecorder.name`), or the one named after the type's noun (PutStoredQuery's
+    `StoredQuery.QueryName`), the name the structure gives the resource; a type with no such structure, or two, is left
+    out."""
     found: dict[str, set[str]] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -4663,9 +4664,11 @@ def structure_name_fields(models: dict[str, dict], operation: str, types: list[s
             shape = model["shapes"][member["shape"]]
             if member.get("location") not in BODY_LOCATIONS or shape["type"] != "structure":
                 continue
-            fields = [field for field, inner in shape.get("members", {}).items()
-                      if field.lower() == "name" and model["shapes"][inner["shape"]]["type"] == "string"]
             for kind in types:
+                noun = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+", kind)[-1].lower()
+                fields = [field for field, inner in shape.get("members", {}).items()
+                          if field.lower() in ("name", noun + "name")
+                          and model["shapes"][inner["shape"]]["type"] == "string"]
                 if stem(name) == stem(kind) and len(fields) == 1:
                     found.setdefault(kind, set()).add(f"{name}.{fields[0]}")
     return {kind: next(iter(paths)) for kind, paths in sorted(found.items()) if len(paths) == 1}
