@@ -10,9 +10,9 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourcePolicy;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.RegistryPolicyNotFoundException;
+import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
@@ -74,7 +75,9 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 "bedrock-agentcore:PutResourcePolicy", "bedrock-agentcore:DeleteResourcePolicy",
                 "bedrock-agentcore:InvokeGateway", "bedrock-agentcore:GetGateway"),
         LAMBDA("AWS::Lambda::ResourcePolicy", "ResourceArn", "PolicyDocument", "lambda:PutResourcePolicy",
-                "lambda:DeleteResourcePolicy", "lambda:InvokeFunction", "lambda:GetFunction");
+                "lambda:DeleteResourcePolicy", "lambda:InvokeFunction", "lambda:GetFunction"),
+        EVENT_BUS("AWS::EventsV2::ResourcePolicy", "EventBusArn", "PolicyDocument", "events:PutResourcePolicy",
+                "events:DeleteResourcePolicy", "events:PutEvents", "events:ListRules");
 
         final String type;
         final String target;
@@ -104,6 +107,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     private EcrClient registry;
     private BedrockClient guardrails;
     private LambdaClient functions;
+    private EventBridgeV2Client events;
 
     @BeforeEach
     void clients() {
@@ -116,11 +120,12 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         registry = AwsTestClients.create(EcrClient.builder(), account, REGION, baseUri);
         guardrails = AwsTestClients.create(BedrockClient.builder(), account, REGION, baseUri);
         functions = AwsTestClients.create(LambdaClient.builder(), account, REGION, baseUri);
+        events = AwsTestClients.create(EventBridgeV2Client.builder(), account, REGION, baseUri);
     }
 
     @AfterEach
     void closeClients() {
-        List.<SdkClient>of(secrets, queues, topics, logs, streams, vectors, registry, guardrails, functions)
+        List.<SdkClient>of(secrets, queues, topics, logs, streams, vectors, registry, guardrails, functions, events)
                 .forEach(SdkClient::close);
     }
 
@@ -189,12 +194,12 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     }
 
     /**
-     * The caller may put the policy on the new function but not delete the old one's, so the move is refused before
-     * it writes: the old function keeps its policy and the new one has none.
+     * The caller may put the policy on the new target but not delete the old one's, so the move is refused before it
+     * writes: the old target keeps its policy and the new one has none.
      */
-    @Test
-    void aMoveThatMayNotDeleteThePolicyOfTheOldFunctionIsRefusedWhole() {
-        Kind kind = Kind.LAMBDA;
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = {"LAMBDA", "EVENT_BUS"})
+    void aMoveThatMayNotDeleteThePolicyOfTheOldTargetIsRefusedWhole(Kind kind) {
         String one = target(kind, "one");
         String two = target(kind, "two");
         deploy("CreateStack", root, template(kind, one, kind.first), "CREATE_COMPLETE");
@@ -271,6 +276,11 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 cleanup.register(() -> functions.deleteFunction(request -> request.functionName(name)));
                 yield arn;
             }
+            case EVENT_BUS -> {
+                String arn = events.createEventBus(request -> request.name(name)).eventBusArn();
+                cleanup.register(() -> events.deleteEventBus(request -> request.eventBusArn(arn)));
+                yield arn;
+            }
         };
     }
 
@@ -323,6 +333,16 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                     yield null;
                 }
             }
+            case EVENT_BUS -> {
+                try {
+                    yield events.getResourcePolicy(request -> request.resourceArn(target)).policyDocument();
+                } catch (AwsServiceException e) {
+                    if (!"ResourceNotFoundException".equals(e.awsErrorDetails().errorCode())) {
+                        throw e;
+                    }
+                    yield null;
+                }
+            }
         };
     }
 
@@ -343,6 +363,8 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
             case AGENT_CORE -> agentCore().body(Map.of("policy", document)).put("/resourcepolicy/" + target)
                     .then().statusCode(201);
             case LAMBDA -> functions.putResourcePolicy(request -> request.resourceArn(target).policy(document));
+            case EVENT_BUS -> events.putResourcePolicy(request -> request.resourceArn(target)
+                    .policyDocument(document));
         }
     }
 
@@ -371,13 +393,15 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     }
 
     /**
-     * Bedrock takes a policy of a guardrail only for the guardrail itself and its own account, and Lambda takes a
-     * statement only for the function it is put on.
+     * Bedrock takes a policy of a guardrail only for the guardrail itself and its own account, Lambda takes a
+     * statement only for the function it is put on, and an event bus keeps an account as its root.
      */
     private String document(Kind kind, String target, String action) {
         boolean guardrail = kind == Kind.GUARDRAIL;
+        String holder = guardrail ? account : "222222222222";
+        String principal = guardrail || kind == Kind.EVENT_BUS ? "arn:aws:iam::" + holder + ":root" : holder;
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
-                + (guardrail ? "arn:aws:iam::" + account + ":root" : "222222222222") + "\"},\"Action\":\"" + action
-                + "\",\"Resource\":\"" + (guardrail || kind == Kind.LAMBDA ? target : "*") + "\"}]}";
+                + principal + "\"},\"Action\":\"" + action + "\",\"Resource\":\""
+                + (guardrail || kind == Kind.LAMBDA || kind == Kind.EVENT_BUS ? target : "*") + "\"}]}";
     }
 }

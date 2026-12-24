@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service.BusPolicy;
@@ -25,6 +26,11 @@ import java.util.Set;
  * the new bus gets the policy, and the old bus's policy is deleted once the update commits. A create for a bus that
  * has a default policy fails as a resource handler fails a create of a resource that exists. A failed update puts the
  * previous policy back.
+ *
+ * <p>Each write is first asked for as the stack's service role, or else the caller of the operation, would be for
+ * the same direct request ({@link CfnResourceAccess}): {@code events:PutResourcePolicy} on the bus a create or an
+ * update writes, {@code events:DeleteResourcePolicy} on the bus a replacement leaves, and the same actions for each
+ * delete or put-back of a rollback. All of an operation's asks are made before it reads or writes any policy.
  */
 @ApplicationScoped
 public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
@@ -35,10 +41,12 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final EventBridgeV2Service service;
+    private final CfnResourceAccess access;
 
     @Inject
-    public EventsV2ResourcePolicyCfnProvisioner(EventBridgeV2Service service) {
+    public EventsV2ResourcePolicyCfnProvisioner(EventBridgeV2Service service, CfnResourceAccess access) {
         this.service = service;
+        this.access = access;
     }
 
     @Override
@@ -64,11 +72,17 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
         String arn = JsonNodes.asText(resolved.path("EventBusArn"));
         String region = ctx.region();
         String document = document(resolved.path("PolicyDocument"));
+        boolean inPlace = ctx.isUpdate() && arn.equals(ctx.priorPhysicalId());
+        requirePut(arn, document, region);
+        // A stub's id from before this type had a provisioner names no bus, so leaving it asks for nothing.
+        if (ctx.isUpdate() && !inPlace && AwsArnUtils.isArn(ctx.priorPhysicalId())) {
+            requireDelete(ctx.priorPhysicalId(), region);
+        }
         if (service.findEventBus(arn, region).isEmpty()) {
             throw new AwsException("NotFound", "Resource does not exist", 404);
         }
         BusPolicy policy;
-        if (ctx.isUpdate() && arn.equals(ctx.priorPhysicalId())) {
+        if (inPlace) {
             policy = update(resource, arn, region, document);
         } else {
             policy = create(arn, region, document);
@@ -163,8 +177,9 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
         String region = JsonNodes.asText(snapshot.path("region"));
         String arn = JsonNodes.asText(snapshot.path("eventBusArn"));
         if (snapshot.has("document")) {
-            ObjectNode request = MAPPER.createObjectNode().put("ResourceArn", arn)
-                    .put("PolicyDocument", JsonNodes.asText(snapshot.path("document")));
+            String earlier = JsonNodes.asText(snapshot.path("document"));
+            ObjectNode request = MAPPER.createObjectNode().put("ResourceArn", arn).put("PolicyDocument", earlier);
+            requirePut(arn, earlier, region);
             resource.getAttributes().put("RevisionId", service.putResourcePolicy(request, region).revisionId());
         } else {
             delete(TYPE, arn, region);
@@ -178,8 +193,34 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
         if (!AwsArnUtils.isArn(physicalId)) {
             return;
         }
+        requireDelete(physicalId, region);
         CfnDeletes.safeDelete("EventBridge V2 resource policy", physicalId,
                 () -> service.deleteResourcePolicy(MAPPER.createObjectNode().put("ResourceArn", physicalId), region),
                 "ResourceNotFoundException");
+    }
+
+    /**
+     * Requires that the stack's service role, or the caller of the operation, may put {@code document} as the policy
+     * of the bus {@code busArn}.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not
+     */
+    private void requirePut(String busArn, String document, String region) {
+        ask("PutResourcePolicy", MAPPER.createObjectNode().put("ResourceArn", busArn)
+                .put("PolicyDocument", document), region);
+    }
+
+    /**
+     * Requires that the stack's service role, or the caller of the operation, may delete the policy of the bus
+     * {@code busArn}.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not
+     */
+    private void requireDelete(String busArn, String region) {
+        ask("DeleteResourcePolicy", MAPPER.createObjectNode().put("ResourceArn", busArn), region);
+    }
+
+    private void ask(String operation, ObjectNode body, String region) {
+        access.require("events:" + operation, body, region);
     }
 }

@@ -986,7 +986,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service,
                         new EventBusV2KeyAuthorizer(mock(ForwardedRequestAuthorizer.class)),
                         mock(CfnOperationCaller.class)));
-                discovered.add(new EventsV2ResourcePolicyCfnProvisioner(eventBridgeV2Service));
+                discovered.add(new EventsV2ResourcePolicyCfnProvisioner(eventBridgeV2Service,
+                        CfnResourceAccesses.unchecked()));
             }
             if (guardDutyService != null) {
                 discovered.add(new GuardDutyMalwareProtectionPlanCfnProvisioner(guardDutyService));
