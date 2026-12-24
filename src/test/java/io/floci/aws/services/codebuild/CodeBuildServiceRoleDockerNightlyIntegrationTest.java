@@ -143,7 +143,7 @@ class CodeBuildServiceRoleDockerNightlyIntegrationTest {
             }
         }
         if (iamService.findRole(ACCOUNT, roleName).isPresent()) {
-            iamService.deleteRolePolicy(roleName, "ListOneBucket");
+            iamService.deleteRolePolicy(roleName, "Build");
             iamService.deleteRole(roleName);
         }
         if (createdNetworkId != null) {
@@ -173,10 +173,14 @@ class CodeBuildServiceRoleDockerNightlyIntegrationTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                 "Principal":{"Service":"codebuild.amazonaws.com"},"Action":"sts:AssumeRole"}]}
                 """, null, 0, null).getArn();
-        iamService.putRolePolicy(roleName, "ListOneBucket", """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListBucket",
-                "Resource":"arn:aws:s3:::%s"}]}
-                """.formatted(grantedBucket));
+        // Besides what the build itself does: CodeBuild writes its log and its artifacts as this role.
+        iamService.putRolePolicy(roleName, "Build", """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"},
+                {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"},
+                {"Effect":"Allow","Action":["logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"],
+                "Resource":"*"}]}
+                """.formatted(grantedBucket, resultsBucket));
         for (String bucket : List.of(grantedBucket, otherBucket, resultsBucket)) {
             given().header("Authorization", auth(ADMIN, "s3")).put("/" + bucket).then().statusCode(200);
         }
