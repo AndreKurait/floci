@@ -43,6 +43,7 @@ class ApiGatewayV2NotFoundMessageTest {
             /{api}/routes/missing | Invalid route identifier specified
             /{api}/integrations/missing | Invalid Integration identifier specified
             /{api}/stages/missing | Invalid stage identifier specified
+            /{api}/deployments/missing | Invalid Deployment identifier specified
             /{api}/models/missing | Invalid model identifier specified: missing
             /{api}/routes/{route}/routeresponses/missing | Invalid route response specified
             /{api}/integrations/{integration}/integrationresponses/missing \

@@ -1627,7 +1627,7 @@ public class ApiGatewayV2Service {
 
     public Deployment getDeployment(String region, String apiId, String deploymentId) {
         return deploymentStore.get(deploymentKey(region, apiId, deploymentId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Deployment not found", 404));
+                .orElseThrow(() -> notFound("Invalid Deployment identifier specified"));
     }
 
     public List<Deployment> getDeployments(String region, String apiId) {
@@ -1938,7 +1938,7 @@ public class ApiGatewayV2Service {
 
     public VpcLink getVpcLink(String region, String vpcLinkId) {
         return vpcLinkStore.get(vpcLinkKey(region, vpcLinkId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "VpcLink not found", 404));
+                .orElseThrow(() -> notFound("Invalid Vpc Link identifier specified"));
     }
 
     public boolean hasVpcLink(String region, String vpcLinkId) {

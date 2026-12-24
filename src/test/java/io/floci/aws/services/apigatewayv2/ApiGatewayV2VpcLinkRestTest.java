@@ -118,7 +118,7 @@ class ApiGatewayV2VpcLinkRestTest {
                 .when().patch("/v2/vpclinks/does-not-exist")
                 .then()
                 .statusCode(404)
-                .body("message", containsString("VpcLink not found"));
+                .body("message", equalTo("Invalid Vpc Link identifier specified"));
     }
 
     @Test
