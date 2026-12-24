@@ -192,6 +192,44 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
     }
 
+    /**
+     * A Region AWS does not have is in the deployment's own partition, so a function there has one ARN: the task does
+     * not reach it by another partition's, which a Deny on the function does not name.
+     */
+    @Test
+    void inARegionOfTheDeploymentsOwnAFunctionAnswersToItsOwnArnAlone() {
+        String region = "us-local-1";
+        String name = "own-" + suffix();
+        String functionArn = "arn:aws:lambda:" + region + ":" + SFN_ACCOUNT + ":function:" + name;
+        given().header("Authorization", authorization(SFN_ACCOUNT, region, "lambda")).contentType("application/json")
+                .body("""
+                        {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler","Role":"%s"}"""
+                        .formatted(name, createRole(SFN_ACCOUNT, "lambda-exec-" + suffix(), "/",
+                                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT)))
+                .post("/2015-03-31/functions").then().statusCode(201).body("FunctionArn", equalTo(functionArn));
+        cleanup.push(() -> given().header("Authorization", authorization(SFN_ACCOUNT, region, "lambda"))
+                .delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
+        String roleArn = createRole("sfn-exec-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s*"}]}""".formatted(functionArn));
+
+        for (Map.Entry<String, String> call : Map.of(functionArn, "Lambda.AccessDeniedException",
+                functionArn.replaceFirst("^arn:aws:", "arn:aws-cn:"), "Lambda.ResourceNotFoundException").entrySet()) {
+            String stateMachineArn = sfn(region, "CreateStateMachine", Map.of("name", "local-" + suffix(),
+                    "type", "EXPRESS", "roleArn", roleArn, "definition", """
+                            {"StartAt":"Call","States":{"Call":{"Type":"Task",
+                              "Resource":"arn:aws:states:::lambda:invoke",
+                              "Parameters":{"FunctionName":"%s"},"End":true}}}""".formatted(call.getKey())))
+                    .statusCode(200).extract().path("stateMachineArn");
+            cleanup.push(() -> sfn(region, "DeleteStateMachine", Map.of("stateMachineArn", stateMachineArn))
+                    .statusCode(200));
+            sfn(region, "StartSyncExecution", Map.of("stateMachineArn", stateMachineArn, "input", "{}"))
+                    .statusCode(200).body("status", equalTo("FAILED")).body("error", equalTo(call.getValue()));
+        }
+        verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
+    }
+
     @Test
     void aTaskWithCredentialsInvokesAsTheRoleTheyNameInTheFunctionsAccount() {
         String executionRoleArn = createRole("sfn-exec-" + suffix(), ASSUME_ANY_ROLE);
@@ -295,8 +333,12 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
     }
 
     private static ValidatableResponse sfn(String operation, Map<String, String> request) {
+        return sfn(REGION, operation, request);
+    }
+
+    private static ValidatableResponse sfn(String region, String operation, Map<String, String> request) {
         return given()
-                .header("Authorization", authorization(SFN_ACCOUNT, "states"))
+                .header("Authorization", authorization(SFN_ACCOUNT, region, "states"))
                 .header("X-Amz-Target", "AWSStepFunctions." + operation)
                 .contentType(SFN_CONTENT_TYPE)
                 .body(request)
@@ -391,7 +433,11 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
     }
 
     private static String authorization(String accessKeyId, String service) {
-        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20261012/" + REGION + "/" + service
+        return authorization(accessKeyId, REGION, service);
+    }
+
+    private static String authorization(String accessKeyId, String region, String service) {
+        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20261012/" + region + "/" + service
                 + "/aws4_request, SignedHeaders=host, Signature=abc";
     }
 }

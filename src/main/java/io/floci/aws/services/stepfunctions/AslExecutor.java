@@ -1921,6 +1921,10 @@ public class AslExecutor {
             } catch (AwsException e) {
                 throw new FailStateException("Lambda." + e.getErrorCode(), e.getMessage());
             }
+            // The role is checked on this ARN as it is written, so it has to be the function's own.
+            if (AwsArnUtils.isArn(functionRef) && !regionResolver.inRegionPartition(AwsArnUtils.parse(functionRef))) {
+                throw new FailStateException("Lambda.ResourceNotFoundException", "Function not found: " + functionRef);
+            }
             // The integrations call Lambda's Invoke in the state machine's region, which
             // refuses a function ARN from another region. A function ARN otherwise names its own
             // account and region, never a same-named function of the state machine's.

@@ -1232,7 +1232,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * combination when they do not.
      */
     public LambdaFunction getFunction(String region, String functionName, String qualifier) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         String effective = resolveQualifier(ref.qualifier(), qualifier);
         // A function an ARN names, full or partial, is read in the account it names, never as the caller's function
@@ -1267,13 +1267,30 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return resolveQualifier(LambdaArnUtils.resolve(functionName).qualifier(), qualifier);
     }
 
+    /** {@link LambdaArnUtils#resolve}, for an ARN of its Region's partition as {@link #requireOwnPartition} asks. */
+    private LambdaArnUtils.ResolvedFunctionRef resolve(String reference) {
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(reference);
+        requireOwnPartition(reference);
+        return ref;
+    }
+
+    /**
+     * Refuses a function ARN whose partition is not its Region's, as one that names no function. {@link LambdaArnUtils}
+     * does so for the Regions AWS has; any other Region is in the deployment's own partition.
+     */
+    private void requireOwnPartition(String reference) {
+        if (AwsArnUtils.isArn(reference) && !regionResolver.inRegionPartition(AwsArnUtils.parse(reference))) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + reference, 404);
+        }
+    }
+
     /**
      * Resolves a {@code FunctionName} path parameter (bare name, partial ARN,
      * or full ARN, with optional {@code :qualifier}) to its canonical short
      * name, enforcing a region match when the input is a full ARN.
      */
     String canonicalFunctionName(String region, String functionName) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         return ref.name();
     }
@@ -1284,6 +1301,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * value, enforcing region match when the input is a full ARN.
      */
     LambdaArnUtils.ResolvedFunctionRef resolveWithRegion(String region, String functionName, String queryQualifier) {
+        requireOwnPartition(functionName);
         return LambdaArnUtils.resolveWithRegion(region, functionName, queryQualifier);
     }
 
@@ -2290,7 +2308,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /** Service integrations use the target's region; direct Invoke requests must match their endpoint region. */
     public InvokeResult invokeTarget(String defaultRegion, String functionReference, byte[] payload, InvocationType type) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionReference);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionReference);
         return invoke(ref.region() == null ? defaultRegion : ref.region(), functionReference, payload, type);
     }
 
@@ -2329,7 +2347,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private InvokeResult invokeArn(String functionArn, byte[] payload, InvocationType type, int chainDepth,
                                    ResponseStreamListener listener) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionArn);
         LambdaFunction fn = targetResolver.resolveInvokeTargetForAccount(
                 arn.accountId(), arn.region(), ref.name(), ref.qualifier());
         requireDecryptableEnvironment(fn, type);
@@ -2384,7 +2402,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         // Resolve function — supports bare name, partial ARN, or full ARN
-        LambdaArnUtils.ResolvedFunctionRef fnRef = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef fnRef = resolve(functionName);
         String resolvedName = fnRef.name();
 
         boolean hasKafkaSource = request.containsKey("SelfManagedEventSource") && request.get("SelfManagedEventSource") != null;
@@ -3318,7 +3336,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (request.containsKey("FunctionName")) {
             String fnName = (String) request.get("FunctionName");
             if (fnName != null && !fnName.isBlank()) {
-                LambdaArnUtils.ResolvedFunctionRef fnRef = LambdaArnUtils.resolve(fnName);
+                LambdaArnUtils.ResolvedFunctionRef fnRef = resolve(fnName);
                 if (fnRef.region() != null && !fnRef.region().equals(esm.getRegion())) {
                     throw new AwsException("InvalidParameterValueException",
                             "Function ARN region '" + fnRef.region() + "' does not match event source region '" + esm.getRegion() + "'", 400);
@@ -5716,7 +5734,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * caller's account, which for another account's ARN is a different function or none.
      */
     public LambdaFunction getFunctionByArn(String functionArn) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionArn);
         if (ref.region() == null || ref.account() == null) {
             throw new AwsException("InvalidParameterValueException", "Not a function ARN: " + functionArn, 400);
         }
@@ -5733,7 +5751,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * checked the function's policy beside the caller's.
      */
     public <T> T inNamedAccount(String region, String functionName, Supplier<T> call) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         return inAccount(ref.account(), region, call);
     }
@@ -5869,12 +5887,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * partition names no function of the caller's, even when the caller has one of that name.
      */
     private LambdaFunction getOwnFunction(String region, String functionName) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
-        boolean foreignAccount = ref.account() != null && !regionResolver.getAccountId().equals(ref.account());
-        boolean foreignPartition = AwsArnUtils.isArn(functionName)
-                && !regionResolver.partitionForRegion(region).equals(AwsArnUtils.parse(functionName).partition());
-        if (foreignAccount || foreignPartition) {
+        if (ref.account() != null && !regionResolver.getAccountId().equals(ref.account())) {
             throw new AwsException("ResourceNotFoundException", "Function not found: " + functionName, 404);
         }
         return getFunction(region, ref.name());
@@ -6359,7 +6374,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("InvalidParameterValueException",
                     "Resource ARN must be a full Lambda function ARN: " + functionArn, 400);
         }
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionArn);
         if (ref.qualifier() != null) {
             throw new AwsException("InvalidParameterValueException",
                     "Tag operations require an unqualified function ARN: " + functionArn, 400);

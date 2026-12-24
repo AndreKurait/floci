@@ -20,6 +20,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
+import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -37,6 +38,7 @@ import io.floci.core.storage.InMemoryStorage;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -2812,6 +2814,23 @@ class LambdaServiceTest {
         S3Service s3 = mock(S3Service.class);
         when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
         return s3;
+    }
+
+    /** A Region AWS does not have is in the deployment's own partition, so a function there has that ARN alone. */
+    @Test
+    void anArnOfAnotherPartitionNamesNoFunctionInARegionOfTheDeploymentsOwn() {
+        String region = "us-local-1";
+        String own = service.createFunction(region, baseRequest("local")).getFunctionArn();
+        String foreign = own.replaceFirst("^arn:aws:", "arn:aws-cn:");
+
+        assertEquals(own, service.getFunctionByArn(own).getFunctionArn());
+        assertEquals(own, service.getFunction(region, own, null).getFunctionArn());
+        for (Executable call : List.<Executable>of(() -> service.getFunctionByArn(foreign),
+                () -> service.getFunction(region, foreign, null), () -> service.deleteFunction(region, foreign),
+                () -> service.invokeArn(foreign, new byte[0], InvocationType.Event),
+                () -> service.inNamedAccount(region, foreign, () -> "reached"))) {
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, call).getErrorCode());
+        }
     }
 
     private static LambdaService s3BackedService(S3Service s3, WarmPool warmPool, ZipExtractor extractor) {
