@@ -317,6 +317,59 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         }
     }
 
+    /**
+     * Floci formats the volume, which on AWS the guest does with its own mkfs. Amazon Linux 2's resize2fs opens no file
+     * system with a feature that came after it.
+     */
+    @Test
+    void anAmazonLinux2GuestGrowsItsVolumeWithItsOwnTool(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("Dockerfile"), """
+                FROM %s
+                RUN yum install -y -q e2fsprogs util-linux
+                ENTRYPOINT ["sh", "-ec", "printf retained-data > /data/document; exec sleep 2147483647"]
+                """.formatted(TestImages.AMAZON_LINUX_2));
+        String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
+        when(images.resolveImage(anyString())).thenReturn(new ResolvedAmiImage(image, "image", false, null,
+                List.of(new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4"))));
+        try (Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build()) {
+            String instanceId = sdk.runInstances(request -> request.imageId("ami-managed-volume")
+                    .instanceType("t3.micro").minCount(1).maxCount(1)
+                    .blockDeviceMappings(mapping -> mapping.deviceName("/dev/sdf")
+                            .ebs(ebs -> ebs.volumeType("gp3").volumeSize(1).deleteOnTermination(true))))
+                    .instances().getFirst().instanceId();
+            instancesToClean.add(instanceId);
+            Instance instance = ec2Service.describeInstances("us-east-1", List.of(instanceId), Map.of())
+                    .getFirst().getInstances().getFirst();
+            try {
+                await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                    assertEquals("running", instance.getState().getName());
+                    assertNotNull(instance.getDockerContainerId());
+                    assertEquals("retained-data", successfulOutput(instance, "cat /data/document"));
+                });
+                String volumeId = sdk.describeInstances(request -> request.instanceIds(instanceId))
+                        .reservations().getFirst().instances().getFirst().blockDeviceMappings().stream()
+                        .filter(mapping -> "/dev/sdf".equals(mapping.deviceName()))
+                        .findFirst().orElseThrow().ebs().volumeId();
+                long before = Long.parseLong(successfulOutput(instance, "stat -f -c %b /data"));
+
+                sdk.modifyVolume(request -> request.volumeId(volumeId).size(2));
+                successfulOutput(instance, "resize2fs $(readlink -f /dev/sdf)");
+
+                long after = Long.parseLong(successfulOutput(instance, "stat -f -c %b /data"));
+                assertTrue(after > before * 3 / 2, before + " blocks before, " + after + " after");
+                assertEquals("retained-data", successfulOutput(instance, "cat /data/document"));
+            } finally {
+                sdk.terminateInstances(request -> request.instanceIds(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> "terminated".equals(instance.getState().getName()));
+            }
+        } finally {
+            dockerClient.removeImageCmd(image).exec();
+        }
+    }
+
     private String successfulOutput(Instance instance, String command) {
         ContainerExec.Result result = execIn(instance.getDockerContainerId(), command);
         assertEquals(0, result.exitCode(), result.summary());

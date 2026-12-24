@@ -432,6 +432,23 @@ class Ec2VolumeBlockDeviceManagerTest {
         verify(dockerClient).createVolumeCmd();
     }
 
+    /** The guest's tools may be years older than the helper's, and refuse a file system with a feature they do not know. */
+    @Test
+    void aManagedVolumeIsFormattedWithoutTheFeaturesThatOlderGuestsRefuse() {
+        Instance instance = managedInstance();
+        Volume volume = managedVolume(instance);
+        InspectVolumeResponse binding = managedBinding(volume, instance);
+        when(dockerClient.inspectVolumeCmd(anyString()).exec())
+                .thenThrow(new NotFoundException("not yet created")).thenReturn(binding);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(
+                dockerClient, HELPER_ID, 0, "/dev/loop7", "");
+
+        manager.prepareMount(volume, instance, new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4"));
+
+        assertTrue(commands.getFirst().get(2).contains(
+                "mkfs.ext4 -q -F -O ^metadata_csum,^metadata_csum_seed,^orphan_file \"$raw\""));
+    }
+
     /** The ninth volume of a host with eight loop devices: the host makes the ninth device after the helper's start. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})

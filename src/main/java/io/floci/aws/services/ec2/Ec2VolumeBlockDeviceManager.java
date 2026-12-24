@@ -467,6 +467,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     // The first word of losetup -f alone: util-linux from 2.40 on prints "/dev/loop8 (lost)" for a device that has no node
     // here, as one that the host made after the helper had got its nodes.
+    // On AWS a guest formats its volume with its own mkfs. This one is newer than many a guest's e2fsprogs, which refuse a
+    // file system with a feature they do not know: the resize2fs 1.42.9 of Amazon Linux 2 knows none of these three.
     private static final String PREPARE_MOUNT_SCRIPT = """
             raw="$1"
             for tool in truncate stat losetup blkid mkfs.ext4; do command -v "$tool" >/dev/null; done
@@ -486,7 +488,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             }
             if [ -z "$fs" ]; then
                 [ "$(stat -c %b "$raw")" -eq 0 ] || fail "refusing to format existing data"
-                mkfs.ext4 -q -F "$raw"
+                mkfs.ext4 -q -F -O ^metadata_csum,^metadata_csum_seed,^orphan_file "$raw"
             else
                 [ "$fs" = ext4 ] || fail "unsupported existing filesystem"
             fi
