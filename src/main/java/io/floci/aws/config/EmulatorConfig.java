@@ -2278,6 +2278,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Exact SigV4 signing names a key may be derived for; names Floci serves are refused. */
         Optional<List<String>> allowedServices();
 
+        /**
+         * Those of {@link #allowedServices} that may be names Floci serves. Whoever gets such a key can sign for Floci,
+         * too, as the session, for that day, Region and service.
+         */
+        Optional<List<String>> allowedServedServices();
+
         /** {@code signing} (kSigning) and/or {@code service} (kService). */
         @WithDefault("signing")
         List<String> allowedLevels();
