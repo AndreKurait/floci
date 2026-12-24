@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -68,6 +69,31 @@ class CodePipelineWebhookRollbackCfnIntegrationTest {
             .statusCode(200)
             .body("webhooks.find { it.definition.name == '" + name + "' }.definition.filters[0].matchEquals",
                     equalTo("refs/heads/main"));
+    }
+
+    // Catches: a webhook renamed by an update that failed later was deleted during the update, with its registration.
+    @Test
+    void aRenamedWebhookIsDeletedOnlyAfterTheUpdateCommits() {
+        String oldName = "cfn-rename-old-hook";
+        String newName = "cfn-rename-new-hook";
+        stack.create(template(oldName, NARROW_RANGE, "refs/heads/main", ""));
+
+        stack.update(template(newName, NARROW_RANGE, "refs/heads/main", CfnStackWaits.failingResourceAfter("Hook")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertRenamedWebhooks(oldName);
+
+        stack.update(template(newName, NARROW_RANGE, "refs/heads/main", ""), "UPDATE_COMPLETE");
+        assertRenamedWebhooks(newName);
+    }
+
+    private static void assertRenamedWebhooks(String... names) {
+        given()
+            .header("X-Amz-Target", "CodePipeline_20150709.ListWebhooks")
+            .contentType("application/x-amz-json-1.1")
+            .body("{}")
+        .when().post("/").then()
+            .statusCode(200)
+            .body("webhooks.definition.name.findAll { it.startsWith('cfn-rename-') }", contains(names));
     }
 
     private static String template(String name, String range, String branch, String failing) {

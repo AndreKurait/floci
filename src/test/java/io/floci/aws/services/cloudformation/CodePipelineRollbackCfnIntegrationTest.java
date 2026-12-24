@@ -4,12 +4,15 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 
 /**
  * What a failed update of an {@code AWS::CodePipeline::Pipeline} leaves behind, read back through the
@@ -129,6 +132,74 @@ class CodePipelineRollbackCfnIntegrationTest {
                     equalTo(false))
             .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.disabledReason",
                     equalTo("held by the update"));
+    }
+
+    // Catches: a pipeline renamed by an update that failed later was deleted during the update, with its execution
+    // history and the approval an execution waited for, and the rollback made an empty one in its place.
+    @Test
+    void aRenamedPipelineIsDeletedOnlyAfterTheUpdateCommits() {
+        String oldName = "cfn-rename-old-pipeline";
+        String newName = "cfn-rename-new-pipeline";
+        stack.create(template(oldName, OLD_ROLE, DISABLE_RELEASE, ""));
+        String execution = codePipeline("StartPipelineExecution", "{\"name\": \"" + oldName + "\"}")
+                .statusCode(200).extract().path("pipelineExecutionId");
+
+        stack.update(template(newName, OLD_ROLE, "", CfnStackWaits.failingResourceAfter("Pipeline")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        codePipeline("ListPipelineExecutions", "{\"pipelineName\": \"" + oldName + "\"}").statusCode(200)
+                .body("pipelineExecutionSummaries.pipelineExecutionId", hasItem(execution));
+        assertReleaseIsOpen(oldName, false);
+        codePipeline("GetPipeline", "{\"name\": \"" + newName + "\"}").statusCode(400);
+
+        // The stack still knows that it closed the transition, so dropping it from the template opens it.
+        stack.update(template(oldName, OLD_ROLE, "", ""), "UPDATE_COMPLETE");
+        assertReleaseIsOpen(oldName, true);
+
+        stack.update(template(newName, OLD_ROLE, "", ""), "UPDATE_COMPLETE");
+        codePipeline("GetPipeline", "{\"name\": \"" + oldName + "\"}").statusCode(400);
+        codePipeline("GetPipeline", "{\"name\": \"" + newName + "\"}").statusCode(200);
+    }
+
+    // Catches: a custom action type whose version changed in an update that failed later was deleted during the
+    // update, and the rollback failed with nothing left under the old version.
+    @Test
+    void aCustomActionTypeWithANewVersionIsDeletedOnlyAfterTheUpdateCommits() {
+        stack.create(actionTypeTemplate("1", ""));
+
+        stack.update(actionTypeTemplate("2", CfnStackWaits.failingResourceAfter("ActionType")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertActionTypeVersions("1");
+
+        stack.update(actionTypeTemplate("2", ""), "UPDATE_COMPLETE");
+        assertActionTypeVersions("2");
+    }
+
+    private static void assertReleaseIsOpen(String pipeline, boolean open) {
+        codePipeline("GetPipelineState", "{\"name\": \"" + pipeline + "\"}").statusCode(200)
+                .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.enabled", equalTo(open));
+    }
+
+    private static void assertActionTypeVersions(String... versions) {
+        codePipeline("ListActionTypes", "{\"actionOwnerFilter\": \"Custom\"}").statusCode(200)
+                .body("actionTypes.findAll { it.id.provider == 'CfnRenameBuilder' }.id.version", contains(versions));
+    }
+
+    private static ValidatableResponse codePipeline(String action, String body) {
+        return given()
+            .header("X-Amz-Target", "CodePipeline_20150709." + action)
+            .contentType("application/x-amz-json-1.1")
+            .body(body)
+        .when().post("/").then();
+    }
+
+    private static String actionTypeTemplate(String version, String failing) {
+        return """
+                {"Resources": {"ActionType": {"Type": "AWS::CodePipeline::CustomActionType", "Properties": {
+                  "Category": "Build", "Provider": "CfnRenameBuilder", "Version": "%s",
+                  "InputArtifactDetails": {"MinimumCount": 0, "MaximumCount": 1},
+                  "OutputArtifactDetails": {"MinimumCount": 0, "MaximumCount": 1}}}%s}}
+                """.formatted(version, failing);
     }
 
     private static String template(String name, String role, String properties, String failing) {

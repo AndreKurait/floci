@@ -111,9 +111,9 @@ AWS::CodeBuild::SourceCredential	engine
 AWS::CodeDeploy::Application	engine
 AWS::CodeDeploy::DeploymentConfig	engine
 AWS::CodeDeploy::DeploymentGroup	engine
-AWS::CodePipeline::CustomActionType	inline:Provision deletes the previous category, provider and version after creating the new action type.
-AWS::CodePipeline::Pipeline	inline:Provision deletes the previous pipeline on rename.
-AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rename.
+AWS::CodePipeline::CustomActionType	engine
+AWS::CodePipeline::Pipeline	engine
+AWS::CodePipeline::Webhook	provisioner
 AWS::Cognito::IdentityPool	engine
 AWS::Cognito::IdentityPoolPrincipalTag	engine
 AWS::Cognito::IdentityPoolRoleAttachment	engine

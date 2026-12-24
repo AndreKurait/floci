@@ -13,12 +13,14 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -216,7 +218,7 @@ class CodePipelineCfnProvisionerTest {
     }
 
     @Test
-    void customActionTypeIdentityChangeCreatesNewAndDeletesOld() {
+    void customActionTypeIdentityChangeCreatesNewAndLeavesTheOldToTheCleanup() {
         when(service.handle(eq("CreateCustomActionType"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode());
         ObjectNode props = mapper.createObjectNode();
@@ -230,11 +232,7 @@ class CodePipelineCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         verify(service).handle(eq("CreateCustomActionType"), any(), eq("us-east-1"), eq("000000000000"));
-        ArgumentCaptor<JsonNode> deleteRequest = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).handle(eq("DeleteCustomActionType"), deleteRequest.capture(), any(), any());
-        assertEquals("Build", deleteRequest.getValue().path("category").asString());
-        assertEquals("MyBuilder", deleteRequest.getValue().path("provider").asString());
-        assertEquals("2", deleteRequest.getValue().path("version").asString());
+        verify(service, never()).handle(eq("DeleteCustomActionType"), any(), any(), any());
         assertEquals("Build|Custom|MyBuilder|3", r.getPhysicalId());
     }
 
@@ -601,14 +599,54 @@ class CodePipelineCfnProvisionerTest {
         ArgumentCaptor<JsonNode> createRequest = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("CreatePipeline"), createRequest.capture(), any(), any());
         assertEquals("new-name", createRequest.getValue().path("pipeline").path("name").asString());
-        ArgumentCaptor<JsonNode> deleteRequest = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).handle(eq("DeletePipeline"), deleteRequest.capture(), any(), any());
-        assertEquals("old-name", deleteRequest.getValue().path("name").asString());
+        verify(service, never()).handle(eq("DeletePipeline"), any(), any(), any());
         assertEquals("new-name", r.getPhysicalId());
     }
 
     @Test
-    void webhookRenameDeletesTheOldNameInsteadOfOrphaningIt() {
+    void webhookRenameLeavesTheOldNameToTheCleanupInsteadOfOrphaningIt() {
+        StackResource r = renamedWebhook(mapper.createObjectNode());
+
+        verify(service, never()).handle(eq("DeleteWebhook"), any(), any(), any());
+        assertEquals("new-hook", r.getPhysicalId());
+        assertEquals("old-hook", provisioner.updateCleanupPhysicalId(r));
+
+        provisioner.completeUpdate(r);
+
+        assertEquals(List.of("old-hook"), deletedWebhooks());
+    }
+
+    @Test
+    void rolledBackWebhookRenameDeletesTheNewWebhook() {
+        StackResource r = renamedWebhook(mapper.createObjectNode());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("old-hook", r.getPhysicalId());
+        assertEquals(List.of("new-hook"), deletedWebhooks());
+    }
+
+    // Catches: a rollback that deleted a webhook the update had only written over, because PutWebhook takes a name
+    // that is already in use.
+    @Test
+    void rolledBackWebhookRenameKeepsAWebhookThatHadTheNameBefore() {
+        ObjectNode secondPage = mapper.createObjectNode();
+        secondPage.putArray("webhooks").addObject().putObject("definition").put("name", "new-hook");
+        when(service.handle(eq("ListWebhooks"), argThat(n -> n != null && n.has("nextToken")), any(), any()))
+                .thenReturn(secondPage);
+        ObjectNode firstPage = mapper.createObjectNode().put("nextToken", "1");
+        firstPage.putArray("webhooks").addObject().putObject("definition").put("name", "old-hook");
+        StackResource r = renamedWebhook(firstPage);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("old-hook", r.getPhysicalId());
+        assertEquals(List.of(), deletedWebhooks());
+    }
+
+    private StackResource renamedWebhook(ObjectNode webhooks) {
+        when(service.handle(eq("ListWebhooks"), argThat(n -> n != null && !n.has("nextToken")), any(), any()))
+                .thenReturn(webhooks);
         when(service.handle(eq("PutWebhook"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("webhook",
                         mapper.createObjectNode().put("url", "http://localhost/new-hook")));
@@ -618,12 +656,13 @@ class CodePipelineCfnProvisionerTest {
         props.put("TargetAction", "Source");
         StackResource r = resource("AWS::CodePipeline::Webhook");
         r.setPhysicalId("old-hook");
+        provisioner.provision(r, props, ctx("old-hook", null));
+        return r;
+    }
 
-        provisioner.provision(r, props, ctx());
-
-        ArgumentCaptor<JsonNode> deleteRequest = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).handle(eq("DeleteWebhook"), deleteRequest.capture(), any(), any());
-        assertEquals("old-hook", deleteRequest.getValue().path("name").asString());
-        assertEquals("new-hook", r.getPhysicalId());
+    private List<String> deletedWebhooks() {
+        return Mockito.mockingDetails(service).getInvocations().stream()
+                .filter(call -> "DeleteWebhook".equals(call.getArgument(0)))
+                .map(call -> call.<JsonNode>getArgument(1).path("name").asString()).toList();
     }
 }

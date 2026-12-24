@@ -98,7 +98,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static final String DISABLED_STAGES_ATTR = "__FlociCodePipelineDisabledStages";
+    /** The stages whose inbound transition the stack closed on the live pipeline, separated by commas. */
+    static final String DISABLED_STAGES_ATTR = "__FlociCodePipelineDisabledStages";
     private static final String DEFAULT_REASON = "Disabled by CloudFormation";
 
     /** What a stage's inbound transition holds now: whether it is closed, and the reason it was closed with. */
@@ -225,10 +226,6 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             throw e;
         }
         r.getAttributes().put(DISABLED_STAGES_ATTR, String.join(",", closedStages));
-
-        if (rename) {
-            delete("AWS::CodePipeline::Pipeline", previousPhysicalId, ctx.region());
-        }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn",
                 AwsArnUtils.Arn.of("codepipeline", ctx.region(), ctx.accountId(), name).toString());
@@ -324,15 +321,12 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 + JsonNodes.asText(request.path("provider")) + "|" + JsonNodes.asText(request.path("version"), "1");
         String previousPhysicalId = r.getPhysicalId();
         // Category/Provider/Version are this resource's identity — CodePipeline has no update
-        // operation for a custom action type, so a change to any of them is a replacement:
-        // create the new identity, then best-effort delete the old one it superseded.
+        // operation for a custom action type, so a change to any of them is a replacement: create
+        // the new identity. The dispatcher deletes the old one once the update commits.
         if (previousPhysicalId == null || previousPhysicalId.isBlank()
                 || !previousPhysicalId.equals(physicalId)) {
             ctx.requireCreate(r, props);
             codePipelineService.handle("CreateCustomActionType", request, ctx.region(), ctx.accountId());
-            if (previousPhysicalId != null && !previousPhysicalId.isBlank()) {
-                delete("AWS::CodePipeline::CustomActionType", previousPhysicalId, ctx.region());
-            }
         }
         r.setPhysicalId(physicalId);
     }
@@ -350,18 +344,35 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             webhook.put("name", name);
         }
         ctx.requireCreate(r, props);
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        // PutWebhook writes over a webhook that already has the name. A rollback must not delete that one.
+        boolean created = !rename || !webhookExists(name, ctx);
         JsonNode response = codePipelineService.handle("PutWebhook",
                 mapper.createObjectNode().set("webhook", webhook), ctx.region(), ctx.accountId());
         if (register) {
             codePipelineService.handle("RegisterWebhookWithThirdParty",
                     mapper.createObjectNode().put("webhookName", name), ctx.region(), ctx.accountId());
         }
-        // Name is this resource's identity; PutWebhook upserts under the new name unconditionally,
-        // so a rename must also clean up the webhook the stack previously owned or it's orphaned.
-        if (rename) {
-            delete("AWS::CodePipeline::Webhook", previousPhysicalId, ctx.region());
-        }
         r.setPhysicalId(name);
         r.getAttributes().put("Url", JsonNodes.asText(response.path("webhook").path("url"), ""));
+        // Name is this resource's identity, so a rename leaves the webhook under the old name to the cleanup.
+        ReplacementCleanup.record(r, ctx, attributesBefore, rename, created);
+    }
+
+    private boolean webhookExists(String name, ProvisionContext ctx) {
+        ObjectNode request = mapper.createObjectNode();
+        while (true) {
+            JsonNode page = codePipelineService.handle("ListWebhooks", request, ctx.region(), ctx.accountId());
+            for (JsonNode webhook : page.path("webhooks")) {
+                if (name.equals(JsonNodes.asText(webhook.path("definition").path("name"), null))) {
+                    return true;
+                }
+            }
+            String next = JsonNodes.asText(page.path("nextToken"), null);
+            if (next == null) {
+                return false;
+            }
+            request.put("nextToken", next);
+        }
     }
 }
