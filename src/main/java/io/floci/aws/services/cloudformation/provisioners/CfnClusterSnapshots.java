@@ -1,39 +1,37 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
- * What the cluster types that take a snapshot of a cluster before they delete it have in common: the id the snapshot
- * gets, and what a retry does with one a failed delete already took.
+ * What the RDS-family types that take a snapshot of a cluster before they delete it have in common: the name the
+ * snapshot gets, and the request that takes it.
  */
 final class CfnClusterSnapshots {
 
-    private static final Logger LOG = Logger.getLogger(CfnClusterSnapshots.class);
-    private static final int ID_MAX = 63;
+    /** The 63 characters a cluster snapshot's id may have, less the number a retry puts after it. */
+    private static final int NAME_MAX = 60;
     private static final String CLUSTER_ID_PREFIX = "cluster-";
 
     private CfnClusterSnapshots() {
     }
 
     /**
-     * The id of the snapshot a cluster about to be deleted gets, or null when the cluster is already gone and has no
-     * data left. It is named after the cluster and its resource id, so that a retry after a failed delete finds its
-     * snapshot taken, and a later cluster of the same name gets its own. A name too long for the snapshot's id is cut,
-     * which leaves the resource id to tell two clusters apart.
+     * The name of the snapshot a cluster about to be deleted gets ({@link CfnFinalSnapshots.Numbered#next}), or null
+     * when the cluster is already gone and has no data left. It is made of the cluster's name and its resource id, so
+     * that a retry after a failed delete finds the snapshot of that, and a later cluster of the same name gets its own.
+     * A name too long for the snapshot's id is cut, which leaves the resource id to tell two clusters apart.
      *
      * @param clusterId  the cluster's identifier
      * @param resourceId reads the cluster's resource id; fails with {@code DBClusterNotFoundFault} for a cluster that
      *                   is gone
      */
-    static String idOf(String clusterId, Supplier<String> resourceId) {
+    static String nameOf(String clusterId, Supplier<String> resourceId) {
         String found;
         try {
             found = resourceId.get();
@@ -48,38 +46,12 @@ final class CfnClusterSnapshots {
             suffix = (found.startsWith(CLUSTER_ID_PREFIX) ? found.substring(CLUSTER_ID_PREFIX.length()) : found)
                     .toLowerCase(Locale.ROOT);
         }
-        String stem = clusterId.length() + 1 + suffix.length() > ID_MAX
-                ? clusterId.substring(0, Math.max(1, ID_MAX - 1 - suffix.length())) : clusterId;
+        String stem = clusterId.length() + 1 + suffix.length() > NAME_MAX
+                ? clusterId.substring(0, Math.max(1, NAME_MAX - 1 - suffix.length())) : clusterId;
         while (stem.length() > 1 && stem.endsWith("-")) {
             stem = stem.substring(0, stem.length() - 1);
         }
         return stem + "-" + suffix;
-    }
-
-    /**
-     * Runs {@code create}, which takes the snapshot. A snapshot that is already there is kept only while the cluster
-     * is being deleted ({@code deleting}), which is when the delete that took it has gone past its checks. Otherwise
-     * the delete failed and the cluster went on running, so the snapshot predates what was written since:
-     * {@code discardOld} removes it and {@code create} takes a fresh one. Any failure propagates, so that the cluster
-     * is not deleted without a snapshot of its current data.
-     */
-    static void take(String kind, String clusterId, String snapshotId, Runnable create, BooleanSupplier deleting,
-                     Runnable discardOld) {
-        try {
-            create.run();
-        } catch (AwsException failure) {
-            if (!"DBClusterSnapshotAlreadyExistsFault".equals(failure.getErrorCode())) {
-                throw failure;
-            }
-            if (deleting.getAsBoolean()) {
-                LOG.debugv("Snapshot {0} of {1} cluster {2} is already taken", snapshotId, kind, clusterId);
-                return;
-            }
-            LOG.debugv("Snapshot {0} of {1} cluster {2} predates its data, taking it again", snapshotId, kind,
-                    clusterId);
-            discardOld.run();
-            create.run();
-        }
     }
 
     /**

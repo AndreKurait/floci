@@ -221,6 +221,7 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
                 .dbSnapshots();
         assertEquals(1, snapshots.size());
         assertTrue(snapshots.get(0).snapshotCreateTime().isAfter(first), "the snapshot is the one of the last delete");
+        assertTrue(snapshots.get(0).dbSnapshotIdentifier().endsWith("-2"), snapshots.get(0).dbSnapshotIdentifier());
         assertEquals("DBInstanceNotFound", describeInstanceFailure(dbId));
     }
 

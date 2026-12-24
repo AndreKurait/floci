@@ -12,6 +12,7 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
+import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
@@ -19,6 +20,7 @@ import io.floci.aws.services.rds.model.DbInstanceStatus;
 import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
+import io.floci.aws.services.rds.model.DbSnapshot;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.LogExportChanges;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
@@ -284,16 +286,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Deletes the instance or cluster of the stack. {@code DeletionPolicy: Snapshot}: it is deleted only once its
-     * snapshot exists, and a snapshot that cannot be taken fails the delete and keeps it. A retry finds the snapshot
-     * the failed delete took, and takes no second one. Where {@code Snapshot} is only the default of the type, one
-     * Floci can never snapshot is deleted without, and the log says so.
+     * snapshot exists, and a snapshot that cannot be taken fails the delete and keeps it. Where {@code Snapshot} is
+     * only the default of the type, one Floci can never snapshot is deleted without, and the log says so.
      */
     @Override
     public void delete(StackResource resource, String region) {
         String id = resource.getPhysicalId();
         FinalSnapshot snapshot = finalSnapshot(resource, region);
         if (snapshot != null && snapshot.impossible() == null) {
-            takeFinalSnapshot(snapshot, region);
+            takeSnapshot(snapshot.instance(), id, snapshot.snapshot(), region);
         } else if (snapshot != null) {
             LOG.warnv("Deleting {0} {1} of the stack without the final snapshot AWS takes of it by default: {2}",
                     snapshot.instance() ? "DB instance" : "DB cluster", id, snapshot.impossible());
@@ -312,11 +313,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The snapshot a delete of an instance or cluster takes first: {@code entityId} is the one it is of. The delete
-     * goes on without it when {@code impossible} says why Floci cannot take one, which it does only for a template
-     * that did not ask for the snapshot.
+     * The snapshot a delete of an instance or cluster takes first. The delete goes on without it when
+     * {@code impossible} says why Floci cannot take one, which it does only for a template that did not ask for the
+     * snapshot.
      */
-    private record FinalSnapshot(boolean instance, String entityId, String snapshotId, String impossible) {
+    private record FinalSnapshot(boolean instance, CfnFinalSnapshots.Numbered snapshot, String impossible) {
     }
 
     /** The snapshot the delete of {@code resource} takes first, or null when it takes none. */
@@ -327,14 +328,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         String id = resource.getPhysicalId();
-        String snapshotId = instance ? instanceSnapshotId(id, region) : clusterSnapshotId(id, region);
-        if (snapshotId == null) {
+        CfnFinalSnapshots.Numbered snapshot = instance ? instanceSnapshot(id, region) : clusterSnapshot(id, region);
+        if (snapshot == null) {
             return null;
         }
         String impossible = !resource.isDeletionPolicyByDefault() ? null
                 : instance ? rdsService.snapshotImpossibleReason(rdsService.getDbInstance(id, region))
                 : rdsService.snapshotImpossibleReason(rdsService.getDbCluster(id, region));
-        return new FinalSnapshot(instance, id, snapshotId, impossible);
+        return new FinalSnapshot(instance, snapshot, impossible);
     }
 
     @Override
@@ -345,9 +346,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         return snapshot.instance()
                 ? Map.of("rds:CreateDBSnapshot", MAPPER.createObjectNode()
-                        .put("DBInstanceIdentifier", snapshot.entityId())
-                        .put("DBSnapshotIdentifier", snapshot.snapshotId()))
-                : CfnClusterSnapshots.request(snapshot.entityId(), snapshot.snapshotId());
+                        .put("DBInstanceIdentifier", resource.getPhysicalId())
+                        .put("DBSnapshotIdentifier", snapshot.snapshot().id()))
+                : CfnClusterSnapshots.request(resource.getPhysicalId(), snapshot.snapshot().id());
     }
 
     /**
@@ -369,18 +370,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 && !(value.isString() && value.asText().isBlank());
     }
 
-    private void takeFinalSnapshot(FinalSnapshot snapshot, String region) {
-        String id = snapshot.entityId();
-        String snapshotId = snapshot.snapshotId();
-        if (snapshot.instance()) {
-            CfnFinalSnapshots.take("DB instance", id, snapshotId, () -> takeInstanceSnapshot(id, snapshotId, region));
+    private void takeSnapshot(boolean instance, String id, CfnFinalSnapshots.Numbered snapshot, String region) {
+        if (instance) {
+            snapshot.take("DB instance", id,
+                    snapshotId -> rdsService.createDbSnapshot(snapshotId, id, Map.of(), region),
+                    snapshotId -> rdsService.deleteDbSnapshot(snapshotId, region));
         } else {
-            CfnFinalSnapshots.take("DB cluster", id, snapshotId, () -> takeClusterSnapshot(id, snapshotId, region));
+            snapshot.take("DB cluster", id,
+                    snapshotId -> rdsService.createDbClusterSnapshot(snapshotId, id, Map.of(), region),
+                    snapshotId -> rdsService.deleteDbClusterSnapshot(snapshotId, region));
         }
-    }
-
-    private boolean clusterDeleting(String clusterId, String region) {
-        return rdsService.getDbCluster(clusterId, region).getStatus() == DbInstanceStatus.DELETING;
     }
 
     private void deleteClusterKeepingBackups(String id, String region) {
@@ -428,12 +427,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 delete(resourceType, physicalId, region);
                 return;
             }
-            if (snapshot) {
-                if (instance) {
-                    snapshotDisplacedInstance(physicalId, region);
-                } else {
-                    snapshotDisplacedCluster(physicalId, region);
-                }
+            CfnFinalSnapshots.Numbered owed = !snapshot ? null
+                    : instance ? instanceSnapshot(physicalId, region) : clusterSnapshot(physicalId, region);
+            if (owed != null) {
+                takeSnapshot(instance, physicalId, owed, region);
             }
             if ("false".equals(ReplacementCleanup.noted(resource, physicalId, KEEP_BACKUPS_NOTE))) {
                 if (instance) {
@@ -448,12 +445,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The id of the snapshot an instance about to be deleted gets, or null when it gets none. It is named after the
-     * instance and its resource id, so that a retry after a failed delete finds its snapshot taken, and a later
-     * instance of the same name gets its own. A cluster member has no data of its own to snapshot, RDS takes no final
-     * snapshot of a read replica, and one already gone has none left.
+     * The snapshot an instance about to be deleted gets, or null when it gets none. It is named after the instance and
+     * its resource id, so that a retry after a failed delete finds the snapshot of that, and a later instance of the
+     * same name gets its own. A cluster member has no data of its own to snapshot, RDS takes no final snapshot of a
+     * read replica, one already gone has none left, and one being deleted may have its snapshot already.
      */
-    private String instanceSnapshotId(String instanceId, String region) {
+    private CfnFinalSnapshots.Numbered instanceSnapshot(String instanceId, String region) {
         DbInstance instance;
         try {
             instance = rdsService.getDbInstance(instanceId, region);
@@ -467,57 +464,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         String resourceId = instance.getDbiResourceId();
-        return instanceId + "-" + (resourceId == null ? "replaced"
+        String name = instanceId + "-" + (resourceId == null ? "replaced"
                 : resourceId.replace("db-", "").toLowerCase(Locale.ROOT));
+        return CfnFinalSnapshots.Numbered.next(name, instance.getStatus() == DbInstanceStatus.DELETING,
+                rdsService.describeDbSnapshots(null, instanceId, region).stream()
+                        .map(DbSnapshot::getDbSnapshotIdentifier));
     }
 
-    private void snapshotDisplacedInstance(String instanceId, String region) {
-        String snapshotId = instanceSnapshotId(instanceId, region);
-        if (snapshotId != null) {
-            takeInstanceSnapshot(instanceId, snapshotId, region);
-        }
-    }
-
-    /**
-     * Takes the snapshot. One that is already there is kept only while the instance is being deleted. Otherwise a
-     * delete that failed, on deletion protection say, left the instance running, and the old snapshot predates what
-     * was written since: it is removed and a fresh one taken, and when that fails the instance stays.
-     */
-    private void takeInstanceSnapshot(String instanceId, String snapshotId, String region) {
-        try {
-            rdsService.createDbSnapshot(snapshotId, instanceId, Map.of(), region);
-        } catch (AwsException failure) {
-            if (!"DBSnapshotAlreadyExists".equals(failure.getErrorCode())) {
-                throw failure;
-            }
-            if (rdsService.getDbInstance(instanceId, region).getStatus() == DbInstanceStatus.DELETING) {
-                LOG.debugv("Snapshot {0} of DB instance {1} is already taken", snapshotId, instanceId);
-                return;
-            }
-            LOG.debugv("Snapshot {0} of DB instance {1} predates its data, taking it again", snapshotId, instanceId);
-            rdsService.deleteDbSnapshot(snapshotId, region);
-            rdsService.createDbSnapshot(snapshotId, instanceId, Map.of(), region);
-        }
-    }
-
-    /** Like {@link #instanceSnapshotId}, for a cluster, which has the data of its members. */
-    private String clusterSnapshotId(String clusterId, String region) {
-        return CfnClusterSnapshots.idOf(clusterId,
+    /** Like {@link #instanceSnapshot}, for a cluster, which has the data of its members. */
+    private CfnFinalSnapshots.Numbered clusterSnapshot(String clusterId, String region) {
+        String name = CfnClusterSnapshots.nameOf(clusterId,
                 () -> rdsService.getDbCluster(clusterId, region).getDbClusterResourceId());
-    }
-
-    private void snapshotDisplacedCluster(String clusterId, String region) {
-        String snapshotId = clusterSnapshotId(clusterId, region);
-        if (snapshotId != null) {
-            takeClusterSnapshot(clusterId, snapshotId, region);
-        }
-    }
-
-    private void takeClusterSnapshot(String clusterId, String snapshotId, String region) {
-        CfnClusterSnapshots.take("DB", clusterId, snapshotId,
-                () -> rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region),
-                () -> clusterDeleting(clusterId, region),
-                () -> rdsService.deleteDbClusterSnapshot(snapshotId, region));
+        return name == null ? null : CfnFinalSnapshots.Numbered.next(name,
+                rdsService.getDbCluster(clusterId, region).getStatus() == DbInstanceStatus.DELETING,
+                rdsService.describeDbClusterSnapshots(null, clusterId, null, region).stream()
+                        .map(DbClusterSnapshot::getDbClusterSnapshotIdentifier));
     }
 
     @Override
@@ -888,10 +849,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String clusterId = ctx.priorPhysicalId();
-        String snapshotId = clusterSnapshotId(clusterId, region);
-        if (snapshotId != null) {
+        CfnFinalSnapshots.Numbered snapshot = clusterSnapshot(clusterId, region);
+        if (snapshot != null) {
             ctx.requireUpdateCall(r, "rds:CreateDBClusterSnapshot", MAPPER.createObjectNode()
-                    .put("DBClusterIdentifier", clusterId).put("DBClusterSnapshotIdentifier", snapshotId));
+                    .put("DBClusterIdentifier", clusterId).put("DBClusterSnapshotIdentifier", snapshot.id()));
         }
     }
 
@@ -901,10 +862,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String instanceId = ctx.priorPhysicalId();
-        String snapshotId = instanceSnapshotId(instanceId, region);
-        if (snapshotId != null) {
+        CfnFinalSnapshots.Numbered snapshot = instanceSnapshot(instanceId, region);
+        if (snapshot != null) {
             ctx.requireUpdateCall(r, "rds:CreateDBSnapshot", MAPPER.createObjectNode()
-                    .put("DBInstanceIdentifier", instanceId).put("DBSnapshotIdentifier", snapshotId));
+                    .put("DBInstanceIdentifier", instanceId).put("DBSnapshotIdentifier", snapshot.id()));
         }
     }
 

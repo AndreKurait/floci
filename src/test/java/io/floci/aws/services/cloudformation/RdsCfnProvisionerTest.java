@@ -11,6 +11,7 @@ import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
+import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
@@ -20,6 +21,7 @@ import io.floci.aws.services.rds.model.DbProxy;
 import io.floci.aws.services.rds.model.DbProxyAuth;
 import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
+import io.floci.aws.services.rds.model.DbSnapshot;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -2347,16 +2349,18 @@ class RdsCfnProvisionerTest {
     @Test
     void aSnapshotAnEarlierAttemptTookIsReplacedByAFreshOne() {
         stubPredecessorOnFile();
-        doThrow(new AwsException("DBSnapshotAlreadyExists", "DBSnapshot olddb-abcdef0123456789abcdef01 already exists.", 400))
-                .doReturn(null).when(rdsService).createDbSnapshot(any(), eq("olddb"), anyMap(), any());
+        DbSnapshot earlier = new DbSnapshot();
+        earlier.setDbSnapshotIdentifier("olddb-abcdef0123456789abcdef01");
+        when(rdsService.describeDbSnapshots(null, "olddb", "us-east-1")).thenReturn(List.of(earlier));
         StackResource r = renameInstance("us-east-1");
         r.setUpdateReplacePolicy("Snapshot");
 
         assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
 
-        verify(rdsService).deleteDbSnapshot(any(), eq("us-east-1"));
-        verify(rdsService, times(2)).createDbSnapshot(any(), eq("olddb"), anyMap(), any());
-        verify(rdsService).deleteDbInstance("olddb", "us-east-1");
+        InOrder order = inOrder(rdsService);
+        order.verify(rdsService).createDbSnapshot("olddb-abcdef0123456789abcdef01-2", "olddb", Map.of(), "us-east-1");
+        order.verify(rdsService).deleteDbSnapshot("olddb-abcdef0123456789abcdef01", "us-east-1");
+        order.verify(rdsService).deleteDbInstance("olddb", "us-east-1");
     }
 
     @Test
@@ -2641,16 +2645,20 @@ class RdsCfnProvisionerTest {
     @Test
     void aDbClusterSnapshotAnEarlierAttemptTookIsReplacedByAFreshOne() {
         stubPredecessorClusterOnFile();
-        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "already exists", 400))
-                .doReturn(null).when(rdsService).createDbClusterSnapshot(any(), eq("oldcluster"), anyMap(), any());
+        DbClusterSnapshot earlier = new DbClusterSnapshot();
+        earlier.setDbClusterSnapshotIdentifier("oldcluster-abcdef0123456789abcdef01");
+        when(rdsService.describeDbClusterSnapshots(null, "oldcluster", null, "us-east-1"))
+                .thenReturn(List.of(earlier));
         StackResource r = renameCluster(provisioner, "Snapshot", Map.of());
         r.setUpdateReplacePolicy("Snapshot");
 
         assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
 
-        verify(rdsService).deleteDbClusterSnapshot(any(), eq("us-east-1"));
-        verify(rdsService, times(2)).createDbClusterSnapshot(any(), eq("oldcluster"), anyMap(), any());
-        verify(rdsService).deleteDbCluster("oldcluster", "us-east-1");
+        InOrder order = inOrder(rdsService);
+        order.verify(rdsService).createDbClusterSnapshot(
+                "oldcluster-abcdef0123456789abcdef01-2", "oldcluster", Map.of(), "us-east-1");
+        order.verify(rdsService).deleteDbClusterSnapshot("oldcluster-abcdef0123456789abcdef01", "us-east-1");
+        order.verify(rdsService).deleteDbCluster("oldcluster", "us-east-1");
     }
 
     @Test

@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
+import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -107,15 +108,24 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
             return;
         }
         ctx.requireDelete(r);
-        String snapshotId = clusterSnapshotId(prior);
-        if (snapshotId != null) {
+        CfnFinalSnapshots.Numbered snapshot = clusterSnapshot(prior);
+        if (snapshot != null) {
             ctx.requireUpdateCall(r, "rds:CreateDBClusterSnapshot", MAPPER.createObjectNode()
-                    .put("DBClusterIdentifier", prior).put("DBClusterSnapshotIdentifier", snapshotId));
+                    .put("DBClusterIdentifier", prior).put("DBClusterSnapshotIdentifier", snapshot.id()));
         }
     }
 
-    private String clusterSnapshotId(String clusterId) {
-        return CfnClusterSnapshots.idOf(clusterId, () -> neptune.getDbCluster(clusterId).getDbClusterResourceId());
+    /**
+     * The snapshot a cluster about to be deleted gets, or null when it gets none: it is gone, or being deleted and its
+     * snapshot is taken.
+     */
+    private CfnFinalSnapshots.Numbered clusterSnapshot(String clusterId) {
+        String name = CfnClusterSnapshots.nameOf(clusterId,
+                () -> neptune.getDbCluster(clusterId).getDbClusterResourceId());
+        return name == null ? null : CfnFinalSnapshots.Numbered.next(name,
+                "deleting".equals(neptune.getDbCluster(clusterId).getStatus()),
+                neptune.listDbClusterSnapshots(null, clusterId).stream()
+                        .map(NeptuneClusterSnapshot::dbClusterSnapshotIdentifier));
     }
 
     /**
@@ -129,19 +139,20 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
             return super.displacedDeleter(resource);
         }
         return (resourceType, physicalId, region) -> {
-            String snapshotId = DB_CLUSTER.equals(resourceType) ? clusterSnapshotId(physicalId) : null;
-            if (snapshotId != null) {
-                snapshotCluster(physicalId, snapshotId);
+            if (DB_CLUSTER.equals(resourceType)) {
+                takeClusterSnapshot(physicalId);
             }
             delete(resourceType, physicalId, region);
         };
     }
 
-    private void snapshotCluster(String clusterId, String snapshotId) {
-        CfnClusterSnapshots.take("Neptune", clusterId, snapshotId,
-                () -> neptune.createDbClusterSnapshot(snapshotId, clusterId, Map.of()),
-                () -> "deleting".equals(neptune.getDbCluster(clusterId).getStatus()),
-                () -> neptune.deleteDbClusterSnapshot(snapshotId));
+    private void takeClusterSnapshot(String clusterId) {
+        CfnFinalSnapshots.Numbered snapshot = clusterSnapshot(clusterId);
+        if (snapshot != null) {
+            snapshot.take("Neptune cluster", clusterId,
+                    snapshotId -> neptune.createDbClusterSnapshot(snapshotId, clusterId, Map.of()),
+                    neptune::deleteDbClusterSnapshot);
+        }
     }
 
     /** The members of {@code from} that {@code other} does not have. */
@@ -265,24 +276,20 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
      */
     @Override
     public void delete(StackResource resource, String region) {
-        String id = resource.getPhysicalId();
-        String snapshotId = finalSnapshotId(resource);
-        if (snapshotId != null) {
-            CfnFinalSnapshots.take("Neptune cluster", id, snapshotId, () -> snapshotCluster(id, snapshotId));
+        if (owesSnapshot(resource)) {
+            takeClusterSnapshot(resource.getPhysicalId());
         }
-        delete(resource.getResourceType(), id, region);
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     @Override
     public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
-        String snapshotId = finalSnapshotId(resource);
-        return snapshotId == null ? Map.of() : CfnClusterSnapshots.request(resource.getPhysicalId(), snapshotId);
+        CfnFinalSnapshots.Numbered snapshot = owesSnapshot(resource) ? clusterSnapshot(resource.getPhysicalId()) : null;
+        return snapshot == null ? Map.of() : CfnClusterSnapshots.request(resource.getPhysicalId(), snapshot.id());
     }
 
-    /** The id of the snapshot the stack's delete of {@code resource} takes first, or null when it takes none. */
-    private String finalSnapshotId(StackResource resource) {
-        return DB_CLUSTER.equals(resource.getResourceType()) && CfnFinalSnapshots.owed(resource)
-                ? clusterSnapshotId(resource.getPhysicalId()) : null;
+    private static boolean owesSnapshot(StackResource resource) {
+        return DB_CLUSTER.equals(resource.getResourceType()) && CfnFinalSnapshots.owed(resource);
     }
 
     @Override

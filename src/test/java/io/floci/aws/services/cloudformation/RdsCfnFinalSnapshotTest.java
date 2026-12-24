@@ -6,8 +6,10 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
+import io.floci.aws.services.rds.model.DbSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +19,7 @@ import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -37,7 +40,6 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -112,6 +114,20 @@ class RdsCfnFinalSnapshotTest {
         return onFile;
     }
 
+    /** A delete that failed left a snapshot of {@code mydb}. */
+    private void stubEarlierInstanceSnapshot() {
+        DbSnapshot earlier = new DbSnapshot();
+        earlier.setDbSnapshotIdentifier(INSTANCE_SNAPSHOT);
+        when(rdsService.describeDbSnapshots(null, "mydb", REGION)).thenReturn(List.of(earlier));
+    }
+
+    /** A delete that failed left a snapshot of {@code mycluster}. */
+    private void stubEarlierClusterSnapshot() {
+        DbClusterSnapshot earlier = new DbClusterSnapshot();
+        earlier.setDbClusterSnapshotIdentifier(CLUSTER_SNAPSHOT);
+        when(rdsService.describeDbClusterSnapshots(null, "mycluster", null, REGION)).thenReturn(List.of(earlier));
+    }
+
     @Test
     void aDbInstanceUnderSnapshotIsSnapshotBeforeItIsDeleted() {
         stubInstanceOnFile();
@@ -182,12 +198,11 @@ class RdsCfnFinalSnapshotTest {
     void aSnapshotFoundWhileTheInstanceIsBeingDeletedIsTheFinalOneAndTheInstanceIsDeleted() {
         DbInstance onFile = stubInstanceOnFile();
         when(onFile.getStatus()).thenReturn(DbInstanceStatus.DELETING);
-        doThrow(new AwsException("DBSnapshotAlreadyExists", "already exists", 400))
-                .when(rdsService).createDbSnapshot(eq(INSTANCE_SNAPSHOT), eq("mydb"), anyMap(), any());
+        stubEarlierInstanceSnapshot();
 
         dispatcher.delete(instance("Snapshot"), REGION);
 
-        verify(rdsService, times(1)).createDbSnapshot(any(), any(), anyMap(), any());
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
         verify(rdsService, never()).deleteDbSnapshot(any(), any());
         verify(rdsService).deleteDbInstance("mydb", REGION);
     }
@@ -196,24 +211,43 @@ class RdsCfnFinalSnapshotTest {
     void aSnapshotLeftByADeleteThatFailedIsReplacedBeforeTheInstanceIsDeleted() {
         DbInstance onFile = stubInstanceOnFile();
         when(onFile.getStatus()).thenReturn(DbInstanceStatus.AVAILABLE);
-        when(rdsService.createDbSnapshot(eq(INSTANCE_SNAPSHOT), eq("mydb"), anyMap(), any()))
-                .thenThrow(new AwsException("DBSnapshotAlreadyExists", "already exists", 400))
-                .thenReturn(null);
+        stubEarlierInstanceSnapshot();
 
         dispatcher.delete(instance("Snapshot"), REGION);
 
         InOrder order = inOrder(rdsService);
+        order.verify(rdsService).createDbSnapshot(INSTANCE_SNAPSHOT + "-2", "mydb", Map.of(), REGION);
         order.verify(rdsService).deleteDbSnapshot(INSTANCE_SNAPSHOT, REGION);
-        order.verify(rdsService).createDbSnapshot(eq(INSTANCE_SNAPSHOT), eq("mydb"), anyMap(), any());
         order.verify(rdsService).deleteDbInstance("mydb", REGION);
     }
 
     @Test
-    void anInstanceKeepsRunningWhenTheOldSnapshotCannotBeReplaced() {
+    void aFreshSnapshotThatCannotBeTakenLeavesTheEarlierOneAndTheInstanceOrCluster() {
+        DbInstance instanceOnFile = stubInstanceOnFile();
+        when(instanceOnFile.getStatus()).thenReturn(DbInstanceStatus.AVAILABLE);
+        stubEarlierInstanceSnapshot();
+        doThrow(new AwsException("InvalidDBInstanceState", "Failed to create snapshot", 400))
+                .when(rdsService).createDbSnapshot(any(), eq("mydb"), anyMap(), any());
+        DbCluster clusterOnFile = stubClusterOnFile();
+        when(clusterOnFile.getStatus()).thenReturn(DbInstanceStatus.AVAILABLE);
+        stubEarlierClusterSnapshot();
+        doThrow(new AwsException("InvalidDBClusterStateFault", "Failed to create snapshot", 400))
+                .when(rdsService).createDbClusterSnapshot(any(), eq("mycluster"), anyMap(), any());
+
+        assertThrows(AwsException.class, () -> dispatcher.delete(instance("Snapshot"), REGION));
+        assertThrows(AwsException.class, () -> dispatcher.delete(cluster("Snapshot"), REGION));
+
+        verify(rdsService, never()).deleteDbSnapshot(any(), any());
+        verify(rdsService, never()).deleteDbClusterSnapshot(any(), any());
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+        verify(rdsService, never()).deleteDbCluster(any(), any());
+    }
+
+    @Test
+    void anInstanceKeepsRunningWhenTheOldSnapshotCannotBeRemoved() {
         DbInstance onFile = stubInstanceOnFile();
         when(onFile.getStatus()).thenReturn(DbInstanceStatus.AVAILABLE);
-        doThrow(new AwsException("DBSnapshotAlreadyExists", "already exists", 400))
-                .when(rdsService).createDbSnapshot(eq(INSTANCE_SNAPSHOT), eq("mydb"), anyMap(), any());
+        stubEarlierInstanceSnapshot();
         doThrow(new AwsException("InvalidDBSnapshotState", "in use", 400))
                 .when(rdsService).deleteDbSnapshot(INSTANCE_SNAPSHOT, REGION);
 
@@ -226,12 +260,11 @@ class RdsCfnFinalSnapshotTest {
     void aSnapshotFoundWhileTheClusterIsBeingDeletedIsTheFinalOneAndTheClusterIsDeleted() {
         DbCluster onFile = stubClusterOnFile();
         when(onFile.getStatus()).thenReturn(DbInstanceStatus.DELETING);
-        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "already exists", 400))
-                .when(rdsService).createDbClusterSnapshot(eq(CLUSTER_SNAPSHOT), eq("mycluster"), anyMap(), any());
+        stubEarlierClusterSnapshot();
 
         dispatcher.delete(cluster("Snapshot"), REGION);
 
-        verify(rdsService, times(1)).createDbClusterSnapshot(any(), any(), anyMap(), any());
+        verify(rdsService, never()).createDbClusterSnapshot(any(), any(), anyMap(), any());
         verify(rdsService, never()).deleteDbClusterSnapshot(any(), any());
         verify(rdsService).deleteDbCluster("mycluster", REGION);
     }
@@ -240,15 +273,13 @@ class RdsCfnFinalSnapshotTest {
     void aClusterSnapshotLeftByADeleteThatFailedIsReplacedBeforeTheClusterIsDeleted() {
         DbCluster onFile = stubClusterOnFile();
         when(onFile.getStatus()).thenReturn(DbInstanceStatus.AVAILABLE);
-        when(rdsService.createDbClusterSnapshot(eq(CLUSTER_SNAPSHOT), eq("mycluster"), anyMap(), any()))
-                .thenThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "already exists", 400))
-                .thenReturn(null);
+        stubEarlierClusterSnapshot();
 
         dispatcher.delete(cluster("Snapshot"), REGION);
 
         InOrder order = inOrder(rdsService);
+        order.verify(rdsService).createDbClusterSnapshot(CLUSTER_SNAPSHOT + "-2", "mycluster", Map.of(), REGION);
         order.verify(rdsService).deleteDbClusterSnapshot(CLUSTER_SNAPSHOT, REGION);
-        order.verify(rdsService).createDbClusterSnapshot(eq(CLUSTER_SNAPSHOT), eq("mycluster"), anyMap(), any());
         order.verify(rdsService).deleteDbCluster("mycluster", REGION);
     }
 

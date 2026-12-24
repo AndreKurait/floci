@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbCluster;
+import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -41,6 +42,7 @@ class DocDbCfnProvisionerTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TYPE = "AWS::DocDB::DBCluster";
+    private static final String SNAPSHOT = "old-name-abcdefghijklmnopqrstuvwx";
     private static final String TEMPLATE = """
             {"DBClusterIdentifier":"new-name","MasterUsername":"admin","MasterUserPassword":"Secret123"}""";
 
@@ -62,6 +64,13 @@ class DocDbCfnProvisionerTest {
         cluster.setReaderEndpoint(id + ".cluster-ro.local");
         cluster.setPort(27017);
         return cluster;
+    }
+
+    /** A delete that failed left a snapshot of {@code old-name}. */
+    private void stubEarlierSnapshot() {
+        DocDbClusterSnapshot earlier = new DocDbClusterSnapshot();
+        earlier.setDbClusterSnapshotIdentifier(SNAPSHOT);
+        when(service.describeDbClusterSnapshots(null, "old-name", null)).thenReturn(List.of(earlier));
     }
 
     private static JsonNode json(String raw) {
@@ -122,17 +131,16 @@ class DocDbCfnProvisionerTest {
         doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400)).when(service).deleteDbCluster("old-name");
         StackResource resource = replace("Snapshot");
         assertFalse(cleanUp(resource).complete());
-        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400)).doReturn(null)
-                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+        stubEarlierSnapshot();
         doThrow(new AwsException("DBClusterNotFoundFault", "gone", 404)).when(service).deleteDbCluster("old-name");
 
         assertTrue(cleanUp(resource).complete());
 
-        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
-        verify(service, times(3)).createDbClusterSnapshot(ids.capture(), eq("old-name"), anyMap());
-        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(1));
-        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(2));
-        verify(service).deleteDbClusterSnapshot(ids.getAllValues().get(0));
+        InOrder order = inOrder(service);
+        order.verify(service).createDbClusterSnapshot(SNAPSHOT, "old-name", Map.of());
+        order.verify(service).createDbClusterSnapshot(SNAPSHOT + "-2", "old-name", Map.of());
+        order.verify(service).deleteDbClusterSnapshot(SNAPSHOT);
+        order.verify(service).deleteDbCluster("old-name");
     }
 
     @Test
@@ -169,7 +177,7 @@ class DocDbCfnProvisionerTest {
 
     @Test
     void aSnapshotIdTooLongForTheServiceIsCutAndStaysUniqueByTheResourceId() {
-        String longName = "a".repeat(37) + "-" + "b".repeat(20);
+        String longName = "a".repeat(34) + "-" + "b".repeat(20);
         when(service.getDbCluster(longName)).thenReturn(cluster(longName, "cluster-ABCDEFGHIJKLMNOPQRSTUVWX"));
         StackResource resource = new StackResource();
         resource.setResourceType(TYPE);
@@ -179,7 +187,7 @@ class DocDbCfnProvisionerTest {
 
         ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
         verify(service).createDbClusterSnapshot(ids.capture(), eq(longName), anyMap());
-        assertEquals("a".repeat(37) + "-abcdefghijklmnopqrstuvwx", ids.getValue());
+        assertEquals("a".repeat(34) + "-abcdefghijklmnopqrstuvwx", ids.getValue());
     }
 
     private static String policyDenying(String... actions) {
@@ -274,19 +282,31 @@ class DocDbCfnProvisionerTest {
 
     @Test
     void aRetriedStackDeleteKeepsTheSnapshotOfAClusterBeingDeletedAndReplacesAnyOther() {
-        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400)).doReturn(null)
-                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+        stubEarlierSnapshot();
         deleteWithStack("Snapshot", CfnResourceAccesses.unchecked());
-        verify(service).deleteDbClusterSnapshot("old-name-abcdefghijklmnopqrstuvwx");
-        verify(service, times(2)).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+        InOrder order = inOrder(service);
+        order.verify(service).createDbClusterSnapshot(SNAPSHOT + "-2", "old-name", Map.of());
+        order.verify(service).deleteDbClusterSnapshot(SNAPSHOT);
+        order.verify(service).deleteDbCluster("old-name");
 
         service.getDbCluster("old-name").setStatus("deleting");
-        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400))
-                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
         deleteWithStack("Snapshot", CfnResourceAccesses.unchecked());
 
+        verify(service, times(1)).createDbClusterSnapshot(anyString(), anyString(), anyMap());
         verify(service, times(1)).deleteDbClusterSnapshot(anyString());
         verify(service, times(2)).deleteDbCluster("old-name");
+    }
+
+    @Test
+    void aFreshSnapshotThatCannotBeTakenLeavesTheEarlierOneAndTheCluster() {
+        stubEarlierSnapshot();
+        doThrow(new AwsException("InvalidDBClusterStateFault", "not available", 400))
+                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+
+        assertThrows(AwsException.class, () -> deleteWithStack("Snapshot", CfnResourceAccesses.unchecked()));
+
+        verify(service, never()).deleteDbClusterSnapshot(anyString());
+        verify(service, never()).deleteDbCluster(anyString());
     }
 
     @Test

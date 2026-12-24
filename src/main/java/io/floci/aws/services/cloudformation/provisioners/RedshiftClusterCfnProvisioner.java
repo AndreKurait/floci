@@ -674,10 +674,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         String generation = cluster.getSnapshotGeneration();
-        CfnFinalSnapshots.Numbered next = CfnFinalSnapshots.Numbered.next(
+        return CfnFinalSnapshots.Numbered.next(
                 clusterId + "-" + (generation == null ? "final" : generation.replace("-", "")),
+                "deleting".equals(cluster.getClusterStatus()),
                 redshiftService.describeSnapshots(null, clusterId).stream().map(Snapshot::getSnapshotIdentifier));
-        return !next.earlier().isEmpty() && "deleting".equals(cluster.getClusterStatus()) ? null : next;
     }
 
     @Override

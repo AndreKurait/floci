@@ -903,10 +903,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     private static CfnFinalSnapshots.Numbered finalSnapshot(String id, Instant created, boolean deleting,
                                                             List<ElastiCacheSnapshot> taken) {
-        CfnFinalSnapshots.Numbered next = CfnFinalSnapshots.Numbered.next(
-                id + "-" + (created == null ? "final" : created.toEpochMilli()),
-                taken.stream().map(ElastiCacheSnapshot::getSnapshotName));
-        return deleting && !next.earlier().isEmpty() ? null : next;
+        return CfnFinalSnapshots.Numbered.next(id + "-" + (created == null ? "final" : created.toEpochMilli()),
+                deleting, taken.stream().map(ElastiCacheSnapshot::getSnapshotName));
     }
 
     @Override

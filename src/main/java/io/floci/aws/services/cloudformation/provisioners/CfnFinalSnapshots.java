@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -40,22 +41,28 @@ final class CfnFinalSnapshots {
     }
 
     /**
-     * The snapshot a delete takes where the entity's data is gone before its record says it is being deleted, or a
-     * fresh one can fail for good: it has a name of its own, and {@code earlier}, those that failed deletes took of the
-     * same entity, go only once it exists. The entity went on running, so they predate what was written since.
+     * The snapshot a delete takes: it has a name of its own, and {@code earlier}, those that failed deletes took of the
+     * same entity, go only once it exists. The entity went on running, so they predate what was written since, and
+     * until then they are the last good ones.
      */
     record Numbered(String id, List<String> earlier) {
 
         /**
          * The next snapshot of the entity that {@code name}, which no other entity gets, stands for: that name, with a
-         * number after it while an earlier one still has it.
+         * number after it while an earlier one still has it. Null when the entity is being deleted and there is one:
+         * nobody writes to it any more, and there may be nothing left to take another of.
          *
-         * @param taken the names of the snapshots there are of an entity of that identifier
+         * @param deleting whether the entity is being deleted
+         * @param taken    the names of the snapshots there are of an entity of that identifier
          */
-        static Numbered next(String name, Stream<String> taken) {
-            List<String> earlier = taken.filter(id -> id.equals(name) || id.startsWith(name + "-")).toList();
+        static Numbered next(String name, boolean deleting, Stream<String> taken) {
+            Pattern ours = Pattern.compile(Pattern.quote(name) + "(-\\d+)?", Pattern.CASE_INSENSITIVE);
+            List<String> earlier = taken.filter(id -> ours.matcher(id).matches()).toList();
+            if (deleting && !earlier.isEmpty()) {
+                return null;
+            }
             String id = name;
-            for (int number = 2; earlier.contains(id); number++) {
+            for (int number = 2; earlier.stream().anyMatch(id::equalsIgnoreCase); number++) {
                 id = name + "-" + number;
             }
             return new Numbered(id, earlier);
