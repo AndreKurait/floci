@@ -7,6 +7,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import tools.jackson.core.type.TypeReference;
 
 import java.net.InetAddress;
@@ -19,8 +20,8 @@ import java.util.Optional;
 import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
 
 /**
- * Site-to-Site VPN customer gateways. A record of the customer's device: no VPN connection uses
- * one, so DeleteCustomerGateway never refuses, and a gateway is {@code available} from creation.
+ * Site-to-Site VPN customer gateways, {@code available} from creation. DeleteCustomerGateway refuses one that a VPN
+ * connection uses.
  * A deleted gateway stays, in the {@code deleted} state and without its tags, as AWS keeps it: Describe
  * still answers it and a second delete succeeds. Floci keeps it until the emulator is reset.
  */
@@ -37,16 +38,20 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
 
     private final StorageBackend<String, CustomerGateway> gateways;
     private final Ec2Service ec2;
+    private final Provider<Ec2VpnConnectionService> connections;
 
     @Inject
-    public Ec2CustomerGatewayService(StorageFactory storageFactory, Ec2Service ec2) {
+    public Ec2CustomerGatewayService(StorageFactory storageFactory, Ec2Service ec2,
+                                     Provider<Ec2VpnConnectionService> connections) {
         this(storageFactory.create("ec2", "ec2-customer-gateways.json",
-                new TypeReference<Map<String, CustomerGateway>>() {}), ec2);
+                new TypeReference<Map<String, CustomerGateway>>() {}), ec2, connections);
     }
 
-    Ec2CustomerGatewayService(StorageBackend<String, CustomerGateway> gateways, Ec2Service ec2) {
+    Ec2CustomerGatewayService(StorageBackend<String, CustomerGateway> gateways, Ec2Service ec2,
+                              Provider<Ec2VpnConnectionService> connections) {
         this.gateways = gateways;
         this.ec2 = ec2;
+        this.connections = connections;
     }
 
     /**
@@ -155,8 +160,14 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
         if (gateway.isDeleted()) {
             return;
         }
-        ec2.deleteTags(region, List.of(customerGatewayId), List.of());
-        gateways.put(key(region, customerGatewayId), gateway.asDeleted());
+        // Under the lock a VPN connection is created with, so that none is made with a gateway being deleted.
+        ec2.runWithSubnetReferencesHeld(region, () -> {
+            if (connections.get().uses(region, customerGatewayId)) {
+                throw new AwsException("IncorrectState", "The customer gateway is in use.", 400);
+            }
+            ec2.removeTags(region, customerGatewayId);
+            gateways.put(key(region, customerGatewayId), gateway.asDeleted());
+        });
     }
 
     private CustomerGateway require(String region, String customerGatewayId) {

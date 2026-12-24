@@ -181,6 +181,8 @@ public class Ec2QueryHandler {
     private final Ec2PrivateLinkService privateLinkService;
     private final Ec2PrivateLinkHandler privateLinkHandler;
     private final Ec2CustomerGatewayHandler customerGatewayHandler;
+    private final Ec2VpnGatewayService vpnGateways;
+    private final Ec2VpnHandler vpnHandler;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -190,7 +192,8 @@ public class Ec2QueryHandler {
                            Ec2ClientVpnService clientVpnService,
                            Ec2PlacementGroupService placementGroupService,
                            Ec2PrivateLinkService privateLinkService,
-                           Ec2CustomerGatewayService customerGateways) {
+                           Ec2CustomerGatewayService customerGateways, Ec2VpnGatewayService vpnGateways,
+                           Ec2VpnConnectionService vpnConnections) {
         this.service = service;
         this.config = config;
         this.flowLogService = flowLogService;
@@ -204,6 +207,9 @@ public class Ec2QueryHandler {
         this.privateLinkHandler = privateLinkService == null ? null : new Ec2PrivateLinkHandler(privateLinkService, service);
         this.customerGatewayHandler = customerGateways == null ? null
                 : new Ec2CustomerGatewayHandler(customerGateways, service);
+        this.vpnGateways = vpnGateways;
+        this.vpnHandler = vpnGateways == null ? null
+                : new Ec2VpnHandler(vpnGateways, vpnConnections, customerGateways, service);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -214,7 +220,7 @@ public class Ec2QueryHandler {
                            Ec2PlacementGroupService placementGroupService,
                            Ec2PrivateLinkService privateLinkService) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, clientVpnService, placementGroupService, privateLinkService, null);
+                regionResolver, clientVpnService, placementGroupService, privateLinkService, null, null, null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -225,7 +231,7 @@ public class Ec2QueryHandler {
                            Ec2PrivateLinkService privateLinkService,
                            Ec2CustomerGatewayService customerGateways) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, clientVpnService, null, privateLinkService, customerGateways);
+                regionResolver, clientVpnService, null, privateLinkService, customerGateways, null, null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -235,7 +241,7 @@ public class Ec2QueryHandler {
                            Ec2ClientVpnService clientVpnService,
                            Ec2PlacementGroupService placementGroupService) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, clientVpnService, placementGroupService, null, null);
+                regionResolver, clientVpnService, placementGroupService, null, null, null, null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -245,7 +251,7 @@ public class Ec2QueryHandler {
                            Ec2ClientVpnService clientVpnService,
                            Ec2PrivateLinkService privateLinkService) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, clientVpnService, null, privateLinkService, null);
+                regionResolver, clientVpnService, null, privateLinkService, null, null, null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -254,7 +260,7 @@ public class Ec2QueryHandler {
                            Ec2IpamService ipamService, RegionResolver regionResolver,
                            Ec2ClientVpnService clientVpnService) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, clientVpnService, null, null, null);
+                regionResolver, clientVpnService, null, null, null, null, null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -262,7 +268,7 @@ public class Ec2QueryHandler {
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, null, null, null, null);
+                regionResolver, null, null, null, null, null, null);
     }
 
     /** For this package's tests, whose requests nobody signs: IAM enforcement refuses them the KMS key of a volume. */
@@ -496,7 +502,23 @@ public class Ec2QueryHandler {
                 // VPN Gateways. There is no VPN gateway model; an empty set is
                 // AWS-accurate for an account without VPN gateways and unblocks the
                 // CDK VPC context provider, which always issues this describe.
-                case "DescribeVpnGateways" -> handleDescribeVpnGateways(params);
+                case "CreateVpnGateway" -> vpnHandler.createGateway(params, region,
+                        parseTagsForResource(params, "vpn-gateway", Set.of("vpn-gateway")));
+                case "DescribeVpnGateways" -> vpnHandler.describeGateways(params, region);
+                case "AttachVpnGateway" -> vpnHandler.attachGateway(params, region);
+                case "DetachVpnGateway" -> vpnHandler.detachGateway(params, region);
+                case "DeleteVpnGateway" -> vpnHandler.deleteGateway(params, region);
+                case "EnableVgwRoutePropagation" -> vpnHandler.enableRoutePropagation(params, region);
+                case "DisableVgwRoutePropagation" -> vpnHandler.disableRoutePropagation(params, region);
+                case "CreateVpnConnection" -> vpnHandler.createConnection(params, region,
+                        parseTagsForResource(params, "vpn-connection", Set.of("vpn-connection")));
+                case "DescribeVpnConnections" -> vpnHandler.describeConnections(params, region);
+                case "ModifyVpnConnection" -> vpnHandler.modifyConnection(params, region);
+                case "ModifyVpnConnectionOptions" -> vpnHandler.modifyConnectionOptions(params, region);
+                case "ModifyVpnTunnelOptions" -> vpnHandler.modifyTunnelOptions(params, region);
+                case "DeleteVpnConnection" -> vpnHandler.deleteConnection(params, region);
+                case "CreateVpnConnectionRoute" -> vpnHandler.createConnectionRoute(params, region);
+                case "DeleteVpnConnectionRoute" -> vpnHandler.deleteConnectionRoute(params, region);
                 // Customer Gateways
                 case "CreateCustomerGateway" -> customerGatewayHandler.create(params, region,
                         parseTagsForResource(params, "customer-gateway", Set.of("customer-gateway")));
@@ -4315,17 +4337,6 @@ public class Ec2QueryHandler {
                 .build());
     }
 
-    private Response emptyDescribeResponse(String action, String resultSet) {
-        String response = action + "Response";
-        String xml = new XmlBuilder()
-                .start(response, AwsNamespaces.EC2)
-                .elem("requestId", UUID.randomUUID().toString())
-                .start(resultSet).end(resultSet)
-                .end(response)
-                .build();
-        return xmlResponse(xml);
-    }
-
     private Response handleDeleteVpcEndpoints(MultivaluedMap<String, String> p, String region) {
         List<String> endpointIds = getList(p, "VpcEndpointId");
         if (endpointIds.isEmpty()) {
@@ -5558,12 +5569,6 @@ public class Ec2QueryHandler {
                 .start("routeTable").raw(routeTableXml(rt)).end("routeTable")
                 .end("CreateRouteTableResponse");
         return xmlResponse(xml.build());
-    }
-
-    private Response handleDescribeVpnGateways(MultivaluedMap<String, String> p) {
-        checkDryRun(p);
-        service.describeVpnGatewayIds(getList(p, "VpnGatewayId"), getFiltersList(p));
-        return emptyDescribeResponse("DescribeVpnGateways", "vpnGatewaySet");
     }
 
     private Response handleDescribeRouteTables(MultivaluedMap<String, String> p, String region) {
@@ -7457,7 +7462,11 @@ public class Ec2QueryHandler {
                     .start("associationState").elem("state", assoc.getAssociationState()).end("associationState")
                     .end("item");
         }
-        xml.end("associationSet")
+        xml.end("associationSet").start("propagatingVgwSet");
+        for (String gatewayId : vpnGateways == null ? List.<String>of() : vpnGateways.propagating(rt)) {
+            xml.start("item").elem("gatewayId", gatewayId).end("item");
+        }
+        xml.end("propagatingVgwSet")
                 .raw(tagSetXml(rt.getTags()));
         return xml.build();
     }

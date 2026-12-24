@@ -3265,27 +3265,6 @@ class Ec2ServiceTest {
     }
 
     @Test
-    void describeVpnGatewaysReturnsEmptyWhenNoneExist() {
-        Ec2Service service = mockModeService();
-        for (String filterName : List.of("attachment.vpc-id", "tag-value")) {
-            assertTrue(service.describeVpnGatewayIds(
-                    List.of(), Map.of(filterName, List.of("value"))).isEmpty());
-        }
-
-        AwsException vpnError = assertThrows(AwsException.class, () -> service.describeVpnGatewayIds(
-                List.of("vgw-0123456789abcdef0"), Map.of()));
-        assertEquals("InvalidVpnGatewayID.NotFound", vpnError.getErrorCode());
-        assertEquals("The vpnGateway ID 'vgw-0123456789abcdef0' does not exist", vpnError.getMessage());
-        assertEquals(400, vpnError.getHttpStatus());
-
-        AwsException filterError = assertThrows(AwsException.class,
-                () -> service.describeVpnGatewayIds(
-                        List.of(), Map.of("unsupported", List.of("value"))));
-        assertEquals("InvalidParameterValue", filterError.getErrorCode());
-        assertEquals("The filter 'unsupported' is invalid", filterError.getMessage());
-    }
-
-    @Test
     void describeEgressOnlyInternetGatewaysReturnsEmptyWhenNoneExist() {
         Ec2Service service = mockModeService();
         Map<String, List<String>> supportedFilters = Map.of(

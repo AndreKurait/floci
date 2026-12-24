@@ -17,6 +17,8 @@ public class RouteTable {
     private List<Route> routes = new ArrayList<>();
     private List<RouteTableAssociation> associations = new ArrayList<>();
     private List<Tag> tags = new ArrayList<>();
+    /** The virtual private gateways that propagate routes to the table. */
+    private List<String> propagatingVgws = new ArrayList<>();
 
     public RouteTable() {}
 
@@ -28,6 +30,7 @@ public class RouteTable {
         copy.region = region;
         copy.associations = associations;
         copy.tags = tags;
+        copy.propagatingVgws = propagatingVgws;
         copy.routes = newRoutes;
         return copy;
     }
@@ -49,6 +52,9 @@ public class RouteTable {
 
     public List<RouteTableAssociation> getAssociations() { return associations; }
     public void setAssociations(List<RouteTableAssociation> associations) { this.associations = associations; }
+
+    public List<String> getPropagatingVgws() { return propagatingVgws; }
+    public void setPropagatingVgws(List<String> propagatingVgws) { this.propagatingVgws = propagatingVgws; }
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }

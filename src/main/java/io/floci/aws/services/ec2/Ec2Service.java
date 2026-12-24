@@ -343,9 +343,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Duration TERMINATION_POLL = Duration.ofMillis(20);
     /** How long a terminated instance stays describable before {@link #pruneTerminatedInstances} removes it. */
 
-    private static final Set<String> VPN_GATEWAY_FILTERS = Set.of(
-            "amazon-side-asn", "attachment.state", "attachment.vpc-id", "availability-zone",
-            "state", "tag-key", "tag-value", "type", "vpn-gateway-id");
     /**
      * The filter names DescribeVpcs documents, plus three undocumented aliases matchesFilters
      * already honours and real EC2 accepts: "cidr-block", "isDefault" and "tag-value". Being more
@@ -12319,21 +12316,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
     }
 
-    public List<String> describeVpnGatewayIds(
-            List<String> gatewayIds, Map<String, List<String>> filters) {
-        return describeVpnGatewayIds(gatewayIds, filterList(filters));
-    }
-
-    List<String> describeVpnGatewayIds(
-            List<String> gatewayIds, List<Map.Entry<String, List<String>>> filters) {
-        requireSupportedFilters(filterNames(filters), VPN_GATEWAY_FILTERS);
-        if (!gatewayIds.isEmpty()) {
-            throw new AwsException("InvalidVpnGatewayID.NotFound",
-                    "The vpnGateway ID '" + gatewayIds.getFirst() + "' does not exist", 400);
-        }
-        return List.of();
-    }
-
     // ─── Egress-only Internet Gateways ─────────────────────────────────────────
 
     // Created already attached: AWS has no attach/detach call for this gateway, the VPC is fixed at creation.
@@ -12443,8 +12425,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
 
-
-    private void blackholeRoutes(String region, Predicate<Route> targetsGateway) {
+    void blackholeRoutes(String region, Predicate<Route> targetsGateway) {
         for (RouteTable table : routeTables.scan(k -> k.startsWith(region + "::"))) {
             RouteTable current;
             synchronized (lockFor(key(region, table.getRouteTableId()))) {
@@ -20883,7 +20864,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         tags.put(key(region, resourceId), resourceTags);
     }
 
-    private void removeTags(String region, String resourceId) {
+    void removeTags(String region, String resourceId) {
         tags.delete(key(region, resourceId));
     }
 
@@ -21079,6 +21060,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (resourceId.startsWith("cgw-")) {
             return "customer-gateway";
+        }
+        if (resourceId.startsWith("vgw-")) {
+            return "vpn-gateway";
+        }
+        if (resourceId.startsWith("vpn-")) {
+            return "vpn-connection";
         }
         if (resourceId.startsWith("rtb-")) {
             return Ec2ResourceType.ROUTE_TABLE.typeName();
@@ -22436,7 +22423,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return rt;
     }
 
-    private Vpc getRequiredVpc(String region, String vpcId) {
+    Vpc getRequiredVpc(String region, String vpcId) {
         Vpc vpc = vpcs.get(key(region, vpcId)).orElse(null);
         if (vpc == null)
             throw new AwsException("InvalidVpcID.NotFound", "The vpc ID '" + vpcId + "' does not exist", 400);
@@ -23234,12 +23221,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return ORIGIN_CREATE_ROUTE_TABLE.equals(route.getOrigin());
     }
 
-    private RouteTable getRequiredRouteTable(String region, String routeTableId) {
+    RouteTable getRequiredRouteTable(String region, String routeTableId) {
         RouteTable rt = routeTables.get(key(region, routeTableId)).orElse(null);
         if (rt == null)
             throw new AwsException("InvalidRouteTableID.NotFound", "The route table '" + routeTableId + "' does not exist", 400);
 
         return rt;
+    }
+
+    /** Turns route propagation from a virtual private gateway on or off; the routes of the table stay as they are. */
+    void setRoutePropagation(String region, String routeTableId, String gatewayId, boolean enabled) {
+        synchronized (lockFor(key(region, routeTableId))) {
+            RouteTable table = getRequiredRouteTable(region, routeTableId);
+            List<String> gateways = new ArrayList<>(table.getPropagatingVgws());
+            boolean changed = enabled ? !gateways.contains(gatewayId) && gateways.add(gatewayId)
+                    : gateways.remove(gatewayId);
+            if (changed) {
+                table.setPropagatingVgws(gateways);
+                routeTables.put(key(region, routeTableId), table);
+            }
+        }
+    }
+
+    /** Turns route propagation from the gateway off in every route table of the Region. */
+    void endRoutePropagation(String region, String gatewayId) {
+        routeTables.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(table -> table.getPropagatingVgws().contains(gatewayId))
+                .forEach(table -> setRoutePropagation(region, table.getRouteTableId(), gatewayId, false));
     }
 
     // ─── VPC Peering Connections ─────────────────────────────────────────────────

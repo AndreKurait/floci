@@ -1412,7 +1412,6 @@ address behavior.
 | DescribeVpcEndpoints | Lists or returns stored VPC endpoints, including their IP address type. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Every documented filter name is answered from what the endpoint stores (`ip-address-type`, `service-name`, `vpc-endpoint-id`, `vpc-endpoint-state`, `vpc-endpoint-type`, `vpc-id` and the tag names); `service-region` matches the endpoints that record a `ServiceRegion`, and no other. A name AWS does not document is refused with `InvalidParameterValue` instead of matching every endpoint. |
 | ModifyVpcEndpoint | Associates or disassociates route tables, subnets and security groups, sets or resets the endpoint policy, and updates stored `IpAddressType` metadata. Omitting the type preserves its current value; malformed types are rejected before changes are applied. `SubnetConfiguration.N` replaces the addresses pinned for a subnet, under the same address validation as CreateVpcEndpoint. `DnsOptions` members that the request names are stored under the same validation as CreateVpcEndpoint, the others keep their value, and a named `PrivateDnsSpecifiedDomain.N` list replaces the stored one. `PrivateDnsEnabled=true` is refused as by CreateVpcEndpoint. `DryRun=true` returns `DryRunOperation` after validating the endpoint and added IDs, and changes nothing. |
 | DeleteVpcEndpoints | Deletes VPC endpoint records. An endpoint that does not exist is listed under `unsuccessful` with `InvalidVpcEndpoint.NotFound` and the message `user <account> does not own a resource <id>`, naming the caller's account, while the others named are deleted, as AWS answers it. A request without an endpoint ID fails with `InvalidParameter` (`vpc_endpoint_id is a required member`), dry run or not, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` before any endpoint is looked up, as AWS answers it: an unknown or malformed one still gets it, and the endpoints stay. With VPC packet routing (`FLOCI_NETWORK_VPC_ROUTING_ENABLED`), and for an endpoint with PrivateLink frontends, the call answers before the network has changed. `DescribeVpcEndpoints` reports the endpoint as `deleting` until then, and deleting it again succeeds. If the change fails, the endpoint comes back as `failed` and can be deleted again. |
-| DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateVpcEndpointServiceConfiguration | Creates a PrivateLink endpoint service backed by existing network or gateway load balancers, `Available` at once, with `ClientToken` replay and `vpc-endpoint-service` tags. `AcceptanceRequired` defaults to `true`. A `PrivateDnsName` is reported `pendingVerification`; no verification runs. |
 | DescribeVpcEndpointServiceConfigurations | Lists the account's endpoint services in the region, filtered by `service-id`, `service-name`, `service-state`, `supported-ip-address-types` or tags, with pagination. |
 | ModifyVpcEndpointServiceConfiguration | Changes acceptance, private DNS name, load balancers, IP address types and supported regions. |
@@ -1423,9 +1422,6 @@ address behavior.
 | CreateDefaultVpc | Returns the default VPC of the region, or makes one again after it was deleted, with new IDs and the resources listed under [Default Resources](#default-resources): a default subnet in each zone, the default security group and network ACL, and an attached internet gateway with a route to it in the main route table. |
 | AssociateVpcCidrBlock | Adds a secondary CIDR block association to a VPC, and a route with the new block as destination and the local target to every route table of the VPC (the IPv6 block, an Amazon-provided one, gets one for its IPv6 destination). An IPv4 block the same as or larger than the destination CIDR range of a route in any of the VPC's route tables is refused with `InvalidVpc.Range`, as the VPC user guide requires (the error code and text are not checked against AWS); a smaller block is accepted unless it lies inside a block the VPC holds, which the guide forbids too ("must not overlap with any existing CIDR block that's associated with the VPC") and which is refused with `InvalidVpc.Range` as well, its code likewise unchecked. Routes of other VPCs are not looked at, and neither are routes to a prefix list, for which the guide names no rule. |
 | DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC, and the local route of that block from every route table of the VPC; a route the user created stays. A block, IPv4 or IPv6, that still has a subnet in it is refused with `DependencyViolation`, as the EC2 reference requires ("You must detach or delete all gateways and resources that are associated with the CIDR block before you can disassociate it"; the error text is not checked against AWS). Other resources that use the block are not looked at. |
-
-`DescribeVpnGateways` provides discovery compatibility when no resources exist; virtual
-private gateway lifecycles are not modelled.
 
 Endpoint services are configuration only: no traffic is forwarded, other accounts cannot discover
 them, endpoint connections (`DescribeVpcEndpointConnections`, `AcceptVpcEndpointConnections`,
@@ -2859,11 +2855,46 @@ original encoding return base64 derived from their saved UTF-8 text.
 
 Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived deterministically from instance type specifications: `((vcpu * 0.0016) + (memoryGiB * 0.0012)) * (1.0 + (azOffset * 0.03))`, formatted to six decimal places. They bear no relation to real AWS spot prices and are intended for testing cost-aware schedulers rather than spend estimation. Supported filters are `availability-zone`, `availability-zone-id`, `instance-type`, `product-description`, `spot-price`, and `timestamp`. Pagination is supported via `MaxResults` and `NextToken`.
 
-### VPN Gateways
+### Site-to-Site VPN
 
 | Action | Description |
 |--------|-------------|
-| DescribeVpnGateways | Returns an empty gateway set (no stored gateways). |
+| CreateVpnGateway | Creates an `ipsec.1` virtual private gateway, `available` at once, with the `AmazonSideAsn` given or 64512; a `vpn-gateway` `TagSpecification` tags it. `AvailabilityZone` is stored. |
+| DescribeVpnGateways | Lists the region's virtual private gateways, deleted ones included, or the named ones, filtered by `amazon-side-asn`, `attachment.state`, `attachment.vpc-id`, `availability-zone`, `state`, `type`, `vpn-gateway-id` and tags. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| AttachVpnGateway | Attaches a gateway to a VPC, `attached` at once. A gateway has one VPC (`VpnGatewayAttachmentLimitExceeded`), and a VPC one gateway (`InvalidParameterValue`). |
+| DetachVpnGateway | Detaches a gateway. DeleteVpc fails with `DependencyViolation` while one is attached. |
+| DeleteVpnGateway | Moves a gateway to the `deleted` state and removes its tags and propagation; routes to it become a `blackhole`. Fails with `IncorrectState` while the gateway is attached or a VPN connection uses it. |
+| EnableVgwRoutePropagation | Turns propagation from a gateway on for a route table of the VPC it is attached to, else `Gateway.NotAttached`; `DescribeRouteTables` lists it in `propagatingVgwSet`. |
+| DisableVgwRoutePropagation | Turns it off. |
+| CreateVpnConnection | Creates a connection between a customer gateway and, if given, a virtual private gateway, with two tunnels, `available` at once. A tunnel without a `PreSharedKey` or `TunnelInsideCidr` gets a random one. An identical request returns the existing connection, [as on AWS](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpnConnection.html). |
+| DescribeVpnConnections | Lists the region's connections, deleted ones included, or the named ones, with their options, static routes, tunnel telemetry and `CustomerGatewayConfiguration`, filtered by every filter name AWS documents. |
+| ModifyVpnConnection | Moves a connection to another customer gateway or virtual private gateway. |
+| ModifyVpnConnectionOptions | Changes `LocalIpv4NetworkCidr` and `RemoteIpv4NetworkCidr`. |
+| ModifyVpnTunnelOptions | Changes the options given of the tunnel with `VpnTunnelOutsideIpAddress`; the others stay. |
+| DeleteVpnConnection | Moves a connection to the `deleted` state and removes its tunnels, keys, routes and tags. |
+| CreateVpnConnectionRoute | Adds a static route to a connection created with `StaticRoutesOnly`, else `InvalidVpnConnection.InvalidType`. |
+| DeleteVpnConnectionRoute | Removes a static route; one that isn't there is no error. |
+
+Site-to-Site VPN is configuration only. No tunnel is built, so both tunnels of a connection report `DOWN`, their
+outside addresses are from the documentation block 192.0.2.0/24, and a route to a virtual private gateway carries no
+traffic. No route is propagated either: AWS propagates a connection's routes to the route table
+["when the status of the VPN connection is UP"](https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html).
+
+- The ranges and values of the [tunnel options](https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html) are
+  checked, and the inside CIDRs of the connections of one virtual private gateway must not overlap. `LogOptions` are
+  stored; nothing is logged.
+- Refused with `UnsupportedOperation`: a transit gateway or VPN concentrator as the end of a connection,
+  `EnableAcceleration`, IPv6 inside the tunnels, private outside addresses, `TunnelBandwidth` `large`, additional key
+  exchanges, and `PreSharedKeyStorage` other than `Standard`.
+- Attaching a gateway again to the VPC it is attached to succeeds. A detached gateway propagates to no table, and to
+  the same ones as before once it is attached to that VPC again. Neither is described by AWS.
+- A deleted gateway or connection stays in Describe until the emulator is reset, and deleting it again succeeds.
+
+CloudFormation creates [`AWS::EC2::VPNGateway`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpngateway.html), [`AWS::EC2::VPNConnection`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpnconnection.html), [`AWS::EC2::VPNConnectionRoute`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpnconnectionroute.html) and [`AWS::EC2::VPNGatewayRoutePropagation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpngatewayroutepropagation.html), and attaches a virtual private gateway with the `VpnGatewayId` of [`AWS::EC2::VPCGatewayAttachment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpcgatewayattachment.html).
+
+- A connection's gateways, tunnel options and tags change in place; every other change replaces it. A gateway or tunnel option the template drops stays as it is. A failed update puts all of them back; the pre-shared keys for that are held in memory, not in the stack, so a rollback after a restart fails for a key that changed.
+- A connection like one that exists already, and an attachment that exists already, fail the create instead of being taken over.
+- Turning propagation on or off is checked as `ec2:EnableVgwRoutePropagation` or `ec2:DisableVgwRoutePropagation` on the gateway and each route table, and a change of a connection as `ec2:ModifyVpnConnection` or `ec2:ModifyVpnTunnelOptions`, whichever it is.
 
 ### Customer Gateways
 
@@ -2873,8 +2904,8 @@ Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived det
 | DescribeCustomerGateways | Lists the region's customer gateways, deleted ones included, or the named ones, with `certificatePinning` `false`, filtered by `bgp-asn`, `customer-gateway-id`, `ip-address`, `state`, `type`, `tag:<key>` and `tag-key`. |
 | DeleteCustomerGateway | Moves a customer gateway to the `deleted` state and removes its tags. Describe still answers it, without tags, and deleting it again succeeds. `CreateTags` on its id answers `InvalidCustomerGatewayID.NotFound`. |
 
-A gateway returns `bgpAsn` or `bgpAsnExtended`, whichever it was created with, never both. VPN
-connections are not modelled, so deleting a customer gateway is never refused. AWS drops a deleted
+A gateway returns `bgpAsn` or `bgpAsnExtended`, whichever it was created with, never both. Deleting
+one that a [VPN connection](#site-to-site-vpn) uses fails with `IncorrectState`. AWS drops a deleted
 gateway from Describe after a while; Floci keeps it until the emulator is reset.
 
 ### Client VPN

@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class Ec2CustomerGatewayServiceTest {
 
@@ -26,7 +27,8 @@ class Ec2CustomerGatewayServiceTest {
     @BeforeEach
     void setUp() {
         ec2 = Ec2ServiceFixtures.mockModeService();
-        service = new Ec2CustomerGatewayService(new InMemoryStorage<>(), ec2);
+        service = new Ec2CustomerGatewayService(new InMemoryStorage<>(), ec2,
+                () -> mock(Ec2VpnConnectionService.class));
     }
 
     @Test
