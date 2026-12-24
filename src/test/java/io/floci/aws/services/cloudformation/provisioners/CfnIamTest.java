@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,7 +56,7 @@ class CfnIamTest {
     private static final String DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
     private static final String OTHER_DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{}]}";
     private static final List<String> READS =
-            List.of("get", "list", "find", "canonical", "render", "requireNot");
+            List.of("get", "list", "find", "canonical", "render", "requireNot", "withVerifiedRole");
 
     private IamService iam;
     private CfnResourceAccess access;
@@ -130,6 +131,23 @@ class CfnIamTest {
             arguments[0] = null;
         }
         return arguments;
+    }
+
+    /** {@code withVerifiedRole} writes nothing itself, and what runs in it reaches IAM through the checks alone. */
+    @Test
+    void aRefusedWriteInsideAVerifiedRoleNeverReachesIam() {
+        when(iam.getRole("app")).thenReturn(role);
+        when(iam.withVerifiedRole(eq("app"), eq(ROLE_ID), any())).thenAnswer(
+                call -> call.<Function<IamRole, Object>>getArgument(2).apply(role));
+        AwsException refusal = new AwsException("AccessDenied", "no", 403);
+        doThrow(refusal).when(access).requireIam(anyString(), anyMap());
+
+        assertSame(refusal, assertThrows(AwsException.class, () -> checked.withVerifiedRole("app", ROLE_ID, held -> {
+            checked.restoreAssumeRolePolicy("app", OTHER_DOCUMENT, ROLE_ID);
+            return null;
+        })));
+
+        verify(iam, never()).restoreAssumeRolePolicy(any(), any(), any());
     }
 
     @Test

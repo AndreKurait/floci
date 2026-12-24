@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -114,16 +115,17 @@ public class CfnIam {
         return limit == null || limit.equals(role.getMaxSigninSessionDuration());
     }
 
-    void updateAssumeRolePolicy(String roleName, String document, String expectedRoleId) {
+    /** Updates the trust policy and answers it as the role holds it then. */
+    String updateAssumeRolePolicy(String roleName, String document, String expectedRoleId) {
         if (access.enforces()) {
             IamRole role = iam.getRole(roleName);
             if (role.getRoleId().equals(expectedRoleId)
                     && sameJson(document, iam.renderAssumeRolePolicy(role.getAssumeRolePolicyDocument()))) {
-                return;
+                return role.getAssumeRolePolicyDocument();
             }
         }
         requireTrustUpdate(roleName, document);
-        iam.updateAssumeRolePolicy(roleName, document, expectedRoleId);
+        return iam.updateAssumeRolePolicy(roleName, document, expectedRoleId);
     }
 
     void restoreAssumeRolePolicy(String roleName, String document, String expectedRoleId) {
@@ -775,6 +777,11 @@ public class CfnIam {
         return iam.getRole(roleName);
     }
 
+    /** {@link IamService#withVerifiedRole}: what {@code operation} calls here is checked as it is outside. */
+    <T> T withVerifiedRole(String roleName, String expectedRoleId, Function<IamRole, T> operation) {
+        return iam.withVerifiedRole(roleName, expectedRoleId, operation);
+    }
+
     List<IamRole> listRoles(String pathPrefix) {
         return iam.listRoles(pathPrefix);
     }
@@ -817,6 +824,10 @@ public class CfnIam {
 
     String canonicalPolicyArn(String policyArn) {
         return iam.canonicalPolicyArn(policyArn);
+    }
+
+    Optional<String> getCustomerPolicyId(String policyArn) {
+        return iam.customerPolicyId(policyArn);
     }
 
     PolicyVersion getPolicyVersion(String policyArn, String versionId) {
