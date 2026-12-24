@@ -107,6 +107,46 @@ class S3StreamedUploadTest {
         assertNothingStaged();
     }
 
+    /** And the object keeps them when the file it came from is deleted. */
+    @Test
+    void anObjectFromAFileSharesItInsteadOfWritingItsBytesAgain() throws IOException {
+        Path file = Files.write(tempDir.resolve("package.zip"), BODY);
+        S3Object fromBytes = s3Service.putObject("bucket", "bytes.zip", BODY, "application/zip", Map.of());
+
+        S3Object fromFile = s3Service.putObjectFromFile("bucket", "file.zip", file, "application/zip", Map.of());
+
+        assertEquals(1, storedFiles().filter(stored -> sameFile(stored, file)).count());
+        assertEquals(fromBytes.getETag(), fromFile.getETag());
+        assertEquals(fromBytes.getChecksum().getChecksumCRC64NVME(), fromFile.getChecksum().getChecksumCRC64NVME());
+        assertEquals(BODY.length, fromFile.getSize());
+        Files.delete(file);
+        assertArrayEquals(BODY, s3Service.getObject("bucket", "file.zip").getData());
+        assertNothingStaged();
+    }
+
+    @Test
+    void anObjectFromAFileThatIsGoneLeavesNothingBehind() {
+        assertThrows(IOException.class, () -> s3Service.putObjectFromFile("bucket", "file.zip",
+                tempDir.resolve("gone.zip"), "application/zip", Map.of()));
+
+        assertFalse(s3Service.objectExists("bucket", "file.zip"));
+        assertNothingStaged();
+    }
+
+    private Stream<Path> storedFiles() throws IOException {
+        try (Stream<Path> files = Files.walk(dataRoot)) {
+            return files.filter(Files::isRegularFile).toList().stream();
+        }
+    }
+
+    private static boolean sameFile(Path one, Path other) {
+        try {
+            return Files.isSameFile(one, other);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     @Test
     void aBodyThatFailsItsChecksumIsNotStored() {
         UploadChecksums wrong = new UploadChecksums(null,

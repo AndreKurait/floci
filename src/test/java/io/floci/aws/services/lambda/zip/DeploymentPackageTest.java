@@ -55,9 +55,9 @@ class DeploymentPackageTest {
         S3Service s3 = mock(S3Service.class);
         ByteArrayOutputStream stored = new ByteArrayOutputStream();
         doAnswer(inv -> {
-            inv.<InputStream>getArgument(2).transferTo(stored);
+            Files.copy(inv.<Path>getArgument(2), stored);
             return null;
-        }).when(s3).putObjectFromStream(eq("tasks"), eq("code.zip"), any(InputStream.class), eq("application/zip"),
+        }).when(s3).putObjectFromFile(eq("tasks"), eq("code.zip"), any(Path.class), eq("application/zip"),
                 eq(Map.of()));
         Path staging = dir.resolve("staging");
         Path target = dir.resolve("code");

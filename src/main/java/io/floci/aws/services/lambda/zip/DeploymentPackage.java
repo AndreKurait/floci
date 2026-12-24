@@ -8,7 +8,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -18,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * A .zip package on its way to a function or layer: the bytes when they are already in memory,
@@ -83,7 +83,8 @@ public final class DeploymentPackage implements AutoCloseable {
                 return new DeploymentPackage(null, null, declared, null);
             }
             Files.createDirectories(stagingDir);
-            Path staged = Files.createTempFile(stagingDir, ".floci-staging-", ".zip");
+            // With the permissions of any other object of S3, as it becomes the function's stored ZIP (putObject).
+            Path staged = stagingDir.resolve(".floci-staging-" + UUID.randomUUID() + ".zip");
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long size;
@@ -157,8 +158,8 @@ public final class DeploymentPackage implements AutoCloseable {
         if (file == null) {
             stored = s3Service.putObject(bucket, key, bytes, contentType, Map.of());
         } else {
-            try (InputStream in = Files.newInputStream(file)) {
-                stored = s3Service.putObjectFromStream(bucket, key, in, contentType, Map.of());
+            try {
+                stored = s3Service.putObjectFromFile(bucket, key, file, contentType, Map.of());
             } catch (IOException | JacksonException e) {
                 throw new UncheckedIOException("Could not read the staged package " + file, JacksonExceptions.asIOException(e));
             }
