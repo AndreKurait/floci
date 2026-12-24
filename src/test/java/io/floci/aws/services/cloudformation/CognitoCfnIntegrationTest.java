@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.regex.Matcher;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -242,6 +243,34 @@ class CognitoCfnIntegrationTest {
         CfnStackWaits.awaitStackDeleted(PREFIX_STACK);
 
         assertDomainIsGone(PREFIX_DOMAIN);
+    }
+
+    // Catches: a renamed domain deleted during the update, so a later failure left the pool without a domain.
+    @Test
+    void renamedDomainIsDeletedOnlyAfterTheUpdateCommits() throws Exception {
+        String stack = "cognito-cfn-rename-it";
+        String oldName = "cognito-cfn-it-rename-old";
+        String newName = "cognito-cfn-it-rename-new";
+        String renamed = PREFIX_DOMAIN_TEMPLATE.replace(PREFIX_DOMAIN, newName);
+        cloudFormation(stack, "CreateStack", PREFIX_DOMAIN_TEMPLATE.replace(PREFIX_DOMAIN, oldName));
+        awaitStackStatus(stack, "CREATE_COMPLETE");
+        JsonNode original = describeDomain(oldName);
+
+        cloudFormation(stack, "UpdateStack", renamed.replaceFirst("\\s*},\\s*\"Outputs\"",
+                Matcher.quoteReplacement(CfnStackWaits.failingResourceAfter("Domain") + "}, \"Outputs\"")));
+        awaitStackStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(original, describeDomain(oldName));
+        assertDomainIsGone(newName);
+
+        cloudFormation(stack, "UpdateStack", renamed);
+        awaitStackStatus(stack, "UPDATE_COMPLETE");
+
+        assertDomainIsGone(oldName);
+        assertEquals(original.path("UserPoolId"), describeDomain(newName).path("UserPoolId"));
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertDomainIsGone(newName);
     }
 
     private static final String OVERRIDE_STACK = "cognito-cfn-override-it";

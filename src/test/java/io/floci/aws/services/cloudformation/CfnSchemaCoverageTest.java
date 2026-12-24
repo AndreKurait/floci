@@ -83,7 +83,7 @@ class CfnSchemaCoverageTest {
     // of the upstream table plus the types only this tree provisions (14 provisioner and 2 inline rows, each read
     // against its provisioner).
     private static final int PROVISIONER_ROWS = 61;
-    private static final int INLINE_ROWS = 11;
+    private static final int INLINE_ROWS = 10;
     private static final int UNCHECKED_ROWS = 60;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");

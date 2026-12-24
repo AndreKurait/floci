@@ -269,7 +269,7 @@ class CognitoCfnProvisionerTest {
     }
 
     @Test
-    void updateWithChangedDomainReplacesTheDomain() {
+    void updateWithChangedDomainCreatesTheNewOneAndLeavesTheOldOneToTheCleanup() {
         when(cognito.describeUserPoolDomain("old.example.com"))
                 .thenReturn(domain("old.example.com", POOL_ID, "dold.cloudfront.net"));
         when(cognito.createUserPoolDomain(DOMAIN, POOL_ID, Map.of("CertificateArn", CERTIFICATE_ARN), 2))
@@ -280,7 +280,7 @@ class CognitoCfnProvisionerTest {
         provisioner.provision(r, customDomainProps(CERTIFICATE_ARN), ctx("old.example.com"));
 
         verify(cognito, never()).updateUserPoolDomain(any(), any(), any(), any());
-        verify(cognito).deleteUserPoolDomain("old.example.com", POOL_ID);
+        verify(cognito, never()).deleteUserPoolDomain(any(), any());
         assertEquals(DOMAIN, r.getPhysicalId());
         assertEquals(Map.of("UserPoolId", POOL_ID, "CloudFrontDistribution", CLOUDFRONT), r.getAttributes());
     }
@@ -321,7 +321,7 @@ class CognitoCfnProvisionerTest {
     }
 
     @Test
-    void replacementToleratesAPriorDomainThatIsAlreadyGone() {
+    void theCleanupToleratesAPriorDomainThatIsAlreadyGone() {
         when(cognito.describeUserPoolDomain("old.example.com"))
                 .thenReturn(domain("old.example.com", POOL_ID, "dold.cloudfront.net"));
         when(cognito.createUserPoolDomain(any(), any(), any(), any())).thenReturn(domain(DOMAIN, POOL_ID, CLOUDFRONT));
@@ -329,7 +329,12 @@ class CognitoCfnProvisionerTest {
                 .when(cognito).deleteUserPoolDomain("old.example.com", POOL_ID);
         StackResource r = resource("old.example.com", Map.of("UserPoolId", POOL_ID));
 
-        assertDoesNotThrow(() -> provisioner.provision(r, customDomainProps(CERTIFICATE_ARN), ctx("old.example.com")));
+        ProvisionContext ctx = ctx("old.example.com");
+        provisioner.provision(r, customDomainProps(CERTIFICATE_ARN), ctx);
+        ReplacementCleanup.record(r, ctx, Map.of("UserPoolId", POOL_ID));
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(cognito).deleteUserPoolDomain("old.example.com", POOL_ID);
         assertEquals(DOMAIN, r.getPhysicalId());
     }
 

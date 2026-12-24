@@ -120,7 +120,7 @@ AWS::Cognito::IdentityPoolRoleAttachment	engine
 AWS::Cognito::ManagedLoginBranding	engine
 AWS::Cognito::UserPool	provisioner
 AWS::Cognito::UserPoolClient	provisioner
-AWS::Cognito::UserPoolDomain	inline:Provision deletes the previous domain after creating its replacement.
+AWS::Cognito::UserPoolDomain	engine
 AWS::Cognito::UserPoolGroup	own:Moving pools can keep the group name. The group records the pool for each owed delete.
 AWS::Cognito::UserPoolIdentityProvider	own:Cleanup uses the encoded pool and provider name.
 AWS::Cognito::UserPoolResourceServer	own:Cleanup uses the encoded pool and resource server identifier.

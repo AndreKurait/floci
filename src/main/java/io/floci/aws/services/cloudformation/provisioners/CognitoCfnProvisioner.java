@@ -45,6 +45,7 @@ import java.util.function.Supplier;
  * points at. A prefix domain has no distribution of its own in Floci, so for one the attribute is
  * empty rather than the literal {@code LogicalId.CloudFrontDistribution} an unset attribute yields.
  * {@code Routing} (regional failover) is accepted and ignored; nothing in the emulator fails over.
+ * A replaced domain is deleted from the pool it still names, once the update commits.
  */
 @ApplicationScoped
 public class CognitoCfnProvisioner implements CfnResourceProvisioner {
@@ -93,8 +94,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 provisionUserPoolClient(r, props, ctx);
                 ReplacementCleanup.record(r, ctx, attributesBefore);
             }
-            // The domain replaces and removes its predecessor within the provision itself, since the
-            // domain name is unique across pools, so it keeps no cleanup record.
+            // The dispatcher records a replaced domain: replacement-policy.tsv has it as engine.
             case USER_POOL_DOMAIN -> provisionUserPoolDomain(r, props, ctx);
             default -> throw new IllegalStateException("CognitoCfnProvisioner cannot handle " + r.getResourceType());
         }
@@ -438,7 +438,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         Integer managedLoginVersion = resolveManagedLoginVersion(props, ctx);
 
         // Domain and UserPoolId are createOnly in the schema: a change to either replaces the
-        // domain, and the prior one is removed once the new one exists. Domain names are unique
+        // domain, and the prior one is deleted once the update commits. Domain names are unique
         // across pools, so a change to UserPoolId alone fails on the create, as it does on AWS,
         // where CloudFormation also creates the replacement before deleting the original. Anything
         // else, a renewed certificate or another managed login version, is applied in place so the
@@ -450,9 +450,6 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         } else {
             ctx.requireCreate(r, props);
             provisioned = cognitoService.createUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
-            if (existing != null) {
-                deleteDomain(existing.getDomain(), existing.getUserPoolId());
-            }
         }
         r.setPhysicalId(domain);
         // Recorded so delete can name the owning pool: DeleteUserPoolDomain needs both.
