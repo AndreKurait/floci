@@ -77,6 +77,7 @@ order:
   - AWS::Events
   - AWS::FIS
   - AWS::KinesisVideo
+  - AWS::Oam
   - AWS::EventsV2
   - AWS::Scheduler
   - AWS::MWAA
@@ -244,6 +245,7 @@ service_labels:
   AWS::FIS: Fault Injection Service
   AWS::DataSync: DataSync
   AWS::KinesisVideo: Kinesis Video Streams
+  AWS::Oam: CloudWatch Observability Access Manager
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -336,6 +338,8 @@ notes:
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
   AWS::KinesisVideo::Stream: '`Ref` returns the name; an update keeps a setting that the template drops and leaves the key: the API that updates a stream takes no `KmsKeyId`'
+  AWS::Oam::Link: '`Ref` returns the ARN; made only when the sink''s policy lets the account link to it'
+  AWS::Oam::Sink: '`Ref` returns the ARN; a Region has one sink, so a sink of another name fails while the first is there; an update keeps a `Policy` that the template drops, as no request takes it away'
   AWS::LakeFormation::DataLakeSettings: '`Ref` returns `<CatalogId>|<UniqueId>`; without `MutationType` it is `APPEND`; an update or a delete takes off the principals that the stack had added, and leaves the default permissions'
   AWS::LakeFormation::Permissions: '`Ref` returns the generated `Id`; an update or a delete revokes what the stack granted'
   AWS::LakeFormation::PrincipalPermissions: '`Ref` returns `<PrincipalIdentifier>|<ResourceIdentifier>`; a delete revokes all that the principal may do with the resource, as on AWS; a changed permission keeps the grant in place'

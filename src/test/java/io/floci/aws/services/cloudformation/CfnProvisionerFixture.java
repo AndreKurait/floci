@@ -221,6 +221,7 @@ import io.floci.aws.services.cloudformation.provisioners.MskCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.NeptuneCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.NetworkFirewallCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.OamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OpenSearchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
@@ -385,6 +386,7 @@ import io.floci.aws.services.mwaa.MwaaKmsKey;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.networkfirewall.NetworkFirewallService;
+import io.floci.aws.services.oam.OamService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -779,6 +781,7 @@ final class CfnProvisionerFixture {
                     mock(IotLoggingService.class), mock(IotTagHandler.class)));
             discovered.add(new DataSyncCfnProvisioner(mock(DataSyncService.class)));
             discovered.add(new KinesisVideoCfnProvisioner(mock(KinesisVideoService.class), mock(RegionResolver.class)));
+            discovered.add(new OamCfnProvisioner(mock(OamService.class)));
             discovered.add(new DataSyncLocationCfnProvisioner(mock(DataSyncService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));

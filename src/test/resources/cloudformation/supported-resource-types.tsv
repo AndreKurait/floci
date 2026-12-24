@@ -389,6 +389,8 @@ AWS::NetworkFirewall::Firewall	NetworkFirewallCfnProvisioner
 AWS::NetworkFirewall::FirewallPolicy	NetworkFirewallCfnProvisioner
 AWS::NetworkFirewall::LoggingConfiguration	NetworkFirewallCfnProvisioner
 AWS::NetworkFirewall::RuleGroup	NetworkFirewallCfnProvisioner
+AWS::Oam::Link	OamCfnProvisioner
+AWS::Oam::Sink	OamCfnProvisioner
 AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
 AWS::OpenSearchService::Domain	OpenSearchCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner

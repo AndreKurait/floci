@@ -573,6 +573,20 @@ PAGES = {
         "ec2", by("ec2:ModifyTransitGatewayVpcAttachment", "Options", "SubnetIds")),
     ("AWS::EC2::TransitGatewayVpcAttachment", UPDATE): TRANSIT_GATEWAY_ATTACHMENT,
     ("AWS::EC2::TransitGatewayVpcAttachment", DELETE): TRANSIT_GATEWAY_ATTACHMENT,
+    # "Identifier": "The ARN of the link to delete", "The ARN of the link that you want to update", "The ARN of the sink
+    # to delete", and "SinkIdentifier": "The ARN of the sink to attach this policy to".
+    ("AWS::Oam::Link", UPDATE): {
+        "page": "https://docs.aws.amazon.com/OAM/latest/APIReference/API_UpdateLink.html",
+        "members": {"Identifier": "Arn"}},
+    ("AWS::Oam::Link", DELETE): {
+        "page": "https://docs.aws.amazon.com/OAM/latest/APIReference/API_DeleteLink.html",
+        "members": {"Identifier": "Arn"}},
+    ("AWS::Oam::Sink", UPDATE): {
+        "page": "https://docs.aws.amazon.com/OAM/latest/APIReference/API_PutSinkPolicy.html",
+        "members": {"SinkIdentifier": "Arn"}},
+    ("AWS::Oam::Sink", DELETE): {
+        "page": "https://docs.aws.amazon.com/OAM/latest/APIReference/API_DeleteSink.html",
+        "members": {"Identifier": "Arn"}},
     ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,

@@ -222,6 +222,8 @@ RESOURCE_TYPES = [
     'AWS::NetworkFirewall::FirewallPolicy',
     'AWS::NetworkFirewall::LoggingConfiguration',
     'AWS::NetworkFirewall::RuleGroup',
+    'AWS::Oam::Link',
+    'AWS::Oam::Sink',
     'AWS::ObservabilityAdmin::TelemetryEnrichment',
     'AWS::OpenSearchService::Domain',
     'AWS::RAM::PrincipalAssociation',

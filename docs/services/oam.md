@@ -58,6 +58,17 @@ Metric and log-group filters are persisted with the link. Updating a filter to `
 
 Floci resolves the account-derived label variables to the local account ID because the emulator has no AWS account email/name directory attached to OAM itself.
 
+## CloudFormation
+
+A stack creates `AWS::Oam::Sink` and `AWS::Oam::Link` with the checks of the API and changes them in place. `Ref` returns
+the ARN, and `Label` of a link is the resolved label. A `Policy` that the template of a sink drops stays, as OAM has no
+request that takes it away. A `LinkConfiguration` that the template of a link drops goes, as in `UpdateLink`. Another sink,
+another `LabelTemplate` or another `Name` makes a new resource. An account has one sink per Region, so a sink cannot get
+another name.
+
+With IAM enforcement on, the stack's caller needs `oam:PutSinkPolicy` for the policy and the action of every other request
+on the ARN of the sink or link.
+
 ## Configuration
 
 | Variable | Default | Description |

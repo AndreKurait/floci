@@ -388,6 +388,8 @@ AWS::NetworkFirewall::Firewall	EndpointIds,FirewallArn,FirewallId,NumberOfAssoci
 AWS::NetworkFirewall::FirewallPolicy	FirewallPolicyArn,FirewallPolicyId	Description,FirewallPolicy,FirewallPolicyName,Tags
 AWS::NetworkFirewall::LoggingConfiguration		EnableMonitoringDashboard,FirewallArn,FirewallName,LoggingConfiguration
 AWS::NetworkFirewall::RuleGroup	RuleGroupArn,RuleGroupId	Capacity,Description,RuleGroup,RuleGroupName,SummaryConfiguration,Tags,Type
+AWS::Oam::Link	Arn,Label	LabelTemplate,LinkConfiguration,ResourceTypes,SinkIdentifier,Tags
+AWS::Oam::Sink	Arn	Name,Policy,Tags
 AWS::ObservabilityAdmin::TelemetryEnrichment	Status	Scope
 AWS::OpenSearchService::Domain	Arn,DomainArn,DomainEndpoint,DomainEndpointV2,DomainEndpoints,Id,ServiceSoftwareOptions	AIMLOptions,AcceptedWarnings,AccessPolicies,AdvancedOptions,AdvancedSecurityOptions,AutomatedSnapshotPauseOptions,ClusterConfig,CognitoOptions,DeploymentStrategyOptions,DomainEndpointOptions,DomainName,EBSOptions,EncryptionAtRestOptions,EngineMode,EngineVersion,IPAddressType,IdentityCenterOptions,LogPublishingOptions,NodeToNodeEncryptionOptions,OffPeakWindowOptions,SkipShardMigrationWait,SnapshotOptions,SoftwareUpdateOptions,Tags,UseCase,VPCOptions
 AWS::Organizations::Account	AccountId,Arn,JoinedMethod,JoinedTimestamp,Paths,State,Status	AccountName,Email,ParentIds,RoleName,Tags

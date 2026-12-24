@@ -825,6 +825,7 @@ public class CloudControlService {
             case "AWS::IoT::ThingGroup" -> "ThingGroupName";
             case "AWS::IoT::ThingPrincipalAttachment" -> "ThingName";
             case "AWS::IoT::ThingType" -> "ThingTypeName";
+            case "AWS::Oam::Link", "AWS::Oam::Sink" -> "Arn";
             default -> "Id";
         };
     }

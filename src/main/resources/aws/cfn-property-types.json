@@ -173,6 +173,8 @@
     "AWS::NetworkFirewall::FirewallPolicy": "AWS::NetworkFirewall::FirewallPolicy",
     "AWS::NetworkFirewall::LoggingConfiguration": "AWS::NetworkFirewall::LoggingConfiguration",
     "AWS::NetworkFirewall::RuleGroup": "AWS::NetworkFirewall::RuleGroup",
+    "AWS::Oam::Link": "AWS::Oam::Link",
+    "AWS::Oam::Sink": "AWS::Oam::Sink",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::OpenSearchService::Domain": "AWS::OpenSearchService::Domain",
     "AWS::RAM::PrincipalAssociation": "AWS::RAM::PrincipalAssociation",
@@ -19457,6 +19459,109 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^.*$"
+    },
+    "AWS::Oam::Link": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Oam::Link.Arn",
+        "Label": "String",
+        "LabelTemplate": "AWS::Oam::Link.LabelTemplate",
+        "ResourceTypes": "AWS::Oam::Link.ResourceTypes",
+        "SinkIdentifier": "AWS::Oam::Link.SinkIdentifier",
+        "LinkConfiguration": "AWS::Oam::Link/LinkConfiguration",
+        "Tags": "AWS::Oam::Link.Tags"
+      },
+      "required": [
+        "ResourceTypes",
+        "SinkIdentifier"
+      ]
+    },
+    "AWS::Oam::Link.Arn": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::Oam::Link.LabelTemplate": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Oam::Link.ResourceTypes": {
+      "type": "list",
+      "member": "AWS::Oam::Link/ResourceType",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Oam::Link.SinkIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::Oam::Link.Tags": {
+      "type": "map",
+      "value": "AWS::Oam::Link.Tags.*"
+    },
+    "AWS::Oam::Link.Tags.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^(?!aws:.*).{0,256}$"
+    },
+    "AWS::Oam::Link/LinkConfiguration": {
+      "type": "structure",
+      "members": {
+        "MetricConfiguration": "AWS::Oam::Link/LinkFilter",
+        "LogGroupConfiguration": "AWS::Oam::Link/LinkFilter"
+      }
+    },
+    "AWS::Oam::Link/LinkFilter": {
+      "type": "structure",
+      "members": {
+        "Filter": "AWS::Oam::Link/LinkFilter.Filter"
+      },
+      "required": [
+        "Filter"
+      ]
+    },
+    "AWS::Oam::Link/LinkFilter.Filter": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "AWS::Oam::Link/ResourceType": {
+      "type": "string"
+    },
+    "AWS::Oam::Sink": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Oam::Sink.Arn",
+        "Name": "AWS::Oam::Sink.Name",
+        "Policy": "Json",
+        "Tags": "AWS::Oam::Sink.Tags"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Oam::Sink.Arn": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::Oam::Sink.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[a-zA-Z0-9_.-]+$"
+    },
+    "AWS::Oam::Sink.Tags": {
+      "type": "map",
+      "value": "AWS::Oam::Sink.Tags.*"
+    },
+    "AWS::Oam::Sink.Tags.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^(?!aws:.*).{0,256}$"
     },
     "AWS::ObservabilityAdmin::TelemetryEnrichment": {
       "type": "structure",

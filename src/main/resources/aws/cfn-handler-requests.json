@@ -22340,6 +22340,120 @@
         ]
       }
     },
+    "AWS::Oam::Link": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "oam:CreateLink",
+            "call": "oam:CreateLink",
+            "members": {
+              "SinkIdentifier": "SinkIdentifier"
+            },
+            "conditions": {
+              "ResourceTypes": "ResourceTypes"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "oam:UpdateLink",
+            "call": "oam:UpdateLink",
+            "members": {
+              "Identifier": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "oam:DeleteLink",
+            "call": "oam:DeleteLink",
+            "members": {
+              "Identifier": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "oam:UntagResource",
+            "call": "oam:UntagResource",
+            "members": {
+              "ResourceArn": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "oam:TagResource",
+            "call": "oam:TagResource",
+            "members": {
+              "ResourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Oam::Sink": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "oam:CreateSink",
+            "call": "oam:CreateSink",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "oam:PutSinkPolicy",
+            "call": "oam:PutSinkPolicy",
+            "members": {
+              "SinkIdentifier": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "oam:DeleteSink",
+            "call": "oam:DeleteSink",
+            "members": {
+              "Identifier": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "oam:UntagResource",
+            "call": "oam:UntagResource",
+            "members": {
+              "ResourceArn": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "oam:TagResource",
+            "call": "oam:TagResource",
+            "members": {
+              "ResourceArn": "Arn"
+            }
+          }
+        ]
+      },
+      "creating": {
+        "Policy": [
+          {
+            "action": "oam:PutSinkPolicy",
+            "call": "oam:PutSinkPolicy"
+          }
+        ]
+      }
+    },
     "AWS::ObservabilityAdmin::TelemetryEnrichment": {
       "identifier": [
         "Scope"

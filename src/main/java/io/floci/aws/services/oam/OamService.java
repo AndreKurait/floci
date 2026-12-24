@@ -174,6 +174,21 @@ public class OamService implements StoredResourceArns {
         return link;
     }
 
+    /** Gives a sink the policy {@code earlier} has, one read before an update, or none. */
+    public void restoreSink(OamSink earlier) {
+        OamSink sink = getOwnedSink(earlier.getArn());
+        sink.setPolicy(earlier.getPolicy());
+        sinks.put(sink.getArn(), sink);
+    }
+
+    /** Gives a link what {@code earlier} shares, one read before an update, which its sink's policy let it have. */
+    public void restoreLink(OamLink earlier) {
+        OamLink link = getLink(earlier.getArn());
+        link.setResourceTypes(earlier.getResourceTypes());
+        link.setLinkConfiguration(earlier.getLinkConfiguration());
+        links.put(link.getArn(), link);
+    }
+
     public void deleteLink(String identifier) {
         OamLink link = getLink(identifier);
         links.delete(link.getArn());

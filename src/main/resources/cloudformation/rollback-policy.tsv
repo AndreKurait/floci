@@ -389,6 +389,8 @@ AWS::NetworkFirewall::Firewall	own
 AWS::NetworkFirewall::FirewallPolicy	own
 AWS::NetworkFirewall::LoggingConfiguration	own
 AWS::NetworkFirewall::RuleGroup	own
+AWS::Oam::Link	own
+AWS::Oam::Sink	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::OpenSearchService::Domain	own
 AWS::Organizations::Account	own

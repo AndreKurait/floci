@@ -160,6 +160,8 @@ AWS::MSK::BatchScramSecret
 AWS::MSK::ServerlessCluster
 AWS::MWAA::Environment
 AWS::MemoryDB::Cluster
+AWS::Oam::Link
+AWS::Oam::Sink
 AWS::ObservabilityAdmin::TelemetryEnrichment
 AWS::OpenSearchService::Domain
 AWS::Organizations::Organization

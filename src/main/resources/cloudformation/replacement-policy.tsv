@@ -389,6 +389,8 @@ AWS::NetworkFirewall::Firewall	engine
 AWS::NetworkFirewall::FirewallPolicy	engine
 AWS::NetworkFirewall::LoggingConfiguration	engine
 AWS::NetworkFirewall::RuleGroup	engine
+AWS::Oam::Link	engine
+AWS::Oam::Sink	engine
 AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
 AWS::OpenSearchService::Domain	engine
 AWS::Organizations::Account	unchecked:not read yet

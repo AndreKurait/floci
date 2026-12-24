@@ -1786,6 +1786,13 @@
     "RuleGroupName",
     "Type"
   ],
+  "AWS::Oam::Link": [
+    "LabelTemplate",
+    "SinkIdentifier"
+  ],
+  "AWS::Oam::Sink": [
+    "Name"
+  ],
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"
   ],
