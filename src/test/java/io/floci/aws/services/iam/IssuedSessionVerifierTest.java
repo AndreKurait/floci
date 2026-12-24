@@ -470,6 +470,14 @@ class IssuedSessionVerifierTest {
         assertThrows(IllegalArgumentException.class, () -> verifier.verify(request));
     }
 
+    @Test
+    void verifiesASigningNameWithADot() throws Exception {
+        assertEquals("ASSUMED_ROLE", verifier.verify(
+                proof("20261008T120000Z", "20261008/us-gov-west-1/jobs.example/aws4_request")).kind());
+        assertEquals("ASSUMED_ROLE", verifier.verify(
+                sigV4aProof("20261008/jobs.example/aws4_request", "dummy-secret")).kind());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"unmarked", "lambda", "ec2", "ecs", "presigned", "expired", "nonexpiring", "role-replaced",
             "role-deleted", "origin-missing", "secret-missing", "token-missing"})
