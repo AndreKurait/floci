@@ -104,6 +104,7 @@ RESOURCE_TYPES = [
     'AWS::CloudFront::KeyValueStore',
     'AWS::CloudFront::MonitoringSubscription',
     'AWS::CloudFront::RealtimeLogConfig',
+    'AWS::CloudWatch::AnomalyDetector',
     'AWS::CloudWatch::OTelEnrichment',
     'AWS::CloudWatch::ResourceMetricsConfiguration',
     'AWS::CodeArtifact::Domain',

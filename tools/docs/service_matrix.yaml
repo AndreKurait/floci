@@ -193,6 +193,7 @@ action_count_sources:
     sources:
       - services/cloudwatch/metrics/CloudWatchMetricsJsonHandler.java
       - services/cloudwatch/metrics/CloudWatchMetricsQueryHandler.java
+      - services/cloudwatch/metrics/CloudWatchAnomalyDetectorsHandler.java
   codebuild: services/codebuild/CodeBuildJsonHandler.java
   codedeploy: services/codedeploy/CodeDeployJsonHandler.java
   codepipeline:

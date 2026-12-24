@@ -6527,6 +6527,31 @@
         ]
       }
     },
+    "AWS::CloudWatch::AnomalyDetector": {
+      "identifier": [
+        "AnomalyDetectorId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cloudwatch:PutAnomalyDetector",
+            "call": "cloudwatch:PutAnomalyDetector"
+          }
+        ],
+        "update": [
+          {
+            "action": "cloudwatch:PutAnomalyDetector",
+            "call": "cloudwatch:PutAnomalyDetector"
+          }
+        ],
+        "delete": [
+          {
+            "action": "cloudwatch:DeleteAnomalyDetector",
+            "call": "cloudwatch:DeleteAnomalyDetector"
+          }
+        ]
+      }
+    },
     "AWS::CloudWatch::CompositeAlarm": {
       "identifier": [
         "AlarmName"

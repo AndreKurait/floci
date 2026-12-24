@@ -34,7 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rpc-v2-cbor-timestamps.json"
 
 # The RPC v2 service name (the JSON targetPrefix) and the botocore model of each JSON 1.1 service Floci answers
-# over Smithy RPC v2 CBOR through its JSON 1.1 handler.
+# over Smithy RPC v2 CBOR through its JSON 1.1 handler, and CloudWatch, whose JSON is 1.0.
 SERVICES: dict[str, str] = {
     "ACMPrivateCA": "acm-pca",
     "AWS242ServiceCatalogService": "servicecatalog",
@@ -46,6 +46,7 @@ SERVICES: dict[str, str] = {
     "CodePipeline_20150709": "codepipeline",
     "Comprehend_20171127": "comprehend",
     "FmrsService": "datasync",
+    "GraniteServiceVersion20100801": "cloudwatch",
     "NetworkFirewall_20201112": "network-firewall",
     "Route53AutoNaming_v20170314": "servicediscovery",
     "Textract": "textract",

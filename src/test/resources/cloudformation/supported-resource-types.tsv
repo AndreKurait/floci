@@ -124,6 +124,7 @@ AWS::CloudFront::RealtimeLogConfig	CloudFrontMonitoringCfnProvisioner
 AWS::CloudFront::ResponseHeadersPolicy	CloudFrontCfnProvisioner
 AWS::CloudTrail::Trail	CloudTrailCfnProvisioner
 AWS::CloudWatch::Alarm	CloudWatchCfnProvisioner
+AWS::CloudWatch::AnomalyDetector	CloudWatchAnomalyDetectorCfnProvisioner
 AWS::CloudWatch::CompositeAlarm	CloudWatchCompositeAlarmCfnProvisioner
 AWS::CloudWatch::Dashboard	CloudWatchDashboardCfnProvisioner
 AWS::CloudWatch::InsightRule	CloudWatchInsightRuleCfnProvisioner

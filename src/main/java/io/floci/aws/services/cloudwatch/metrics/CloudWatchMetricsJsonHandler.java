@@ -73,6 +73,7 @@ public class CloudWatchMetricsJsonHandler {
     private final CloudWatchMetricStreamsService metricStreamsService;
     private final ObjectMapper objectMapper;
     private final CloudWatchInsightRulesHandler insightRules;
+    private final CloudWatchAnomalyDetectorsHandler anomalyDetectors;
 
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
                                         CloudWatchDashboardsService dashboardsService,
@@ -87,7 +88,7 @@ public class CloudWatchMetricsJsonHandler {
                                         CloudWatchDashboardsService dashboardsService,
                                         CloudWatchMetricStreamsService metricStreamsService,
                                         ObjectMapper objectMapper, CloudWatchInsightRulesHandler insightRules) {
-        this(metricsService, dashboardsService, metricStreamsService, objectMapper, insightRules, null, null);
+        this(metricsService, dashboardsService, metricStreamsService, objectMapper, insightRules, null, null, null);
     }
 
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
@@ -95,7 +96,8 @@ public class CloudWatchMetricsJsonHandler {
                                         CloudWatchMetricStreamsService metricStreamsService,
                                         ObjectMapper objectMapper, OTelEnrichmentService otelEnrichment,
                                         ResourceMetricsConfigurationService resourceMetrics) {
-        this(metricsService, dashboardsService, metricStreamsService, objectMapper, null, otelEnrichment, resourceMetrics);
+        this(metricsService, dashboardsService, metricStreamsService, objectMapper, null, null, otelEnrichment,
+                resourceMetrics);
     }
 
     @Inject
@@ -104,6 +106,7 @@ public class CloudWatchMetricsJsonHandler {
                                         CloudWatchMetricStreamsService metricStreamsService,
                                         ObjectMapper objectMapper,
                                         CloudWatchInsightRulesHandler insightRules,
+                                        CloudWatchAnomalyDetectorsHandler anomalyDetectors,
                                         OTelEnrichmentService otelEnrichment,
                                         ResourceMetricsConfigurationService resourceMetrics) {
         this.metricsService = metricsService;
@@ -111,6 +114,7 @@ public class CloudWatchMetricsJsonHandler {
         this.metricStreamsService = metricStreamsService;
         this.objectMapper = objectMapper;
         this.insightRules = insightRules;
+        this.anomalyDetectors = anomalyDetectors;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
     }
@@ -119,6 +123,9 @@ public class CloudWatchMetricsJsonHandler {
         String normalizedAction = action.substring(0, 1).toUpperCase() + action.substring(1);
         if (insightRules != null && insightRules.handles(normalizedAction, JsonNodes.asText(request.path("ResourceARN"), null))) {
             return insightRules.json(normalizedAction, request, region);
+        }
+        if (anomalyDetectors != null && CloudWatchAnomalyDetectorsHandler.handles(normalizedAction)) {
+            return anomalyDetectors.json(normalizedAction, request, region);
         }
         return switch (normalizedAction) {
             case "PutMetricData" -> handlePutMetricData(request, region);

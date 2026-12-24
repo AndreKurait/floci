@@ -66,6 +66,7 @@ public class CloudWatchMetricsQueryHandler {
     private final CloudWatchDashboardsService dashboardsService;
     private final CloudWatchMetricStreamsService metricStreamsService;
     private final CloudWatchInsightRulesHandler insightRules;
+    private final CloudWatchAnomalyDetectorsHandler anomalyDetectors;
 
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
                                          CloudWatchDashboardsService dashboardsService,
@@ -79,7 +80,7 @@ public class CloudWatchMetricsQueryHandler {
                                          CloudWatchDashboardsService dashboardsService,
                                          CloudWatchMetricStreamsService metricStreamsService,
                                          CloudWatchInsightRulesHandler insightRules) {
-        this(metricsService, dashboardsService, metricStreamsService, insightRules, null, null);
+        this(metricsService, dashboardsService, metricStreamsService, insightRules, null, null, null);
     }
 
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
@@ -87,7 +88,7 @@ public class CloudWatchMetricsQueryHandler {
                                          CloudWatchMetricStreamsService metricStreamsService,
                                          OTelEnrichmentService otelEnrichment,
                                          ResourceMetricsConfigurationService resourceMetrics) {
-        this(metricsService, dashboardsService, metricStreamsService, null, otelEnrichment, resourceMetrics);
+        this(metricsService, dashboardsService, metricStreamsService, null, null, otelEnrichment, resourceMetrics);
     }
 
     @Inject
@@ -95,12 +96,14 @@ public class CloudWatchMetricsQueryHandler {
                                          CloudWatchDashboardsService dashboardsService,
                                          CloudWatchMetricStreamsService metricStreamsService,
                                          CloudWatchInsightRulesHandler insightRules,
+                                         CloudWatchAnomalyDetectorsHandler anomalyDetectors,
                                          OTelEnrichmentService otelEnrichment,
                                          ResourceMetricsConfigurationService resourceMetrics) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.insightRules = insightRules;
+        this.anomalyDetectors = anomalyDetectors;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
     }
@@ -117,6 +120,9 @@ public class CloudWatchMetricsQueryHandler {
         }
         if (insightRules != null && insightRules.handles(normalizedAction, params.getFirst("ResourceARN"))) {
             return insightRules.query(normalizedAction, params, region);
+        }
+        if (anomalyDetectors != null && CloudWatchAnomalyDetectorsHandler.handles(normalizedAction)) {
+            return anomalyDetectors.query(normalizedAction, params, region);
         }
         return switch (normalizedAction) {
             case "PutMetricData" -> handlePutMetricData(params, region);

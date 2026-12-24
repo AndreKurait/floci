@@ -753,8 +753,24 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     }
 
     MetricMath alarmMath(MetricAlarm alarm) {
+        MetricMath plan = metricMath(queries(alarm.getMetrics()));
+        plan.alarmPeriod(bandOf(alarm, plan));
+        return plan;
+    }
+
+    /** Refuses the queries of a metric math anomaly detector unless one of them returns its data, a time series. */
+    void requireOneSeries(List<AlarmMetricDataQuery> metrics) {
+        List<MetricDataQuery> queries = queries(metrics);
+        metricMath(queries);
+        if (queries.stream().filter(MetricDataQuery::returnData).count() != 1) {
+            throw CloudWatchMetricsException.invalidParameterValue(
+                    "A metric math anomaly detector must have exactly one ReturnData query.");
+        }
+    }
+
+    private static List<MetricDataQuery> queries(List<AlarmMetricDataQuery> metrics) {
         List<MetricDataQuery> queries = new ArrayList<>();
-        for (AlarmMetricDataQuery query : alarm.getMetrics()) {
+        for (AlarmMetricDataQuery query : metrics) {
             if (query == null) {
                 throw CloudWatchMetricsException.invalidParameterValue("Metric queries cannot be null.");
             }
@@ -774,9 +790,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             queries.add(new MetricDataQuery(query.id(), stat, query.expression(), query.label(),
                     !Boolean.FALSE.equals(query.returnData()), query.period(), query.accountId()));
         }
-        MetricMath plan = metricMath(queries);
-        plan.alarmPeriod(bandOf(alarm, plan));
-        return plan;
+        return queries;
     }
 
     /** The band of an alarm on an anomaly detection model, or null. */

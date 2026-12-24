@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_rpcv2_cbor_timestamps.py",
-    "botocore": "botocore 1.44.17 (installed package)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "services": {
     "ACMPrivateCA": [
@@ -97,6 +97,23 @@
       "LaunchTime",
       "StartTime",
       "StatusUpdateTime"
+    ],
+    "GraniteServiceVersion20100801": [
+      "AlarmConfigurationUpdatedTimestamp",
+      "CreatedAt",
+      "CreationDate",
+      "EndDate",
+      "EndTime",
+      "ExpireDate",
+      "LastModified",
+      "LastUpdateDate",
+      "LastUpdatedTimestamp",
+      "StartDate",
+      "StartTime",
+      "StateTransitionedTimestamp",
+      "StateUpdatedTimestamp",
+      "Timestamp",
+      "UpdatedAt"
     ],
     "NetworkFirewall_20201112": [
       "CreateTime",

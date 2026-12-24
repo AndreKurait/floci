@@ -359,6 +359,7 @@ notes:
   AWS::GlobalAccelerator::Accelerator: '`Ref` returns the ARN; it is disabled and then deleted; Floci routes no traffic through it and writes no flow logs'
   AWS::GlobalAccelerator::EndpointGroup: '`Ref` returns the ARN; a setting that the template drops takes its documented default; an endpoint''s `AttachmentArn` is ignored, as Floci has no cross-account attachments'
   AWS::GlobalAccelerator::Listener: '`Ref` returns the ARN'
+  AWS::CloudWatch::AnomalyDetector: '`Ref` returns the id; the metric or the metric math replaces it, the rest changes in place; no model is trained, so it stays `PENDING_TRAINING`'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region

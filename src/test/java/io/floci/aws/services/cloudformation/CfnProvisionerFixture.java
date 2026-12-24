@@ -98,6 +98,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudFrontMonitoringCfn
 import io.floci.aws.services.cloudformation.provisioners.CloudMapCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudMapInstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudTrailCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudWatchAnomalyDetectorCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCompositeAlarmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchDashboardCfnProvisioner;
@@ -354,6 +355,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionAdmissionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchAnomalyDetectorsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
@@ -949,6 +951,8 @@ final class CfnProvisionerFixture {
             if (cloudWatchDashboardsService != null) {
                 discovered.add(new CloudWatchMetricStreamCfnProvisioner(mock(CloudWatchMetricStreamsService.class)));
                 discovered.add(new CloudWatchDashboardCfnProvisioner(cloudWatchDashboardsService));
+                discovered.add(new CloudWatchAnomalyDetectorCfnProvisioner(
+                        mock(CloudWatchAnomalyDetectorsService.class)));
             }
             if (cloudWatchInsightRulesService != null) {
                 discovered.add(new CloudWatchInsightRuleCfnProvisioner(cloudWatchInsightRulesService));

@@ -953,6 +953,9 @@ returns HTTP 404.
 | `SetAlarmState` | Manually set alarm state |
 | `DescribeAlarmHistory` | List alarm state transitions and configuration changes (see [Alarm history](#alarm-history)) |
 | `DescribeAlarmContributors` | List the contributors in `ALARM` of a PromQL alarm (see [PromQL alarms](#promql-alarms)) |
+| `PutAnomalyDetector` | Create an anomaly detection model, or replace how it is trained (see [Anomaly detectors](#anomaly-detectors)) |
+| `DescribeAnomalyDetectors` | List anomaly detection models, by id or by metric |
+| `DeleteAnomalyDetector` | Delete an anomaly detection model |
 | `PutMetricStream` | Create or update a metric stream definition |
 | `GetMetricStream` | Read a metric stream definition |
 | `ListMetricStreams` | List metric streams |
@@ -1672,6 +1675,25 @@ points, and the series a request's expressions compute (arithmetic, functions of
 `SERVICE_QUOTA` results) to 1008000 points in total; AWS paginates larger `GetMetricData` results, while Floci
 refuses them.
 `SetAlarmState` remains available for manual transitions and holds its state for up to 60 seconds, as described above.
+
+### Anomaly detectors {#anomaly-detectors}
+
+`PutAnomalyDetector`, `DescribeAnomalyDetectors` and `DeleteAnomalyDetector` keep the anomaly detection
+models of an account and Region, over Query, JSON and CBOR. A model is on one metric and statistic, named in
+`SingleMetricAnomalyDetector` or in the former top-level parameters, or on the metric math of
+`MetricMathAnomalyDetector`. A put on a metric that has a model replaces its `Configuration` and
+`MetricCharacteristics` and keeps its `AnomalyDetectorId`. The order of the dimensions makes no difference.
+`DescribeAnomalyDetectors` lists models on single metrics unless `AnomalyDetectorTypes` asks for `METRIC_MATH`,
+and leaves out an id that no model has.
+
+Floci trains no model, so `StateValue` stays `PENDING_TRAINING` and the band has no values (see
+[Metric math and alarms](#metric-math-and-alarms)). A metric of another account is refused. An alarm on a band
+makes no model of its own.
+
+`AWS::CloudWatch::AnomalyDetector` makes the model of its metric, and fails with `AlreadyExists` when the metric
+has one. `Ref` and `Fn::GetAtt` `AnomalyDetectorId` return the id. A change to `Configuration` is made in place,
+and so is one to `MetricCharacteristics`, as the metric can have no second model; a change of the metric
+replaces the model. A time range without an offset is read as UTC.
 
 ### DescribeAlarms filters {#describealarms-filters}
 

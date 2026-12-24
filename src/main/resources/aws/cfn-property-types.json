@@ -55,6 +55,7 @@
     "AWS::CloudFront::KeyValueStore": "AWS::CloudFront::KeyValueStore",
     "AWS::CloudFront::MonitoringSubscription": "AWS::CloudFront::MonitoringSubscription",
     "AWS::CloudFront::RealtimeLogConfig": "AWS::CloudFront::RealtimeLogConfig",
+    "AWS::CloudWatch::AnomalyDetector": "AWS::CloudWatch::AnomalyDetector",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::CodeArtifact::Domain": "AWS::CodeArtifact::Domain",
@@ -6685,6 +6686,229 @@
         "RoleArn",
         "StreamArn"
       ]
+    },
+    "AWS::CloudWatch::AnomalyDetector": {
+      "type": "structure",
+      "members": {
+        "MetricCharacteristics": "AWS::CloudWatch::AnomalyDetector/MetricCharacteristics",
+        "AnomalyDetectorId": "String",
+        "MetricName": "AWS::CloudWatch::AnomalyDetector.MetricName",
+        "Stat": "AWS::CloudWatch::AnomalyDetector.Stat",
+        "Configuration": "AWS::CloudWatch::AnomalyDetector/MetricConfiguration",
+        "MetricMathAnomalyDetector": "AWS::CloudWatch::AnomalyDetector/MetricMathAnomalyDetector",
+        "Dimensions": "AWS::CloudWatch::AnomalyDetector.Dimensions",
+        "Namespace": "AWS::CloudWatch::AnomalyDetector.Namespace",
+        "SingleMetricAnomalyDetector": "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector"
+      }
+    },
+    "AWS::CloudWatch::AnomalyDetector.Dimensions": {
+      "type": "list",
+      "member": "AWS::CloudWatch::AnomalyDetector/Dimension",
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::CloudWatch::AnomalyDetector.MetricName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::AnomalyDetector.Namespace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "[^:].*"
+    },
+    "AWS::CloudWatch::AnomalyDetector.Stat": {
+      "type": "string",
+      "pattern": "^(Minimum|Maximum|Sum|Average|SampleCount|(p|tm)[0-9]{1,2}|(p|tm)[0-9]{1,2}\\.[0-9]{1,2}|(p|tm)100)$"
+    },
+    "AWS::CloudWatch::AnomalyDetector/Dimension": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::CloudWatch::AnomalyDetector/Dimension.Value",
+        "Name": "AWS::CloudWatch::AnomalyDetector/Dimension.Name"
+      },
+      "required": [
+        "Value",
+        "Name"
+      ]
+    },
+    "AWS::CloudWatch::AnomalyDetector/Dimension.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::AnomalyDetector/Dimension.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::CloudWatch::AnomalyDetector/Metric": {
+      "type": "structure",
+      "members": {
+        "MetricName": "AWS::CloudWatch::AnomalyDetector/Metric.MetricName",
+        "Dimensions": "AWS::CloudWatch::AnomalyDetector/Metric.Dimensions",
+        "Namespace": "AWS::CloudWatch::AnomalyDetector/Metric.Namespace"
+      },
+      "required": [
+        "MetricName",
+        "Namespace"
+      ]
+    },
+    "AWS::CloudWatch::AnomalyDetector/Metric.Dimensions": {
+      "type": "list",
+      "member": "AWS::CloudWatch::AnomalyDetector/Dimension",
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::CloudWatch::AnomalyDetector/Metric.MetricName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::AnomalyDetector/Metric.Namespace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "[^:].*"
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricCharacteristics": {
+      "type": "structure",
+      "members": {
+        "PeriodicSpikes": "Boolean"
+      }
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricConfiguration": {
+      "type": "structure",
+      "members": {
+        "MetricTimeZone": "String",
+        "ExcludedTimeRanges": "AWS::CloudWatch::AnomalyDetector/MetricConfiguration.ExcludedTimeRanges",
+        "AdaptationSpeed": "String",
+        "OutlierFilteringStrength": "String"
+      }
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricConfiguration.ExcludedTimeRanges": {
+      "type": "list",
+      "member": "AWS::CloudWatch::AnomalyDetector/Range",
+      "uniqueItems": false
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricDataQuery": {
+      "type": "structure",
+      "members": {
+        "AccountId": "AWS::CloudWatch::AnomalyDetector/MetricDataQuery.AccountId",
+        "ReturnData": "Boolean",
+        "Expression": "AWS::CloudWatch::AnomalyDetector/MetricDataQuery.Expression",
+        "MetricStat": "AWS::CloudWatch::AnomalyDetector/MetricStat",
+        "Label": "String",
+        "Period": "Integer",
+        "Id": "AWS::CloudWatch::AnomalyDetector/MetricDataQuery.Id"
+      },
+      "required": [
+        "Id"
+      ]
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricDataQuery.AccountId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricDataQuery.Expression": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricDataQuery.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricMathAnomalyDetector": {
+      "type": "structure",
+      "members": {
+        "MetricDataQueries": "AWS::CloudWatch::AnomalyDetector/MetricMathAnomalyDetector.MetricDataQueries"
+      }
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricMathAnomalyDetector.MetricDataQueries": {
+      "type": "list",
+      "member": "AWS::CloudWatch::AnomalyDetector/MetricDataQuery",
+      "uniqueItems": false
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricStat": {
+      "type": "structure",
+      "members": {
+        "Period": "Integer",
+        "Metric": "AWS::CloudWatch::AnomalyDetector/Metric",
+        "Stat": "AWS::CloudWatch::AnomalyDetector/MetricStat.Stat",
+        "Unit": "AWS::CloudWatch::AnomalyDetector/MetricStat.Unit"
+      },
+      "required": [
+        "Stat",
+        "Period",
+        "Metric"
+      ]
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricStat.Stat": {
+      "type": "string",
+      "pattern": "^(Minimum|Maximum|Sum|Average|SampleCount|(p|tm)[0-9]{1,2}|(p|tm)[0-9]{1,2}\\.[0-9]{1,2}|(p|tm)100)$"
+    },
+    "AWS::CloudWatch::AnomalyDetector/MetricStat.Unit": {
+      "type": "string",
+      "pattern": "^(Seconds|Microseconds|Milliseconds|Bytes|Kilobytes|Megabytes|Gigabytes|Terabytes|Bits|Kilobits|Megabits|Gigabits|Terabits|Percent|Count|Bytes/Second|Kilobytes/Second|Megabytes/Second|Gigabytes/Second|Terabytes/Second|Bits/Second|Kilobits/Second|Megabits/Second|Gigabits/Second|Terabits/Second|Count/Second|None)$"
+    },
+    "AWS::CloudWatch::AnomalyDetector/Range": {
+      "type": "structure",
+      "members": {
+        "EndTime": "AWS::CloudWatch::AnomalyDetector/Range.EndTime",
+        "StartTime": "AWS::CloudWatch::AnomalyDetector/Range.StartTime"
+      },
+      "required": [
+        "EndTime",
+        "StartTime"
+      ]
+    },
+    "AWS::CloudWatch::AnomalyDetector/Range.EndTime": {
+      "type": "string",
+      "pattern": "^([0-9]{4})-([0-1][0-9])-([0-3][0-9])T([0-1][0-9]|[2][0-3]):([0-5][0-9]):([0-5][0-9])$"
+    },
+    "AWS::CloudWatch::AnomalyDetector/Range.StartTime": {
+      "type": "string",
+      "pattern": "^([0-9]{4})-([0-1][0-9])-([0-3][0-9])T([0-1][0-9]|[2][0-3]):([0-5][0-9]):([0-5][0-9])$"
+    },
+    "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector": {
+      "type": "structure",
+      "members": {
+        "MetricName": "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.MetricName",
+        "Dimensions": "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.Dimensions",
+        "AccountId": "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.AccountId",
+        "Stat": "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.Stat",
+        "Namespace": "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.Namespace"
+      }
+    },
+    "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.AccountId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.Dimensions": {
+      "type": "list",
+      "member": "AWS::CloudWatch::AnomalyDetector/Dimension",
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.MetricName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.Namespace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "[^:].*"
+    },
+    "AWS::CloudWatch::AnomalyDetector/SingleMetricAnomalyDetector.Stat": {
+      "type": "string",
+      "pattern": "^(Minimum|Maximum|Sum|Average|SampleCount|(p|tm)[0-9]{1,2}|(p|tm)[0-9]{1,2}\\.[0-9]{1,2}|(p|tm)100)$"
     },
     "AWS::CloudWatch::OTelEnrichment": {
       "type": "structure",
