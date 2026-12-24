@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
@@ -29,6 +30,8 @@ class AwsJsonCborServiceRoutingIntegrationTest {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
+    /** An account no other test uses: a listed resource's timestamps are written differently in JSON and CBOR. */
+    private static final String ACCOUNT = "731000000205";
     private static final Set<String> JSON_1_0_SERVICES = Set.of(
             "dynamodb", "sqs", "sns", "states", "swf", "monitoring", "paymentcryptography",
             "cloudcontrol", "network-firewall", "verifiedpermissions", "bcm-pricing-calculator",
@@ -76,8 +79,8 @@ class AwsJsonCborServiceRoutingIntegrationTest {
             operation("lightsail", "GetInstances"),
             operation("cloudcontrol", "ListResources", "{\"TypeName\":\"AWS::S3::Bucket\"}"),
             Map.entry("sso", new Operation("DescribeInstance", "{}", 400)),
-            operation("identitystore", "ListUsers", "{\"IdentityStoreId\":\"d-9067f2a3c1\"}"),
-            operation("budgets", "DescribeBudgets", "{\"AccountId\":\"000000000000\"}"),
+            operation("identitystore", "ListUsers", "{\"IdentityStoreId\":\"d-0000000205\"}"),
+            operation("budgets", "DescribeBudgets", "{\"AccountId\":\"" + ACCOUNT + "\"}"),
             operation("application-autoscaling", "DescribeScalableTargets", "{\"ServiceNamespace\":\"ecs\"}"),
             operation("ec2messages", "GetEndpoint"),
             Map.entry("ec2-instance-connect", new Operation("SendSSHPublicKey", "{}", 400)),
@@ -134,6 +137,7 @@ class AwsJsonCborServiceRoutingIntegrationTest {
                 ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1";
         Response json = given()
                 .contentType(jsonContentType)
+                .header("Authorization", EnforcementFixtures.auth(ACCOUNT, service))
                 .header("X-Amz-Target", target)
                 .body(operation.request().getBytes(StandardCharsets.UTF_8))
                 .when().post("/");
@@ -150,6 +154,7 @@ class AwsJsonCborServiceRoutingIntegrationTest {
         Response cbor = given()
                 .contentType("application/cbor")
                 .accept("application/cbor")
+                .header("Authorization", EnforcementFixtures.auth(ACCOUNT, service))
                 .header("smithy-protocol", "rpc-v2-cbor")
                 .body(CBOR.writeValueAsBytes(JSON.readTree(operation.request())))
                 .when().post(path);
