@@ -73,6 +73,9 @@ class CloudFormationLambdaLegacyNameModeTest {
         assertNotEquals(legacyExplicitName, result.getPhysicalId());
         assertTrue(result.getPhysicalId().startsWith(STACK_NAME + "-Function-"),
                 "expected a freshly generated name, got: " + result.getPhysicalId());
+        verify(lambdaService, never()).deleteFunction(anyString(), anyString());
+
+        assertTrue(provisioner.completeUpdate(result, REGION).complete());
         verify(lambdaService).deleteFunction(REGION, legacyExplicitName);
     }
 

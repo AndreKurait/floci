@@ -273,7 +273,7 @@ class CloudFormationReplacementRollbackIntegrationTest {
                 new Replacement("IoT::DomainConfiguration", "DomainConfigurationName", """
                         "ServiceType": "DATA", "Tags": [{"Key": "stack", "Value": "@stack@"}]
                         """, "", (stack, name) -> stack.client(IotClient.builder())
-                        .describeDomainConfiguration(r -> r.domainConfigurationName(name)),
+                        .describeDomainConfiguration(r -> r.domainConfigurationName(name)).toString(),
                         List.of("ResourceNotFoundException")),
                 new Replacement("ApiGateway::DomainName", "DomainName", """
                         "SecurityPolicy": "TLS_1_2", "EndpointConfiguration": {"Types": ["REGIONAL"]}
@@ -282,7 +282,7 @@ class CloudFormationReplacementRollbackIntegrationTest {
                           "Mapping": {"Type": "AWS::ApiGateway::BasePathMapping", "Properties": {
                             "DomainName": {"Ref": "Subject"}, "BasePath": "v1", "RestApiId": {"Ref": "Api"}}}
                         """, (stack, name) -> List.of(
-                        stack.client(ApiGatewayClient.builder()).getDomainName(r -> r.domainName(name)),
+                        stack.client(ApiGatewayClient.builder()).getDomainName(r -> r.domainName(name)).toString(),
                         stack.client(ApiGatewayClient.builder()).getBasePathMappings(r -> r.domainName(name)).items()),
                         List.of("NotFoundException")));
     }

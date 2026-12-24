@@ -67,7 +67,7 @@ class CloudFormationLaunchTemplateIntegrationTest {
 
         // Catches: the old template deleted during the update, with the id groups and fleets hold and every version.
         assertEquals(id, CfnRequests.physicalIdUnauthenticated(renamed.name(), "Lt"));
-        assertEquals(2, ec2Service.describeLaunchTemplateVersions("us-east-1", id, null, List.of()).size());
+        assertEquals(2, ec2Service.describeLaunchTemplateVersions("us-east-1", id, null, List.of("1", "2")).size());
         assertEquals(List.of(oldName), renamedTemplates(oldName, newName));
 
         renamed.update(namedTemplate(newName, ""), "UPDATE_COMPLETE");
