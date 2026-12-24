@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -425,6 +426,35 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertAllowed(update(allowed("sts:GetCallerIdentity"), PRIOR));
         assertAllowed(update(CfnResourceAccesses.unchecked(), PRIOR));
         assertEquals(List.of("provision one", "provision one"), done);
+    }
+
+    /** The request that deletes a client names its user pool, which neither its ID nor its attributes tell. */
+    @Test
+    void aResourceIsDeletedOnlyFromWhatItsTemplatePutItIn() {
+        type = "AWS::Cognito::UserPoolClient";
+        CfnResourceAccess office = CfnResourceAccesses.enforcing("""
+                {"Statement": {"Effect": "Allow", "Action": "cognito-idp:*",
+                  "Resource": "arn:aws:cognito-idp:us-east-1:%s:userpool/us-east-1_office"}}""".formatted(
+                ACCOUNT));
+        String client = "{\"Name\": \"%s\", \"UserPoolId\": \"us-east-1_%s\"}";
+
+        StackResource resource = dispatcher(CfnResourceAccesses.unchecked()).provision("Group", type,
+                mapper.readTree(client.formatted("one", "home")), engine(), REGION, ACCOUNT, "stack");
+        assertAllowed(resource);
+        assertTrue(dispatcher(office).deleteRefusal(resource, REGION).isPresent());
+
+        StackResource moved = dispatcher(office).provision("Group", type,
+                mapper.readTree(client.formatted("two", "office")), engine(), REGION, ACCOUNT, "stack", "one",
+                resource.getAttributes(), event -> { }, mapper.readTree(client.formatted("one", "home")));
+        assertAllowed(moved);
+        assertEquals(Optional.empty(), dispatcher(office).deleteRefusal(moved, REGION));
+
+        failing = true;
+        StackResource failed = dispatcher(office).provision("Group", type,
+                mapper.readTree(client.formatted("two", "office")), engine(), REGION, ACCOUNT, "stack");
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertEquals(Optional.empty(), dispatcher(office).deleteRefusal(failed, REGION));
+        assertTrue(failed.getAttributes().get(CfnHandlerAccess.IDENTIFIER_ATTR).contains("office"));
     }
 
     @Test

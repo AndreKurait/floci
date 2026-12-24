@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -50,6 +51,12 @@ import java.util.stream.Stream;
  * resource may have without it: AWS does not say whether the handler makes a request for a switch or a plain value.
  */
 public final class CfnHandlerAccess {
+
+    /**
+     * What the template said of the primary identifier of the resource where its attributes do not, a JSON object: the
+     * user pool of a client, which the request that deletes the client names and no template gives any more.
+     */
+    public static final String IDENTIFIER_ATTR = "__FlociHandlerIdentifier";
 
     private static final String HIDDEN_PREFIX = "__Floci";
     /** What a request names a resource by that may be any one. */
@@ -208,11 +215,15 @@ public final class CfnHandlerAccess {
     }
 
     private Optional<String> refusal(String resourceType, List<Need> needs, String physicalId,
-                                     Map<String, String> attributes, Function<String, JsonNode> properties,
+                                     Map<String, String> attributes, Function<String, JsonNode> template,
                                      String region) {
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return Optional.empty();
         }
+        String kept = attributes.get(IDENTIFIER_ATTR);
+        JsonNode identifiers = kept == null ? MissingNode.getInstance() : JacksonConfig.jsonMapper().readTree(kept);
+        Function<String, JsonNode> properties = property -> Optional.ofNullable(template.apply(property))
+                .orElseGet(() -> identifiers.get(property));
         ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();
         attributes.forEach((name, value) -> {
             if (!name.startsWith(HIDDEN_PREFIX)) {
@@ -273,6 +284,25 @@ public final class CfnHandlerAccess {
         boolean told = properties.size() == 1 || identified.entrySet().stream().anyMatch(property ->
                 model.has(property.getKey()) || AwsArnUtils.isArn(property.getValue()));
         return told ? identified : Map.of();
+    }
+
+    /**
+     * What {@code properties} say of the primary identifier of a resource of the type, to be kept with one that is made
+     * as {@link #IDENTIFIER_ATTR}, or null where that is one property, which the physical ID tells.
+     */
+    public static String identifier(String resourceType, JsonNode properties, UnaryOperator<JsonNode> resolve) {
+        List<String> identifier = CfnHandlerRequests.identifier(resourceType);
+        if (identifier.size() < 2) {
+            return null;
+        }
+        ObjectNode found = JacksonConfig.jsonMapper().createObjectNode();
+        for (String property : identifier) {
+            JsonNode value = given(properties, resolve).apply(property);
+            if (value != null && value.isString()) {
+                found.set(property, value);
+            }
+        }
+        return found.isEmpty() ? null : found.toString();
     }
 
     /** The ARN the property {@link Need#on} names gives. */

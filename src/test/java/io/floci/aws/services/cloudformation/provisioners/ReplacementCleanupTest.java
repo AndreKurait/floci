@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
@@ -464,7 +465,10 @@ class ReplacementCleanupTest {
             throw new IllegalStateException("DependencyViolation");
         }));
         r.setPhysicalId("subnet-3");
-        ReplacementCleanup.record(r, update("subnet-1"), Map.of("VpcId", "vpc-old", "__FlociUsesGroup", "sg-1"));
+        Map<String, String> old = Map.of("VpcId", "vpc-old", CfnHandlerAccess.IDENTIFIER_ATTR, "{\"A\":\"b\"}");
+        Map<String, String> before = new HashMap<>(old);
+        before.put("__FlociUsesGroup", "sg-1");
+        ReplacementCleanup.record(r, update("subnet-1"), before);
         Map<String, Map<String, String>> known = new HashMap<>();
 
         ReplacementCleanup.refuse(r, (type, id, attributes) -> {
@@ -472,8 +476,10 @@ class ReplacementCleanupTest {
             return Optional.empty();
         });
 
-        assertEquals(Map.of("subnet-1", Map.of("VpcId", "vpc-old"), "subnet-2", Map.of("VpcId", "vpc-attempted")),
-                known);
+        assertEquals(Map.of("subnet-1", old, "subnet-2", Map.of("VpcId", "vpc-attempted")), known);
+        ReplacementCleanup.rollback(r, (type, id, region) -> { });
+        assertEquals(old.get(CfnHandlerAccess.IDENTIFIER_ATTR),
+                r.getAttributes().get(CfnHandlerAccess.IDENTIFIER_ATTR));
     }
 
     @Test

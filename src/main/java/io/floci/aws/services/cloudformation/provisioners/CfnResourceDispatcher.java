@@ -426,11 +426,23 @@ public class CfnResourceDispatcher {
 
     private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
                                   ProvisionContext ctx) {
+        String identifier = CfnHandlerAccess.identifier(resource.getResourceType(), properties,
+                value -> ctx.engine().resolveNode(value));
         try {
             owner.provision(resource, properties, ctx);
         } catch (RuntimeException e) {
+            if (!Objects.equals(resource.getPhysicalId(), ctx.priorPhysicalId())) {
+                identify(resource, identifier);
+            }
             owner.undoFailedCreate(resource, ctx, e);
             throw e;
+        }
+        identify(resource, identifier);
+    }
+
+    private static void identify(StackResource resource, String identifier) {
+        if (identifier != null) {
+            resource.getAttributes().put(CfnHandlerAccess.IDENTIFIER_ATTR, identifier);
         }
     }
 

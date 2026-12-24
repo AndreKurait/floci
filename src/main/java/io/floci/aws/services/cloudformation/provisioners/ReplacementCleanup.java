@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -226,14 +227,16 @@ public final class ReplacementCleanup {
      * live entity's tags as {@link Ec2Tags#recordKeys} writes them. So is an ECR repository's
      * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it, and the
      * {@link CfnWrittenPolicy#CLAIMS_ATTR} by which a resource tells others of its stack what it holds, and the
-     * {@link CodePipelineCfnProvisioner#DISABLED_STAGES_ATTR} that names the stages the stack closed. Other
-     * {@code __Floci} keys are rollback bookkeeping that outlives the revert.
+     * {@link CodePipelineCfnProvisioner#DISABLED_STAGES_ATTR} that names the stages the stack closed, and the
+     * {@link CfnHandlerAccess#IDENTIFIER_ATTR} that names the entity to its service. Other {@code __Floci} keys are
+     * rollback bookkeeping that outlives the revert.
      */
     private static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
                 || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)
                 || key.equals(CfnWrittenPolicy.CLAIMS_ATTR)
-                || key.equals(CodePipelineCfnProvisioner.DISABLED_STAGES_ATTR);
+                || key.equals(CodePipelineCfnProvisioner.DISABLED_STAGES_ATTR)
+                || key.equals(CfnHandlerAccess.IDENTIFIER_ATTR);
     }
 
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */
@@ -583,7 +586,10 @@ public final class ReplacementCleanup {
         return null;
     }
 
-    /** @param attributes those the entity had, whose public ones say what a delete is allowed on ({@link #refuse}) */
+    /**
+     * @param attributes those the entity had, whose public ones and {@link CfnHandlerAccess#IDENTIFIER_ATTR} say what a
+     *                   delete is allowed on ({@link #refuse})
+     */
     private static void addDisplaced(ObjectNode cleanup, String physicalId, String resourceType, String region,
                                      boolean retainable, Map<String, String> attributes) {
         ArrayNode displaced = cleanup.withArray("displaced");
@@ -600,7 +606,7 @@ public final class ReplacementCleanup {
         entry.put("cleanupAttempts", 0);
         ObjectNode known = entry.putObject("attributes");
         attributes.forEach((name, value) -> {
-            if (!name.startsWith("__Floci") && value != null) {
+            if ((!name.startsWith("__Floci") || name.equals(CfnHandlerAccess.IDENTIFIER_ATTR)) && value != null) {
                 known.put(name, value);
             }
         });

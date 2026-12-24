@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -105,6 +106,25 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> changeClient(access, "us-east-1_office"));
         AwsException refused = assertRefused(() -> changeClient(access, "us-east-1_home"));
         assertTrue(refused.getMessage().contains(pools + "us-east-1_home"), refused.getMessage());
+    }
+
+    /** A delete has no template, so what that said of the parent is kept with the resource. */
+    @Test
+    void aChildIsDeletedOnlyFromTheParentItsTemplateNamed() {
+        String client = "AWS::Cognito::UserPoolClient";
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(on("Allow",
+                "cognito-idp:*", "arn:aws:cognito-idp:us-east-1:" + CfnResourceAccesses.ACCOUNT
+                        + ":userpool/us-east-1_office"))));
+
+        for (String pool : List.of("us-east-1_office", "us-east-1_home")) {
+            String identifier = CfnHandlerAccess.identifier(client,
+                    JacksonConfig.jsonMapper().createObjectNode().put("UserPoolId", pool), UnaryOperator.identity());
+            assertEquals("{\"UserPoolId\":\"" + pool + "\"}", identifier);
+            assertEquals(pool.endsWith("home"), access.refusal(client, Work.DELETE, "c1", Map.of("ClientId", "c1",
+                    CfnHandlerAccess.IDENTIFIER_ATTR, identifier), REGION).isPresent(), pool);
+        }
+        assertNull(CfnHandlerAccess.identifier(TABLE_BUCKET, JacksonConfig.jsonMapper().createObjectNode()
+                .put("TableBucketName", "sales"), UnaryOperator.identity()));
     }
 
     /** A delete does not say which cluster, group or function the resource is part of; the stack holds its ARN. */
