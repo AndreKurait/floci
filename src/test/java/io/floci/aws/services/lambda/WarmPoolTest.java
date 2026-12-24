@@ -61,6 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
@@ -401,6 +402,75 @@ class WarmPoolTest {
             verify(containerLauncher, times(1)).stop(second);
             verify(containerLauncher, times(1)).stop(third);
         } finally {
+            pool.shutdown();
+        }
+    }
+
+    // Catches: a call that waits until Docker has taken every idle environment out of its network, and finds none warm.
+    @Test
+    void aSweepTakesFewAtATimeAndTheOthersServeCallsUntilThen() {
+        WarmPool pool = buildPool();
+        when(config.services().lambda().containerIdleTimeoutSeconds()).thenReturn(60);
+        when(containerLauncher.isAlive(any())).thenReturn(true);
+        List<LambdaFunction> functions = Stream.of("a", "b", "c", "d", "e", "f").map(WarmPoolTest::function).toList();
+        when(containerLauncher.launch(any())).thenAnswer(launch -> {
+            String name = launch.<LambdaFunction>getArgument(0).getFunctionName();
+            return new ContainerHandle(name, name, null, ContainerState.WARM);
+        });
+        functions.forEach(function -> pool.release(pool.acquire(function)));
+        clock.advance(Duration.ofSeconds(61));
+        CountDownLatch firstOnes = new CountDownLatch(4);
+        Set<String> stopping = ConcurrentHashMap.newKeySet();
+        AtomicReference<ContainerHandle> called = new AtomicReference<>();
+        doAnswer(stop -> {
+            stopping.add(stop.<ContainerHandle>getArgument(0).getFunctionName());
+            firstOnes.countDown();
+            firstOnes.await(5, TimeUnit.SECONDS);
+            synchronized (called) {
+                if (called.get() == null) {
+                    called.set(pool.acquire(functions.stream()
+                            .filter(function -> !stopping.contains(function.getFunctionName())).findFirst().orElseThrow()));
+                }
+            }
+            return null;
+        }).when(containerLauncher).stop(any());
+        try {
+            pool.evictIdleContainers();
+
+            verify(containerLauncher, times(6)).launch(any());
+            verify(containerLauncher, times(5)).stop(any());
+            verify(containerLauncher, never()).stop(called.get());
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void aSweepLetsACallThatStartsAnEnvironmentGoFirst() throws Exception {
+        WarmPool pool = buildPool();
+        when(config.services().lambda().containerIdleTimeoutSeconds()).thenReturn(60);
+        ContainerHandle idle = new ContainerHandle("idle", "idle", null, ContainerState.WARM);
+        CountDownLatch launching = new CountDownLatch(1);
+        CountDownLatch launched = new CountDownLatch(1);
+        when(containerLauncher.launch(any())).thenReturn(idle).thenAnswer(launch -> {
+            launching.countDown();
+            launched.await();
+            return new ContainerHandle("called", "called", null, ContainerState.WARM);
+        });
+        try {
+            pool.release(pool.acquire(function("idle")));
+            clock.advance(Duration.ofSeconds(61));
+            LambdaFunction called = function("called");
+            Thread.ofVirtual().start(() -> pool.acquire(called));
+            assertTrue(launching.await(5, TimeUnit.SECONDS));
+
+            Thread.ofVirtual().start(pool::evictIdleContainers);
+
+            verify(containerLauncher, after(200).never()).stop(any());
+            launched.countDown();
+            verify(containerLauncher, timeout(5000)).stop(idle);
+        } finally {
+            launched.countDown();
             pool.shutdown();
         }
     }
