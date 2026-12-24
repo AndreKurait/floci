@@ -13,9 +13,11 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
+import io.floci.aws.services.ec2.CallerRelay;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager.CallerTarget;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -28,6 +30,7 @@ import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -889,6 +892,25 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             throw new IllegalStateException("Health probe and target group have different network owners");
         }
         return backendProxy(origin);
+    }
+
+    /**
+     * The target at {@code address} for a connection that has to keep its caller's address: one that reached a node of
+     * the Network Load Balancer itself at {@code dialled}, over IPv4. "Client IP preservation has no effect on inbound
+     * traffic from AWS PrivateLink" (user guide of Network Load Balancers, Target group attributes).
+     */
+    Optional<CallerTarget> callerTarget(String loadBalancerArn, TargetGroup group, String caller, String dialled,
+                                        String address, int port) {
+        if (!frontendsEnabled() || !ElbV2DefaultAttributes.preservesClientAddress(group)
+                || !VpcRoutes.isValidIpv4Address(caller) || !VpcRoutes.isValidIpv4Address(address)) {
+            return Optional.empty();
+        }
+        return frontends.nodeAt(loadBalancerArn, dialled).flatMap(node -> firewall.callerTarget(node, address, port));
+    }
+
+    /** Starts the relay that opens such connections, where the target's namespace has none yet. */
+    void startCallerRelay(SecurityGroupFirewallManager.Namespace target) {
+        CallerRelay.start(lifecycle.getDockerClient(), target);
     }
 
     BackendProxy proxy(TargetGroup group) {

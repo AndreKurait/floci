@@ -1150,12 +1150,12 @@ class SecurityGroupFirewallManagerTest {
                 manager -> manager.createNamespace("ec2", "i-2", "000000000000",
                         "us-east-1", Optional.empty(), Map.of(22, 2202), Map.of(), "127.0.0.1", null, false));
 
-        assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
-                helpers.get(0).linuxOptions().networkSysctls());
+        assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0",
+                CallerRelay.ACCEPT_MARK, "1"), helpers.get(0).linuxOptions().networkSysctls());
         assertEquals(Map.of("net.ipv6.conf.IFNAME.disable_ipv6", "0"),
                 helpers.get(0).linuxOptions().endpointSysctls(),
                 "Docker turns IPv6 off on an IPv4-only network's interface unless its endpoint asks otherwise");
-        assertEquals(Map.of(), helpers.get(1).linuxOptions().networkSysctls(),
+        assertEquals(Map.of(CallerRelay.ACCEPT_MARK, "1"), helpers.get(1).linuxOptions().networkSysctls(),
                 "a helper for an IPv4-only workload keeps Docker's default");
         assertEquals(Map.of(), helpers.get(1).linuxOptions().endpointSysctls());
     }
@@ -1179,8 +1179,12 @@ class SecurityGroupFirewallManagerTest {
         assertEquals(List.of("db.internal:10.0.0.5"), helper.extraHosts(),
                 "workloads get only the entries their service passes, not host.docker.internal");
         assertEquals(List.of("169.254.170.1"), helper.linkLocalIps());
-        assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
-                helper.linuxOptions().networkSysctls());
+        Map<String, String> sysctls = new HashMap<>(Map.of("net.ipv6.conf.all.disable_ipv6", "0",
+                "net.ipv6.conf.default.disable_ipv6", "0"));
+        if (!shared) {
+            sysctls.put(CallerRelay.ACCEPT_MARK, "1");
+        }
+        assertEquals(sysctls, helper.linuxOptions().networkSysctls());
         assertEquals(Map.of("net.ipv6.conf.IFNAME.disable_ipv6", "0"), helper.linuxOptions().endpointSysctls(),
                 "the interface workloads see as eth0 keeps IPv6, so it has its fe80:: address");
         assertTrue(helper.hasNetworkConfiguration());

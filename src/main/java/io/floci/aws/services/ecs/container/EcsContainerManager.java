@@ -39,6 +39,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
+import io.floci.aws.services.ec2.CallerRelay;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -2060,7 +2061,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
             firewallManager.register(new SecurityGroupNftCompiler.Endpoint(regionResolver.getAccountId(),
                     region, eni.getVpcId(), eniId, eni.getPrivateIpAddress(), eni.getIpv6Addresses(),
                     namespace.transportAddress(), namespace.transportIpv6Address(), Set.copyOf(groupIds), groups,
-                    List.of(), false, privateAddresses), namespace.helperId(), prefixLists);
+                    List.of(), false, privateAddresses, CallerRelay.listeners(namespace.transportAddress())),
+                    namespace.helperId(), prefixLists);
             task.setNetworkInterfaceId(eniId);
             task.setPrivateIpAddress(eni.getPrivateIpAddress());
             return new PreparedNetwork(eni, namespace, attached);

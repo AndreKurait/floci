@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -27,6 +28,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.core.SdkBytes;
@@ -34,6 +37,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.DnsEntry;
+import software.amazon.awssdk.services.ec2.model.Instance;
+import software.amazon.awssdk.services.ec2.model.InstanceStateName;
+import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.ServiceConfiguration;
 import software.amazon.awssdk.services.ec2.model.VpcEndpoint;
@@ -63,7 +69,9 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -95,6 +103,8 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
     private static final String VPC_CIDR = "10.90.0.0/16";
     private static final String SUBNET_CIDR = "10.90.1.0/24";
     private static final int FLOCI_PORT = 4566;
+    /** Where a target answers with the address it was called from. */
+    private static final String CALLER = "/cgi-bin/caller";
 
     private final List<Runnable> cleanup = new ArrayList<>();
     private final String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -197,6 +207,14 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         String caller = caller(CONSUMER, consumer, vpc, subnet, provider.certificate());
 
         assertAnswered("from the provider at " + node, caller, host);
+        ElasticLoadBalancingV2Client balancers = client(ElasticLoadBalancingV2Client.builder(), PROVIDER);
+        String targets = balancers.describeTargetGroups(r -> r.loadBalancerArn(provider.arn())).targetGroups()
+                .getFirst().targetGroupArn();
+        preserve(balancers, targets, true);
+        String own = ec2.describeNetworkInterfaces(r -> r.filters(f -> f.name("group-id").values(provider.group())))
+                .networkInterfaces().getFirst().privateIpAddress();
+        assertEquals(own + " at " + node, answer(caller, "https://" + host + CALLER),
+                "a target sees the load balancer behind an endpoint, whatever its group says");
         consumer.revokeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(fromVpc(443)));
         assertNotEquals(0, call(caller, host).exitCode(), "The endpoint answers although its group admits nobody");
     }
@@ -217,7 +235,7 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         List<String> urls = new ArrayList<>();
         for (List<String> groups : List.of(List.of(group), List.<String>of())) {
             String name = (groups.isEmpty() ? "open-" : "guarded-") + suffix;
-            String targets = targets(balancers, name, vpc, server);
+            String targets = targets(balancers, name, vpc, TargetTypeEnum.IP, server);
             LoadBalancer balancer = balancers.createLoadBalancer(r -> r.name(name).type(LoadBalancerTypeEnum.NETWORK)
                     .scheme(LoadBalancerSchemeEnum.INTERNAL).subnets(subnet).securityGroups(groups))
                     .loadBalancers().getFirst();
@@ -238,6 +256,53 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         assertServed(caller, urls.getLast());
     }
 
+    /**
+     * Where the target group preserves its clients' addresses, by default for instances, the target sees whoever calls
+     * it through the load balancer, itself included, and its security group decides on the caller. Switched off, both
+     * are about the load balancer's node, from which the health checks come either way.
+     */
+    @ParameterizedTest
+    @EnumSource(value = TargetTypeEnum.class, names = {"IP", "INSTANCE"})
+    void aTargetSeesItsCallersWhereItsGroupPreservesTheirAddresses(TargetTypeEnum type) throws Exception {
+        Ec2Client ec2 = client(Ec2Client.builder(), PROVIDER);
+        ElasticLoadBalancingV2Client balancers = client(ElasticLoadBalancingV2Client.builder(), PROVIDER);
+        String vpc = vpc(ec2);
+        String subnet = subnet(ec2, vpc);
+        String group = group(ec2, vpc, "target");
+        ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(fromVpc(8080)));
+        Server server = type == TargetTypeEnum.IP ? task(subnet, group) : instance(ec2, subnet, group);
+        String address = server.address();
+        String targets = targets(balancers, "callers-" + suffix, vpc, type, server.id());
+        if (type == TargetTypeEnum.IP) {
+            preserve(balancers, targets, true);
+        }
+        LoadBalancer balancer = balancers.createLoadBalancer(r -> r.name("callers-" + suffix)
+                .type(LoadBalancerTypeEnum.NETWORK).scheme(LoadBalancerSchemeEnum.INTERNAL).subnets(subnet))
+                .loadBalancers().getFirst();
+        balancers.createListener(r -> r.loadBalancerArn(balancer.loadBalancerArn()).port(8080)
+                .protocol(ProtocolEnum.TCP)
+                .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(targets)));
+        awaitHealthy(balancers, targets);
+        String url = "http://" + balancer.dnsName() + ":8080" + CALLER;
+        String caller = caller(PROVIDER, ec2, vpc, subnet, "");
+        String own = get(caller, "http://" + address + ":8080" + CALLER).stdout().replace(" at " + address, "");
+
+        String[] seen = answer(caller, url).split(" at ");
+        String node = seen[1];
+        assertEquals(own, seen[0]);
+        assertEquals(address + " at " + node, answer(server.namespace(), url), "a target that calls itself");
+
+        preserve(balancers, targets, false);
+        assertEquals(node + " at " + node, answer(caller, url));
+        preserve(balancers, targets, true);
+        ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(from(node + "/32")));
+        ec2.revokeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(fromVpc(8080)));
+        assertNotEquals(0, get(caller, url).exitCode(), "The target's group admits the node, but not the caller");
+        ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(from(own + "/32")));
+        assertEquals(own + " at " + node, answer(caller, url));
+        awaitHealthy(balancers, targets);
+    }
+
     /** An internal network load balancer in the provider's account whose TLS listener serves {@link #host}. */
     private record Provider(String vpc, String subnet, String group, String arn, String name, String zone,
                             String certificate) {
@@ -247,7 +312,7 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         ElasticLoadBalancingV2Client balancers = client(ElasticLoadBalancingV2Client.builder(), PROVIDER);
         String vpc = vpc(ec2);
         String subnet = subnet(ec2, vpc);
-        String targets = targets(balancers, "cell-" + suffix, vpc, webServer(ec2, vpc, subnet));
+        String targets = targets(balancers, "cell-" + suffix, vpc, TargetTypeEnum.IP, webServer(ec2, vpc, subnet));
         String group = group(ec2, vpc, "balancer");
         LoadBalancer balancer = balancers.createLoadBalancer(r -> r.name("cell-" + suffix)
                 .type(LoadBalancerTypeEnum.NETWORK).scheme(LoadBalancerSchemeEnum.INTERNAL).subnets(subnet)
@@ -269,17 +334,55 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
     private String webServer(Ec2Client ec2, String vpc, String subnet) {
         String group = group(ec2, vpc, "target");
         ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(fromVpc(8080)));
-        return task(PROVIDER, "target", subnet, group,
-                "mkdir /www; printf healthy > /www/health; printf 'from the provider' > /www/state;"
-                        + " httpd -p 8080 -h /www").containers().getFirst().networkInterfaces().getFirst()
-                .privateIpv4Address();
+        return task(subnet, group).address();
     }
 
-    private static String targets(ElasticLoadBalancingV2Client balancers, String name, String vpc, String address) {
+    /** A target by the ID it is registered with, which names its caller at {@link #CALLER}. */
+    private record Server(String id, String address, String namespace) {
+    }
+
+    private Server task(String subnet, String group) {
+        Task task = task(PROVIDER, "target", subnet, group,
+                "mkdir -p /www/cgi-bin; printf healthy > /www/health; printf 'from the provider' > /www/state;"
+                        + " printf '#!/bin/sh\nprintf \"Content-Type: text/plain\\r\\n\\r\\n$REMOTE_ADDR\"\n' > /www"
+                        + CALLER + "; chmod 755 /www" + CALLER + "; httpd -p 0.0.0.0:8080 -h /www");
+        String address = task.containers().getFirst().networkInterfaces().getFirst().privateIpv4Address();
+        return new Server(address, address, namespace(task));
+    }
+
+    /** An instance, whose server runs beside it in its network namespace, as its image has none. */
+    private Server instance(Ec2Client ec2, String subnet, String group) {
+        String id = ec2.runInstances(r -> r.imageId("ami-alpine").instanceType(InstanceType.T3_MICRO).minCount(1)
+                .maxCount(1).subnetId(subnet).securityGroupIds(group)).instances().getFirst().instanceId();
+        Instance instance = await("the instance").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(1))
+                .until(() -> ec2.describeInstances(r -> r.instanceIds(id)).reservations().getFirst().instances()
+                        .getFirst(), found -> found.state().name() == InstanceStateName.RUNNING);
+        Map<String, String> helper = new HashMap<>(
+                ContainerStorageHelper.resourceIdentityLabels("ec2", id, PROVIDER, REGION.id()));
+        helper.put(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
+        String namespace = docker.listContainersCmd().withLabelFilter(helper).exec().getFirst().getId();
+        ContainerExec.Result started = ContainerExec.run(docker, namespace, new String[]{"sh", "-c", """
+                cat > /tmp/caller.sh <<'END'
+                while read -r line && [ ${#line} -gt 1 ]; do :; done
+                printf 'HTTP/1.0 200 OK\\r\\n\\r\\n%s' "$SOCAT_PEERADDR"
+                END
+                setsid socat TCP4-LISTEN:8080,fork,reuseaddr EXEC:'sh /tmp/caller.sh' >/dev/null 2>&1 </dev/null &
+                """}, 20);
+        assertEquals(0, started.exitCode(), started.summary());
+        return new Server(id, instance.privateIpAddress(), namespace);
+    }
+
+    private static void preserve(ElasticLoadBalancingV2Client balancers, String targets, boolean preserved) {
+        balancers.modifyTargetGroupAttributes(r -> r.targetGroupArn(targets).attributes(a -> a
+                .key("preserve_client_ip.enabled").value(Boolean.toString(preserved))));
+    }
+
+    private static String targets(ElasticLoadBalancingV2Client balancers, String name, String vpc, TargetTypeEnum type,
+                                  String target) {
         String targets = balancers.createTargetGroup(r -> r.name(name).protocol(ProtocolEnum.TCP)
-                .port(8080).vpcId(vpc).targetType(TargetTypeEnum.IP).healthCheckProtocol(ProtocolEnum.HTTP)
+                .port(8080).vpcId(vpc).targetType(type).healthCheckProtocol(ProtocolEnum.HTTP)
                 .healthCheckPath("/health").healthCheckIntervalSeconds(5)).targetGroups().getFirst().targetGroupArn();
-        balancers.registerTargets(r -> r.targetGroupArn(targets).targets(t -> t.id(address).port(8080)));
+        balancers.registerTargets(r -> r.targetGroupArn(targets).targets(t -> t.id(target).port(8080)));
         return targets;
     }
 
@@ -303,14 +406,18 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
     /** The network namespace of a new task in the subnet, with {@code certificate} in it to trust. */
     private String caller(String account, Ec2Client ec2, String vpc, String subnet, String certificate)
             throws Exception {
-        Task task = task(account, "caller", subnet, group(ec2, vpc, "caller"), "true");
-        String mode = docker.inspectContainerCmd(task.containers().getFirst().runtimeId()).exec().getHostConfig()
-                .getNetworkMode();
-        assertTrue(mode.startsWith("container:"), mode);
-        String caller = mode.substring("container:".length());
+        String caller = namespace(task(account, "caller", subnet, group(ec2, vpc, "caller"), "true"));
         RetryingTarCopier.copyBytes(docker, caller, "/tmp", "service-ca.pem",
                 certificate.getBytes(StandardCharsets.UTF_8), 0600);
         return caller;
+    }
+
+    /** The container that holds a task's network namespace, and has the tools that the task's own lacks. */
+    private String namespace(Task task) {
+        String mode = docker.inspectContainerCmd(task.containers().getFirst().runtimeId()).exec().getHostConfig()
+                .getNetworkMode();
+        assertTrue(mode.startsWith("container:"), mode);
+        return mode.substring("container:".length());
     }
 
     /** A running Fargate task of one container, which runs {@code script} and stays until it is stopped. */
@@ -341,6 +448,12 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         ContainerExec.Result response = get(caller, url);
         assertEquals(0, response.exitCode(), url + ": " + response.summary());
         assertTrue(response.stdout().startsWith("from the provider at 10.90.1."), url + ": " + response.stdout());
+    }
+
+    private String answer(String caller, String url) {
+        ContainerExec.Result response = get(caller, url);
+        assertEquals(0, response.exitCode(), url + ": " + response.summary());
+        return response.stdout();
     }
 
     private ContainerExec.Result call(String caller, String name) {
@@ -375,6 +488,11 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
     private static IpPermission fromVpc(int port) {
         return IpPermission.builder().ipProtocol("tcp").fromPort(port).toPort(port)
                 .ipRanges(range -> range.cidrIp(VPC_CIDR)).build();
+    }
+
+    private static IpPermission from(String range) {
+        return IpPermission.builder().ipProtocol("tcp").fromPort(8080).toPort(8080)
+                .ipRanges(allowed -> allowed.cidrIp(range)).build();
     }
 
     private <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C extends SdkAutoCloseable> C client(

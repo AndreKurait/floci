@@ -28,6 +28,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -453,6 +454,12 @@ public class ElbV2FrontendManager {
                 }
             }
         }
+    }
+
+    /** The interface of the Network Load Balancer's own node that serves at {@code address}; none of a PrivateLink endpoint. */
+    Optional<String> nodeAt(String balancer, String address) {
+        return dnsNodes.stream().filter(node -> node.requiresListener && node.balancer.equals(balancer)
+                && node.addresses().contains(address)).map(node -> node.attachment.eniId()).findFirst();
     }
 
     void releaseRoute(String account, String region, String eni) {

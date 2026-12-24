@@ -238,7 +238,7 @@ class SecurityGroupForwardChainTest {
             add rule inet floci_sg forward ip6 saddr fd00:ec2::/32 drop
             add rule inet floci_sg forward ip6 daddr fd00:ec2::/32 drop
             add rule inet floci_sg forward ct original ip6 daddr fd00:ec2::/32 drop
-            add rule inet floci_sg ingress iifname lo accept
+            add rule inet floci_sg ingress iifname lo meta mark != 987328 accept
             add rule inet floci_sg egress oifname lo accept
             add rule inet floci_sg ingress ct state established,related accept
             add rule inet floci_sg egress ct state established,related accept

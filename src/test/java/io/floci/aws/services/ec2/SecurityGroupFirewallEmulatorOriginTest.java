@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager.CallerTarget;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -9,6 +10,8 @@ import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -113,6 +116,36 @@ class SecurityGroupFirewallEmulatorOriginTest extends SecurityGroupFirewallPeerF
                 "a bracketed literal resolves to the same endpoint");
         assertNull(manager.emulatorRoute("111111111111", "us-east-1", "vpc-b", "::ffff:172.18.0.50%1"),
                 "a zone-scoped literal resolves to the same endpoint");
+    }
+
+    /**
+     * A target that a node of a Network Load Balancer hands a caller's connection to: only one of the node's VPC, the
+     * node's own rules have to let it connect, and a rule of the target that names the node's group admits any caller.
+     */
+    @ParameterizedTest
+    @CsvSource({"sg-nlb,10.0.1.0/24,true,true", "sg-none,10.0.1.0/24,true,false", "sg-nlb,10.9.0.0/16,false,true"})
+    void theGroupsOfANodeAndItsTargetDecideOnACallersConnection(String nodeGroup, String allowed, boolean reachable,
+                                                                boolean admitsNode) {
+        SecurityGroupFirewallManager manager = managerWithLoadBalancers();
+        manager.register(attachedTarget("eni-target", "172.18.0.50", "10.0.1.50"), freshHelper("helper-target"), Map.of());
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId(nodeGroup);
+        group.setVpcId("vpc-a");
+        group.setOwnerId("111111111111");
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("-1");
+        IpRange range = new IpRange();
+        range.setCidrIp(allowed);
+        permission.setIpRanges(List.of(range));
+        group.setIpPermissionsEgress(List.of(permission));
+        manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a", "eni-node",
+                "10.0.1.60", "172.18.0.60", Set.of(nodeGroup), List.of(group), Set.of("10.0.1.60")),
+                freshHelper("helper-node"), Map.of());
+
+        assertEquals(Optional.of(new CallerTarget(new SecurityGroupFirewallManager.Namespace("helper-target",
+                "172.18.0.50"), reachable, admitsNode)), manager.callerTarget("eni-node", "10.0.1.50", 8080));
+        assertEquals(Optional.empty(), manager.callerTarget("eni-node", "10.0.1.51", 8080), "nobody is there");
+        assertEquals(Optional.empty(), manager.callerTarget("eni-gone", "10.0.1.50", 8080), "no such node");
     }
 
     /** Without a VPC network the private address exists only on paper; another host may own it. */

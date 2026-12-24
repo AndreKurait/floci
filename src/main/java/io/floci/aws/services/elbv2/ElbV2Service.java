@@ -55,6 +55,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -1827,6 +1828,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public void modifyTargetGroupAttributes(String region, String arn, Map<String, String> newAttrs) {
         TargetGroup tg = requireTargetGroup(region, arn);
+        if ("false".equalsIgnoreCase(newAttrs.get(ElbV2DefaultAttributes.PRESERVE_CLIENT_IP))
+                && Set.of("UDP", "TCP_UDP").contains(String.valueOf(tg.getProtocol()).toUpperCase(Locale.ROOT))) {
+            // AWS documents that it can't, but not its words.
+            throw new AwsException("InvalidConfigurationRequest", "Client IP preservation can't be disabled for a "
+                    + tg.getProtocol() + " target group", 400);
+        }
         tg.getAttributes().putAll(newAttrs);
         persistRegion(targetGroups, region);
     }
