@@ -62,6 +62,7 @@ class CloudTrailS3DenialIntegrationTest {
                     .when().put("/" + name).then().statusCode(200);
             cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ACCOUNT, "s3"), name));
         }
+        CloudTrailRequests.acceptLogFiles(given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3")), logs);
         CloudTrailRequests.startS3Trail(cleanup, auth(ACCOUNT, "cloudtrail"), "ct-deny-" + suffix, logs, bucket);
         String user = "ct-deny-user-" + suffix;
         String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)

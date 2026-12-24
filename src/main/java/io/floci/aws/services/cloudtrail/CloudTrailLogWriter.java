@@ -7,7 +7,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudtrail.model.Trail;
-import io.floci.aws.services.s3.S3Service;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;
@@ -59,7 +58,7 @@ public class CloudTrailLogWriter {
 
     private final EmulatorConfig config;
     private final CloudTrailService cloudTrailService;
-    private final S3Service s3Service;
+    private final TrailBucketAccess bucketAccess;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
     private final SecureRandom rng = new SecureRandom();
@@ -70,12 +69,12 @@ public class CloudTrailLogWriter {
     @Inject
     public CloudTrailLogWriter(EmulatorConfig config,
                                CloudTrailService cloudTrailService,
-                               S3Service s3Service,
+                               TrailBucketAccess bucketAccess,
                                RegionResolver regionResolver,
                                ObjectMapper mapper) {
         this.config = config;
         this.cloudTrailService = cloudTrailService;
-        this.s3Service = s3Service;
+        this.bucketAccess = bucketAccess;
         this.regionResolver = regionResolver;
         this.mapper = mapper;
     }
@@ -181,8 +180,7 @@ public class CloudTrailLogWriter {
             // Use the event region for the S3 delivery path so multi-region trail
             // events from us-west-2 land under CloudTrail/us-west-2, not the trail's home region.
             objectKey = buildObjectKey(trail, accountId, key.eventRegion());
-            s3Service.putObject(trail.s3BucketName(), objectKey, payload,
-                    "application/x-gzip", Map.of());
+            bucketAccess.write(trail, objectKey, payload);
             LOG.debugv("CloudTrail wrote {0} records to s3://{1}/{2}",
                     records.size(), trail.s3BucketName(), objectKey);
         } catch (RuntimeException e) {
@@ -208,7 +206,7 @@ public class CloudTrailLogWriter {
         // from here on, records must never be re-queued. Doing so on a failure
         // in this block would deliver the same batch to S3 again next flush.
         try {
-            // This write goes straight to S3Service, bypassing the HTTP-facing
+            // The write above goes straight to S3Service, bypassing the HTTP-facing
             // S3Controller that normally emits data events for API-driven puts.
             // Any trail whose selector matches its own destination bucket must
             // still see its own deliveries: that is the real circular-logging
@@ -257,14 +255,10 @@ public class CloudTrailLogWriter {
 
     private String buildObjectKey(Trail trail, String accountId, String region) {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        String prefix = trail.s3KeyPrefix() == null || trail.s3KeyPrefix().isEmpty()
-                ? "" : trail.s3KeyPrefix() + (trail.s3KeyPrefix().endsWith("/") ? "" : "/");
         String datePath = PATH_DATE.format(now);
         String fileTs = FILE_TS.format(now);
         String rand = randomFilenameSuffix(16);
-        return prefix
-                + "AWSLogs/" + accountId
-                + "/CloudTrail/" + region
+        return TrailBucketAccess.folder(trail, accountId) + region
                 + "/" + datePath + "/"
                 + accountId + "_CloudTrail_" + region + "_" + fileTs + "_" + rand + ".json.gz";
     }

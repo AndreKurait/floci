@@ -23,6 +23,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.CloudTrailRequests.acceptLogFiles;
 import static io.floci.aws.testing.CloudTrailRequests.invokeCloudTrail;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -164,6 +165,7 @@ class IamCloudTrailIntegrationTest {
         given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3"))
                 .when().put("/" + bucket).then().statusCode(200);
         cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ACCOUNT, "s3"), bucket));
+        acceptLogFiles(given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3")), bucket);
         cloudTrail("CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + bucket
                 + "\",\"IncludeGlobalServiceEvents\":" + includeGlobalServiceEvents + "}");
         cleanup.register(() -> cloudTrail("DeleteTrail", "{\"Name\":\"" + trail + "\"}"));

@@ -32,7 +32,8 @@ class CloudTrailManagementEventTest {
     void setUp() {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.create(anyString(), anyString(), any())).thenReturn(AccountAwareStorageBackend.inMemory(ACCOUNT));
-        service = new CloudTrailService(factory, new RegionResolver(REGION, ACCOUNT), mock(IamService.class), MAPPER);
+        service = new CloudTrailService(factory, new RegionResolver(REGION, ACCOUNT), mock(IamService.class), MAPPER,
+                mock(TrailBucketAccess.class));
     }
 
     private void trail(boolean multiRegion) {

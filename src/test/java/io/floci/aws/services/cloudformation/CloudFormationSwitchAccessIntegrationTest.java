@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CloudTrailRequests;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -14,7 +16,9 @@ import software.amazon.awssdk.services.config.ConfigClient;
 
 import java.util.List;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,6 +34,10 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
         String stop = "cloudtrail:StopLogging";
         String name = "trail-" + suffix;
         String arn = "arn:aws:cloudtrail:us-east-1:" + account + ":trail/" + name;
+        for (String logs : List.of(name + "-one", name + "-two")) {
+            EnforcementFixtures.createBucket(cleanup, port(), auth(account, "s3"), logs);
+            CloudTrailRequests.acceptLogFiles(given().port(port()).header("Authorization", auth(account, "s3")), logs);
+        }
         try (CloudTrailClient trails = AwsTestClients.create(CloudTrailClient.builder(), account, Region.US_EAST_1,
                 baseUri)) {
             assertCreateRefused(caller(STACKS_ONLY, allow("cloudtrail:CreateTrail", stop)), trail(name, "one", true),
@@ -44,7 +52,7 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
 
             assertUpdateRefused(trail(name, "two", false), stop, allow("cloudtrail:UpdateTrail", start));
             assertEquals(true, trails.getTrailStatus(request -> request.name(name)).isLogging());
-            assertEquals("one", trails.getTrail(request -> request.name(name)).trail().s3BucketName());
+            assertEquals(name + "-one", trails.getTrail(request -> request.name(name)).trail().s3BucketName());
 
             deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudtrail:UpdateTrail")), trail(name, "two", true),
                     "UPDATE_COMPLETE");
@@ -111,8 +119,8 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
     }
 
     private static String trail(String name, String bucket, boolean logs) {
-        return resource("AWS::CloudTrail::Trail", "\"TrailName\":\"" + name + "\",\"S3BucketName\":\"" + bucket
-                + "\",\"IsLogging\":" + logs);
+        return resource("AWS::CloudTrail::Trail", "\"TrailName\":\"" + name + "\",\"S3BucketName\":\"" + name + "-"
+                + bucket + "\",\"IsLogging\":" + logs);
     }
 
     private String recorder(boolean starts) {

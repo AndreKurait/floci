@@ -7,6 +7,7 @@ import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
@@ -3610,8 +3611,11 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /** The ARN of the trail {@code name} an administrator creates, with the {@code tags} list if any, deleted after. */
     private String trail(String name, String tags) {
+        String logs = name + "-logs";
+        EnforcementFixtures.createBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), logs);
+        CloudTrailRequests.acceptLogFiles(admin("s3"), logs);
         adminJson("cloudtrail", "CloudTrail_20131101.CreateTrail")
-                .body("{\"Name\":\"" + name + "\",\"S3BucketName\":\"res-trail-logs\""
+                .body("{\"Name\":\"" + name + "\",\"S3BucketName\":\"" + logs + "\""
                         + (tags == null ? "" : ",\"TagsList\":" + tags) + "}")
                 .post("/").then().statusCode(200);
         cleanup.register(() -> adminJson("cloudtrail", "CloudTrail_20131101.DeleteTrail")

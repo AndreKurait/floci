@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
+import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -461,6 +462,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String userName = "presigned-post-trail-user-" + suffix;
         createBucketAsRoot(bucket, region);
         createBucketAsRoot(logBucket, region);
+        CloudTrailRequests.acceptLogFiles(given().header("Authorization", auth("test", "s3", region)), logBucket);
         cloudTrail(region, "CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logBucket + "\"}");
         cloudTrail(region, "PutEventSelectors", """
                 {"TrailName":"%s","EventSelectors":[{"ReadWriteType":"All","IncludeManagementEvents":false,
@@ -714,6 +716,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 "alias/post-key-trail-" + suffix);
         createBucketAsRoot(bucket, region);
         createBucketAsRoot(logBucket, region);
+        CloudTrailRequests.acceptLogFiles(given().header("Authorization", auth("test", "s3", region)), logBucket);
         cloudTrail(region, "CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logBucket + "\"}");
         cloudTrail(region, "PutEventSelectors", """
                 {"TrailName":"%s","EventSelectors":[{"ReadWriteType":"All","IncludeManagementEvents":false,

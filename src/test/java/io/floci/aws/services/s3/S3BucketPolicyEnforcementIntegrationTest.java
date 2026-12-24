@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.CloudTrailRequests.acceptLogFiles;
 import static io.floci.aws.testing.CloudTrailRequests.invokeCloudTrail;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
@@ -382,6 +383,7 @@ class S3BucketPolicyEnforcementIntegrationTest {
         String logs = "denied-message-logs-" + suffix;
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), logs));
         createBucketAs(logs, owner.signer());
+        acceptLogFiles(given().filter(owner.signer()), logs);
         String trail = "denied-message-" + suffix;
         cloudTrail("CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logs + "\"}");
         cleanup.register(() -> cloudTrail("DeleteTrail", "{\"Name\":\"" + trail + "\"}"));

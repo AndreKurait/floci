@@ -484,9 +484,14 @@ public final class EnforcementFixtures {
      */
     public static void createVersionedBucket(PartitionCleanup cleanup, int port, String authorization,
                                              String bucket) {
+        createBucket(cleanup, port, authorization, bucket);
+        enableVersioning(port, authorization, bucket);
+    }
+
+    /** Creates an S3 bucket, removed with its objects by {@code cleanup}. */
+    public static void createBucket(PartitionCleanup cleanup, int port, String authorization, String bucket) {
         s3(port, authorization).when().put("/" + bucket).then().statusCode(200);
         cleanup.register(() -> removeBucket(port, authorization, bucket));
-        enableVersioning(port, authorization, bucket);
     }
 
     /** Enables versioning on a bucket, which replication needs on the source and the destination. */

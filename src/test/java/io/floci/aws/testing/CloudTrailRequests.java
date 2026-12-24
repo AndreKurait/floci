@@ -28,6 +28,21 @@ public final class CloudTrailRequests {
     }
 
     /**
+     * Gives {@code bucket} the policy AWS documents for a trail's bucket, which lets CloudTrail read the bucket's ACL
+     * and write log files to it, in a request made from {@code s3}: signed as the owner of the bucket.
+     */
+    public static void acceptLogFiles(RequestSpecification s3, String bucket) {
+        s3.queryParam("policy", "").body("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Action":"s3:GetBucketAcl",
+                   "Resource":"arn:aws:s3:::%1$s"},
+                  {"Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Action":"s3:PutObject",
+                   "Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:x-amz-acl":"bucket-owner-full-control"}}}]}""".formatted(bucket))
+                .when().put("/" + bucket).then().statusCode(200);
+    }
+
+    /**
      * Creates {@code trail}, delivering to {@code logBucket}, recording every management event and
      * the data events of {@code dataBucket}'s objects, starts it, and registers its deletion with
      * {@code cleanup}. A trail records every management event of its account: on the shared

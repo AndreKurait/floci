@@ -76,6 +76,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
     private final RegionResolver regionResolver;
     private final IamService iamService;
     private final ObjectMapper mapper;
+    private final TrailBucketAccess bucketAccess;
 
     /** Per-trail pending record buffers: ephemeral, never persisted. */
     private final ConcurrentHashMap<PendingTrailKey, PendingRecordBuffer> pendingRecordsByTrail =
@@ -94,12 +95,13 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
 
     @Inject
     public CloudTrailService(StorageFactory storageFactory, RegionResolver regionResolver,
-                             IamService iamService, ObjectMapper mapper) {
+                             IamService iamService, ObjectMapper mapper, TrailBucketAccess bucketAccess) {
         this.store = storageFactory.create("cloudtrail", "cloudtrail-trails.json",
                 new TypeReference<Map<String, CloudTrailEntry>>() {});
         this.regionResolver = regionResolver;
         this.iamService = iamService;
         this.mapper = mapper;
+        this.bucketAccess = bucketAccess;
     }
 
     // --- Control plane ---
@@ -161,6 +163,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                 includeGlobalServiceEvents, isMultiRegionTrail, region,
                 enableLogFileValidation, false, false, isOrganizationTrail,
                 blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn));
+        bucketAccess.requireDeliverable(trail);
         store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null,
                 initialTags, null, null));
         return trail;
@@ -215,6 +218,9 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
                     kmsKeyId, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn);
             validateCloudWatchLogs(updated.cloudWatchLogsLogGroupArn(), updated.cloudWatchLogsRoleArn());
+            if (s3BucketName != null || s3KeyPrefix != null) {
+                bucketAccess.requireDeliverable(updated);
+            }
             return updated;
         });
     }
@@ -224,8 +230,12 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
      * "keep". Only a CloudFormation update that drops the prefix calls it.
      */
     public Trail replaceTrailS3KeyPrefix(String region, String trailNameOrArn, String s3KeyPrefix) {
-        return rewriteTrail(region, trailNameOrArn, existing -> withSettings(existing, true, s3KeyPrefix,
-                null, null, null, null, null, null, null, null, null));
+        return rewriteTrail(region, trailNameOrArn, existing -> {
+            Trail updated = withSettings(existing, true, s3KeyPrefix, null, null, null, null, null, null, null, null,
+                    null);
+            bucketAccess.requireDeliverable(updated);
+            return updated;
+        });
     }
 
     /** Reads the stored trail under its lock, stores what {@code change} returns for it, and returns that. */

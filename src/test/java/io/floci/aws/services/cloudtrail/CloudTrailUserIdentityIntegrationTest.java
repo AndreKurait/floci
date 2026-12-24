@@ -94,6 +94,7 @@ class CloudTrailUserIdentityIntegrationTest {
             s3(ACCOUNT).when().put("/" + name).then().statusCode(200);
             cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ACCOUNT, "s3"), name));
         }
+        CloudTrailRequests.acceptLogFiles(s3(ACCOUNT), logs);
         String trail = "ct-who-" + suffix;
         cloudTrail("CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logs + "\"}");
         cleanup.register(() -> cloudTrail("DeleteTrail", "{\"Name\":\"" + trail + "\"}"));
