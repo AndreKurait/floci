@@ -416,6 +416,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     @Inject
     Provider<EmrStudioService> studios;
 
+    // The persistent application UIs, whose clusters this service answers for too; looked up as they are needed.
+    @Inject
+    Provider<EmrAppUiService> persistentAppUis;
+
     // The notebook executions, whose tags this service answers for too; looked up as they are needed.
     @Inject
     Provider<EmrNotebookExecutionService> notebookExecutions;
@@ -2454,7 +2458,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * The cluster an instance group a {@code ModifyInstanceGroups} names by its id alone is in, the one
      * {@link #modifyInstanceGroups} finds it in and changes it there, read under the service's lock, as
-     * {@code addInstanceGroups} adds to a cluster's groups; and the cluster a tag call's {@code ResourceId} names.
+     * {@code addInstanceGroups} adds to a cluster's groups; the cluster a tag call's {@code ResourceId} names; and the
+     * one a persistent application UI a {@code PersistentAppUIId} names was made for.
      */
     @Override
     public List<String> through(String member, String value, String region) {
@@ -2469,6 +2474,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     : call(() -> clusterStore.get(value)
                             .filter(cluster -> cluster.getRegion() == null || cluster.getRegion().equals(region))
                             .map(EmrCluster::getClusterArn).stream().toList());
+            case "PersistentAppUIId" -> persistentAppUis == null ? List.of()
+                    : persistentAppUis.get().clusterArn(value, region).stream().toList();
             default -> List.of();
         };
     }

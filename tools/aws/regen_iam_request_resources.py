@@ -4586,7 +4586,7 @@ def with_answered_iterator(resources: list[dict], operation: str, types: list[st
 
 # The namespaces whose services say which of their resources what an id they answered names acts on, so an operation
 # sending that id alone is read through it (`with_answered_id`).
-ANSWERED_ID_NAMESPACES = {"logs", "servicediscovery"}
+ANSWERED_ID_NAMESPACES = {"elasticmapreduce", "logs", "servicediscovery"}
 
 
 def with_answered_id(resources: list[dict], operation: str, types: list[str],

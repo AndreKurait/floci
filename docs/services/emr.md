@@ -641,7 +641,9 @@ arrives, and an interface that sends nothing for a minute has the request given 
   `InvalidRequestException` in Floci's own wording. `RuntimeRoleEnabledCluster` is whether the cluster's security
   configuration sets `AuthorizationConfiguration.IAMConfiguration.EnableApplicationScopedIAMRole`. The UI's id is
   `p-` and 13 letters and digits, its `PersistentAppUIStatus` `ACTIVE` and its `AuthorId` the account, none of which
-  any source gives. A tag without its `Key`, "the minimum required information for a valid tag", is refused, as it is
+  any source gives. With IAM enforcement on, `DescribePersistentAppUI` and `GetPersistentAppUIPresignedURL` are
+  authorized on the cluster the UI was made for, the resource type the Service Authorization Reference requires for
+  both. A tag without its `Key`, "the minimum required information for a valid tag", is refused, as it is
   for sessions, Studios and notebook executions.
 * **GetPersistentAppUIPresignedURL** gives a URL to one of the UI's types, its first by default; a type it has not is
   refused. In the `docker` mode it opens the interface for real, `SHS` the Spark History Server, `YTS` the YARN
