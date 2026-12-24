@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.tls.ServerNameCertificates;
+import io.floci.aws.services.apigateway.ApiGatewayService.CustomDomainRoute;
+import io.floci.aws.services.apigateway.ApiGatewayService.DomainCertificate;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -24,7 +26,15 @@ public class ApiGatewayDomainCertificates implements ServerNameCertificates {
 
     @Override
     public Optional<CertificateMaterial> certificateOf(String host) {
-        return apiGateway.certificateOfDomain(host).filter(AwsArnUtils::isArn)
-                .map(arn -> certificates.publishedMaterial(arn, AwsArnUtils.parse(arn).region(), arn));
+        return apiGateway.certificateOfDomain(host).filter(named -> AwsArnUtils.isArn(named.arn())).map(this::material);
+    }
+
+    /** API Gateway's ARNs have no account, so the domain's owner is named for the resolver, which compares it. */
+    private CertificateMaterial material(DomainCertificate named) {
+        CustomDomainRoute domain = named.domain();
+        String owner = AwsArnUtils.Arn.of("apigateway", domain.region(), domain.accountId(),
+                "/domainnames/" + domain.domainName()).toString();
+        String region = named.region() == null ? AwsArnUtils.parse(named.arn()).region() : named.region();
+        return certificates.publishedMaterial(owner, region, named.arn());
     }
 }
