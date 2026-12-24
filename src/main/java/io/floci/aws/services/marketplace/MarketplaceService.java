@@ -470,8 +470,8 @@ public class MarketplaceService implements Resettable {
      * The changes of a request, each with the id of the entity it is about and that entity's ARN: a new id for a
      * change that names none (no {@code Identifier}), which a later change of the request names by the
      * {@code ChangeName} ({@code $CreateProductChange.Entity.Identifier}), and the id alone where it names a revision
-     * too. A change of an entity stored under another type, or named under two in one request, finds none of the type
-     * it gives, as the type is part of the ARN the change is authorized on.
+     * too. A change of an entity that is not there finds none, and so does one giving another type than the entity's,
+     * as the type is part of the ARN the change is authorized on.
      */
     private ArrayNode normalizeChanges(ArrayNode changes, String region) {
         ArrayNode out = mapper.createArrayNode();
@@ -507,9 +507,10 @@ public class MarketplaceService implements Resettable {
                 if (name != null) {
                     made.put(name, identifier);
                 }
-            } else if (!baseEntityType(type).equals(types.computeIfAbsent(identifier, id -> entities.get(id)
-                    .map(MarketplaceService::storedType).orElse(baseEntityType(type))))) {
-                throw notFound(baseEntityType(type), identifier);
+            } else if (!baseEntityType(type).equals(types.computeIfAbsent(identifier,
+                    id -> entities.get(id).map(MarketplaceService::storedType).orElse(null)))) {
+                throw new AwsException("ResourceNotFoundException",
+                        "Requested entity '" + identifier + "' does not exist.", 404);
             }
             ((ObjectNode) entity).put("Identifier", identifier);
             change.put("EntityArn", arn(region,
@@ -581,8 +582,8 @@ public class MarketplaceService implements Resettable {
     }
 
     /**
-     * Applies a change set's changes, or none of them where another change set has stored one of its entities under
-     * another type since it was started.
+     * Applies a change set's changes, or none of them where one of its entities has another type than it had when the
+     * change set was started.
      */
     private void applyChangeSet(ObjectNode changeSet) {
         for (JsonNode change : changeSet.path("ChangeSet")) {

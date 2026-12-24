@@ -318,6 +318,7 @@ class MarketplaceServiceTest {
     @Test
     void anIdentifierIsOfTheFormAwsGives() throws Exception {
         for (String id : List.of("prod-1.2/a", "abc", "9-9")) {
+            store(id);
             applied(start(update("SaaSProduct@1.0", id + "@12", "Named")));
             assertEquals("Named", title(id));
             String arn = "arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/";
@@ -337,19 +338,48 @@ class MarketplaceServiceTest {
         assertEquals(3, entityEntries.keys().size());
     }
 
-    /** Of two change sets making one entity with different types, the one applied last fails and changes nothing. */
+    /** AWS changes no entity that is not there, whatever else the request changes, and starts no change set. */
     @Test
-    void aChangeSetFailsWhoseEntityWasStoredUnderAnotherTypeSinceItStarted() throws Exception {
-        String first = start(update("SaaSProduct@1.0", "prod-new", "First"));
-        String second = start(update("SaaSProduct@1.0", "prod-other", "Other"),
-                update("AmiProduct@1.0", "prod-new", "Second"));
+    void aChangeOfAnEntityThatIsNotThereFindsNone() throws Exception {
+        String product = createProduct("First");
+        JsonNode every = mapper.readTree("{\"Catalog\":\"AWSMarketplace\"}");
+        int before = service.listChangeSets(every, "us-east-1").path("ChangeSetSummaryList").size();
+        for (String[] changes : new String[][] {{update("SaaSProduct@1.0", "prod-none@1", "Second")},
+                {update("SaaSProduct@1.0", product, "Second"), update("SaaSProduct@1.0", "prod-none", "Third")}}) {
+            AwsException refused = assertThrows(AwsException.class, () -> start(changes));
+            assertEquals("ResourceNotFoundException", refused.getErrorCode());
+            assertEquals("Requested entity 'prod-none' does not exist.", refused.getMessage());
+        }
+        assertEquals(before, service.listChangeSets(every, "us-east-1").path("ChangeSetSummaryList").size());
+        assertEquals("First", title(product));
+        assertEquals(1, entityEntries.keys().size());
+    }
 
-        assertEquals("SUCCEEDED", applied(first).path("Status").asString());
-        JsonNode failed = applied(second);
+    /** A change set one of whose entities has another type than when it was started fails and changes nothing. */
+    @Test
+    void aChangeSetFailsWhoseEntityHasAnotherTypeThanWhenItStarted() throws Exception {
+        String other = createProduct("First other");
+        String product = createProduct("First");
+        String started = start(update("SaaSProduct@1.0", other, "Second"),
+                update("SaaSProduct@1.0", product, "Second"));
+        String key = entityEntries.keys().stream().filter(entry -> entry.endsWith(product)).findFirst().orElseThrow();
+        entityEntries.put(key, mapper.readTree(entityEntries.get(key).orElseThrow().toString()
+                .replace("SaaSProduct", "AmiProduct")));
+
+        JsonNode failed = applied(started);
         assertEquals("FAILED", failed.path("Status").asString());
         assertEquals("CLIENT_ERROR", failed.path("FailureCode").asString());
-        assertEquals("First", title("prod-new"));
-        assertEquals(1, entityEntries.keys().size());
+        assertEquals("First other", title(other));
+        assertEquals("First", title(product));
+    }
+
+    /** Stores a product under an id of another form than the service makes. */
+    private void store(String id) throws Exception {
+        String product = createProduct("First");
+        String key = entityEntries.keys().stream().filter(entry -> entry.endsWith(product)).findFirst().orElseThrow();
+        JsonNode entity = mapper.readTree(entityEntries.get(key).orElseThrow().toString().replace(product, id));
+        entityEntries.delete(key);
+        entityEntries.put(key.replace(product, id), entity);
     }
 
     private static String update(String type, String identifier, String title) {

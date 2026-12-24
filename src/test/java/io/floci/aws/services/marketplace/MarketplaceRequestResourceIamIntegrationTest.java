@@ -144,7 +144,7 @@ class MarketplaceRequestResourceIamIntegrationTest {
             change(caller, change).statusCode(403).body(containsString(START));
         }
         policy(user, statement("Allow", START, entities + name + "/a.1") + "," + onChangeSets);
-        change(caller, change).statusCode(200);
+        change(caller, change).statusCode(404).body(containsString("Requested entity '" + name + "/a.1' does not exist."));
         policy(user, statement("Allow", "*", "*") + "," + statement("Deny", "aws-marketplace:*", entities + name + "/a.1"));
         change(caller, change).statusCode(403);
     }

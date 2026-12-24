@@ -2987,7 +2987,7 @@ class IamRestRouteEnforcementIntegrationTest {
                 + "\"Details\":{\"AmiDeliveryOptionDetails\":{\"AmiSource\":{\"AmiId\":\"ami-1234567890abcdef0\","
                 + "\"AccessRoleArn\":\"" + role + "\",\"UserName\":\"ec2-user\"}}}}]}";
         String change = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"AddDeliveryOptions\","
-                + "\"Entity\":{\"Type\":\"AmiProduct@1.0\",\"Identifier\":\"prod-route-ami\"},";
+                + "\"Entity\":{\"Type\":\"AmiProduct@1.0\",\"Identifier\":\"" + marketplaceProduct("AmiProduct") + "\"},";
         List<String> bodies = List.of(change + "\"DetailsDocument\":" + details + "}]}",
                 change + "\"Details\":\"" + details.replace("\"", "\\\"") + "\"}]}");
         String start = allow("aws-marketplace:StartChangeSet", "*");
@@ -3011,7 +3011,7 @@ class IamRestRouteEnforcementIntegrationTest {
     void aMarketplaceChangeSetIsCheckedWithEachChangesType() {
         String user = user("route-marketplace-change-type");
         String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
-                + "\"Identifier\":\"prod-route-type\"},\"DetailsDocument\":{}}";
+                + "\"Identifier\":\"" + marketplaceProduct("SaaSProduct") + "\"},\"DetailsDocument\":{}}";
         String release = update.replace("UpdateInformation", "ReleaseProduct");
         policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\","
                 + "\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"UpdateInformation\"}}}");
@@ -3048,6 +3048,13 @@ class IamRestRouteEnforcementIntegrationTest {
                         + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
                         + "\"DetailsDocument\":{}}"))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
+    }
+
+    /** The id of a new product of {@code type}, which the account's admin creates. */
+    private String marketplaceProduct(String type) {
+        return marketplaceEntity(adminOf("aws-marketplace").body(changes("{\"ChangeType\":\"CreateProduct\","
+                        + "\"Entity\":{\"Type\":\"" + type + "@1.0\"},\"DetailsDocument\":{}}"))
+                .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId"));
     }
 
     /** The id of the product a change set creates, read back as the account's admin once the change set is applied. */
