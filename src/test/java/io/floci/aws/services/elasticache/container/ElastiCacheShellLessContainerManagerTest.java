@@ -155,12 +155,17 @@ class ElastiCacheShellLessContainerManagerTest {
      * as many connections as the start opens.
      */
     private ServerSocket fakeBackend(String directory, String fileName) throws IOException {
+        return fakeBackend(directory, fileName, "# Keyspace\r\n");
+    }
+
+    /** {@link #fakeBackend(String, String)} that also answers {@code INFO keyspace} with {@code keyspace}. */
+    private ServerSocket fakeBackend(String directory, String fileName, String keyspace) throws IOException {
         ServerSocket serverSocket = new ServerSocket(0);
         Thread acceptor = new Thread(() -> {
             while (!serverSocket.isClosed()) {
                 try {
                     Socket socket = serverSocket.accept();
-                    Thread handler = new Thread(() -> answer(socket, directory, fileName));
+                    Thread handler = new Thread(() -> answer(socket, directory, fileName, keyspace));
                     handler.setDaemon(true);
                     handler.start();
                 } catch (IOException e) {
@@ -173,7 +178,7 @@ class ElastiCacheShellLessContainerManagerTest {
         return serverSocket;
     }
 
-    private static void answer(Socket socket, String directory, String fileName) {
+    private static void answer(Socket socket, String directory, String fileName, String keyspace) {
         try (socket) {
             BufferedReader in = new BufferedReader(
                     new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
@@ -188,6 +193,8 @@ class ElastiCacheShellLessContainerManagerTest {
                 String reply;
                 if (request.toString().startsWith("PING")) {
                     reply = "+PONG\r\n";
+                } else if (request.toString().startsWith("INFO keyspace")) {
+                    reply = "$" + keyspace.length() + "\r\n" + keyspace + "\r\n";
                 } else if (request.toString().endsWith("dbfilename ")) {
                     reply = fileName.isEmpty() ? "*0\r\n"
                             : "*2\r\n$10\r\ndbfilename\r\n$" + fileName.length() + "\r\n" + fileName + "\r\n";
@@ -277,5 +284,53 @@ class ElastiCacheShellLessContainerManagerTest {
 
             manager.start("my-group", "kividb/test", List.of(), "us-east-1", "UkVESVM=");
         }
+    }
+
+    @Test
+    void aBackendThatListsADatabaseWithKeysHoldsKeys() throws IOException {
+        String keyspace = "# Keyspace\r\ndb0:keys=3,expires=0,avg_ttl=0\r\n";
+        try (ServerSocket backend = fakeBackend("/data", "dump.rdb", keyspace)) {
+            ElastiCacheContainerManager manager = seededManager(backend, "dump.rdb");
+            manager.start("my-group", "kividb/test", List.of(), "us-east-1", "UkVESVM=");
+
+            assertTrue(manager.holdsKeys("container-id", List.of()));
+        }
+    }
+
+    @Test
+    void aBackendThatListsNoDatabaseHoldsNoKeys() throws IOException {
+        try (ServerSocket backend = fakeBackend("/data", "dump.rdb")) {
+            ElastiCacheContainerManager manager = seededManager(backend, "dump.rdb");
+            manager.start("my-group", "kividb/test", List.of(), "us-east-1", "UkVESVM=");
+
+            assertFalse(manager.holdsKeys("container-id", List.of()));
+        }
+    }
+
+    @Test
+    void aBackendThatAnswersNoKeyspaceReportIsNeverTakenForEmpty() throws IOException {
+        try (ServerSocket backend = fakeBackend("/data", "dump.rdb", "NOAUTH Authentication required.")) {
+            ElastiCacheContainerManager manager = seededManager(backend, "dump.rdb");
+            manager.start("my-group", "kividb/test", List.of(), "us-east-1", "UkVESVM=");
+
+            assertThrows(IllegalStateException.class, () -> manager.holdsKeys("container-id", List.of()));
+        }
+    }
+
+    @Test
+    void keysAreAskedOnlyOfABackendThatIsRunning() {
+        ElastiCacheContainerManager manager = manager(true);
+
+        assertThrows(IllegalStateException.class, () -> manager.holdsKeys("no-such-container", List.of()));
+    }
+
+    @Test
+    void theKeyspaceReportCountsTheKeysOfEveryDatabase() {
+        assertTrue(ElastiCacheContainerManager.keyspaceHoldsKeys(
+                "# Keyspace\r\ndb0:keys=0,expires=0,avg_ttl=0\r\ndb3:keys=2,expires=0,avg_ttl=0\r\n"));
+        assertFalse(ElastiCacheContainerManager.keyspaceHoldsKeys("# Keyspace\r\ndb0:keys=0,expires=0,avg_ttl=0\r\n"));
+        assertFalse(ElastiCacheContainerManager.keyspaceHoldsKeys("# Keyspace\r\n"));
+        assertThrows(IllegalStateException.class, () -> ElastiCacheContainerManager.keyspaceHoldsKeys(""));
+        assertThrows(IllegalStateException.class, () -> ElastiCacheContainerManager.keyspaceHoldsKeys(null));
     }
 }

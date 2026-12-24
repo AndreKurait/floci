@@ -1883,6 +1883,25 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 backing.getContainerId());
     }
 
+    /**
+     * Whether the backend of a serverless cache holds a key. A backend that is not running or not available holds
+     * none that a customer can have written; one that runs but cannot be asked fails with
+     * {@code InvalidServerlessCacheStateFault}, because its data is then unknown and not empty.
+     */
+    boolean serverlessBackingHoldsKeys(String cacheName, CacheCluster backing) {
+        if (backing.getCacheClusterStatus() != CacheClusterStatus.AVAILABLE || backing.getContainerId() == null) {
+            return false;
+        }
+        try {
+            return containerManager.holdsKeys(backing.getContainerId(),
+                    proxyManager.backendAdministrator(backing.getCacheClusterId()));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Failed to read the keyspace of serverless cache {0}", cacheName);
+            throw new AwsException("InvalidServerlessCacheStateFault",
+                    "Failed to read whether serverless cache " + cacheName + " holds data: " + e.getMessage(), 400);
+        }
+    }
+
     private String readArchive(String kind, String stateFault, String sourceId, String backendId, boolean available,
                                String containerId) {
         String source = Character.toUpperCase(kind.charAt(0)) + kind.substring(1) + " " + sourceId;

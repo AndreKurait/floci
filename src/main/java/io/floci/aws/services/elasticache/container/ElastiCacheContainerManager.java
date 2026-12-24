@@ -42,6 +42,8 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Manages backend Docker container lifecycle for ElastiCache replication groups.
@@ -60,6 +62,7 @@ public class ElastiCacheContainerManager implements ShutdownHook {
     private static final int BACKEND_PORT = 6379;
     static final String SERVICE = "elasticache";
     private static final int SNAPSHOT_SAVE_TIMEOUT_MS = 300_000;
+    private static final int KEYSPACE_TIMEOUT_MS = 30_000;
 
     /**
      * Docker can publish a host port before Valkey inside the container is listening. Without a probe,
@@ -375,6 +378,13 @@ public class ElastiCacheContainerManager implements ShutdownHook {
     /** The server's own CLI, valkey-cli or redis-cli, run inside its container against the local server. */
     private static final String CLI = "C=$(command -v valkey-cli || command -v redis-cli); ";
 
+    /** Signs {@link #CLI} in as the administrator named by {@code FLOCI_CLI_USER}, when set; see cliEnvironment. */
+    private static final String CLI_SIGN_IN = "if [ -n \"$FLOCI_CLI_USER\" ]; then C=\"$C --user $FLOCI_CLI_USER"
+            + " --no-auth-warning\"; fi;";
+
+    /** A database that holds keys in the reply to {@code INFO keyspace}: {@code db0:keys=3,expires=0,avg_ttl=0}. */
+    private static final Pattern KEYSPACE_DATABASE = Pattern.compile("^db\\d+:keys=(\\d+)", Pattern.MULTILINE);
+
     /**
      * The files at {@code paths} in the container, one after the other, as {@code cat} prints them, run with no shell.
      * The kernel's {@code /proc} files report no size, so they are read this way rather than copied out of the
@@ -474,19 +484,79 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         if (isShellLessBackend()) {
             return snapshotWithoutShell(containerId, signIn);
         }
-        String[] cmd = {"sh", "-c", CLI + "if [ -n \"$FLOCI_CLI_USER\" ]; then C=\"$C --user $FLOCI_CLI_USER"
-                + " --no-auth-warning\"; fi;"
+        String[] cmd = {"sh", "-c", CLI + CLI_SIGN_IN
                 + " R=$($C SAVE); if [ \"$R\" != OK ]; then echo \"SAVE: $R\" >&2; exit 1; fi;"
                 + " base64 -w0 \"$($C CONFIG GET dir | sed -n 2p)/$($C CONFIG GET dbfilename | sed -n 2p)\""};
-        List<String> env = signIn.size() == 2
-                ? List.of("FLOCI_CLI_USER=" + signIn.get(0), "VALKEYCLI_AUTH=" + signIn.get(1),
-                        "REDISCLI_AUTH=" + signIn.get(1))
-                : List.of();
-        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, env, 300);
+        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd,
+                cliEnvironment(signIn), 300);
         if (result.exitCode() != 0) {
             throw new IllegalStateException("SAVE failed with exit code " + result.exitCode() + ": " + result.stderr());
         }
         return result.stdout().trim();
+    }
+
+    /** The environment that signs the server's CLI in as {@code administrator}: no password on a command line. */
+    private static List<String> cliEnvironment(List<String> administrator) {
+        return administrator.size() == 2
+                ? List.of("FLOCI_CLI_USER=" + administrator.get(0), "VALKEYCLI_AUTH=" + administrator.get(1),
+                        "REDISCLI_AUTH=" + administrator.get(1))
+                : List.of();
+    }
+
+    /**
+     * Whether any database of the backend holds a key, as the server's own {@code INFO keyspace} reports it, signed in
+     * as {@code administrator} like {@link #snapshot(String, List)}. An answer that is no keyspace report, as an error
+     * reply is, is no answer: the data is then unknown, never empty.
+     *
+     * @throws IllegalStateException when the server cannot be asked or does not report its keyspace
+     */
+    public boolean holdsKeys(String containerId, List<String> administrator) {
+        List<String> signIn = administrator == null ? List.of() : administrator;
+        String keyspace = isShellLessBackend() ? keyspaceWithoutShell(containerId, signIn)
+                : keyspaceInShell(containerId, signIn);
+        return keyspaceHoldsKeys(keyspace);
+    }
+
+    private String keyspaceInShell(String containerId, List<String> administrator) {
+        String[] cmd = {"sh", "-c", CLI + CLI_SIGN_IN + " $C INFO keyspace"};
+        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd,
+                cliEnvironment(administrator), 30);
+        if (result.timedOut() || result.exitCode() != 0) {
+            throw new IllegalStateException("INFO keyspace failed with exit code " + result.exitCode() + ": "
+                    + result.stderr());
+        }
+        return result.stdout();
+    }
+
+    private String keyspaceWithoutShell(String containerId, List<String> administrator) {
+        ElastiCacheContainerHandle handle = activeContainers.values().stream()
+                .filter(h -> containerId.equals(h.getContainerId()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("no running backend for container " + containerId));
+        try (ValkeyClusterFormation.RespClient client = new ValkeyClusterFormation.RespClient(
+                handle.getHost(), handle.getPort(), KEYSPACE_TIMEOUT_MS)) {
+            if (administrator.size() == 2) {
+                client.call("AUTH", administrator.get(0), administrator.get(1));
+            }
+            Object reply = client.call("INFO", "keyspace");
+            return reply == null ? null : reply.toString();
+        } catch (IOException e) {
+            throw new IllegalStateException("INFO keyspace failed: " + e.getMessage(), e);
+        }
+    }
+
+    /** Whether {@code keyspace}, the reply to {@code INFO keyspace}, lists a database with keys in it. */
+    static boolean keyspaceHoldsKeys(String keyspace) {
+        if (keyspace == null || !keyspace.contains("# Keyspace")) {
+            throw new IllegalStateException("the backend did not report its keyspace");
+        }
+        Matcher databases = KEYSPACE_DATABASE.matcher(keyspace);
+        while (databases.find()) {
+            if (!databases.group(1).matches("0+")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

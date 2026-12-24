@@ -196,11 +196,15 @@ cache only once the snapshot exists. A name in use, a Memcached cache or a cache
 fails the delete, and the cache stays as it was. A delete that fails after its snapshot was taken keeps that
 snapshot, because the delete may have destroyed the data before it failed, and the snapshot stays tied to that
 cache. The retry of the same delete takes the name again, replacing the snapshot only while the cache still runs
-in the container the snapshot was read from, and letting it stand when that container has changed (a restart of
-Floci gives the cache a new, empty one) or cannot be read. The name is never taken over for another cache, not
-even a new cache of the same name: the delete is refused with `ServerlessCacheSnapshotAlreadyExistsFault`. Two
-requests that use one snapshot name at the same time cannot both succeed: the second is refused. With IAM
-enforcement on, a `FinalSnapshotName` also asks `elasticache:CreateServerlessCacheSnapshot`, as AWS does.
+in the container the snapshot was read from. When that container has changed (a restart of Floci gives the cache a
+new, empty one), the snapshot stands if the new container holds no key. A customer may have written keys there
+since, and no snapshot holds them, so the retry is then refused with `InvalidServerlessCacheStateFault`, as it is
+when the keys cannot be read, and the cache stays as it is; deleting it with another `FinalSnapshotName` takes the
+cache as it is. A cache that is not running, or cannot be read, keeps the snapshot of the earlier attempt. The
+name is never taken over for another cache, not even a new cache of the same name: the delete is refused with
+`ServerlessCacheSnapshotAlreadyExistsFault`. Two requests that use one snapshot name at the same time cannot both
+succeed: the second is refused. With IAM enforcement on, a `FinalSnapshotName` also asks
+`elasticache:CreateServerlessCacheSnapshot`, as AWS does.
 
 A CloudFormation stack applies the `FinalSnapshotName` of an
 [`AWS::ElastiCache::ServerlessCache`](cloudformation.md) when it deletes the cache, and when an update replaces

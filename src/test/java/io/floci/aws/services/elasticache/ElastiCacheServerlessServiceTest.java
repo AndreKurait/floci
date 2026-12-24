@@ -919,8 +919,76 @@ class ElastiCacheServerlessServiceTest {
         service.deleteServerlessCache("restart-cache", "final");
 
         assertEquals(ARCHIVE, archiveOf("final"));
+        verify(containers).holdsKeys(eq("restarted"), any());
         verify(containers, never()).snapshot(eq("restarted"), any());
         error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("restart-cache"));
+    }
+
+    @Test
+    void aRetryInAnotherContainerThatHoldsKeysIsRefusedAndTheCacheStays() {
+        // Catches: keys written after a restart, which no snapshot has, lost to a retry that keeps the older snapshot.
+        ServerlessCache cache = failedDeleteThenRestart("keys-cache", "restarted");
+        when(containers.holdsKeys(eq("restarted"), any())).thenReturn(true);
+
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("keys-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("keys-cache").getStatus());
+        assertEquals(ARCHIVE, archiveOf("final"));
+        verify(proxies, times(1)).stopProxy(cache.getBackingCacheClusterId());
+        verify(containers, never()).snapshot(eq("restarted"), any());
+    }
+
+    @Test
+    void aFreeSnapshotNameTakesTheKeysWrittenAfterTheRestartOnceTheRetryIsRefused() {
+        failedDeleteThenRestart("other-name-cache", "restarted");
+        when(containers.holdsKeys(eq("restarted"), any())).thenReturn(true);
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("other-name-cache", "final"));
+        when(containers.snapshot(eq("restarted"), any())).thenReturn(NEW_ARCHIVE);
+
+        service.deleteServerlessCache("other-name-cache", "second");
+
+        assertEquals(NEW_ARCHIVE, archiveOf("second"));
+        assertEquals(ARCHIVE, archiveOf("final"));
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("other-name-cache"));
+    }
+
+    @Test
+    void aRetryInAnotherContainerWhoseKeysCannotBeReadIsRefused() {
+        // Catches: a backend that runs and cannot be asked, taken for an empty one.
+        failedDeleteThenRestart("unread-cache", "restarted");
+        when(containers.holdsKeys(eq("restarted"), any())).thenThrow(new IllegalStateException("no keyspace"));
+
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("unread-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("unread-cache").getStatus());
+        assertEquals(ARCHIVE, archiveOf("final"));
+    }
+
+    @Test
+    void aRetryForACacheWithNoRunningBackendKeepsTheSnapshotWithoutAskingForKeys() {
+        failedDeleteThenRestart("down-cache", null);
+
+        service.deleteServerlessCache("down-cache", "final");
+
+        assertEquals(ARCHIVE, archiveOf("final"));
+        verify(containers, never()).holdsKeys(any(), any());
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("down-cache"));
+    }
+
+    /**
+     * A delete with the final snapshot "final" that fails after its snapshot, and a restart that starts the backing
+     * cluster again in {@code restartedContainer}; the stop of the proxy works from then on.
+     */
+    private ServerlessCache failedDeleteThenRestart(String cacheName, String restartedContainer) {
+        when(containers.snapshot(eq("container"), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create(cacheName, "valkey", null));
+        doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(cache.getBackingCacheClusterId());
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache(cacheName, "final"));
+        CacheCluster backing = runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000");
+        backing.setContainerId(restartedContainer);
+        backing.setCacheClusterStatus(CacheClusterStatus.AVAILABLE);
+        doNothing().when(proxies).stopProxy(cache.getBackingCacheClusterId());
+        return cache;
     }
 
     @Test
