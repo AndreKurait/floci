@@ -15,10 +15,9 @@ import java.util.Optional;
  * AppSync are. A separate bean for the reason {@code MskTagHandler} gives: a class-level
  * {@link V1Tags} on the service would strip its {@code @Default} qualifier.
  *
- * <p>Batch's wire shape matches the {@link TagHandler} defaults on every axis but one: a lowercase
- * {@code tags} map, POST for TagResource, {@code tagKeys} for UntagResource, and a 200 on
- * TagResource and UntagResource where MSK answers 204: the Batch model declares no
- * {@code responseCode} on either, which in the rest-json protocol is the default 200.
+ * <p>Batch's wire shape matches the {@link TagHandler} defaults: a lowercase {@code tags} map, POST for
+ * TagResource, {@code tagKeys} for UntagResource, and a 204 on both, although the Batch model declares no
+ * {@code responseCode} on either.
  */
 @ApplicationScoped
 @V1Tags
