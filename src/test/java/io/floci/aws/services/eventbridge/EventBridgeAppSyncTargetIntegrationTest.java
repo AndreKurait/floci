@@ -130,7 +130,7 @@ class EventBridgeAppSyncTargetIntegrationTest {
         AwsException error = assertThrows(AwsException.class, () -> RequestScopes.runAs(ACCOUNT, REGION,
                 () -> invoker.invokeTarget(target, "{}", REGION,
                         "arn:aws-cn:events:cn-north-1:" + ACCOUNT + ":rule/publish")));
-        assertEquals("FailedToAssumeRole", error.getErrorCode());
+        assertEquals("FAILED_TO_ASSUME_ROLE", error.getErrorCode());
         assertEquals(null, variables.get());
     }
 
@@ -187,14 +187,14 @@ class EventBridgeAppSyncTargetIntegrationTest {
     @Test
     void aMissingRoleCannotExecuteTheMutation() {
         target.setRoleArn(null);
-        assertRefused("FailedToAssumeRole");
+        assertRefused("FAILED_TO_ASSUME_ROLE");
     }
 
     @Test
     void aMissingRoleCannotBypassEnforcementWithAnEmptyFieldPlan() {
         target.setRoleArn(null);
         lenient().when(sidecar.plan(any(), any(), any(), any())).thenReturn(new PlanResult("MUTATION", List.of()));
-        assertRefused("FailedToAssumeRole");
+        assertRefused("FAILED_TO_ASSUME_ROLE");
     }
 
     @Test

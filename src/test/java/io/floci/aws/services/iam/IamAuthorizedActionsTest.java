@@ -859,6 +859,7 @@ class IamAuthorizedActionsTest {
             assertTrue(targets.needRole(service), service);
         }
         assertTrue(targets.needRole(null));
+        assertEquals("FAILED_TO_ASSUME_ROLE", targets.roleNotAssumed());
     }
 
     /**

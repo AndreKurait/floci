@@ -403,7 +403,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
 
     /** Refused for a role EventBridge cannot assume, which goes by a code of its own. */
     private void assertNotAssumed(Target target, String expected) {
-        assertRefused(target, "FailedToAssumeRole", expected);
+        assertRefused(target, "FAILED_TO_ASSUME_ROLE", expected);
     }
 
     private String assertRefused(Target target, String code, String expected) {

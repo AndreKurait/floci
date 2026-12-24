@@ -442,7 +442,8 @@ Logs and API Gateway. Every other target (an event bus in the same or another ac
 Functions state machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and so on) is
 delivered to only when its `RoleArn` names a role of the rule's account that trusts `events.amazonaws.com`, with a
 trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. A delivery without such a role
-goes to the dead-letter queue with the `ERROR_CODE` `FAILED_TO_ASSUME_ROLE`. The role's permissions are
+goes to the dead-letter queue without retrying, with the `ERROR_CODE` AWS gives a role it cannot assume,
+`FAILED_TO_ASSUME_ROLE`. The role's permissions are
 checked too, except for an API destination and an EventBridge V2 bus, where only its existence and trust are. A rule
 an AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source puts on the default bus)
 needs no role for a bus of its own account, since the service, not the account, sets its targets. With enforcement

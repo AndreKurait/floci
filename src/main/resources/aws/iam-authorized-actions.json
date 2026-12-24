@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-24",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -7883,7 +7883,8 @@
       "sqs": [
         "sqs:SendMessage"
       ]
-    }
+    },
+    "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"
   },
   "executionRole": {
     "states": {

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.core.lifecycle.Resettable;
@@ -49,8 +50,6 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
     private static final String THROTTLING = "THROTTLING";
-    /** The error code of a delivery whose target has no role that EventBridge can assume. */
-    static final String FAILED_TO_ASSUME_ROLE = "FailedToAssumeRole";
     private static final Set<String> RETRYABLE_ERROR_CODES = Set.of(THROTTLING, "ERROR_FROM_TARGET", "INTERNAL_ERROR");
 
     private final EventBridgeInvoker invoker;
@@ -300,8 +299,8 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
         if (aws.getHttpStatus() >= 500) {
             return "ERROR_FROM_TARGET";
         }
-        if (FAILED_TO_ASSUME_ROLE.equals(code)) {
-            return "FAILED_TO_ASSUME_ROLE";
+        if (code.equals(IamAuthorizedActions.ruleTargets().roleNotAssumed())) {
+            return code;
         }
         if (aws.getHttpStatus() == 403 || code.startsWith("AccessDenied")) {
             return "NO_PERMISSIONS";

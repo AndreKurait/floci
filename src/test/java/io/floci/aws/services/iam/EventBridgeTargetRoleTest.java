@@ -228,7 +228,7 @@ class EventBridgeTargetRoleTest {
         AwsException refusal = assertThrows(AwsException.class,
                 () -> invoker.invokeManagedTarget(target(target, null), EVENT, "us-east-1", RULE));
 
-        assertEquals("FailedToAssumeRole", refusal.getErrorCode());
+        assertEquals("FAILED_TO_ASSUME_ROLE", refusal.getErrorCode());
         assertEquals(List.of(), delivered());
     }
 
@@ -244,7 +244,7 @@ class EventBridgeTargetRoleTest {
 
     /** Refused for a role EventBridge cannot assume. */
     private void assertRefused(String target, String roleArn) {
-        assertRefused(target, roleArn, "FailedToAssumeRole");
+        assertRefused(target, roleArn, "FAILED_TO_ASSUME_ROLE");
     }
 
     private void assertRefused(String target, String roleArn, String code) {

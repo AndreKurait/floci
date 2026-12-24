@@ -427,7 +427,7 @@ class EventBridgeCrossTenantTargetsTest {
 
     /** The refusal of a target with no role EventBridge can assume, which goes by a code of its own. */
     private AwsException notAssumed(Target target) {
-        return refused(target, "FailedToAssumeRole");
+        return refused(target, "FAILED_TO_ASSUME_ROLE");
     }
 
     private AwsException refused(Target target, String code) {
