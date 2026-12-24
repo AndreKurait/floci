@@ -66,6 +66,7 @@ class SnsCfnProvisionerTest {
     private static final String SUBSCRIBE = "sns:Subscribe";
     private static final String SET_SUBSCRIPTION_ATTRIBUTES = "sns:SetSubscriptionAttributes";
     private static final String UNSUBSCRIBE = "sns:Unsubscribe";
+    private static final String QUEUE_ENTRY = "[{\"Protocol\":\"sqs\",\"Endpoint\":\"arn:queue\"}]";
 
     private SnsService sns;
     private CfnResourceAccess access;
@@ -919,6 +920,133 @@ class SnsCfnProvisionerTest {
         assertFalse(provisioner.rollbackUpdate(resource));
 
         verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "1024", REGION);
+    }
+
+    /** A subscription of the topic that a {@code AWS::SNS::Subscription} resource of the stack made. */
+    private StackResource subscriptionOfTheStackOnTheTopic() {
+        StackResource resource = provision("AWS::SNS::Subscription", """
+                {"TopicArn": "%s", "Protocol": "sqs", "Endpoint": "arn:queue"}
+                """.formatted(TOPIC_ARN));
+        Subscription live = subscription(resource.getPhysicalId());
+        live.setProtocol("sqs");
+        live.setEndpoint("arn:queue");
+        when(sns.listSubscriptionsByTopic(TOPIC_ARN, REGION)).thenReturn(List.of(live));
+        doReturn(new SnsService.SubscriptionCreation(live, false)).when(sns)
+                .subscribeWithStatus(TOPIC_ARN, "sqs", "arn:queue", REGION, Map.of());
+        when(engine.attributesOfOtherResources(anyString())).thenReturn(List.of(resource.getAttributes()));
+        return resource;
+    }
+
+    private StackResource updateTopicToList(String subscriptions) {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        return provisionUpdate(null, """
+                {"TopicName":"events","Subscription":%s}
+                """.formatted(subscriptions));
+    }
+
+    // Catches: a subscription moved from its own resource into the topic's list was unsubscribed by the delete of
+    // that resource, which an update runs after the topic took the subscription over.
+    @Test
+    void aSubscriptionTheTopicsListTakesOverFromAResourceOfTheStackStaysWhenThatResourceIsDeleted() {
+        StackResource moved = subscriptionOfTheStackOnTheTopic();
+
+        StackResource topic = updateTopicToList(QUEUE_ENTRY);
+
+        assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
+        assertEquals(CfnWrittenPolicy.digest(null) + "\tarn:prior",
+                topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        provisioner.delete(moved, REGION, CfnWrittenPolicy.claimingPeers(moved, List.of(moved, topic)));
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
+    @Test
+    void aTopicThatCreatedAnInlineSubscriptionNamesItToTheOtherResourcesOfTheStack() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        StackResource topic = provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "Subscription": %s}
+                """.formatted(QUEUE_ENTRY));
+
+        assertEquals(CfnWrittenPolicy.digest(null) + "\tarn:prior",
+                topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+    }
+
+    @Test
+    void aTopicWithNoInlineSubscriptionsClaimsNone() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        StackResource topic = provision("AWS::SNS::Topic", """
+                {"TopicName": "events"}
+                """);
+
+        assertFalse(topic.getAttributes().containsKey(CfnWrittenPolicy.CLAIMS_ATTR));
+    }
+
+    // Catches: the rollback of that update put the subscription in the topic's name, so a later removal of the
+    // entry took the resource's subscription with it, or unsubscribed what the update never created.
+    @Test
+    void rollingBackTheTakeoverOfASubscriptionGivesItBackToItsResourceAndUnsubscribesNothing() {
+        subscriptionOfTheStackOnTheTopic();
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource topic = updateTopicToList(QUEUE_ENTRY);
+
+        assertTrue(provisioner.rollbackUpdate(topic));
+
+        assertFalse(topic.getAttributes().containsKey("__FlociInlineSubscription:arn:prior"));
+        assertFalse(topic.getAttributes().containsKey(CfnWrittenPolicy.CLAIMS_ATTR));
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateThatKeepsASubscriptionTheTopicAlreadyTookOverLeavesItInTheTopicsNameWhenItIsRolledBack() {
+        subscriptionOfTheStackOnTheTopic();
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        StackResource topic = new StackResource();
+        topic.setLogicalId("Topic");
+        topic.setResourceType("AWS::SNS::Topic");
+        topic.setPhysicalId(TOPIC_ARN);
+        String claims = CfnWrittenPolicy.digest(null) + "\tarn:prior";
+        topic.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                "__FlociInlineSubscription:arn:prior", "true", CfnWrittenPolicy.CLAIMS_ATTR, claims)));
+        provisioner.provision(topic, props("""
+                {"TopicName":"events","MaximumMessageSize":"2048","Subscription":%s}
+                """.formatted(QUEUE_ENTRY)), new ProvisionContext(engine, REGION, "000000000000", "my-stack",
+                TOPIC_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(topic));
+
+        assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
+        assertEquals(claims, topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
+    // Catches: an entry that left the topic's list unsubscribed a subscription a resource of the stack still names.
+    @Test
+    void anEntryThatLeavesTheTopicsListKeepsTheSubscriptionAResourceOfTheStackStillNames() {
+        subscriptionOfTheStackOnTheTopic();
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        StackResource topic = new StackResource();
+        topic.setLogicalId("Topic");
+        topic.setResourceType("AWS::SNS::Topic");
+        topic.setPhysicalId(TOPIC_ARN);
+        String claims = CfnWrittenPolicy.digest(null) + "\tarn:prior";
+        topic.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                "__FlociInlineSubscription:arn:prior", "true", CfnWrittenPolicy.CLAIMS_ATTR, claims)));
+        provisioner.provision(topic, props("""
+                {"TopicName":"events","MaximumMessageSize":"2048"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+        assertFalse(topic.getAttributes().containsKey("__FlociInlineSubscription:arn:prior"));
+        assertFalse(topic.getAttributes().containsKey(CfnWrittenPolicy.CLAIMS_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(topic));
+
+        assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
+        assertEquals(claims, topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        verify(sns, never()).unsubscribe(anyString(), anyString());
     }
 
     @Test

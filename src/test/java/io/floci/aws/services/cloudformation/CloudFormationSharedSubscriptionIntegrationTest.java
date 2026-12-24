@@ -20,7 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * Two {@code AWS::SNS::Subscription} resources of a stack with the same topic, protocol and endpoint are one
  * subscription: Subscribe answers the second with the ARN of the first. The stack removes it with the last resource
- * that names it. A resource that gets another logical ID is such a pair while the stack is updated.
+ * that names it. A resource that gets another logical ID is such a pair while the stack is updated, and so is a
+ * resource and an entry of the topic's own {@code Subscription} list.
  */
 @QuarkusTest
 class CloudFormationSharedSubscriptionIntegrationTest {
@@ -80,14 +81,75 @@ class CloudFormationSharedSubscriptionIntegrationTest {
         assertEquals(subscription, after.get(output(created, "Q1")));
     }
 
+    // Catches: a subscription moved from its own resource into the topic's Subscription list was unsubscribed when
+    // the update deleted the resource, after the topic had taken the subscription over: the stack reported
+    // UPDATE_COMPLETE with the topic naming a subscription that no longer existed.
+    @Test
+    void aSubscriptionMovedIntoTheTopicsListKeepsItsArnAndLeavesWithItsEntry() {
+        String topic = output(stack.create(template(Map.of("Moved", "Q1"), null, false)), "Topic");
+        Map<String, String> before = subscriptions(topic);
+
+        stack.update(template(Map.of(), "Q1", false), "UPDATE_COMPLETE");
+
+        assertEquals(1, before.size());
+        assertEquals(before, subscriptions(topic));
+
+        stack.update(template(Map.of(), null, false), "UPDATE_COMPLETE");
+
+        assertEquals(Map.of(), subscriptions(topic));
+    }
+
+    // Catches: the rollback of that update left the topic naming a subscription that the restored resource made,
+    // so deleting the resource afterwards left it behind.
+    @Test
+    void aFailedUpdateThatMovesASubscriptionIntoTheTopicsListGivesItBackToItsResource() {
+        String topic = output(stack.create(template(Map.of("Moved", "Q1"), null, false)), "Topic");
+        Map<String, String> before = subscriptions(topic);
+
+        stack.update(template(Map.of(), "Q1", true), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, subscriptions(topic));
+
+        stack.update(template(Map.of(), null, false), "UPDATE_COMPLETE");
+
+        assertEquals(Map.of(), subscriptions(topic));
+    }
+
+    // Catches: deleting the resource that named a subscription the topic's list names too removed the subscription
+    // of the topic's entry.
+    @Test
+    void aSubscriptionTheTopicsListNamesStaysWhenTheResourceThatNamedItToo() {
+        String topic = output(stack.create(template(Map.of("Twin", "Q1"), "Q1", false)), "Topic");
+        Map<String, String> before = subscriptions(topic);
+
+        stack.update(template(Map.of(), "Q1", false), "UPDATE_COMPLETE");
+
+        assertEquals(1, before.size());
+        assertEquals(before, subscriptions(topic));
+
+        stack.update(template(Map.of(), null, false), "UPDATE_COMPLETE");
+
+        assertEquals(Map.of(), subscriptions(topic));
+    }
+
     /** The ARN of each subscription of the topic, by the endpoint it delivers to. */
     private Map<String, String> subscriptions(String topic) {
         return sns.listSubscriptionsByTopic(request -> request.topicArn(topic)).subscriptions().stream()
                 .collect(Collectors.toMap(Subscription::endpoint, Subscription::subscriptionArn));
     }
 
-    /** A topic and two queues, with a subscription for each entry of {@code queues}: its logical ID and its queue. */
     private static String template(Map<String, String> queues, boolean fail) {
+        return template(queues, null, fail);
+    }
+
+    /**
+     * A topic and two queues, with a subscription for each entry of {@code queues}: its logical ID and its queue. The
+     * topic's own {@code Subscription} list names {@code listed}, a queue, when it is not null.
+     */
+    private static String template(Map<String, String> queues, String listed, boolean fail) {
+        String topicProperties = listed == null ? "" : """
+                , "Properties": {"Subscription": [
+                      {"Protocol": "sqs", "Endpoint": {"Fn::GetAtt": ["%s", "Arn"]}}]}""".formatted(listed);
         String subscriptions = new TreeMap<>(queues).entrySet().stream().map(entry -> """
                 ,
                     "%s": {"Type": "AWS::SNS::Subscription", "Properties": {
@@ -98,14 +160,15 @@ class CloudFormationSharedSubscriptionIntegrationTest {
                   "Resources": {
                     "Q1": {"Type": "AWS::SQS::Queue"},
                     "Q2": {"Type": "AWS::SQS::Queue"},
-                    "Topic": {"Type": "AWS::SNS::Topic"}%s%s
+                    "Topic": {"Type": "AWS::SNS::Topic"%s}%s%s
                   },
                   "Outputs": {
                     "Topic": {"Value": {"Ref": "Topic"}},
                     "Q1": {"Value": {"Fn::GetAtt": ["Q1", "Arn"]}}
                   }
                 }
-                """.formatted(subscriptions,
-                fail ? CfnStackWaits.failingResourceAfter(queues.keySet().iterator().next()) : "");
+                """.formatted(topicProperties, subscriptions,
+                fail ? CfnStackWaits.failingResourceAfter(queues.isEmpty() ? "Topic"
+                        : queues.keySet().iterator().next()) : "");
     }
 }

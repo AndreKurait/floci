@@ -212,6 +212,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     priorTags.put(tag.getKey(), CfnRollback.snapshotText(snapshot.path("tags"), tag.getKey()));
                 }
             }
+            restoreInlineClaims(resource, snapshot);
             restored = restoreTopic(resource, CfnRollback.snapshotText(snapshot, "topicArn"),
                     CfnRollback.snapshotText(snapshot, "region"), prior, priorTags, added);
         }
@@ -232,6 +233,23 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return true;
+    }
+
+    /**
+     * Puts back what an update did to the topic's own record of its inline subscriptions: the ones it took over from
+     * a subscription resource are that resource's again, the ones it let go of are the topic's again, and the topic
+     * claims what it claimed before. A snapshot from before claims were kept has no claims to put back.
+     */
+    private static void restoreInlineClaims(StackResource resource, JsonNode snapshot) {
+        snapshot.path("takenOver").forEach(arn ->
+                resource.getAttributes().remove(INLINE_SUBSCRIPTION_PREFIX + JsonNodes.asText(arn)));
+        snapshot.path("released").forEach(arn ->
+                resource.getAttributes().put(INLINE_SUBSCRIPTION_PREFIX + JsonNodes.asText(arn), "true"));
+        if (snapshot.hasNonNull("claims")) {
+            resource.getAttributes().put(CfnWrittenPolicy.CLAIMS_ATTR, JsonNodes.asText(snapshot.get("claims")));
+        } else {
+            resource.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
+        }
     }
 
     private boolean restoreDisplayName(StackResource resource) {
@@ -431,6 +449,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
         List<Subscription> existing = snsService.listSubscriptionsByTopic(topic.getTopicArn(), ctx.region());
         Set<String> added = new HashSet<>();
+        InlineSubscriptions inline = new InlineSubscriptions(added, new HashSet<>(), new HashSet<>(),
+                new LinkedHashSet<>());
+        List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
         CfnRollback.guarded(r, ctx, created,
                 () -> snsService.deleteTopic(topic.getTopicArn(), ctx.region()),
                 () -> {
@@ -448,8 +469,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                         snsService.tagResource(topic.getTopicArn(), tags, ctx.region());
                     }
                     reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
-                            desiredSubscriptions, existing, added);
+                            desiredSubscriptions, existing, peers, inline);
                 });
+        // The topic names these now, so a resource of the stack that named one before does not take it with it.
+        CfnWrittenPolicy.claim(r.getAttributes(), inline.named(), null);
         boolean replaced = ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId());
         if (replaced) {
             r.getAttributes().put(PRIOR_INLINE_ATTR, attributesBefore.keySet().stream()
@@ -462,10 +485,18 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshotTopic) {
             ObjectNode snapshot = MAPPER.createObjectNode();
             // Restoring attributes cannot recreate an inline subscription the update deleted.
-            if (!replaced && existing.stream().map(sub -> INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn())
+            if (!replaced && existing.stream().filter(sub -> !inline.released().contains(sub.getSubscriptionArn()))
+                    .map(sub -> INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn())
                     .anyMatch(name -> attributesBefore.containsKey(name) && !r.getAttributes().containsKey(name))) {
                 snapshot.put("removedSubscription", true);
             }
+            // What the update did to the topic's claim on the subscriptions it names, and to the ones a
+            // subscription resource of the stack named, goes back with the rest.
+            if (attributesBefore.containsKey(CfnWrittenPolicy.CLAIMS_ATTR)) {
+                snapshot.put("claims", attributesBefore.get(CfnWrittenPolicy.CLAIMS_ATTR));
+            }
+            inline.takenOver().forEach(arn -> snapshot.withArray("takenOver").add(arn));
+            inline.released().forEach(arn -> snapshot.withArray("released").add(arn));
             snapshot.put("topicArn", topic.getTopicArn());
             snapshot.put("region", ctx.region());
             ObjectNode attrs = snapshot.putObject("attributes");
@@ -564,29 +595,56 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
+    /**
+     * Drives the topic's subscriptions to its {@code Subscription} list. A subscription the list names that a
+     * {@code AWS::SNS::Subscription} resource of the stack made is the topic's from now on, so the delete of that
+     * resource, which an update that moves the subscription into the list runs after this one, does not remove it.
+     * An entry that leaves the list takes its subscription with it, unless a resource of the stack still names it.
+     */
     private void reconcileInlineSubscriptions(StackResource r, String topicArn, String region,
                                               List<SubscriptionTarget> desired, List<Subscription> existing,
-                                              Set<String> added) {
+                                              List<Map<String, String>> peers, InlineSubscriptions inline) {
         for (SubscriptionTarget target : desired) {
             SnsService.SubscriptionCreation creation = snsService.subscribeWithStatus(
                     topicArn, target.protocol(), target.endpoint(), region, Map.of());
-            Subscription sub = creation.subscription();
+            String arn = creation.subscription().getSubscriptionArn();
+            String key = INLINE_SUBSCRIPTION_PREFIX + arn;
+            inline.named().add(arn);
             if (creation.created()) {
-                added.add(sub.getSubscriptionArn());
-                r.getAttributes().put(INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn(), "true");
+                inline.added().add(arn);
+                r.getAttributes().put(key, "true");
+            } else if (!r.getAttributes().containsKey(key) && !CfnWrittenPolicy.claimed(peers, arn).isEmpty()) {
+                inline.takenOver().add(arn);
+                r.getAttributes().put(key, "true");
             }
         }
         for (Subscription sub : existing) {
             String key = INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn();
             if (r.getAttributes().containsKey(key)
                     && desired.stream().noneMatch(target -> target.matches(sub))) {
-                snsService.unsubscribe(sub.getSubscriptionArn(), region);
+                if (CfnWrittenPolicy.claimed(peers, sub.getSubscriptionArn()).isEmpty()) {
+                    snsService.unsubscribe(sub.getSubscriptionArn(), region);
+                } else {
+                    LOG.debugv("Subscription {0} is left as it is: another resource of the stack names it",
+                            sub.getSubscriptionArn());
+                    inline.released().add(sub.getSubscriptionArn());
+                }
                 r.getAttributes().remove(key);
             }
         }
         r.getAttributes().keySet().removeIf(key -> key.startsWith(INLINE_SUBSCRIPTION_PREFIX)
                 && existing.stream().noneMatch(sub -> key.equals(INLINE_SUBSCRIPTION_PREFIX
-                + sub.getSubscriptionArn())) && !added.contains(key.substring(INLINE_SUBSCRIPTION_PREFIX.length())));
+                + sub.getSubscriptionArn())) && !inline.added().contains(
+                        key.substring(INLINE_SUBSCRIPTION_PREFIX.length())));
+    }
+
+    /**
+     * What an update did to a topic's inline subscriptions, for its rollback and its claims: the ones it created, the
+     * ones a subscription resource of the stack had made that it took over, the ones it let go of because a resource
+     * of the stack still names them, and every one the list names.
+     */
+    private record InlineSubscriptions(Set<String> added, Set<String> takenOver, Set<String> released,
+                                       Set<String> named) {
     }
 
     private record SubscriptionTarget(String protocol, String endpoint) {
