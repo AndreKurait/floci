@@ -619,8 +619,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<String> resources = resolveResourceArns(credentialScope, action,
                 targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
         if (accountRootPrincipal && scpLevels == null && !throughEndpoint(action, resources, region)) {
-            // Neither a ceiling nor an endpoint in its resources' Regions: only other accounts can refuse it.
-            caller = CallerContext.accountRootUncheckedInOwnAccount();
+            // Neither a ceiling nor an endpoint in its resources' Regions: other accounts can refuse it, and in its
+            // own an explicit deny of a resource's policy.
+            caller = CallerContext.accountRootWithoutCeiling();
         }
 
         boolean restXml = servesRestXml(credentialScope);
@@ -2216,7 +2217,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                 resourcePolicyDecision, effectiveResourcePolicies != null, resource),
                         principal, action, operationAction, resource, effectiveContext,
                         () -> arnBuilder.readJsonBody(ctx));
-                if (resourcePolicyDecision == ResourcePolicyDecision.NEUTRAL
+                // No policy's own deny, which is all that refuses a root without a ceiling in its own account.
+                if (resourcePolicyDecision == ResourcePolicyDecision.NEUTRAL && !caller.explicitDenyOnly()
                         && resourcePolicies.stream().anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired)) {
                     resourcePolicyDecision = ResourcePolicyDecision.EXPLICIT_DENY;
                 }
@@ -3687,8 +3689,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * The caller {@code akid} acts as in {@code accountId}: the policies IAM holds for it, or, for the account's own
      * root key, which IAM holds none for, an allow of everything its service control policies still limit. Null for
      * a key IAM holds nothing for and has nothing else to check it against. A root key no service control policy
-     * limits is asked its own account's resource policies only when {@code accountRootChecked}, and another account's
-     * always.
+     * limits needs an allow of its own account's resource policies, where they have to give one, only when
+     * {@code accountRootChecked}, and of another account's always; their explicit deny refuses it either way.
      */
     private Caller callerOf(String akid, String accountId, Instant now, boolean accountRootChecked) {
         return callerOf(akid, accountId, now, accountRootChecked, false);
@@ -3706,7 +3708,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return null;
             }
             caller = scpLevels != null || authenticatedDelegation || accountRootChecked
-                    ? CallerContext.accountRoot() : CallerContext.accountRootUncheckedInOwnAccount();
+                    ? CallerContext.accountRoot() : CallerContext.accountRootWithoutCeiling();
             accountRootPrincipal = true;
         }
         if (scpLevels != null) {
@@ -3968,7 +3970,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 || accountId.equals(effectiveOwnerAccountId)
                 ? ResourceAccountRelationship.SAME_ACCOUNT
                 : ResourceAccountRelationship.CROSS_ACCOUNT;
-        if (resourceGrantRequired && effectiveDecision == ResourcePolicyDecision.NEUTRAL) {
+        if (resourceGrantRequired && effectiveDecision == ResourcePolicyDecision.NEUTRAL
+                && !caller.context().explicitDenyOnly()) {
             effectiveDecision = ResourcePolicyDecision.EXPLICIT_DENY;
         }
         if (ownedByCaller) {

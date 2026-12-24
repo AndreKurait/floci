@@ -1512,16 +1512,21 @@ public final class IamAuthorizedActions {
         return Optional.ofNullable(Holder.TABLE.ownerAccount().get(action));
     }
 
+    /** What AWS's {@code SQSUnlockQueuePolicy} leaves a member account's root to do on a queue whose policy locks it. */
+    private static final Set<String> QUEUE_POLICY_ACTIONS =
+            Set.of("sqs:SetQueueAttributes", "sqs:GetQueueAttributes", "sqs:GetQueueUrl");
+
     /**
      * Whether {@code principalArn} is an account's root calling {@code action}, of an operation botocore's S3 model
      * says the resource owner's root calls past its bucket policy ({@link OwnerAccount#rootPastPolicy}): "the root
      * principal in a bucket owner's Amazon Web Services account can perform the GetBucketPolicy, PutBucketPolicy, and
-     * DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root principal's access". The
-     * caller decides whether that root is the owner's.
+     * DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root principal's access". Or
+     * one a queue's root takes to "edit or delete an Amazon SQS resource-based policy that denies all principals" (IAM
+     * User Guide, "Tasks that require root user credentials"). The caller decides whether that root is the owner's.
      */
     public static boolean rootPastPolicy(String principalArn, String action) {
-        return AwsArnShapes.isAccountRoot(principalArn)
-                && ownerAccountOnly(action).filter(OwnerAccount::rootPastPolicy).isPresent();
+        return AwsArnShapes.isAccountRoot(principalArn) && (QUEUE_POLICY_ACTIONS.contains(action)
+                || ownerAccountOnly(action).filter(OwnerAccount::rootPastPolicy).isPresent());
     }
 
     /**

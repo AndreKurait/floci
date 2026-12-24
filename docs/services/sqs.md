@@ -244,7 +244,9 @@ Query clients such as Boto 2 can send signed `GET` requests to `/<account>/<queu
 With `floci.services.iam.enforcement-enabled` on, a queue's `Policy` attribute, written by
 `SetQueueAttributes` or `AddPermission`, takes part in the decision as IAM's policy evaluation logic
 describes. Within one account either the policy or the caller's identity policies can allow a call,
-and an explicit `Deny` in either refuses it. A `QueueUrl` whose path names another account is a
+and an explicit `Deny` in either refuses it. The account's root can still replace a policy that
+denies everyone: it calls `GetQueueUrl`, `GetQueueAttributes` and `SetQueueAttributes` past the
+policy. A `QueueUrl` whose path names another account is a
 cross-account call: the queue's policy and the caller's identity policies both have to allow it.
 
 `GetQueueUrl` and `CreateQueue` authorize the queue named by `QueueName`, including

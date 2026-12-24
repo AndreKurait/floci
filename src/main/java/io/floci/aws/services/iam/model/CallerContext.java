@@ -21,8 +21,8 @@ import java.util.List;
  *   <li>{@code identityPolicySources}: where each identity policy came from, position for position
  *       with {@code identityPolicies}, for the statement a simulation reports as deciding.
  *       {@code null} where nothing needs naming, which is every path but a simulation.</li>
- *   <li>{@code uncheckedInOwnAccount}: whether the resource policies of the caller's own account are not asked
- *       ({@link #accountRootUncheckedInOwnAccount}).</li>
+ *   <li>{@code explicitDenyOnly}: whether a resource policy of the caller's own account refuses it by an explicit
+ *       deny alone, never for allowing it nothing ({@link #accountRootWithoutCeiling}).</li>
  * </ul>
  */
 public record CallerContext(
@@ -34,7 +34,7 @@ public record CallerContext(
         List<PolicySource> identityPolicySources,
         List<String> managedSessionPolicyDocuments,
         VerifiedIdentityContext verifiedIdentityContext,
-        boolean uncheckedInOwnAccount
+        boolean explicitDenyOnly
 ) {
     public CallerContext {
         managedSessionPolicyDocuments = managedSessionPolicyDocuments == null
@@ -74,13 +74,13 @@ public record CallerContext(
     public CallerContext withManagedSessionPolicies(List<String> documents) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument,
                 scpLevels, principalArn, identityPolicySources, documents, verifiedIdentityContext,
-                uncheckedInOwnAccount);
+                explicitDenyOnly);
     }
 
     public CallerContext withVerifiedIdentityContext(VerifiedIdentityContext context) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument,
                 scpLevels, principalArn, identityPolicySources, managedSessionPolicyDocuments, context,
-                uncheckedInOwnAccount);
+                explicitDenyOnly);
     }
 
     /** The account root's implicit identity policy: it is no registered IAM identity, so it holds no stored policy. */
@@ -120,11 +120,12 @@ public record CallerContext(
     }
 
     /**
-     * As {@link #accountRoot}, for a root user no service control policy or endpoint policy limits, which Floci lets
-     * act on its own account's resources whatever their policies say. On another account's it is decided as any caller
-     * is: that account's resource policy has to allow it as well.
+     * As {@link #accountRoot}, for a root user no service control policy or endpoint policy limits. On its own
+     * account's resources an explicit deny in their policies refuses it, as on AWS, but not a policy that has to allow
+     * a request and does not, as a KMS key's has to. On another account's it is decided as any caller is: that
+     * account's resource policy has to allow it as well.
      */
-    public static CallerContext accountRootUncheckedInOwnAccount() {
+    public static CallerContext accountRootWithoutCeiling() {
         return new CallerContext(List.of(ROOT_ALLOW_ALL), null, null, null, null, null, null, null, true);
     }
 
@@ -150,7 +151,7 @@ public record CallerContext(
     public CallerContext withScpLevels(List<List<String>> levels) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, levels,
                 principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext,
-                uncheckedInOwnAccount && levels == null);
+                explicitDenyOnly && levels == null);
     }
 
     /** Copy of this context with one more identity policy, evaluated like the caller's own. */
@@ -185,21 +186,21 @@ public record CallerContext(
         }
         return new CallerContext(policies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels,
                 principalArn, named, managedSessionPolicyDocuments, verifiedIdentityContext,
-                uncheckedInOwnAccount);
+                explicitDenyOnly);
     }
 
     /** Copy of this context with the permissions boundary document a caller handed in instead. */
     public CallerContext withBoundaryPolicy(String policyDocument) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, policyDocument, scpLevels,
                 principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext,
-                uncheckedInOwnAccount);
+                explicitDenyOnly);
     }
 
     /** Copy of this context with the caller principal ARN attached. */
     public CallerContext withPrincipalArn(String principalArn) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels,
                 principalArn, identityPolicySources, managedSessionPolicyDocuments, verifiedIdentityContext,
-                uncheckedInOwnAccount);
+                explicitDenyOnly);
     }
 
     /** {@code sources} as a list of exactly {@code size}, naming nothing where it says nothing. */

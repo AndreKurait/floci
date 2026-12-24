@@ -393,8 +393,8 @@ public class IamPolicyEvaluator {
      * the outcome, the policy family and, for an explicit deny or an identity allow, the statement.
      * An explicit deny names the first one in the order SCP levels, identity, resource, session,
      * boundary. An implicit deny names the first layer that stops the request: SCP levels,
-     * identity (or resource), boundary, session. A caller unchecked in its own account
-     * ({@link CallerContext#uncheckedInOwnAccount}) is decided there without the resource's policy.
+     * identity (or resource), boundary, session. Of a resource policy of its own account, only an
+     * explicit deny counts for a caller that {@link CallerContext#explicitDenyOnly} says so of.
      */
     public DecisionRecord explain(
             CallerContext caller,
@@ -405,8 +405,9 @@ public class IamPolicyEvaluator {
             Map<String, List<String>> conditionCtx) {
         Map<String, List<String>> ctx = resourceContext(verifiedContext(caller, conditionCtx), resource);
         String loweredAction = lowercase(action);
-        ResourcePolicyDecision asked = caller.uncheckedInOwnAccount()
+        ResourcePolicyDecision asked = caller.explicitDenyOnly()
                 && accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT
+                && resourcePolicyDecision != ResourcePolicyDecision.EXPLICIT_DENY
                 ? ResourcePolicyDecision.NEUTRAL : resourcePolicyDecision;
         return decide(simulatedPolicies(caller, loweredAction, resource, ctx), asked,
                 accountRelationship, loweredAction, resource, ctx);

@@ -20,6 +20,7 @@ import static io.floci.aws.testing.EnforcementFixtures.queueArn;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.lessThan;
@@ -27,8 +28,8 @@ import static org.hamcrest.Matchers.lessThan;
 /**
  * An account's root, signing with the account's id and limited by no service control policy, reaches another account's
  * resource only when that account's resource policy allows it: "AWS allows the request only if both account policy
- * evaluations allow the request" (IAM User Guide, "Cross-account policy evaluation logic"). In its own account it acts
- * whatever the resource's policy says.
+ * evaluations allow the request" (IAM User Guide, "Cross-account policy evaluation logic"). In its own account it needs
+ * no resource policy's allow, but an explicit deny in one refuses it as anyone else.
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -37,6 +38,7 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
     private static final String OWNER = "264190000001";
     private static final String OTHER = "264190000002";
     private static final String STRANGER = "264190000003";
+    private static final String OWNER_ROOT = "arn:aws:iam::" + OWNER + ":root";
     private static final String OTHER_ROOT = "arn:aws:iam::" + OTHER + ":root";
 
     @TestHTTPResource
@@ -144,13 +146,77 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
     }
 
     @Test
-    void itsOwnAccountsBucketStaysOpenToTheRootWhateverItsPolicySays() {
+    void itsOwnAccountsBucketRefusesTheRootWhatItsPolicyDenies() {
         String bucket = bucket(OWNER);
         s3(OWNER).body("held").put("/" + bucket + "/object").then().statusCode(200);
 
-        bucketPolicy(bucket, "Deny", "arn:aws:iam::" + OWNER + ":root");
+        bucketPolicy(bucket, "Deny", OWNER_ROOT);
 
+        refused(s3(OWNER).get("/" + bucket + "/object").then());
+        s3(OWNER).body("held").put("/" + bucket + "/object").then().statusCode(200);
+        refused(copyOf(bucket, OWNER));
+
+        s3(OWNER).queryParam("policy", "").delete("/" + bucket).then().statusCode(204);
         s3(OWNER).get("/" + bucket + "/object").then().statusCode(200).body(equalTo("held"));
+    }
+
+    // Catches: a queue nobody can use or repair, as its policy denies everyone; only the root may replace the policy.
+    @Test
+    void aQueuePolicyThatDeniesEveryoneLeavesTheRootToReplaceIt() {
+        String url = sqs(OWNER, "CreateQueue", "{\"QueueName\":\"" + uniqueName("root-across") + "\"}")
+                .statusCode(200).extract().path("QueueUrl");
+        cleanup.register(() -> sqs(OWNER, "DeleteQueue", "{\"QueueUrl\":\"" + url + "\"}").statusCode(200));
+        String user = userOf(OWNER, "sqs:*");
+        String itself = "{\"QueueUrl\":\"" + url + "\",\"AttributeNames\":[\"Policy\"]}";
+        String send = "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"hello\"}";
+        String unlock = "{\"QueueUrl\":\"" + url + "\",\"Attributes\":{\"Policy\":\"\"}}";
+        sqs(OWNER, "SetQueueAttributes", "{\"QueueUrl\":\"" + url + "\",\"Attributes\":{\"Policy\":\""
+                + quoted(principalStatement("Deny", "\"*\"", "sqs:*", queueArn("us-east-1", url))) + "\"}}")
+                .statusCode(200);
+
+        for (String caller : new String[] {OWNER, user}) {
+            sqs(caller, "SendMessage", send).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+            sqs(caller, "DeleteQueue", itself).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
+        sqs(user, "SetQueueAttributes", unlock).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        sqs(OTHER, "SetQueueAttributes", unlock).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        assertThat(sqs(OWNER, "GetQueueAttributes", itself).statusCode(200).extract().asString(),
+                containsString("Deny"));
+
+        sqs(OWNER, "SetQueueAttributes", unlock).statusCode(200);
+        sqs(OWNER, "SendMessage", send).statusCode(200);
+    }
+
+    @Test
+    void itsOwnAccountsKeyRefusesTheRootOnlyWhatItsPolicyDenies() {
+        String key = kms("CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.KeyId");
+        String encrypt = "{\"KeyId\":\"" + key + "\",\"Plaintext\":\"aGVsZA==\"}";
+        kms("Encrypt", encrypt).statusCode(200);
+
+        String root = "{\"AWS\":\"" + OWNER_ROOT + "\"}";
+        kms("PutKeyPolicy", "{\"KeyId\":\"" + key + "\",\"PolicyName\":\"default\",\"Policy\":\""
+                + quoted(principalStatement("Allow", root, "kms:*", "*") + ","
+                        + principalStatement("Deny", root, "kms:Encrypt", "*")) + "\"}").statusCode(200);
+
+        kms("Encrypt", encrypt).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        kms("DescribeKey", "{\"KeyId\":\"" + key + "\"}").statusCode(200);
+    }
+
+    private static String principalStatement(String effect, String principal, String action, String resource) {
+        return "{\"Effect\":\"" + effect + "\",\"Principal\":" + principal + ",\"Action\":\"" + action
+                + "\",\"Resource\":\"" + resource + "\"}";
+    }
+
+    /** The policy of {@code statements}, escaped to stand in a JSON string. */
+    private static String quoted(String statements) {
+        return policyOf(statements).replace("\"", "\\\"");
+    }
+
+    private ValidatableResponse kms(String operation, String body) {
+        return given().port(baseUri.getPort()).header("Authorization", auth(OWNER, "kms"))
+                .header("X-Amz-Target", "TrentService." + operation)
+                .contentType("application/x-amz-json-1.1").body(body)
+                .post("/").then();
     }
 
     private static void refused(ValidatableResponse response) {
@@ -181,6 +247,11 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
 
     private int port() {
         return baseUri.getPort();
+    }
+
+    /** A copy within {@code bucket}, which reads its source as the caller. */
+    private ValidatableResponse copyOf(String bucket, String account) {
+        return s3(account).header("x-amz-copy-source", "/" + bucket + "/object").put("/" + bucket + "/copy").then();
     }
 
     private ValidatableResponse copy(String source, String destination) {
