@@ -32,6 +32,13 @@ Floci emulates the CloudWatch Observability Access Manager control plane for cro
 
 Organization-based conditions are not currently resolved through AWS Organizations metadata. Policies that depend on organization condition keys should use explicit account principals when testing locally.
 
+## Sinks of an account that Floci does not hold
+
+In an organization the sink is usually in a central monitoring account, and the template of every source account names it
+by its ARN. A Floci without that account refuses the link, as AWS refuses one to a sink that is not there. With
+`FLOCI_SERVICES_OAM_ACCEPT_EXTERNAL_SINK_ARNS=true` it records the link, to a sink of another account in the link's
+Region. The sink's policy is taken to admit every link, for IAM enforcement too. Nothing is shared through it.
+
 ## Resource types and filters
 
 Floci accepts the resource types modeled by the current OAM API:
@@ -74,6 +81,7 @@ on the ARN of the sink or link.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_OAM_ENABLED` | `true` | Enable or disable OAM |
+| `FLOCI_SERVICES_OAM_ACCEPT_EXTERNAL_SINK_ARNS` | `false` | Record a link to a sink of another account that Floci does not hold, instead of refusing it |
 
 ## Example
 

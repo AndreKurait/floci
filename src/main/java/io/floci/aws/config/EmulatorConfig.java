@@ -4580,6 +4580,17 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface OamServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Accept a link to a sink of another account that Floci does not hold, such as the central monitoring
+         * account's in the template of a source account. AWS refuses a link to a sink that is not there or whose
+         * policy does not admit the source account. Floci cannot tell for a sink it does not hold, so it refuses one
+         * unless this is on, which records the link. Nothing is shared through it either way.
+         *
+         * Env var: FLOCI_SERVICES_OAM_ACCEPT_EXTERNAL_SINK_ARNS
+         */
+        @WithDefault("false")
+        boolean acceptExternalSinkArns();
     }
 
     interface BcmPricingCalculatorServiceConfig {
