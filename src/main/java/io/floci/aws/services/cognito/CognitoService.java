@@ -2176,17 +2176,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * Resolves a request {@code Host} to the domain whose managed login it asks for: a custom domain,
-     * or a prefix domain, for whoever lets its AWS name lead to Floci.
+     * Resolves a request {@code Host} to the domain whose managed login it asks for: a prefix domain, for
+     * whoever lets its AWS name lead to Floci, or a custom domain. The prefix domain goes first, because
+     * a custom domain of another account may have been given its AWS name.
      */
     public Optional<UserPoolDomain> findServedDomain(String hostname) {
-        return findCustomDomain(hostname).or(() -> allDomains().stream().filter(domain -> {
+        return allDomains().stream().filter(domain -> {
             // An ID that somebody chose may name no region.
             int regionEnd = domain.getUserPoolId().indexOf('_');
             String region = regionEnd > 0 ? domain.getUserPoolId().substring(0, regionEnd)
                     : regionResolver.getDefaultRegion();
             return !domain.isCustomDomain() && prefixDomainName(domain, region).equalsIgnoreCase(hostname);
-        }).findFirst());
+        }).findFirst().or(() -> findCustomDomain(hostname));
     }
 
     /** The name AWS serves a prefix domain at: {@code <prefix>.auth.<region>.amazoncognito.<partition suffix>}. */

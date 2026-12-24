@@ -8259,6 +8259,19 @@ class CognitoServiceTest {
         assertTrue(service.findServedDomain(null).isEmpty());
     }
 
+    @Test
+    void aPrefixDomainKeepsItsAwsNameWhenAnotherAccountHasACustomDomainOfThatName() {
+        String awsName = "teos.auth.us-east-1.amazoncognito.com";
+        UserPoolDomain prefixDomain = new UserPoolDomain();
+        prefixDomain.setDomain("teos");
+        prefixDomain.setUserPoolId("us-east-1_owner");
+        InMemoryStorage<String, UserPoolDomain> domains = new InMemoryStorage<>();
+        domains.put("111111111111/" + awsName, customDomain(awsName, "us-east-1_other"));
+        domains.put("222222222222/teos", prefixDomain);
+
+        assertEquals("us-east-1_owner", serviceWith(domains).findServedDomain(awsName).orElseThrow().getUserPoolId());
+    }
+
     /** The uniqueness check and the write are one step, so a burst of creates leaves one owner. */
     @Test
     void concurrentCreatesOfTheSameDomainLetExactlyOneWin() throws Exception {
@@ -8304,12 +8317,15 @@ class CognitoServiceTest {
         InMemoryStorage<String, UserPoolDomain> domains = new InMemoryStorage<>();
         domains.put("111111111111/auth.dup.localhost.floci.io", customDomain("auth.dup.localhost.floci.io", "us-east-1_a"));
         domains.put("222222222222/auth.dup.localhost.floci.io", customDomain("auth.dup.localhost.floci.io", "us-east-1_b"));
-        CognitoService ambiguous = new CognitoService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+
+        assertTrue(serviceWith(domains).findCustomDomain("auth.dup.localhost.floci.io").isEmpty());
+    }
+
+    private CognitoService serviceWith(InMemoryStorage<String, UserPoolDomain> domains) {
+        return new CognitoService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), domains, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566", regionResolver, null,
                 acmService, null, null, mock(TlsCertificateManager.class));
-
-        assertTrue(ambiguous.findCustomDomain("auth.dup.localhost.floci.io").isEmpty());
     }
 
     private static UserPoolDomain customDomain(String name, String poolId) {
