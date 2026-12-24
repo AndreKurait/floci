@@ -177,6 +177,16 @@ class CfnHandlerRequestsTest {
                         "GroupIds[]", "Groups", "Scope", "Scope"), values::get));
     }
 
+    @Test
+    void aBodyHasTheMembersOfAListsStructureInItsOnlyEntry() {
+        ObjectNode values = object().put("RuleArn", "arn:rule").put("Priority", "4");
+
+        assertEquals(JacksonConfig.jsonMapper().readTree(
+                "{\"RulePriorities\": [{\"RuleArn\": \"arn:rule\", \"Priority\": \"4\"}]}"),
+                CfnHandlerRequests.body(Map.of("RulePriorities[].RuleArn", "RuleArn", "RulePriorities[].Priority",
+                        "Priority"), values::get));
+    }
+
     private static ObjectNode object() {
         return JacksonConfig.jsonMapper().createObjectNode();
     }

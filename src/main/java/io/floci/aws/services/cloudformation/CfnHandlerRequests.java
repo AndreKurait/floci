@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
@@ -328,8 +329,8 @@ public final class CfnHandlerRequests {
 
     /**
      * The JSON body of a request, each of {@code members} with what {@code value} gives its property, one inside a
-     * structure in it and one of a list as its only entry, unless the property is a list too. A member whose property
-     * has no value is left out.
+     * structure in it and one of a list, or of each structure of a list, as its only entry, unless the property is a
+     * list too. A member whose property has no value is left out.
      */
     public static ObjectNode body(Map<String, String> members, Function<String, JsonNode> value) {
         ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
@@ -341,7 +342,7 @@ public final class CfnHandlerRequests {
             ObjectNode holder = body;
             String[] steps = member.split("\\.");
             for (int i = 0; i < steps.length - 1; i++) {
-                holder = holder.withObjectProperty(steps[i]);
+                holder = structure(holder, steps[i]);
             }
             String last = steps[steps.length - 1];
             if (last.endsWith(LIST_MEMBER)) {
@@ -352,6 +353,14 @@ public final class CfnHandlerRequests {
             }
         });
         return body;
+    }
+
+    private static ObjectNode structure(ObjectNode holder, String step) {
+        if (!step.endsWith(LIST_MEMBER)) {
+            return holder.withObjectProperty(step);
+        }
+        ArrayNode list = holder.withArrayProperty(step.substring(0, step.length() - LIST_MEMBER.length()));
+        return list.isEmpty() ? list.addObject() : (ObjectNode) list.get(0);
     }
 
     static Map<String, ResourceType> vendored(InputStream in) {
