@@ -267,6 +267,8 @@ Floci provisions these resource types:
 - `AWS::BedrockAgentCore::Runtime`
 - `AWS::BedrockAgentCore::RuntimeEndpoint`
 - `AWS::BedrockAgentCore::Memory`
+- `AWS::BedrockAgentCore::BrowserCustom`, `AWS::BedrockAgentCore::BrowserProfile` and
+  `AWS::BedrockAgentCore::CodeInterpreterCustom`
 - [`AWS::BedrockAgentCore::ResourcePolicy`](cloudformation.md#resource-policy-types)
 
 `Ref` follows each registry schema's `primaryIdentifier`: the runtime's `AgentRuntimeId`, the
@@ -313,6 +315,10 @@ A memory's `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources` are stor
 and an in-place update that fails is rolled back onto the previous settings. As the API never removes an indexed key,
 an update that drops one from the template leaves it indexed; the namespace keys and stream delivery are the template's
 whole declaration, so dropping them clears them.
+
+A browser, a browser profile or a code interpreter has its ID as `Ref`. Only its `Tags` change in place; any other changed
+property replaces it, and as its name is always custom, the replacement needs a new `Name`. No session is ever saved to a
+profile, so its `LastSaved` attributes are empty. The secret of a certificate is not read.
 
 ## Examples
 

@@ -892,6 +892,9 @@ public class CloudControlService {
             case "AWS::ACMPCA::CertificateAuthorityActivation" -> "CertificateAuthorityArn";
             case "AWS::SSM::ServiceSetting" -> "Arn";
             case "AWS::Logs::Transformer" -> "LogGroupIdentifier";
+            case "AWS::BedrockAgentCore::BrowserCustom" -> "BrowserId";
+            case "AWS::BedrockAgentCore::CodeInterpreterCustom" -> "CodeInterpreterId";
+            case "AWS::BedrockAgentCore::BrowserProfile" -> "ProfileId";
             default -> "Id";
         };
     }

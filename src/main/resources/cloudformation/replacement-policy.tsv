@@ -81,6 +81,9 @@ AWS::Bedrock::ApplicationInferenceProfile	engine
 AWS::Bedrock::Guardrail	engine
 AWS::Bedrock::GuardrailVersion	engine
 AWS::Bedrock::ResourcePolicy	engine
+AWS::BedrockAgentCore::BrowserCustom	engine
+AWS::BedrockAgentCore::BrowserProfile	engine
+AWS::BedrockAgentCore::CodeInterpreterCustom	engine
 AWS::BedrockAgentCore::Memory	provisioner
 AWS::BedrockAgentCore::ResourcePolicy	engine
 AWS::BedrockAgentCore::Runtime	provisioner

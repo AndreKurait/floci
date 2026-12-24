@@ -34,6 +34,9 @@
     "AWS::Backup::LogicallyAirGappedBackupVault": "AWS::Backup::LogicallyAirGappedBackupVault",
     "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
     "AWS::Batch::SchedulingPolicy": "AWS::Batch::SchedulingPolicy",
+    "AWS::BedrockAgentCore::BrowserCustom": "AWS::BedrockAgentCore::BrowserCustom",
+    "AWS::BedrockAgentCore::BrowserProfile": "AWS::BedrockAgentCore::BrowserProfile",
+    "AWS::BedrockAgentCore::CodeInterpreterCustom": "AWS::BedrockAgentCore::CodeInterpreterCustom",
     "AWS::Budgets::Budget": "AWS::Budgets::Budget",
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
@@ -3027,6 +3030,367 @@
         "ShareIdentifier": "String",
         "WeightFactor": "Double"
       }
+    },
+    "AWS::BedrockAgentCore::BrowserCustom": {
+      "type": "structure",
+      "members": {
+        "BrowserId": "AWS::BedrockAgentCore::BrowserCustom/BrowserId",
+        "BrowserArn": "AWS::BedrockAgentCore::BrowserCustom/BrowserArn",
+        "Name": "String",
+        "Description": "String",
+        "NetworkConfiguration": "AWS::BedrockAgentCore::BrowserCustom/BrowserNetworkConfiguration",
+        "RecordingConfig": "AWS::BedrockAgentCore::BrowserCustom/RecordingConfig",
+        "BrowserSigning": "AWS::BedrockAgentCore::BrowserCustom/BrowserSigning",
+        "Certificates": "AWS::BedrockAgentCore::BrowserCustom/CertificateList",
+        "EnterprisePolicies": "AWS::BedrockAgentCore::BrowserCustom/BrowserEnterprisePolicies",
+        "ExecutionRoleArn": "AWS::BedrockAgentCore::BrowserCustom/RoleArn",
+        "Status": "AWS::BedrockAgentCore::BrowserCustom/BrowserStatus",
+        "FailureReason": "String",
+        "CreatedAt": "String",
+        "LastUpdatedAt": "String",
+        "Tags": "AWS::BedrockAgentCore::BrowserCustom/TagsMap"
+      },
+      "required": [
+        "Name",
+        "NetworkConfiguration"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):bedrock-agentcore:[a-z0-9-]+:(aws|[0-9]{12}):browser(-custom)?\\/(aws\\.browser\\.v1|[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10})$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserEnterprisePolicies": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::BrowserCustom/BrowserEnterprisePolicy",
+      "minItems": 0,
+      "maxItems": 10
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserEnterprisePolicy": {
+      "type": "structure",
+      "members": {
+        "Location": "AWS::BedrockAgentCore::BrowserCustom/S3Location",
+        "Type": "AWS::BedrockAgentCore::BrowserCustom/BrowserEnterprisePolicyType"
+      },
+      "required": [
+        "Location",
+        "Type"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserEnterprisePolicyType": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserId": {
+      "type": "string",
+      "pattern": "^(aws\\.browser\\.v1|[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10})$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserNetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "NetworkMode": "AWS::BedrockAgentCore::BrowserCustom/BrowserNetworkMode",
+        "VpcConfig": "AWS::BedrockAgentCore::BrowserCustom/VpcConfig"
+      },
+      "required": [
+        "NetworkMode"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserNetworkMode": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserSigning": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/BrowserStatus": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/Certificate": {
+      "type": "structure",
+      "members": {
+        "CertificateLocation": "AWS::BedrockAgentCore::BrowserCustom/CertificateLocation"
+      },
+      "required": [
+        "CertificateLocation"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/CertificateList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::BrowserCustom/Certificate",
+      "minItems": 0,
+      "maxItems": 10
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/CertificateLocation": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::BedrockAgentCore::BrowserCustom/CertificateLocation.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/CertificateLocation.SecretArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):secretsmanager:[a-z0-9-]+:\\d{12}:secret:[a-zA-Z0-9/_+=.@-]+$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/RecordingConfig": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "S3Location": "AWS::BedrockAgentCore::BrowserCustom/S3Location"
+      }
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/RoleArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):iam::[0-9]{12}:role/.+$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/S3Location": {
+      "type": "structure",
+      "members": {
+        "Bucket": "AWS::BedrockAgentCore::BrowserCustom/S3Location.Bucket",
+        "Prefix": "AWS::BedrockAgentCore::BrowserCustom/S3Location.Prefix"
+      },
+      "required": [
+        "Bucket",
+        "Prefix"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/S3Location.Bucket": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/S3Location.Prefix": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/SecurityGroupId": {
+      "type": "string",
+      "pattern": "^sg-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/SecurityGroups": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::BrowserCustom/SecurityGroupId",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/SubnetId": {
+      "type": "string",
+      "pattern": "^subnet-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/Subnets": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::BrowserCustom/SubnetId",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/TagsMap": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::BrowserCustom/TagsMap.*"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/TagsMap.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::BrowserCustom/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::BedrockAgentCore::BrowserCustom/SecurityGroups",
+        "Subnets": "AWS::BedrockAgentCore::BrowserCustom/Subnets"
+      },
+      "required": [
+        "SecurityGroups",
+        "Subnets"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserProfile": {
+      "type": "structure",
+      "members": {
+        "ProfileId": "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileId",
+        "ProfileArn": "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileArn",
+        "Name": "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileName",
+        "Description": "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileDescription",
+        "Status": "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileStatus",
+        "CreatedAt": "AWS::BedrockAgentCore::BrowserProfile/CreatedAt",
+        "LastUpdatedAt": "AWS::BedrockAgentCore::BrowserProfile/LastUpdatedAt",
+        "LastSavedAt": "AWS::BedrockAgentCore::BrowserProfile/LastSavedAt",
+        "LastSavedBrowserSessionId": "AWS::BedrockAgentCore::BrowserProfile/LastSavedBrowserSessionId",
+        "LastSavedBrowserId": "AWS::BedrockAgentCore::BrowserProfile/LastSavedBrowserId",
+        "Tags": "AWS::BedrockAgentCore::BrowserProfile/TagsMap"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:browser-profile/[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileDescription": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,47}$"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/BrowserProfileStatus": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/CreatedAt": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/LastSavedAt": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/LastSavedBrowserId": {
+      "type": "string",
+      "pattern": "^((aws\\.browser\\.v1|[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}))?$"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/LastSavedBrowserSessionId": {
+      "type": "string",
+      "pattern": "^([0-9a-zA-Z]{1,40})?$"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/LastUpdatedAt": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/TagsMap": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::BrowserProfile/TagsMap.*"
+    },
+    "AWS::BedrockAgentCore::BrowserProfile/TagsMap.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom": {
+      "type": "structure",
+      "members": {
+        "CodeInterpreterId": "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterId",
+        "CodeInterpreterArn": "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterArn",
+        "Name": "AWS::BedrockAgentCore::CodeInterpreterCustom/SandboxName",
+        "Description": "AWS::BedrockAgentCore::CodeInterpreterCustom/Description",
+        "ExecutionRoleArn": "AWS::BedrockAgentCore::CodeInterpreterCustom/RoleArn",
+        "NetworkConfiguration": "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterNetworkConfiguration",
+        "Certificates": "AWS::BedrockAgentCore::CodeInterpreterCustom/CertificateList",
+        "Status": "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterStatus",
+        "FailureReason": "String",
+        "CreatedAt": "String",
+        "LastUpdatedAt": "String",
+        "Tags": "AWS::BedrockAgentCore::CodeInterpreterCustom/TagsMap"
+      },
+      "required": [
+        "Name",
+        "NetworkConfiguration"
+      ]
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/Certificate": {
+      "type": "structure",
+      "members": {
+        "CertificateLocation": "AWS::BedrockAgentCore::CodeInterpreterCustom/CertificateLocation"
+      },
+      "required": [
+        "CertificateLocation"
+      ]
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CertificateList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::CodeInterpreterCustom/Certificate",
+      "minItems": 0,
+      "maxItems": 10
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CertificateLocation": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::BedrockAgentCore::CodeInterpreterCustom/CertificateLocation.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CertificateLocation.SecretArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):secretsmanager:[a-z0-9-]+:\\d{12}:secret:[a-zA-Z0-9/_+=.@-]+$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):bedrock-agentcore:[a-z0-9-]+:(aws|[0-9]{12}):code-interpreter(-custom)?\\/(aws\\.codeinterpreter\\.v1|[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10})$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterId": {
+      "type": "string",
+      "pattern": "^(aws\\.codeinterpreter\\.v1|[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10})$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterNetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "NetworkMode": "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterNetworkMode",
+        "VpcConfig": "AWS::BedrockAgentCore::CodeInterpreterCustom/VpcConfig"
+      },
+      "required": [
+        "NetworkMode"
+      ]
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterNetworkMode": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/CodeInterpreterStatus": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/Description": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/RoleArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):iam::[0-9]{12}:role/.+$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/SandboxName": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/SecurityGroupId": {
+      "type": "string",
+      "pattern": "^sg-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/SecurityGroups": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::CodeInterpreterCustom/SecurityGroupId",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/SubnetId": {
+      "type": "string",
+      "pattern": "^subnet-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/Subnets": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::CodeInterpreterCustom/SubnetId",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/TagsMap": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::CodeInterpreterCustom/TagsMap.*"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/TagsMap.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::BedrockAgentCore::CodeInterpreterCustom/SecurityGroups",
+        "Subnets": "AWS::BedrockAgentCore::CodeInterpreterCustom/Subnets"
+      },
+      "required": [
+        "SecurityGroups",
+        "Subnets"
+      ]
     },
     "AWS::Budgets::Budget": {
       "type": "structure",

@@ -349,6 +349,27 @@
   "AWS::Bedrock::ResourcePolicy": [
     "ResourceArn"
   ],
+  "AWS::BedrockAgentCore::BrowserCustom": [
+    "BrowserSigning",
+    "Certificates",
+    "Description",
+    "EnterprisePolicies",
+    "ExecutionRoleArn",
+    "Name",
+    "NetworkConfiguration",
+    "RecordingConfig"
+  ],
+  "AWS::BedrockAgentCore::BrowserProfile": [
+    "Description",
+    "Name"
+  ],
+  "AWS::BedrockAgentCore::CodeInterpreterCustom": [
+    "Certificates",
+    "Description",
+    "ExecutionRoleArn",
+    "Name",
+    "NetworkConfiguration"
+  ],
   "AWS::BedrockAgentCore::Memory": [
     "Name",
     "EncryptionKeyArn"

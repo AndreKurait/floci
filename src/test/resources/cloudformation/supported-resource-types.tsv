@@ -81,6 +81,9 @@ AWS::Bedrock::ApplicationInferenceProfile	BedrockCfnProvisioner
 AWS::Bedrock::Guardrail	BedrockGuardrailCfnProvisioner
 AWS::Bedrock::GuardrailVersion	BedrockGuardrailCfnProvisioner
 AWS::Bedrock::ResourcePolicy	ResourcePolicyCfnProvisioner
+AWS::BedrockAgentCore::BrowserCustom	BedrockAgentCoreToolCfnProvisioner
+AWS::BedrockAgentCore::BrowserProfile	BedrockAgentCoreToolCfnProvisioner
+AWS::BedrockAgentCore::CodeInterpreterCustom	BedrockAgentCoreToolCfnProvisioner
 AWS::BedrockAgentCore::Memory	BedrockAgentCoreCfnProvisioner
 AWS::BedrockAgentCore::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::BedrockAgentCore::Runtime	BedrockAgentCoreCfnProvisioner

@@ -90,6 +90,8 @@ class CfnRoleRequestsTest {
             AWS::Backup::BackupSelection | {"BackupSelection":{"IamRoleArn":"@a"}} | a>backup
             AWS::Batch::ComputeEnvironment | {"ServiceRole":"@a","ComputeResources":{"InstanceRole":"%1$s","SpotIamFleetRole":"@b"}} | a>batch b>spotfleet launched>ec2
             AWS::Batch::JobDefinition | {"ContainerProperties":{"JobRoleArn":"@a","ExecutionRoleArn":"@b"},"EcsProperties":{"TaskProperties":[{"TaskRoleArn":"@c"}]},"NodeProperties":{"NodeRangeProperties":[{"Container":{"JobRoleArn":"@d"}}]}} | a>ecs-tasks b>ecs-tasks c>ecs-tasks d>ecs-tasks
+            AWS::BedrockAgentCore::BrowserCustom | {"ExecutionRoleArn":"@a"} | a>bedrock-agentcore
+            AWS::BedrockAgentCore::CodeInterpreterCustom | {"ExecutionRoleArn":"@a"} | a>bedrock-agentcore
             AWS::BedrockAgentCore::Memory | {"MemoryExecutionRoleArn":"@a"} | a>bedrock-agentcore
             AWS::BedrockAgentCore::Runtime | {"RoleArn":"@a"} | a>bedrock-agentcore
             AWS::Budgets::BudgetsAction | {"ExecutionRoleArn":"@a"} | a>budgets

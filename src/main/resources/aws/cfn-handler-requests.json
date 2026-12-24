@@ -4674,6 +4674,129 @@
         ]
       }
     },
+    "AWS::BedrockAgentCore::BrowserCustom": {
+      "identifier": [
+        "BrowserId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateBrowser",
+            "call": "bedrock-agentcore:CreateBrowser",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteBrowser",
+            "call": "bedrock-agentcore:DeleteBrowser",
+            "members": {
+              "browserId": "BrowserId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bedrock-agentcore:TagResource",
+            "call": "bedrock-agentcore:TagResource",
+            "members": {
+              "resourceArn": "BrowserId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bedrock-agentcore:UntagResource",
+            "call": "bedrock-agentcore:UntagResource",
+            "members": {
+              "resourceArn": "BrowserId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::BedrockAgentCore::BrowserProfile": {
+      "identifier": [
+        "ProfileId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateBrowserProfile",
+            "call": "bedrock-agentcore:CreateBrowserProfile",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteBrowserProfile",
+            "call": "bedrock-agentcore:DeleteBrowserProfile",
+            "members": {
+              "profileId": "ProfileId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bedrock-agentcore:TagResource",
+            "call": "bedrock-agentcore:TagResource",
+            "members": {
+              "resourceArn": "ProfileId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bedrock-agentcore:UntagResource",
+            "call": "bedrock-agentcore:UntagResource",
+            "members": {
+              "resourceArn": "ProfileId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::BedrockAgentCore::CodeInterpreterCustom": {
+      "identifier": [
+        "CodeInterpreterId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateCodeInterpreter",
+            "call": "bedrock-agentcore:CreateCodeInterpreter",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteCodeInterpreter",
+            "call": "bedrock-agentcore:DeleteCodeInterpreter",
+            "members": {
+              "codeInterpreterId": "CodeInterpreterId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bedrock-agentcore:TagResource",
+            "call": "bedrock-agentcore:TagResource",
+            "members": {
+              "resourceArn": "CodeInterpreterId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bedrock-agentcore:UntagResource",
+            "call": "bedrock-agentcore:UntagResource",
+            "members": {
+              "resourceArn": "CodeInterpreterId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::BedrockAgentCore::Memory": {
       "identifier": [
         "MemoryArn"
@@ -34934,6 +35057,9 @@
     "AWS::ApiGateway::Account delete": "its handler lists no action that changes something",
     "AWS::AppSync::GraphQLSchema delete": "its handler lists no action that changes something",
     "AWS::Bedrock::ApplicationInferenceProfile update": "its handler lists no action that changes something",
+    "AWS::BedrockAgentCore::BrowserCustom update": "its handler lists no action that changes something",
+    "AWS::BedrockAgentCore::BrowserProfile update": "its handler lists no action that changes something",
+    "AWS::BedrockAgentCore::CodeInterpreterCustom update": "its handler lists no action that changes something",
     "AWS::CDK::Metadata": "AWS publishes no permissions of its handlers",
     "AWS::CloudFormation::CustomResource": "AWS publishes no permissions of its handlers",
     "AWS::CloudFormation::WaitCondition": "AWS publishes no permissions of its handlers",

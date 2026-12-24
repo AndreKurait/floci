@@ -2127,6 +2127,24 @@
     "a": {"TransformerConfig": [{"ParseJSON": {"Source": "@message", "Destination": "parsed.old"}}]},
     "b": {"TransformerConfig": [{"ParseJSON": {"Destination": "parsed"}}]}
   },
+  "AgentCoreBrowser": {
+    "type": "AWS::BedrockAgentCore::BrowserCustom",
+    "fixed": {"Name": "b_{S}", "Description": "audited", "NetworkConfiguration": {"NetworkMode": "VPC", "VpcConfig": {"SecurityGroups": ["@{SgA}"], "Subnets": ["@{SubnetA}"]}}, "ExecutionRoleArn": "@{RoleAArn}", "RecordingConfig": {"Enabled": true, "S3Location": {"Bucket": "@{BucketA}", "Prefix": "kept/"}}, "BrowserSigning": {"Enabled": true}, "EnterprisePolicies": [{"Location": {"Bucket": "@{BucketA}", "Prefix": "kept/"}, "Type": "MANAGED"}]},
+    "a": {"Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "AgentCoreBrowserProfile": {
+    "type": "AWS::BedrockAgentCore::BrowserProfile",
+    "fixed": {"Name": "p_{S}", "Description": "audited"},
+    "a": {"Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "AgentCoreInterpreter": {
+    "type": "AWS::BedrockAgentCore::CodeInterpreterCustom",
+    "fixed": {"Name": "i_{S}", "Description": "audited", "NetworkConfiguration": {"NetworkMode": "SANDBOX"}, "ExecutionRoleArn": "@{RoleAArn}"},
+    "a": {"Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

@@ -176,7 +176,7 @@ type_order:
   AWS::Events: [Rule, EventBus, EventBusPolicy]
   AWS::EventsV2: [EventBus, ResourcePolicy, Subscriber]
   AWS::CloudFormation: [CustomResource, WaitCondition, WaitConditionHandle]
-  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory, ResourcePolicy]
+  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory, BrowserCustom, BrowserProfile, CodeInterpreterCustom, ResourcePolicy]
 
 # Namespace -> the service name shown in the Service column.
 service_labels:
@@ -689,6 +689,9 @@ notes:
   AWS::GuardDuty::TrustedEntitySet: '`Ref` returns the ID; the file at `Location` is not read, and nothing is matched against it; without `Activate` it is made inactive'
   AWS::GuardDuty::MalwareProtectionPlan: 'management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected'
   AWS::Bedrock::ApplicationInferenceProfile: 'Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt'
+  AWS::BedrockAgentCore::BrowserCustom: '`Ref` returns the `BrowserId`; an update changes the tags alone, any other property replaces the browser'
+  AWS::BedrockAgentCore::BrowserProfile: '`Ref` returns the `ProfileId`; an update changes the tags alone, any other property replaces the profile'
+  AWS::BedrockAgentCore::CodeInterpreterCustom: '`Ref` returns the `CodeInterpreterId`; an update changes the tags alone, any other property replaces the interpreter'
   AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; LifecycleConfiguration, RequestHeaderConfiguration, FilesystemConfigurations, PlatformVersion and CapacityProviderConfiguration are stored and returned by GetAgentRuntime'
   AWS::BedrockAgentCore::RuntimeEndpoint: 'Ref returns the endpoint ARN'
   AWS::BedrockAgentCore::Memory: 'Ref returns the memory ARN; MemoryStrategies is accepted and not stored; IndexedKeys, NamespaceKeys and StreamDeliveryResources are stored and returned by GetMemory'
