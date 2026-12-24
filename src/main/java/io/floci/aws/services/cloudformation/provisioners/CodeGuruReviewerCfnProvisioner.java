@@ -56,7 +56,9 @@ public class CodeGuruReviewerCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        // An update that replaced nothing left the resource as it was.
+        ReplacementCleanup.rollback(resource, this::delete);
+        return true;
     }
 
     @Override

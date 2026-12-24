@@ -108,6 +108,12 @@ class CloudFormationSmallSettingsIntegrationTest {
             CfnStackWaits.deleteStack(cfn, second);
             assertEquals(output(created, "Store"), target(name));
 
+            // The changed store is read again for the alias, which it leaves as it is.
+            CfnStackWaits.updateStack(cfn, stack, alias(name).replace("\"OFF\"}",
+                    "\"OFF\"}, \"Description\": \"changed\"").replace("}}}},", "}}}"
+                    + failingResourceAfter("Settings") + "},"), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(output(created, "Store"), target(name));
+
             CfnStackWaits.updateStack(cfn, stack, alias(name + "-new"), "UPDATE_COMPLETE");
             assertThrows(AwsException.class, () -> target(name));
             assertEquals(output(created, "Store"), target(name + "-new"));
