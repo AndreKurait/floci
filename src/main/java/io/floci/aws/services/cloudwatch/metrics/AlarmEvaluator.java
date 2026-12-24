@@ -256,7 +256,8 @@ public class AlarmEvaluator {
             return;
         }
         MetricMath math = alarm.getMetrics().isEmpty() ? null : metricsService.alarmMath(alarm);
-        int period = math == null ? alarm.getPeriod() : math.alarmPeriod();
+        String band = math == null ? null : CloudWatchMetricsService.bandOf(alarm, math);
+        int period = math == null ? alarm.getPeriod() : math.alarmPeriod(band);
         int evaluationPeriods = alarm.getEvaluationPeriods();
         int range = evaluationRange(evaluationPeriods);
         long nowBucket = (clock.instant().getEpochSecond() / period) * period;
@@ -275,12 +276,17 @@ public class AlarmEvaluator {
                 samples.put(point.timestamp(), CloudWatchMetricsService.resolveStatValue(point, statistic));
                 sampleCounts.put(point.timestamp(), point.sampleCount());
             }
-        } else {
+        } else if (band == null) {
             CloudWatchMetricsService.MetricDataResult result =
                     metricsService.metricMathData(math, start, end, region).getFirst();
             for (int i = 0; i < result.timestamps().size(); i++) {
                 samples.put(result.timestamps().get(i), result.values().get(i));
             }
+        } else {
+            // Without a trained model the band has no values yet, so there is nothing to compare the metric with: every
+            // period is missing data.
+            LOG.debugv("Alarm {0} compares its metric with an anomaly detection band, which has no values",
+                    alarm.getAlarmName());
         }
         Double[] buckets = new Double[range];
         Double[] bucketSampleCounts = new Double[range];

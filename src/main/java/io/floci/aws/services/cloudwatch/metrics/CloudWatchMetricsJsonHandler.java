@@ -592,7 +592,9 @@ public class CloudWatchMetricsJsonHandler {
         if (a.getDatapointsToAlarm() != null) {
             node.put("DatapointsToAlarm", a.getDatapointsToAlarm());
         }
-        node.put("Threshold", a.getThreshold());
+        if (a.getThresholdMetricId() == null) {
+            node.put("Threshold", a.getThreshold());
+        }
         if (a.getComparisonOperator() != null) node.put("ComparisonOperator", a.getComparisonOperator());
         if (a.getTreatMissingData() != null) node.put("TreatMissingData", a.getTreatMissingData());
         if (a.getEvaluateLowSampleCountPercentile() != null) {
