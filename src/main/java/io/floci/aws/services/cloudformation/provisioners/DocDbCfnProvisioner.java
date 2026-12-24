@@ -195,7 +195,8 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
                 text(values, "PreferredBackupWindow"),
                 text(values, "PreferredMaintenanceWindow"),
                 flag(values, "DeletionProtection"),
-                create ? texts(values, "AvailabilityZones") : null);
+                create ? texts(values, "AvailabilityZones") : null,
+                flag(values, "CopyTagsToSnapshot"));
     }
 
     private void instance(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
@@ -252,7 +253,8 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
                 .put("BackupRetentionPeriod", cluster.getBackupRetentionPeriod())
                 .put("PreferredBackupWindow", cluster.getPreferredBackupWindow())
                 .put("PreferredMaintenanceWindow", cluster.getPreferredMaintenanceWindow())
-                .put("DeletionProtection", cluster.isDeletionProtection());
+                .put("DeletionProtection", cluster.isDeletionProtection())
+                .put("CopyTagsToSnapshot", cluster.isCopyTagsToSnapshot());
     }
 
     @Override

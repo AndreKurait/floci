@@ -369,7 +369,8 @@ public class DocDbQueryHandler {
                 params.getFirst("PreferredBackupWindow"),
                 params.getFirst("PreferredMaintenanceWindow"),
                 optionalBoolean(params.getFirst("DeletionProtection")),
-                create ? availabilityZones(params) : null);
+                create ? availabilityZones(params) : null,
+                optionalBoolean(params.getFirst("CopyTagsToSnapshot")));
     }
 
     private static List<String> availabilityZones(MultivaluedMap<String, String> params) {
@@ -447,6 +448,7 @@ public class DocDbQueryHandler {
                 .elem("PreferredMaintenanceWindow", c.getPreferredMaintenanceWindow() != null
                         ? c.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)
                 .elem("DeletionProtection", c.isDeletionProtection())
+                .elem("CopyTagsToSnapshot", c.isCopyTagsToSnapshot())
                 .elem("DbClusterResourceId", c.getDbClusterResourceId())
                 .elem("DBClusterArn", c.getDbClusterArn());
         if (c.getKmsKeyId() != null && !c.getKmsKeyId().isBlank()) {

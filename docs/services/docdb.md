@@ -46,8 +46,9 @@ is another resource.
 
 `CreateDBCluster` stores `DBSubnetGroupName`, `DBClusterParameterGroupName`, `VpcSecurityGroupIds`,
 `StorageEncrypted`, `KmsKeyId` (resolved to the key ARN), `BackupRetentionPeriod`, both windows,
-`Port`, `DeletionProtection` and `Tags`, and `DescribeDBClusters` returns them; `ModifyDBCluster`
-changes the ones AWS lets change. References are checked as on AWS (the subnet group and cluster
+`Port`, `DeletionProtection`, `CopyTagsToSnapshot` and `Tags`, and `DescribeDBClusters` returns them;
+`ModifyDBCluster` changes the ones AWS lets change. A snapshot of a cluster with `CopyTagsToSnapshot` takes
+the cluster's tags, the tags the snapshot request names added to them. References are checked as on AWS (the subnet group and cluster
 parameter group are the RDS records, security groups are EC2's, the key must exist and be enabled),
 and so are the windows (30-minute minimum, no overlap). Omitted values take the AWS defaults —
 `default`, `default.docdb<family>`, the VPC's default security group, one day of backups — with

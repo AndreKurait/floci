@@ -238,6 +238,44 @@ class DocDbClusterSnapshotServiceTest {
         }
     }
 
+    private static DocDbClusterSettings copyingTags(boolean copy) {
+        return new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null, copy);
+    }
+
+    @Test
+    void aSnapshotTakesTheClustersTagsOnlyWhenTheClusterCopiesThem() {
+        when(containerManager.dumpCluster(anyString())).thenReturn(ARCHIVE);
+        docDbService.createDbCluster("copying", "5.0.0", "admin", "pw", false, copyingTags(true),
+                Map.of("stage", "a", "owner", "x"));
+        docDbService.createDbCluster("plain", "5.0.0", "admin", "pw", false, copyingTags(false),
+                Map.of("stage", "a"));
+
+        DocDbClusterSnapshot merged = docDbService.createDbClusterSnapshot("s1", "copying",
+                Map.of("stage", "b", "extra", "y"));
+        DocDbClusterSnapshot copied = docDbService.createDbClusterSnapshot("s2", "copying", Map.of());
+        DocDbClusterSnapshot own = docDbService.createDbClusterSnapshot("s3", "plain", Map.of("extra", "y"));
+        DocDbClusterSnapshot none = docDbService.createDbClusterSnapshot("s4", "plain", Map.of());
+
+        assertEquals(Map.of("stage", "b", "owner", "x", "extra", "y"), merged.getTags());
+        assertEquals(Map.of("stage", "a", "owner", "x"), copied.getTags());
+        assertEquals(Map.of("extra", "y"), own.getTags());
+        assertTrue(none.getTags().isEmpty(), none.getTags().toString());
+    }
+
+    @Test
+    void aRestoredClusterCopiesTagsToItsSnapshotsOnlyWhenTheRestoreAsksForIt() {
+        source(DocDbClusterSettings.defaults());
+        docDbService.createDbClusterSnapshot("snap", "source", Map.of());
+
+        DocDbCluster asked = docDbService.restoreDbClusterFromSnapshot("asked", "snap", null, copyingTags(true),
+                Map.of());
+        DocDbCluster notAsked = docDbService.restoreDbClusterFromSnapshot("not-asked", "snap", null,
+                DocDbClusterSettings.defaults(), Map.of());
+
+        assertTrue(asked.isCopyTagsToSnapshot());
+        assertFalse(notAsked.isCopyTagsToSnapshot());
+    }
+
     @Test
     void snapshotsAndRestoresReportTheRegionsZonesWhateverTheRestoreNames() {
         List<String> regionZones = List.of("us-east-1a", "us-east-1b", "us-east-1c");

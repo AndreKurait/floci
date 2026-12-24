@@ -47,8 +47,10 @@ class CloudFormationDocDbIntegrationTest {
     @Test
     void resourcesAreMadeChangedAndRemovedWithTheStack() {
         String oldSettings = """
-                "BackupRetentionPeriod": 3, "PreferredBackupWindow": "01:00-01:30", "DeletionProtection": true,""";
-        String newSettings = "\"BackupRetentionPeriod\": 5, \"DeletionProtection\": false,";
+                "BackupRetentionPeriod": 3, "PreferredBackupWindow": "01:00-01:30", "DeletionProtection": true,
+                "CopyTagsToSnapshot": true,""";
+        String newSettings = "\"BackupRetentionPeriod\": 5, \"DeletionProtection\": false, "
+                + "\"CopyTagsToSnapshot\": false,";
         Stack created = stack.create(template("old", oldSettings, ""));
         DBCluster cluster = cluster();
         assertEquals(stack.name(), output(created, "Cluster"));
@@ -160,6 +162,7 @@ class CloudFormationDocDbIntegrationTest {
         DBCluster cluster = cluster();
         assertEquals(isProtected, cluster.deletionProtection());
         assertEquals(retention, cluster.backupRetentionPeriod());
+        assertEquals(old, cluster.copyTagsToSnapshot());
         assertEquals(stage, tags(cluster.dbClusterArn()).get("stage"));
         DBInstance instance = instance(cluster.dbClusterMembers().getFirst().dbInstanceIdentifier());
         assertEquals(old ? "db.r5.large" : "db.r6g.large", instance.dbInstanceClass());

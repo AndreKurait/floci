@@ -853,6 +853,25 @@ class DocDbServiceTest {
     }
 
     @Test
+    void copyTagsToSnapshotIsStoredChangedAndLeftAloneWhenNotGiven() {
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false,
+                new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null, true), Map.of());
+        docDbService.createDbCluster("c2", "5.0.0", "u", "pw", false);
+        assertTrue(docDbService.getDbCluster("c1").isCopyTagsToSnapshot());
+        assertFalse(docDbService.getDbCluster("c2").isCopyTagsToSnapshot());
+
+        docDbService.modifyDbCluster("c1", null, null, DocDbClusterSettings.unchanged());
+        docDbService.modifyDbCluster("c2", null, null,
+                new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null, true));
+        assertTrue(docDbService.getDbCluster("c1").isCopyTagsToSnapshot());
+        assertTrue(docDbService.getDbCluster("c2").isCopyTagsToSnapshot());
+
+        docDbService.modifyDbCluster("c1", null, null,
+                new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null, false));
+        assertFalse(docDbService.getDbCluster("c1").isCopyTagsToSnapshot());
+    }
+
+    @Test
     void createDbInstanceStoresSettingsAndTagsAndTakesTheClustersMaintenanceWindow() {
         knownReferences();
         docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false,

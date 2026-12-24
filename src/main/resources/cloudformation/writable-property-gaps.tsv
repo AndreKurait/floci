@@ -45,7 +45,6 @@ AWS::DLM::LifecyclePolicy	PolicyClass	accepted and ignored: Floci has no MultiAv
 AWS::DMS::ReplicationInstance	AllowMajorVersionUpgrade	accepted and ignored: Floci takes any EngineVersion without it
 AWS::DMS::ReplicationTask	CdcStartTime	accepted and ignored: CreateReplicationTask and ModifyReplicationTask do not keep it either
 AWS::DSQL::Cluster	Source	accepted and ignored
-AWS::DocDB::DBCluster	CopyTagsToSnapshot	accepted and ignored
 AWS::DocDB::DBCluster	EnableCloudwatchLogsExports	accepted and ignored: Floci exports no DocumentDB logs
 AWS::DocDB::DBCluster	GlobalClusterIdentifier	accepted and ignored: Floci has no DocumentDB global clusters
 AWS::DocDB::DBCluster	MasterUserSecretKmsKeyId	accepted and ignored: Floci keeps no DocumentDB password in Secrets Manager

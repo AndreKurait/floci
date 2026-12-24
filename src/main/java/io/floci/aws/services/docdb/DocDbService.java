@@ -389,7 +389,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
                 create ? null : current.getPreferredMaintenanceWindow());
         return new DocDbClusterSettings(subnetGroup, parameterGroup, securityGroups,
                 settings.storageEncrypted(), kmsKeyArn, settings.backupRetentionPeriod(),
-                windows[0], windows[1], settings.deletionProtection(), zones);
+                windows[0], windows[1], settings.deletionProtection(), zones, settings.copyTagsToSnapshot());
     }
 
     /**
@@ -1195,8 +1195,15 @@ public class DocDbService implements Resettable, AccountPurgeable {
             snapshot.setClusterCreateTime(cluster.getCreatedAt());
             snapshot.setSizeBytes(archive.data().length() * 3L / 4L);
             snapshot.setMetadataOnly(config.services().docdb().mock());
-            if (tags != null && !tags.isEmpty()) {
-                snapshot.setTags(new LinkedHashMap<>(tags));
+            Map<String, String> snapshotTags = new LinkedHashMap<>();
+            if (cluster.isCopyTagsToSnapshot()) {
+                snapshotTags.putAll(cluster.getTags());
+            }
+            if (tags != null) {
+                snapshotTags.putAll(tags);
+            }
+            if (!snapshotTags.isEmpty()) {
+                snapshot.setTags(snapshotTags);
             }
             snapshotData.put(key(region, snapshotId), archive.data());
             snapshots.put(key(region, snapshotId), snapshot);
@@ -1391,7 +1398,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
         return new DocDbClusterSettings(requested.dbSubnetGroupName(), requested.dbClusterParameterGroupName(),
                 requested.vpcSecurityGroupIds(), encrypted, kmsKeyId, requested.backupRetentionPeriod(),
                 requested.preferredBackupWindow(), requested.preferredMaintenanceWindow(),
-                requested.deletionProtection(), requested.availabilityZones());
+                requested.deletionProtection(), requested.availabilityZones(), requested.copyTagsToSnapshot());
     }
 
     private void loadInto(DocDbCluster cluster, String data) {

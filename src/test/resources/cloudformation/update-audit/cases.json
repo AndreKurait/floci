@@ -1003,8 +1003,8 @@
     "type": "AWS::DocDB::DBCluster",
     "extra": {"PA": {"Type": "AWS::DocDB::DBClusterParameterGroup", "Properties": {"Family": "docdb5.0", "Description": "p", "Parameters": {}}}, "PB": {"Type": "AWS::DocDB::DBClusterParameterGroup", "Properties": {"Family": "docdb5.0", "Description": "p", "Parameters": {}}}},
     "fixed": {"DBClusterIdentifier": "c-{S}", "MasterUsername": "audit", "MasterUserPassword": "password1", "EngineVersion": "5.0.0", "StorageEncrypted": true},
-    "a": {"BackupRetentionPeriod": 2, "PreferredBackupWindow": "01:00-01:30", "PreferredMaintenanceWindow": "sun:02:00-sun:02:30", "DBClusterParameterGroupName": {"Ref": "PA"}, "VpcSecurityGroupIds": ["@{SgAId}"], "DeletionProtection": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"BackupRetentionPeriod": 3, "PreferredBackupWindow": "03:00-03:30", "PreferredMaintenanceWindow": "sun:04:00-sun:04:30", "DBClusterParameterGroupName": {"Ref": "PB"}, "VpcSecurityGroupIds": ["@{SgBId}"], "DeletionProtection": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "a": {"BackupRetentionPeriod": 2, "PreferredBackupWindow": "01:00-01:30", "PreferredMaintenanceWindow": "sun:02:00-sun:02:30", "DBClusterParameterGroupName": {"Ref": "PA"}, "VpcSecurityGroupIds": ["@{SgAId}"], "DeletionProtection": false, "CopyTagsToSnapshot": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"BackupRetentionPeriod": 3, "PreferredBackupWindow": "03:00-03:30", "PreferredMaintenanceWindow": "sun:04:00-sun:04:30", "DBClusterParameterGroupName": {"Ref": "PB"}, "VpcSecurityGroupIds": ["@{SgBId}"], "DeletionProtection": false, "CopyTagsToSnapshot": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "DocDBParameterGroup": {
     "type": "AWS::DocDB::DBClusterParameterGroup",

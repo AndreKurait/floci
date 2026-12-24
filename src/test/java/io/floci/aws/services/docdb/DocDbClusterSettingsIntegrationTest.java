@@ -107,6 +107,7 @@ class DocDbClusterSettingsIntegrationTest {
                 .formParam("BackupRetentionPeriod", "5")
                 .formParam("PreferredBackupWindow", "23:30-00:00")
                 .formParam("PreferredMaintenanceWindow", "Sun:03:00-Sun:04:00")
+                .formParam("CopyTagsToSnapshot", "true")
                 .formParam("Tags.Tag.1.Key", "Name")
                 .formParam("Tags.Tag.1.Value", ID)
         .when().post("/")
@@ -123,6 +124,7 @@ class DocDbClusterSettingsIntegrationTest {
             .body(containsString("<BackupRetentionPeriod>5</BackupRetentionPeriod>"))
             .body(containsString("<PreferredBackupWindow>23:30-00:00</PreferredBackupWindow>"))
             .body(containsString("<PreferredMaintenanceWindow>sun:03:00-sun:04:00</PreferredMaintenanceWindow>"))
+            .body(containsString("<CopyTagsToSnapshot>true</CopyTagsToSnapshot>"))
             .body(containsString("<VpcSecurityGroupId>sg-"));
 
         rds("ListTagsForResource").formParam("ResourceName", "arn:aws:rds:us-east-1:000000000000:cluster:" + ID)
@@ -148,7 +150,13 @@ class DocDbClusterSettingsIntegrationTest {
         .when().post("/")
         .then().statusCode(200)
             .body(containsString("<BackupRetentionPeriod>7</BackupRetentionPeriod>"))
-            .body(containsString("<PreferredBackupWindow>02:00-02:30</PreferredBackupWindow>"));
+            .body(containsString("<PreferredBackupWindow>02:00-02:30</PreferredBackupWindow>"))
+            .body(containsString("<CopyTagsToSnapshot>true</CopyTagsToSnapshot>"));
+
+        rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID).formParam("CopyTagsToSnapshot", "false")
+        .when().post("/")
+        .then().statusCode(200)
+            .body(containsString("<CopyTagsToSnapshot>false</CopyTagsToSnapshot>"));
 
         rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID)
                 .formParam("PreferredMaintenanceWindow", "mon:02:15-mon:02:45")

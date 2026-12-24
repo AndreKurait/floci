@@ -7,7 +7,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.util.List;
 
 /**
- * The placement, encryption and backup settings of a DocumentDB cluster as a request carries
+ * The placement, encryption, backup and snapshot settings of a DocumentDB cluster as a request carries
  * them: a null member is one the request left out — the AWS default on create, unchanged on modify.
  */
 @RegisterForReflection
@@ -20,10 +20,22 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
                                    String preferredBackupWindow,
                                    String preferredMaintenanceWindow,
                                    Boolean deletionProtection,
-                                   List<String> availabilityZones) {
+                                   List<String> availabilityZones,
+                                   Boolean copyTagsToSnapshot) {
+
+    /** Settings that leave the snapshot tag copying as it is. */
+    public DocDbClusterSettings(String dbSubnetGroupName, String dbClusterParameterGroupName,
+                                List<String> vpcSecurityGroupIds, Boolean storageEncrypted, String kmsKeyId,
+                                Integer backupRetentionPeriod, String preferredBackupWindow,
+                                String preferredMaintenanceWindow, Boolean deletionProtection,
+                                List<String> availabilityZones) {
+        this(dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds, storageEncrypted, kmsKeyId,
+                backupRetentionPeriod, preferredBackupWindow, preferredMaintenanceWindow, deletionProtection,
+                availabilityZones, null);
+    }
 
     public static DocDbClusterSettings defaults() {
-        return new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null);
+        return new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public static DocDbClusterSettings unchanged() {
@@ -51,7 +63,7 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
     public DocDbClusterSettings with(String resolvedKmsKeyId, String backupWindow, String maintenanceWindow) {
         return new DocDbClusterSettings(dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds,
                 storageEncrypted, resolvedKmsKeyId, backupRetentionPeriod, backupWindow, maintenanceWindow,
-                deletionProtection, availabilityZones);
+                deletionProtection, availabilityZones, copyTagsToSnapshot);
     }
 
     public void applyTo(DocDbCluster cluster) {
@@ -84,6 +96,9 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
         }
         if (availabilityZones != null && !availabilityZones.isEmpty()) {
             cluster.setAvailabilityZones(availabilityZones);
+        }
+        if (copyTagsToSnapshot != null) {
+            cluster.setCopyTagsToSnapshot(copyTagsToSnapshot);
         }
     }
 }

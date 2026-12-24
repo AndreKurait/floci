@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbCluster;
+import io.floci.aws.services.docdb.model.DocDbClusterSettings;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -334,5 +336,72 @@ class DocDbCfnProvisionerTest {
         deleteWithStack(null, noSnapshot);
         verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
         verify(service, times(2)).deleteDbCluster("old-name");
+    }
+
+    private static final String IN_PLACE = """
+            {"DBClusterIdentifier":"old-name","MasterUsername":"admin","MasterUserPassword":"Secret123"%s}""";
+
+    /** An update of {@code old-name} that the template can do in place, from {@code prior} to {@code next}. */
+    private StackResource update(CfnResourceAccess access, String prior, String next) {
+        return dispatcher(access).provision("W", TYPE, json(IN_PLACE.formatted(next)),
+                CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "test-stack", MAPPER,
+                        value -> value),
+                "us-east-1", "000000000000", "test-stack", "old-name", Map.of(), event -> { },
+                json(IN_PLACE.formatted(prior)), null, null, null, null, null, null);
+    }
+
+    private DocDbClusterSettings modifiedWith() {
+        ArgumentCaptor<DocDbClusterSettings> settings = ArgumentCaptor.forClass(DocDbClusterSettings.class);
+        verify(service).modifyDbCluster(eq("old-name"), any(), any(), settings.capture());
+        return settings.getValue();
+    }
+
+    // Catches: a CopyTagsToSnapshot that an update does not hand to the service.
+    @Test
+    void aChangedCopyTagsToSnapshotIsHandedToTheCluster() {
+        StackResource updated = update(CfnResourceAccesses.unchecked(), "", ",\"CopyTagsToSnapshot\":true");
+
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        assertEquals(Boolean.TRUE, modifiedWith().copyTagsToSnapshot());
+    }
+
+    // Catches: a changed CopyTagsToSnapshot that modifies the cluster for a caller who may not.
+    @Test
+    void aChangedCopyTagsToSnapshotIsRefusedBeforeTheClusterIsModifiedWhenNobodyMayModifyIt() {
+        CfnResourceAccess noModify = CfnResourceAccesses.enforcing(policyDenying("rds:ModifyDBCluster"));
+
+        StackResource refused = update(noModify, ",\"CopyTagsToSnapshot\":false", ",\"CopyTagsToSnapshot\":true");
+
+        assertRefusedFor(refused, "rds:ModifyDBCluster");
+        verify(service, never()).modifyDbCluster(anyString(), any(), any(), any());
+        verify(service, never()).addTagsToResource(anyString(), anyMap());
+        verify(service, never()).removeTagsFromResource(anyString(), any());
+    }
+
+    // Catches: an unchanged CopyTagsToSnapshot that is asked for the modify action again.
+    @Test
+    void anUnchangedCopyTagsToSnapshotNeedsNoModifyAction() {
+        CfnResourceAccess noModify = CfnResourceAccesses.enforcing(policyDenying("rds:ModifyDBCluster"));
+
+        StackResource updated = update(noModify, ",\"CopyTagsToSnapshot\":true",
+                ",\"CopyTagsToSnapshot\":true,\"Tags\":[{\"Key\":\"stage\",\"Value\":\"b\"}]");
+
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        assertEquals(Boolean.TRUE, modifiedWith().copyTagsToSnapshot());
+    }
+
+    // Catches: a rollback that leaves the cluster with the CopyTagsToSnapshot the failed update gave it.
+    @Test
+    void aRollbackPutsBackTheCopyTagsToSnapshotTheClusterHad() {
+        DocDbCluster held = service.getDbCluster("old-name");
+        held.setCopyTagsToSnapshot(false);
+        StackResource updated = update(CfnResourceAccesses.unchecked(), "", ",\"CopyTagsToSnapshot\":true");
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        held.setCopyTagsToSnapshot(true);
+        clearInvocations(service);
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(Boolean.FALSE, modifiedWith().copyTagsToSnapshot());
     }
 }
