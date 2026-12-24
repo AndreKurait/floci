@@ -79,6 +79,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -6213,6 +6214,38 @@ class CognitoServiceTest {
     // =========================================================================
     // deleteUserPool cascades groups
     // =========================================================================
+
+    /** Somebody else deletes the user pool in the moment in which a new app client is stored. */
+    @Test
+    void noAppClientOutlivesItsUserPool() throws Exception {
+        AtomicReference<CognitoService> racing = new AtomicReference<>();
+        AtomicReference<Future<?>> deletion = new AtomicReference<>();
+        ExecutorService other = Executors.newSingleThreadExecutor();
+        InMemoryStorage<String, UserPoolClient> clients = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, UserPoolClient client) {
+                deletion.set(other.submit(() -> racing.get().deleteUserPool(client.getUserPoolId())));
+                try {
+                    deletion.get().get(500, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException itWaits) {
+                    // Until this client is there.
+                } catch (InterruptedException | ExecutionException e) {
+                    throw new AssertionError(e);
+                }
+                super.put(key, client);
+            }
+        };
+        racing.set(new CognitoService(poolStore, clients, new InMemoryStorage<>(), userStore, groupStore,
+                revokedTokenStore, "http://localhost:4566", "cloudfront.net", regionResolver, null, acmService));
+        try {
+            UserPool pool = racing.get().createUserPool(Map.of("PoolName", "going"), "us-east-1");
+            racing.get().createUserPoolClient(pool.getId(), "late", false, false, List.of(), List.of());
+            deletion.get().get(10, TimeUnit.SECONDS);
+        } finally {
+            other.shutdownNow();
+        }
+        assertEquals(List.of(), clients.scan(key -> true));
+    }
 
     @Test
     void deleteUserPoolCascadesGroups() {
