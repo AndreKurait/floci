@@ -1,21 +1,29 @@
 package io.floci.aws.services.resourcegroups;
 
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.resourcegroups.ResourceGroupsClient;
 import software.amazon.awssdk.services.resourcegroups.model.BadRequestException;
 import software.amazon.awssdk.services.resourcegroups.model.GroupConfigurationItem;
 import software.amazon.awssdk.services.resourcegroups.model.GroupConfigurationParameter;
 import software.amazon.awssdk.services.resourcegroups.model.GroupFilter;
 import software.amazon.awssdk.services.resourcegroups.model.ListGroupsResponse;
+import software.amazon.awssdk.services.resourcegroups.model.QueryType;
+import software.amazon.awssdk.services.resourcegroups.model.ResourceIdentifier;
+import software.amazon.awssdk.services.resourcegroups.model.ResourceQuery;
 
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -80,6 +88,64 @@ class ResourceGroupsSdkIntegrationTest {
     }
 
     @Test
+    void sdkChangesAGroupItsQueryItsTagsAndAPool() {
+        String name = "sdk-change-" + UUID.randomUUID();
+        String table = "orders-" + UUID.randomUUID();
+        List<Runnable> cleanup = new ArrayList<>();
+        try (ResourceGroupsClient client = client(ACCOUNT, REGION);
+             CloudFormationClient stacks = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                     Region.of(REGION))) {
+            String template = """
+                    {"Resources": {"Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%1$s"}},
+                      "Topic": {"Type": "AWS::SNS::Topic", "DependsOn": "Queue", "Properties": {"TopicName": "%1$s"}}}}
+                    """.formatted(table);
+            String stack = CfnStackWaits.createStack(stacks, table, template, "CREATE_COMPLETE").stackId();
+            cleanup.add(() -> CfnStackWaits.deleteStack(stacks, table));
+            String arn = client.createGroup(r -> r.name(name).resourceQuery(q -> q.type(QueryType.TAG_FILTERS_1_0)
+                    .query("{\"TagFilters\":[{\"Key\":\"" + name + "\"}]}")).tags(Map.of("team", "web")))
+                    .group().groupArn();
+            cleanup.add(() -> client.deleteGroup(r -> r.group(name)));
+            try {
+                assertEquals("changed", client.updateGroup(r -> r.group(name).description("changed"))
+                        .group().description());
+                ResourceQuery query = ResourceQuery.builder().type(QueryType.CLOUDFORMATION_STACK_1_0)
+                        .query("{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],"
+                                + "\"StackIdentifier\":\"" + stack + "\"}")
+                        .build();
+                assertEquals(query, client.updateGroupQuery(r -> r.group(arn).resourceQuery(query))
+                        .groupQuery().resourceQuery());
+                List<ResourceIdentifier> members = List.of(
+                        identifier("arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + table, "AWS::SQS::Queue"),
+                        identifier("arn:aws:sns:" + REGION + ":" + ACCOUNT + ":" + table, "AWS::SNS::Topic"));
+                assertEquals(members, client.listGroupResources(r -> r.group(name)).resourceIdentifiers());
+                assertEquals(members, client.searchResources(r -> r.resourceQuery(query)).resourceIdentifiers());
+
+                Map<String, String> stage = Map.of("stage", "a b/c");
+                assertEquals(stage, client.tag(r -> r.arn(arn).tags(stage)).tags());
+                assertEquals(Map.of("team", "web", "stage", "a b/c"), client.getTags(r -> r.arn(arn)).tags());
+                assertEquals(List.of("team"), client.untag(r -> r.arn(arn).keys("team")).keys());
+                assertEquals(stage, client.getTags(r -> r.arn(arn)).tags());
+
+                create(client, name + "-pool", cleanup);
+                List<GroupConfigurationItem> configuration = client.getGroupConfiguration(
+                        r -> r.group(name + "-pool")).groupConfiguration().configuration();
+                assertEquals(2, configuration.size());
+                assertEquals(202, client.putGroupConfiguration(
+                        r -> r.group(name + "-pool").configuration(configuration)).sdkHttpResponse().statusCode());
+                assertEquals(1, client.ungroupResources(r -> r.group(name + "-pool").resourceArns(
+                        "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":capacity-reservation/cr-00000000000000001"))
+                        .failed().size());
+            } finally {
+                cleanup.reversed().forEach(Runnable::run);
+            }
+        }
+    }
+
+    private static ResourceIdentifier identifier(String arn, String type) {
+        return ResourceIdentifier.builder().resourceArn(arn).resourceType(type).build();
+    }
+
+    @Test
     void queryPaginationRejectsMalformedValuesAndIgnoresUnknownBodyMembers() {
         String auth = "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261102/"
                 + REGION + "/resource-groups/aws4_request";
@@ -95,6 +161,7 @@ class ResourceGroupsSdkIntegrationTest {
 
     private ResourceGroupsClient client(String account, String region) {
         return ResourceGroupsClient.builder().endpointOverride(endpoint).region(Region.of(region))
+                .httpClientBuilder(Apache5HttpClient.builder())
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "secret")))
                 .build();
     }

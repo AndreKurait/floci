@@ -1133,7 +1133,8 @@ class Ec2CapacityReservationAssociationServiceTest {
             Ec2ImageCatalog catalog = new Ec2ImageCatalog();
             service = spy(new Ec2Service(config, null, null, new AmiImageResolver(catalog),
                     catalog, new Ec2InstanceTypeCatalog(), serviceFactory));
-            groups = spy(new ResourceGroupsService(factory, service, mock(ResourceGroupsTaggingService.class)));
+            groups = spy(new ResourceGroupsService(factory, service, mock(ResourceGroupsTaggingService.class),
+                    () -> null));
             // CDI Instance clashes with the EC2 Instance model.
             service.resourceGroupsServices = mock(jakarta.enterprise.inject.Instance.class);
             when(service.resourceGroupsServices.isResolvable()).thenReturn(true);

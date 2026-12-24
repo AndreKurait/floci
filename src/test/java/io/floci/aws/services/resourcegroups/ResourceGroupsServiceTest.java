@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
@@ -23,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -31,6 +34,8 @@ import static org.mockito.Mockito.*;
 class ResourceGroupsServiceTest {
     static final String ACCOUNT = "111122223333";
     static final String REGION = "eu-west-1";
+    private static final String QUEUE = "AWS::SQS::Queue";
+    private static final String TOPIC = "AWS::SNS::Topic";
     static final String CONFIGURATION = """
             [{"Type":"AWS::EC2::CapacityReservationPool"},
              {"Type":"AWS::ResourceGroups::Generic","Parameters":[
@@ -39,6 +44,7 @@ class ResourceGroupsServiceTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Map<String, CapacityReservation> reservations = new HashMap<>();
     private final Map<String, Map<String, String>> tagged = new LinkedHashMap<>();
+    private final Map<String, Stack> stacks = new HashMap<>();
     private ResourceGroupsService service;
     private AccountAwareStorageBackend<ResourceGroup> groups;
     private Ec2Service ec2;
@@ -63,7 +69,7 @@ class ResourceGroupsServiceTest {
                     String value = resource.getValue().get(filter.key());
                     return value != null && (filter.values().isEmpty() || filter.values().contains(value));
                 }))
-                .map(Map.Entry::getKey).toList());
+                .map(Map.Entry::getKey).toList(), (region, stack) -> Optional.ofNullable(stacks.get(stack)));
     }
 
     private static String tagQuery(String filters) {
@@ -377,34 +383,36 @@ class ResourceGroupsServiceTest {
         tagged.put("arn:aws:sqs:eu-west-1:111122223333:prod-queue", Map.of("env", "prod", "team", "data"));
         tagged.put("arn:aws:sqs:eu-west-1:111122223333:untagged-team", Map.of("env", "dev"));
         Map<String, Object> listed = list("dev");
-        assertEquals(List.of(Map.of("ResourceArn", queue), Map.of("ResourceArn", topic)),
-                listed.get("ResourceIdentifiers"));
-        assertEquals(List.of(Map.of("Identifier", Map.of("ResourceArn", queue)),
-                Map.of("Identifier", Map.of("ResourceArn", topic))), listed.get("Resources"));
-        Map<String, Object> first = service.list(REGION, ACCOUNT, json(Map.of("Group", "dev", "MaxResults", 1)));
-        assertEquals(List.of(Map.of("ResourceArn", queue)), first.get("ResourceIdentifiers"));
+        Map<String, String> first = Map.of("ResourceArn", queue, "ResourceType", QUEUE);
+        Map<String, String> second = Map.of("ResourceArn", topic, "ResourceType", TOPIC);
+        assertEquals(List.of(first, second), listed.get("ResourceIdentifiers"));
+        assertEquals(List.of(Map.of("Identifier", first), Map.of("Identifier", second)), listed.get("Resources"));
+        Map<String, Object> page = service.list(REGION, ACCOUNT, json(Map.of("Group", "dev", "MaxResults", 1)));
+        assertEquals(List.of(first), page.get("ResourceIdentifiers"));
         tagged.remove(queue);
-        assertEquals(List.of(Map.of("ResourceArn", topic)), service.list(REGION, ACCOUNT,
-                json(Map.of("Group", "dev", "NextToken", first.get("NextToken")))).get("ResourceIdentifiers"));
-        assertEquals(List.of(Map.of("ResourceArn", topic)), list("dev").get("ResourceIdentifiers"));
+        assertEquals(List.of(second), service.list(REGION, ACCOUNT,
+                json(Map.of("Group", "dev", "NextToken", page.get("NextToken")))).get("ResourceIdentifiers"));
+        assertEquals(List.of(second), list("dev").get("ResourceIdentifiers"));
     }
 
     @Test
     void aQueryWithoutTagFiltersOrResourceTypesReadsEveryTaggedResource() {
         createQueried("everything", "{}");
         tagged.put("arn:aws:sqs:eu-west-1:111122223333:queue", Map.of("env", "dev"));
-        assertEquals(List.of(Map.of("ResourceArn", "arn:aws:sqs:eu-west-1:111122223333:queue")),
-                list("everything").get("ResourceIdentifiers"));
+        String unknown = "arn:aws:madeup:eu-west-1:111122223333:thing";
+        tagged.put(unknown, Map.of("env", "dev"));
+        assertEquals(List.of(Map.of("ResourceArn", "arn:aws:sqs:eu-west-1:111122223333:queue", "ResourceType", QUEUE),
+                Map.of("ResourceArn", unknown)), list("everything").get("ResourceIdentifiers"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"Type\":\"CLOUDFORMATION_STACK_1_0\",\"Query\":\"{}\"}",
+            "{\"Type\":\"CLOUDFORMATION_STACK_1_0\",\"Query\":\"{\\\"StackIdentifier\\\":\\\"name\\\"}\"}",
             "{\"Type\":\"UNKNOWN_1_0\",\"Query\":\"{}\"}",
             "{\"Type\":\"TAG_FILTERS_1_0\"}",
             "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"not json\"}",
             "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"[]\"}",
-            "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"ResourceTypeFilters\\\":[\\\"AWS::EC2::Instance\\\"]}\"}",
             "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"ResourceTypeFilters\\\":\\\"AWS::AllSupported\\\"}\"}",
             "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"TagFilters\\\":{}}\"}",
             "{\"Type\":\"TAG_FILTERS_1_0\",\"Query\":\"{\\\"TagFilters\\\":[{\\\"Values\\\":[\\\"dev\\\"]}]}\"}",
@@ -420,7 +428,7 @@ class ResourceGroupsServiceTest {
     @Test
     void queriedAndConfiguredGroupsKeepToTheirOwnOperations() throws Exception {
         create("pool");
-        createQueried("dev", tagQuery("[{\"Key\":\"env\"}]"));
+        createQueried("dev", "{\"ResourceTypeFilters\":[\"" + QUEUE + "\"],\"TagFilters\":[{\"Key\":\"env\"}]}");
         JsonNode mixed = createRequest("mixed");
         ((ObjectNode) mixed).set("ResourceQuery", json(Map.of("Type", "TAG_FILTERS_1_0", "Query", "{}")));
         assertEquals("A resource group can contain either a Configuration or a ResourceQuery, but not both.",
@@ -434,7 +442,177 @@ class ResourceGroupsServiceTest {
         assertEquals("BadRequestException", assertThrows(AwsException.class, () -> service.list(REGION, ACCOUNT,
                 json(Map.of("Group", "dev", "Filters", List.of(Map.of("Name", "resource-type",
                         "Values", List.of(ResourceGroupsService.RESOURCE_TYPE))))))).getErrorCode());
+        for (JsonNode request : List.of(json(Map.of("Group", "pool", "ResourceQuery", stackQuery("a"))),
+                json(Map.of("Group", "missing", "ResourceQuery", stackQuery("a"))))) {
+            assertThrows(AwsException.class, () -> service.updateQuery(REGION, ACCOUNT, request));
+        }
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> service.configuration(REGION, ACCOUNT, json(Map.of("Group", "dev")))).getErrorCode());
+        JsonNode configured = json(Map.of("Group", "dev", "Configuration", mapper.readTree(CONFIGURATION)));
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> service.putConfiguration(REGION, ACCOUNT, configured)).getErrorCode());
+        assertEquals("BadRequestException", assertThrows(AwsException.class, () -> service.remove(REGION, ACCOUNT,
+                json(Map.of("Group", "dev", "ResourceArns", List.of(queueArn("a")))))).getErrorCode());
         verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void aTagQueryOfNamedTypesListsThoseAlone() {
+        String queue = queueArn("jobs");
+        String topic = "arn:aws:sns:eu-west-1:111122223333:jobs";
+        tagged.put(queue, Map.of("env", "dev"));
+        tagged.put(topic, Map.of("env", "dev"));
+        tagged.put("arn:aws:s3:::jobs", Map.of("env", "dev"));
+        createQueried("typed", "{\"ResourceTypeFilters\":[\"" + QUEUE + "\",\"" + TOPIC + "\"]}");
+        assertEquals(List.of(queue, topic), arns(list("typed")));
+        assertEquals(List.of(topic), arns(service.list(REGION, ACCOUNT, json(Map.of("Group", "typed",
+                "Filters", List.of(Map.of("Name", "resource-type", "Values", List.of(TOPIC))))))));
+    }
+
+    @Test
+    void aStackQueryListsWhatTheStackHasAndSaysWhenThereIsNoStack() {
+        String stack = stackArn("app");
+        create("app", stackQuery("app"));
+        Map<String, Object> missing = list("app");
+        assertEquals(List.of(), missing.get("ResourceIdentifiers"));
+        assertEquals("CLOUDFORMATION_STACK_NOT_EXISTING", errorOf(missing));
+
+        Stack deployed = new Stack();
+        deployed.setStatus("CREATE_COMPLETE");
+        resource(deployed, "Table", "AWS::DynamoDB::Table", "orders", Map.of("Arn",
+                "arn:aws:dynamodb:eu-west-1:111122223333:table/orders"));
+        resource(deployed, "Bucket", "AWS::S3::Bucket", "orders-files", Map.of());
+        resource(deployed, "Stub", QUEUE, "Stub-0123abcd", Map.of("Arn", "arn:aws:stub:::Stub"));
+        resource(deployed, "Wait", "AWS::CloudFormation::WaitConditionHandle", "handle", Map.of());
+        stacks.put(stack, deployed);
+        Map<String, Object> listed = list("app");
+        assertEquals(List.of(Map.of("ResourceArn", "arn:aws:dynamodb:eu-west-1:111122223333:table/orders",
+                        "ResourceType", "AWS::DynamoDB::Table"),
+                Map.of("ResourceArn", "arn:aws:s3:::orders-files", "ResourceType", "AWS::S3::Bucket")),
+                listed.get("ResourceIdentifiers"));
+        assertFalse(listed.containsKey("QueryErrors"));
+        assertEquals(List.of("arn:aws:s3:::orders-files"), arns(service.list(REGION, ACCOUNT, json(Map.of("Group",
+                "app", "Filters", List.of(Map.of("Name", "resource-type", "Values", List.of("AWS::S3::Bucket"))))))));
+
+        deployed.setStatus("DELETE_COMPLETE");
+        assertEquals("CLOUDFORMATION_STACK_INACTIVE", errorOf(list("app")));
+        assertEquals(List.of(), list("app").get("ResourceIdentifiers"));
+    }
+
+    @Test
+    void aSearchAnswersAQueryWithoutAGroupAndAsksForItsReadsFirst() {
+        String queue = queueArn("jobs");
+        tagged.put(queue, Map.of("env", "dev"));
+        tagged.put(queueArn("others"), Map.of("env", "dev"));
+        List<String> asked = new ArrayList<>();
+        JsonNode request = json(Map.of("MaxResults", 1, "ResourceQuery",
+                Map.of("Type", "TAG_FILTERS_1_0", "Query", tagQuery("[{\"Key\":\"env\"}]"))));
+        Map<String, Object> first = service.search(REGION, ACCOUNT, request, (action, on) -> asked.add(action + on));
+        assertEquals(List.of("tag:GetResources*"), asked);
+        assertEquals(List.of(queue), arns(first));
+        assertFalse(first.containsKey("Resources"));
+        ((ObjectNode) request).put("NextToken", (String) first.get("NextToken"));
+        assertEquals(List.of(queueArn("others")), arns(service.search(REGION, ACCOUNT, request, (action, on) -> { })));
+        assertThrows(AwsException.class,
+                () -> service.search(REGION, "444455556666", request, (action, on) -> { }));
+
+        asked.clear();
+        JsonNode ofAStack = json(Map.of("ResourceQuery", stackQuery("app")));
+        assertEquals("CLOUDFORMATION_STACK_NOT_EXISTING", errorOf(service.search(REGION, ACCOUNT, ofAStack,
+                (action, on) -> asked.add(action + " " + on))));
+        assertEquals(List.of("cloudformation:DescribeStacks " + stackArn("app"),
+                "cloudformation:ListStackResources " + stackArn("app")), asked);
+        assertThrows(IllegalStateException.class, () -> service.search(REGION, ACCOUNT, ofAStack, (action, on) -> {
+            throw new IllegalStateException("refused");
+        }));
+    }
+
+    @Test
+    void aGroupsDescriptionQueryAndTagsChangeAndItsPagesEndWithTheQuery() {
+        ResourceGroup group = createQueried("dev", tagQuery("[{\"Key\":\"env\"}]"));
+        tagged.put(queueArn("a"), Map.of("env", "dev"));
+        tagged.put(queueArn("b"), Map.of("env", "dev"));
+        String token = (String) service.list(REGION, ACCOUNT, json(Map.of("Group", "dev", "MaxResults", 1)))
+                .get("NextToken");
+        assertEquals("new", service.update(REGION, ACCOUNT, json(Map.of("Group", "dev", "Description", "new")))
+                .description());
+        assertEquals("new", service.update(REGION, ACCOUNT, json(Map.of("Group", group.arn()))).description());
+        assertNotNull(service.list(REGION, ACCOUNT, json(Map.of("Group", "dev", "NextToken", token))));
+        service.updateQuery(REGION, ACCOUNT, json(Map.of("Group", "dev", "ResourceQuery", stackQuery("app"))));
+        assertEquals(stackQuery("app"), service.query(REGION, ACCOUNT, json(Map.of("Group", "dev"))).resourceQuery());
+        assertThrows(AwsException.class,
+                () -> service.list(REGION, ACCOUNT, json(Map.of("Group", "dev", "NextToken", token))));
+
+        service.tag(REGION, ACCOUNT, group.arn(), json(Map.of("Tags", Map.of("team", "web", "stage", "one"))));
+        service.tag(REGION, ACCOUNT, group.arn(), json(Map.of("Tags", Map.of("stage", "two"))));
+        service.untag(REGION, ACCOUNT, group.arn(), json(Map.of("Keys", List.of("team", "missing"))));
+        assertEquals(Map.of("stage", "two"), service.tagged(REGION, ACCOUNT, group.arn()).tags());
+        assertEquals("new", service.get(REGION, ACCOUNT, json(Map.of("Group", "dev"))).description());
+        Map<String, String> many = new HashMap<>();
+        for (int index = 0; index < 50; index++) {
+            many.put("key" + index, "value");
+        }
+        assertThrows(AwsException.class,
+                () -> service.tag(REGION, ACCOUNT, group.arn(), json(Map.of("Tags", many))));
+        for (String arn : List.of("dev", group.arn().replace("dev", "missing"), group.arn().replace(ACCOUNT,
+                "444455556666"))) {
+            assertThrows(AwsException.class, () -> service.tagged(REGION, ACCOUNT, arn));
+        }
+        assertEquals(Map.of("stage", "two"), service.tagged(REGION, ACCOUNT, group.arn()).tags());
+    }
+
+    @Test
+    void aPoolLosesTheMembersTakenOutOfIt() throws Exception {
+        create("pool");
+        String kept = reservation(1);
+        String taken = reservation(2);
+        add("pool", kept, taken);
+        Map<String, Object> result = service.remove(REGION, ACCOUNT,
+                json(Map.of("Group", "pool", "ResourceArns", List.of(taken, reservation(3)))));
+        assertEquals(List.of(taken), result.get("Succeeded"));
+        assertEquals(1, ((List<?>) result.get("Failed")).size());
+        assertEquals(List.of(kept), arns(list("pool")));
+        JsonNode configuration = mapper.readTree(CONFIGURATION);
+        service.putConfiguration(REGION, ACCOUNT, json(Map.of("Group", "pool", "Configuration", configuration)));
+        assertEquals(configuration, json(service.configuration(REGION, ACCOUNT, json(Map.of("Group", "pool")))
+                .configuration()));
+        assertEquals(List.of(kept), arns(list("pool")));
+    }
+
+    private static String queueArn(String name) {
+        return "arn:aws:sqs:eu-west-1:111122223333:" + name;
+    }
+
+    private static String stackArn(String name) {
+        return "arn:aws:cloudformation:eu-west-1:111122223333:stack/" + name + "/0a0a0a0a-1111-2222-3333-444444444444";
+    }
+
+    private static Map<String, String> stackQuery(String name) {
+        return Map.of("Type", "CLOUDFORMATION_STACK_1_0", "Query",
+                "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"StackIdentifier\":\"" + stackArn(name) + "\"}");
+    }
+
+    private void create(String name, Map<String, String> query) {
+        service.create(REGION, ACCOUNT, json(Map.of("Name", name, "ResourceQuery", query)));
+    }
+
+    private static void resource(Stack stack, String logicalId, String type, String physicalId,
+                                 Map<String, String> attributes) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId(logicalId);
+        resource.setResourceType(type);
+        resource.setPhysicalId(physicalId);
+        resource.setAttributes(new HashMap<>(attributes));
+        stack.getResources().put(logicalId, resource);
+    }
+
+    private static List<?> arns(Map<String, Object> answer) {
+        return ((List<?>) answer.get("ResourceIdentifiers")).stream()
+                .map(identifier -> ((Map<?, ?>) identifier).get("ResourceArn")).toList();
+    }
+
+    private static Object errorOf(Map<String, Object> answer) {
+        return ((Map<?, ?>) ((List<?>) answer.get("QueryErrors")).getFirst()).get("ErrorCode");
     }
 
     @Test

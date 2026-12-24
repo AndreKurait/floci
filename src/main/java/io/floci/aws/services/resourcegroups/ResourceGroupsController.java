@@ -8,8 +8,12 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
@@ -30,6 +34,8 @@ import java.util.Map;
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ResourceGroupsController {
+    private static final String TAGS = "/resources/{arn: .+}/tags";
+
     private final ResourceGroupsService service;
     private final RegionResolver regions;
     private final RequestContext context;
@@ -56,8 +62,7 @@ public class ResourceGroupsController {
         if (group.resourceQuery() != null) {
             response.put("ResourceQuery", group.resourceQuery());
         } else {
-            response.put("GroupConfiguration",
-                    Map.of("Configuration", group.configuration(), "Status", "UPDATE_COMPLETE"));
+            response.put("GroupConfiguration", groupConfiguration(group));
         }
         return Response.ok(response).build();
     }
@@ -95,9 +100,63 @@ public class ResourceGroupsController {
     @POST
     @Path("/get-group-query")
     public Response getGroupQuery(@Context HttpHeaders headers, String body) {
-        ResourceGroup group = service.query(regions.resolveRegion(headers), context.getAccountId(), parse(body));
+        return groupQuery(service.query(regions.resolveRegion(headers), context.getAccountId(), parse(body)));
+    }
+
+    private static Response groupQuery(ResourceGroup group) {
         return Response.ok(Map.of("GroupQuery",
                 Map.of("GroupName", group.name(), "ResourceQuery", group.resourceQuery()))).build();
+    }
+
+    @POST
+    @Path("/get-group-configuration")
+    public Response getGroupConfiguration(@Context HttpHeaders headers, String body) {
+        ResourceGroup group = service.configuration(regions.resolveRegion(headers), context.getAccountId(),
+                parse(body));
+        return Response.ok(Map.of("GroupConfiguration", groupConfiguration(group))).build();
+    }
+
+    @POST
+    @Path("/update-group")
+    public Response updateGroup(@Context HttpHeaders headers, String body) {
+        return Response.ok(Map.of("Group", groupMetadata(
+                service.update(regions.resolveRegion(headers), context.getAccountId(), parse(body))))).build();
+    }
+
+    @POST
+    @Path("/update-group-query")
+    public Response updateGroupQuery(@Context HttpHeaders headers, String body) {
+        return groupQuery(service.updateQuery(regions.resolveRegion(headers), context.getAccountId(), parse(body)));
+    }
+
+    @POST
+    @Path("/put-group-configuration")
+    public Response putGroupConfiguration(@Context HttpHeaders headers, String body) {
+        service.putConfiguration(regions.resolveRegion(headers), context.getAccountId(), parse(body));
+        return Response.accepted(Map.of()).build();
+    }
+
+    @GET
+    @Path(TAGS)
+    public Response getTags(@Context HttpHeaders headers, @PathParam("arn") String arn) {
+        ResourceGroup group = service.tagged(regions.resolveRegion(headers), context.getAccountId(), arn);
+        return Response.ok(Map.of("Arn", group.arn(), "Tags", group.tags())).build();
+    }
+
+    @PUT
+    @Path(TAGS)
+    public Response tag(@Context HttpHeaders headers, @PathParam("arn") String arn, String body) {
+        JsonNode request = parse(body);
+        ResourceGroup group = service.tag(regions.resolveRegion(headers), context.getAccountId(), arn, request);
+        return Response.ok(Map.of("Arn", group.arn(), "Tags", request.get("Tags"))).build();
+    }
+
+    @PATCH
+    @Path(TAGS)
+    public Response untag(@Context HttpHeaders headers, @PathParam("arn") String arn, String body) {
+        JsonNode request = parse(body);
+        ResourceGroup group = service.untag(regions.resolveRegion(headers), context.getAccountId(), arn, request);
+        return Response.ok(Map.of("Arn", group.arn(), "Keys", request.get("Keys"))).build();
     }
 
     @POST
@@ -121,30 +180,48 @@ public class ResourceGroupsController {
     }
 
     @POST
+    @Path("/ungroup-resources")
+    public Response ungroupResources(@Context HttpHeaders headers, String body) {
+        return Response.ok(service.remove(regions.resolveRegion(headers), context.getAccountId(), parse(body))).build();
+    }
+
+    @POST
+    @Path("/resources/search")
+    public Response searchResources(@Context HttpHeaders headers, @Context UriInfo uri, String body) {
+        return Response.ok(service.search(regions.resolveRegion(headers), context.getAccountId(), parse(body),
+                (action, resource) -> authorizeTheRead(headers, uri, action, resource))).build();
+    }
+
+    @POST
     @Path("/list-group-resources")
     public Response listGroupResources(@Context HttpHeaders headers, @Context UriInfo uri, String body) {
         return Response.ok(service.list(regions.resolveRegion(headers), context.getAccountId(), parse(body),
-                () -> authorizeTheTagRead(headers, uri))).build();
+                (action, resource) -> authorizeTheRead(headers, uri, action, resource))).build();
     }
 
     /**
-     * A tag query is answered from the Resource Groups Tagging API with the caller's own permissions: the API
-     * reference lists {@code tag:GetResources} among the minimum permissions of ListGroupResources, and the user
-     * guide says "Resource Groups does not have or use service roles". The action has no resource type, so it is
-     * checked on every resource, for the caller the request's own action was checked for, and a refusal is answered
-     * as this service answers one of its own actions. Nothing is checked with IAM enforcement off.
+     * A query is answered from the Resource Groups Tagging API or from CloudFormation with the caller's own
+     * permissions: the API reference lists {@code tag:GetResources}, {@code cloudformation:DescribeStacks} and
+     * {@code cloudformation:ListStackResources} among the minimum permissions of ListGroupResources and
+     * SearchResources, and the user guide says "Resource Groups does not have or use service roles". They are checked
+     * for the caller the request's own action was checked for, and a refusal is answered as this service answers one
+     * of its own actions. Nothing is checked with IAM enforcement off.
      */
-    private void authorizeTheTagRead(HttpHeaders headers, UriInfo uri) {
+    private void authorizeTheRead(HttpHeaders headers, UriInfo uri, String action, String resource) {
         String caller = IamEnforcementFilter.requestAuthorization(headers.getHeaderString(HttpHeaders.AUTHORIZATION),
                 uri.getQueryParameters());
         try {
-            enforcement.authorizeAdditionalResource(caller, "tag:GetResources", "*");
+            enforcement.authorizeAdditionalResource(caller, action, resource);
         } catch (AwsException refused) {
             if (!"AccessDenied".equals(refused.getErrorCode())) {
                 throw refused;
             }
             throw new AwsException("AccessDeniedException", refused.getMessage(), 403);
         }
+    }
+
+    private static Map<String, Object> groupConfiguration(ResourceGroup group) {
+        return Map.of("Configuration", group.configuration(), "Status", "UPDATE_COMPLETE");
     }
 
     private Map<String, Object> groupMetadata(ResourceGroup group) {

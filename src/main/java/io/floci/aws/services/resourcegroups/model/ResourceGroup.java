@@ -17,4 +17,20 @@ public record ResourceGroup(String name, String arn, String description, Map<Str
         return new ResourceGroup(name, arn, description, tags, configuration, List.copyOf(updated), generation,
                 resourceQuery);
     }
+
+    public ResourceGroup withDescription(String updated) {
+        return new ResourceGroup(name, arn, updated, tags, configuration, members, generation, resourceQuery);
+    }
+
+    public ResourceGroup withResourceQuery(Map<String, String> updated) {
+        return new ResourceGroup(name, arn, description, tags, configuration, members, generation, updated);
+    }
+
+    public ResourceGroup withConfiguration(List<Map<String, Object>> updated) {
+        return new ResourceGroup(name, arn, description, tags, updated, members, generation, resourceQuery);
+    }
+
+    public ResourceGroup withTags(Map<String, String> updated) {
+        return new ResourceGroup(name, arn, description, updated, configuration, members, generation, resourceQuery);
+    }
 }

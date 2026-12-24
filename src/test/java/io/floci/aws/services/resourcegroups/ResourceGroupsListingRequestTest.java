@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,7 +66,7 @@ class ResourceGroupsListingRequestTest {
                 Clock.systemUTC(), (region, filters) -> {
                     tagReads.incrementAndGet();
                     return List.of(TAGGED);
-                });
+                }, (region, stack) -> Optional.empty());
         context = mock(RequestContext.class);
         regions = mock(RegionResolver.class);
         enforcement = mock(IamEnforcementFilter.class);
@@ -168,6 +169,22 @@ class ResourceGroupsListingRequestTest {
         assertEquals(403, refused.getHttpStatus());
         assertEquals(message, refused.getMessage());
         assertEquals(0, tagReads.get());
+    }
+
+    @Test
+    void aSearchAsksForTheReadOfTheStackItsQueryNames() {
+        String stack = "arn:aws:cloudformation:" + REGION + ":" + ACCOUNT
+                + ":stack/app/0a0a0a0a-1111-2222-3333-444444444444";
+        String search = "{\"ResourceQuery\":{\"Type\":\"CLOUDFORMATION_STACK_1_0\","
+                + "\"Query\":\"{\\\"StackIdentifier\\\":\\\"" + stack + "\\\"}\"}}";
+        assertEquals("CLOUDFORMATION_STACK_NOT_EXISTING", mapper.valueToTree(
+                        controller.searchResources(headers, uri, search).getEntity())
+                .path("QueryErrors").path(0).path("ErrorCode").asString());
+        verify(enforcement).authorizeAdditionalResource(CALLER, "cloudformation:DescribeStacks", stack);
+        doThrow(new AwsException("AccessDenied", "refused", 403)).when(enforcement)
+                .authorizeAdditionalResource(CALLER, "cloudformation:ListStackResources", stack);
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> controller.searchResources(headers, uri, search)).getErrorCode());
     }
 
     /** A key that can no longer be used is answered as it is, not as a refusal of the action. */

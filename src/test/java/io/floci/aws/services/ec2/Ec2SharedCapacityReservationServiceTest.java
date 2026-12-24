@@ -556,7 +556,8 @@ class Ec2SharedCapacityReservationServiceTest {
             RamService ram = mock(RamService.class);
             when(ram.canUseResource(anyString(), eq(OWNER), eq(RECIPIENT), eq(REGION)))
                     .thenAnswer(call -> shared.get());
-            groups = new ResourceGroupsService(factory, service, mock(ResourceGroupsTaggingService.class));
+            groups = new ResourceGroupsService(factory, service, mock(ResourceGroupsTaggingService.class),
+                    () -> null);
             service.resourceGroupsServices = mock(jakarta.enterprise.inject.Instance.class);
             when(service.resourceGroupsServices.isResolvable()).thenReturn(true);
             when(service.resourceGroupsServices.get()).thenReturn(groups);

@@ -183,8 +183,9 @@ class ResourceGroupsIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"groups", "groups-list", "get-group", "get-group-query", "delete-group", "group-resources",
-            "list-group-resources"})
+    @ValueSource(strings = {"groups", "groups-list", "get-group", "get-group-query", "get-group-configuration",
+            "update-group", "update-group-query", "put-group-configuration", "delete-group", "group-resources",
+            "ungroup-resources", "list-group-resources"})
     void s3BucketPostsKeepTheirOwnRoutes(String bucket) {
         String authorization = auth("s3", ACCOUNT);
         given().header("Authorization", authorization).contentType("application/xml")
@@ -202,6 +203,24 @@ class ResourceGroupsIntegrationTest {
         } finally {
             given().header("Authorization", authorization).delete("/" + bucket + "/key");
             given().header("Authorization", authorization).delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
+    @Test
+    void anObjectNamedAsTheTagsOfAGroupStaysAnObject() {
+        String authorization = auth("s3", ACCOUNT);
+        given().header("Authorization", authorization).contentType("application/xml")
+                .body("<CreateBucketConfiguration><LocationConstraint>" + REGION
+                        + "</LocationConstraint></CreateBucketConfiguration>")
+                .put("/resources").then().statusCode(200);
+        try {
+            given().header("Authorization", authorization).body("value").put("/resources/any/tags")
+                    .then().statusCode(200);
+            given().header("Authorization", authorization).get("/resources/any/tags")
+                    .then().statusCode(200).body(equalTo("value"));
+        } finally {
+            given().header("Authorization", authorization).delete("/resources/any/tags");
+            given().header("Authorization", authorization).delete("/resources").then().statusCode(204);
         }
     }
 

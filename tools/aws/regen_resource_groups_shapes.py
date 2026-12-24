@@ -10,8 +10,9 @@ from request_shapes import REPO_ROOT
 
 OUTPUT = REPO_ROOT / "src/main/resources/aws/resource-groups-request-shapes.json"
 MODEL = Path("resource-groups/2017-11-27")
-OPERATIONS = ("CreateGroup", "ListGroups", "GetGroup", "GetGroupQuery", "DeleteGroup", "GroupResources",
-              "ListGroupResources")
+OPERATIONS = ("CreateGroup", "ListGroups", "GetGroup", "GetGroupQuery", "GetGroupConfiguration", "UpdateGroup",
+              "UpdateGroupQuery", "PutGroupConfiguration", "DeleteGroup", "GroupResources", "UngroupResources",
+              "ListGroupResources", "SearchResources", "GetTags", "Tag", "Untag")
 
 
 def main(argv: list[str] | None = None) -> int:

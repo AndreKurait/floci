@@ -471,7 +471,7 @@ public class CfnResourceDispatcher {
      * A real resource an older Floci migrated without dropping the stub's {@code Arn} fails the id
      * or attribute check, so it does not read as one.
      */
-    static boolean isStub(String physicalId, Map<String, String> attributes) {
+    public static boolean isStub(String physicalId, Map<String, String> attributes) {
         String logicalId = stubLogicalId(attributes.get("Arn"));
         if (logicalId == null) {
             return false;

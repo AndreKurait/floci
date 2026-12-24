@@ -6,6 +6,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.http.Method;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -13,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -24,14 +26,11 @@ import static org.hamcrest.Matchers.equalTo;
 @TestProfile(IamEnforcementProfile.class)
 class ResourceGroupsIamEnforcementIntegrationTest {
     private static final String ACCOUNT = "111111111111";
-    private static final Map<String, String> OPERATIONS = Map.of(
-            "/groups", "CreateGroup",
-            "/groups-list", "ListGroups",
-            "/get-group", "GetGroup",
-            "/get-group-query", "GetGroupQuery",
-            "/delete-group", "DeleteGroup",
-            "/group-resources", "GroupResources",
-            "/list-group-resources", "ListGroupResources");
+    private static final List<String> PATHS = List.of("/groups", "/groups-list", "/get-group", "/get-group-query",
+            "/get-group-configuration", "/update-group", "/update-group-query", "/put-group-configuration",
+            "/delete-group", "/group-resources", "/ungroup-resources", "/list-group-resources", "/resources/search");
+    private static final List<String> NAMING_NO_GROUP = List.of("/groups", "/groups-list", "/resources/search");
+    private static final List<Method> ON_TAGS = List.of(Method.GET, Method.PUT, Method.PATCH);
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -49,8 +48,12 @@ class ResourceGroupsIamEnforcementIntegrationTest {
                   {"Effect":"Allow","Action":"*","Resource":"*"},
                   {"Effect":"Deny","Action":"resource-groups:*","Resource":"*"}]}
                 """);
-        for (String path : OPERATIONS.keySet()) {
+        for (String path : PATHS) {
             call(key, path, Map.of()).statusCode(403).body("__type", equalTo("AccessDeniedException"));
+        }
+        for (Method method : ON_TAGS) {
+            onTags(key, method, "arn:aws:resource-groups:us-east-1:" + ACCOUNT + ":group/any", Map.of())
+                    .statusCode(403).body("__type", equalTo("AccessDeniedException"));
         }
     }
 
@@ -72,9 +75,9 @@ class ResourceGroupsIamEnforcementIntegrationTest {
 
     @Test
     void groupScopedDenyAppliesToEveryOperationOnThatGroup() {
-        // CreateGroup and ListGroups act on no resource type in the Service Reference, so a Deny naming the group does
-        // not stop creating or listing it, as in AWS; every operation on the group the Deny names, by its name or its
-        // ARN, is refused.
+        // CreateGroup, ListGroups and SearchResources act on no resource type in the Service Reference, so a Deny
+        // naming the group does not stop creating or listing it, as in AWS; every operation on the group the Deny
+        // names, by its name or its ARN, is refused.
         String user = "rg-scoped-deny-" + UUID.randomUUID();
         String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
                 .accessKeyId();
@@ -88,12 +91,15 @@ class ResourceGroupsIamEnforcementIntegrationTest {
         call(key, "/groups", "{\"Name\":\"" + name + "\",\"Configuration\":" + ResourceGroupsServiceTest.CONFIGURATION
                 + "}").statusCode(200);
         try {
-            for (String path : OPERATIONS.keySet()) {
-                if (path.equals("/groups") || path.equals("/groups-list")) {
+            for (String path : PATHS) {
+                if (NAMING_NO_GROUP.contains(path)) {
                     continue;
                 }
                 call(key, path, Map.of("Group", name)).statusCode(403).body("__type", equalTo("AccessDeniedException"));
                 call(key, path, Map.of("Group", arn)).statusCode(403).body("__type", equalTo("AccessDeniedException"));
+            }
+            for (Method method : ON_TAGS) {
+                onTags(key, method, arn, Map.of()).statusCode(403).body("__type", equalTo("AccessDeniedException"));
             }
         } finally {
             call(ACCOUNT, "/delete-group", Map.of("Group", name)).statusCode(200);
@@ -239,6 +245,64 @@ class ResourceGroupsIamEnforcementIntegrationTest {
         }
     }
 
+    /** The stack of a stack query is read with the caller's own rights on that stack, as its tagged resources are. */
+    @Test
+    void aStackQuerysResourcesNeedTheCallersRightsOnTheStack() {
+        String user = "rg-stack-read-" + UUID.randomUUID();
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        String stack = "arn:aws:cloudformation:us-east-1:" + ACCOUNT + ":stack/" + user
+                + "/0a0a0a0a-1111-2222-3333-444444444444";
+        Map<String, String> query = Map.of("Type", "CLOUDFORMATION_STACK_1_0",
+                "Query", "{\"StackIdentifier\":\"" + stack + "\"}");
+        call(ACCOUNT, "/groups", Map.of("Name", user, "ResourceQuery", query)).statusCode(200);
+        Map<String, Object> listing = Map.of("Group", user);
+        Map<String, Object> search = Map.of("ResourceQuery", query);
+        try {
+            for (String granted : List.of("\"*\"", "[\"" + stack + "\"]")) {
+                boolean both = granted.startsWith("[");
+                EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"resource-groups:*","Resource":"*"},
+                          {"Effect":"Allow","Action":%s,"Resource":%s}]}
+                        """.formatted(both ? "[\"cloudformation:DescribeStacks\",\"cloudformation:ListStackResources\"]"
+                        : "[\"cloudformation:DescribeStacks\",\"tag:GetResources\"]", granted));
+                call(key, "/list-group-resources", listing).statusCode(both ? 200 : 403);
+                ValidatableResponse searched = call(key, "/resources/search", search).statusCode(both ? 200 : 403);
+                searched.body(both ? "QueryErrors[0].ErrorCode" : "__type",
+                        equalTo(both ? "CLOUDFORMATION_STACK_NOT_EXISTING" : "AccessDeniedException"));
+            }
+        } finally {
+            call(ACCOUNT, "/delete-group", listing).statusCode(200);
+        }
+    }
+
+    @Test
+    void aGrantToTagWithOneKeyAllowsNoOther() {
+        String user = "rg-tagging-" + UUID.randomUUID();
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        String arn = "arn:aws:resource-groups:us-east-1:" + ACCOUNT + ":group/" + user;
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["resource-groups:Tag","resource-groups:Untag"],"Resource":"%s",
+                    "Condition":{"ForAllValues:StringEquals":{"aws:TagKeys":["stage"]}}}]}
+                """.formatted(arn));
+        call(ACCOUNT, "/groups", "{\"Name\":\"" + user + "\",\"Tags\":{\"team\":\"web\"},\"Configuration\":"
+                + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(200);
+        try {
+            onTags(key, Method.PUT, arn, Map.of("Tags", Map.of("team", "data"))).statusCode(403);
+            onTags(key, Method.PATCH, arn, Map.of("Keys", List.of("team"))).statusCode(403);
+            onTags(key, Method.PUT, arn, Map.of("Tags", Map.of("stage", "one"))).statusCode(200);
+            onTags(key, Method.GET, arn, Map.of()).statusCode(403);
+            onTags(ACCOUNT, Method.GET, arn, Map.of()).statusCode(200)
+                    .body("Tags", equalTo(Map.of("team", "web", "stage", "one")));
+            onTags(key, Method.PATCH, arn, Map.of("Keys", List.of("stage"))).statusCode(200);
+        } finally {
+            call(ACCOUNT, "/delete-group", Map.of("Group", user)).statusCode(200);
+        }
+    }
+
     @Test
     void allowedManagementOperationsStillReachTheirService() {
         String user = "rg-allow-" + UUID.randomUUID();
@@ -261,6 +325,12 @@ class ResourceGroupsIamEnforcementIntegrationTest {
         } finally {
             call(key, "/delete-group", Map.of("Group", name)).statusCode(200);
         }
+    }
+
+    private static ValidatableResponse onTags(String key, Method method, String arn, Map<String, ?> body) {
+        return given().header("Authorization", auth(key, "resource-groups"))
+                .contentType("application/json").body(body).pathParam("arn", arn)
+                .request(method, "/resources/{arn}/tags").then();
     }
 
     private static ValidatableResponse call(String key, String path, Object body) {
