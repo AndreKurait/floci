@@ -43,7 +43,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonParser;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -72,6 +71,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
@@ -635,10 +635,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     /**
      * One page of a bus's rules in name order. {@code limit} defaults to 100, the documented
      * per-page maximum, and the token is the shared opaque cursor, so a page stays resumable
-     * when rules are added or removed between requests.
+     * when rules are added or removed between requests. A bus that does not exist answers
+     * {@code ResourceNotFoundException}, as it does for ListRuleNamesByTarget, after the
+     * {@code Limit} and {@code NextToken} constraints are checked.
      */
     public PaginatedResult<Rule> listRules(String busName, String namePrefix, Integer limit,
                                            String nextToken, String region) {
+        validatePageRequest(limit, nextToken);
+        requireBusForRead(resolvedBusName(busName), region);
         return paginate(listRules(busName, namePrefix, region), Rule::getName, limit, nextToken, "rule");
     }
 
@@ -936,6 +940,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
+        requireNotAnArchive(resource);
         if ("event-bus/default".equals(resource)) {
             getOrCreateDefaultBus(region);
         }
@@ -957,12 +962,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return getInAccount(ruleStore, accountId, key)
                     .map(rule -> new TagResource(rule.getArn(), rule.getTags(),
                             () -> putInAccount(ruleStore, accountId, key, rule)));
-        }
-        if (resource.startsWith("archive/")) {
-            String key = archiveKey(region, resource.substring("archive/".length()));
-            return getInAccount(archiveStore, accountId, key)
-                    .map(archive -> new TagResource(archive.getArchiveArn(), archive.getTags(),
-                            () -> putInAccount(archiveStore, accountId, key, archive)));
         }
         return Optional.empty();
     }
@@ -1019,6 +1018,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return new RuleRef("default", afterRule);
     }
 
+    /** AWS does not tag archives, whether or not the archive exists. */
+    private static void requireNotAnArchive(String resource) {
+        if (resource.startsWith("archive/")) {
+            throw EventBridgeErrors.archiveTagsUnsupported();
+        }
+    }
+
     private void requireTaggable(String resource, String region) {
         if (!resource.startsWith("rule/")) {
             return;
@@ -1040,6 +1046,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
+        requireNotAnArchive(resource);
         TagResource target = requireTagResource(resourceArn, region, resource);
         requireTaggable(resource, region);
         target.tags().putAll(tags);
@@ -1050,6 +1057,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
+        requireNotAnArchive(resource);
         TagResource target = requireTagResource(resourceArn, region, resource);
         requireTaggable(resource, region);
         tagKeys.forEach(target.tags()::remove);
@@ -1326,7 +1334,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (!isValidDetailJson(entry)) {
                 Map<String, String> errorEntry = new HashMap<>();
                 errorEntry.put("ErrorCode", "MalformedDetail");
-                errorEntry.put("ErrorMessage", "The JSON provided is not valid.");
+                errorEntry.put("ErrorMessage", "Detail is malformed.");
                 resultEntries.add(errorEntry);
                 failed++;
 
@@ -1385,9 +1393,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     String ruleKey = ruleKey(region, effectiveBus, rule.getName());
                     List<Target> targets = getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
                     String eventJson = buildEventEnvelope(entry, eventId, region, accountId);
+                    Supplier<List<Target>> currentTargets =
+                            () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
                     for (Target target : targets) {
-                        dispatcher.dispatch(rule.getArn(), target, eventJson, region,
-                                () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of()));
+                        if (rule.getManagedBy() != null) {
+                            dispatcher.dispatchManaged(rule.getArn(), target, eventJson, region, currentTargets);
+                        } else {
+                            dispatcher.dispatch(rule.getArn(), target, eventJson, region, currentTargets);
+                        }
                     }
                 }
             }
@@ -1408,13 +1421,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
 
-        try (JsonParser parser = objectMapper.createParser(jsonString)) {
-            JsonNode node = objectMapper.readTree(parser);
-            if (node == null || !node.isObject()) {
-                return false; // empty input or "123" or "[1,2]"
-            }
-            // check if there is more
-            return parser.nextToken() == null;
+        try {
+            // AWS ignores any text after the first JSON object, even malformed text.
+            return objectMapper.readTree(jsonString).isObject();
         } catch (JacksonException e) {
             return false;
         }

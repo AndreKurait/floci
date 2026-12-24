@@ -5,9 +5,45 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
-import io.floci.aws.services.cloudfront.model.*;
+import io.floci.aws.services.cloudfront.model.CacheBehavior;
+import io.floci.aws.services.cloudfront.model.CacheBehaviorSettings;
+import io.floci.aws.services.cloudfront.model.CachePolicy;
+import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
+import io.floci.aws.services.cloudfront.model.CloudFrontOriginAccessIdentity;
+import io.floci.aws.services.cloudfront.model.ConnectionGroup;
+import io.floci.aws.services.cloudfront.model.ContinuousDeploymentPolicy;
+import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
+import io.floci.aws.services.cloudfront.model.Distribution;
+import io.floci.aws.services.cloudfront.model.DistributionConfig;
+import io.floci.aws.services.cloudfront.model.DistributionTenant;
+import io.floci.aws.services.cloudfront.model.DnsConfiguration;
+import io.floci.aws.services.cloudfront.model.DomainConflict;
+import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionConfig;
+import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionProfile;
+import io.floci.aws.services.cloudfront.model.Invalidation;
+import io.floci.aws.services.cloudfront.model.KeyGroup;
+import io.floci.aws.services.cloudfront.model.KeyValueStore;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateDetails;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
+import io.floci.aws.services.cloudfront.model.MonitoringSubscription;
+import io.floci.aws.services.cloudfront.model.Origin;
+import io.floci.aws.services.cloudfront.model.OriginAccessControl;
+import io.floci.aws.services.cloudfront.model.OriginRequestPolicy;
+import io.floci.aws.services.cloudfront.model.PublicKey;
+import io.floci.aws.services.cloudfront.model.RealtimeLogConfig;
+import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
+import io.floci.aws.services.cloudfront.model.StreamingDistribution;
+import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.DefaultValue;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
@@ -16,7 +52,6 @@ import org.jboss.logging.Logger;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
-
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -27,6 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 @Path("/2020-05-31")
 public class CloudFrontController {
@@ -583,7 +619,8 @@ public class CloudFrontController {
     @Path("/distribution-tenant/{Id}/invalidation")
     public Response createInvalidationForDistributionTenant(@PathParam("Id") String id, String body) {
         try {
-            Invalidation inv = service.createInvalidationForDistributionTenant(id, () -> parseInvalidation(body));
+            Invalidation inv = service.createInvalidationForDistributionTenant(id,
+                    () -> readInvalidation(body).get());
             return Response.created(
                             URI.create("/2020-05-31/distribution-tenant/" + id + "/invalidation/" + inv.getId()))
                     .type(XML)
@@ -642,8 +679,7 @@ public class CloudFrontController {
     @Path("/distribution/{Id}/invalidation")
     public Response createInvalidation(@PathParam("Id") String id, String body) {
         try {
-            Invalidation inv = parseInvalidation(body);
-            inv = service.createInvalidation(id, inv);
+            Invalidation inv = service.createInvalidation(id, readInvalidation(body));
             return Response.created(
                             URI.create("/2020-05-31/distribution/" + id + "/invalidation/" + inv.getId()))
                     .type(XML)
@@ -4273,10 +4309,10 @@ public class CloudFrontController {
 
     /**
      * The batch a CreateInvalidation or CreateInvalidationForDistributionTenant request carries, checked as AWS
-     * answers it: a missing batch, CallerReference, Paths or Paths.Quantity is MalformedXML, and a Quantity that
-     * is not the number of paths given is InconsistentQuantities.
+     * answers it: a missing batch, CallerReference, Paths or Paths.Quantity is MalformedXML at once, and a Quantity
+     * that is not the number of paths given is InconsistentQuantities when the batch is taken from the supplier.
      */
-    private static Invalidation parseInvalidation(String body) {
+    public static Supplier<Invalidation> readInvalidation(String body) {
         XmlParser.XmlElement batch = XmlParser.extractElementTree(body, "InvalidationBatch");
         if (batch == null) {
             throw missingInvalidationMember("invalidationBatch");
@@ -4298,20 +4334,25 @@ public class CloudFrontController {
                 .filter(child -> "Path".equals(child.name()))
                 .map(XmlParser.XmlElement::rawText)
                 .toList();
-        int declared;
+        int declared = declaredPaths(quantity);
+        return () -> {
+            if (declared != pathItems.size()) {
+                throw new AwsException("InconsistentQuantities", "The specified quantity of Paths (" + declared
+                        + ") does not match the actual quantity supplied (" + pathItems.size() + ").", 400);
+            }
+            Invalidation inv = new Invalidation();
+            inv.setCallerReference(callerReference);
+            inv.setPaths(pathItems);
+            return inv;
+        };
+    }
+
+    private static int declaredPaths(String quantity) {
         try {
-            declared = Integer.parseInt(quantity.trim());
+            return Integer.parseInt(quantity.trim());
         } catch (NumberFormatException e) {
             throw inconsistentQuantities();
         }
-        if (declared != pathItems.size()) {
-            throw new AwsException("InconsistentQuantities", "The specified quantity of Paths (" + declared
-                    + ") does not match the actual quantity supplied (" + pathItems.size() + ").", 400);
-        }
-        Invalidation inv = new Invalidation();
-        inv.setCallerReference(callerReference);
-        inv.setPaths(pathItems);
-        return inv;
     }
 
     private static AwsException missingInvalidationMember(String member) {

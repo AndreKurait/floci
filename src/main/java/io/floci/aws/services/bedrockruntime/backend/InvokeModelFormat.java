@@ -8,7 +8,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.OutputStream;
 import java.util.List;
 
-import static io.floci.aws.services.bedrockruntime.backend.InvokeModelBodies.invalid;
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
 
 /**
  * The InvokeModel body formats the cli backend answers, each translated to a Converse request for
@@ -90,7 +90,7 @@ enum InvokeModelFormat {
      * The sink that writes the InvokeModelWithResponseStream response for {@code body} to {@code out}:
      * the ConverseStream events of the command's answer as this format's stream events.
      */
-    CliStreamWriter.Sink streamSink(ObjectMapper mapper, String modelId, ObjectNode body, OutputStream out,
+    InvokeModelStreamSink streamSink(ObjectMapper mapper, String modelId, ObjectNode body, OutputStream out,
             long startNanos) {
         return switch (this) {
             case ANTHROPIC_MESSAGES -> new AnthropicMessagesStream(mapper, out, modelId, startNanos);

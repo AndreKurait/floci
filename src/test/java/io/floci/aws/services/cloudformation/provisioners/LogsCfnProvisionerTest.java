@@ -75,14 +75,24 @@ class LogsCfnProvisionerTest {
 
     private StackResource provision(String json, String priorPhysicalId, Map<String, String> attrs,
                                     String priorJson) {
+        StackResource r = resource(priorPhysicalId, attrs);
+        provisioner.provision(r, props(json), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK,
+                priorPhysicalId, event -> { }, priorJson == null ? null : props(priorJson)));
+        return r;
+    }
+
+    /** An update through the dispatcher, which records the replacement. */
+    private StackResource provisionUpdate(String json, String id, Map<String, String> attrs, String priorJson) {
+        return ProvisionContexts.provisionUpdate(provisioner, resource(id, attrs), props(json),
+                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, id, event -> { }, props(priorJson)));
+    }
+
+    private StackResource resource(String physicalId, Map<String, String> attrs) {
         StackResource r = new StackResource();
         r.setLogicalId("LogGroup");
         r.setResourceType("AWS::Logs::LogGroup");
-        r.setPhysicalId(priorPhysicalId);
+        r.setPhysicalId(physicalId);
         r.setAttributes(new HashMap<>(attrs));
-        provisioner.provision(r, props(json),
-                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, priorPhysicalId,
-                        event -> { }, priorJson == null ? null : props(priorJson)));
         return r;
     }
 
@@ -139,6 +149,56 @@ class LogsCfnProvisionerTest {
     }
 
     @Test
+    void theDeclaredKmsKeyReachesTheService() {
+        provision("""
+                {"LogGroupName": "g", "KmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/abc"}
+                """, null, Map.of());
+
+        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(false),
+                eq("arn:aws:kms:us-east-1:000000000000:key/abc"), isNull(), eq(REGION));
+    }
+
+    @Test
+    void anUpdateAssociatesTheDeclaredKmsKeyInPlace() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision("""
+                {"LogGroupName": "g", "KmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/abc"}
+                """, "g", Map.of());
+
+        verify(logs).associateKmsKey("g", "arn:aws:kms:us-east-1:000000000000:key/abc", REGION);
+        verify(logs, never()).disassociateKmsKey(anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateDisassociatesTheKmsKeyTheTemplateDrops() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision("""
+                {"LogGroupName": "g"}
+                """, "g", Map.of(), """
+                {"LogGroupName": "g", "KmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/abc"}
+                """);
+
+        verify(logs).disassociateKmsKey("g", REGION);
+        verify(logs, never()).associateKmsKey(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateKeepsAKmsKeyTheStackNeverDeclared() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision("""
+                {"LogGroupName": "g", "RetentionInDays": 7}
+                """, "g", Map.of(), """
+                {"LogGroupName": "g"}
+                """);
+
+        verify(logs, never()).disassociateKmsKey(anyString(), anyString());
+        verify(logs, never()).associateKmsKey(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void aBlankLogGroupClassIsRejected() {
         AwsException e = assertThrows(AwsException.class, () -> provision("""
                 {"LogGroupName": "g", "LogGroupClass": ""}
@@ -180,7 +240,7 @@ class LogsCfnProvisionerTest {
     void aRenameCreatesTheNewGroupAndLeavesTheOldForTheEngineToDelete() {
         when(logs.logGroupExists("old", REGION)).thenReturn(true);
 
-        StackResource r = provision("""
+        StackResource r = provisionUpdate("""
                 {"LogGroupName": "new"}
                 """, "old", Map.of(), """
                 {"LogGroupName": "old"}
@@ -214,7 +274,7 @@ class LogsCfnProvisionerTest {
     void removingAnExplicitNameReplacesTheGroup() {
         when(logs.logGroupExists("chosen", REGION)).thenReturn(true);
 
-        StackResource r = provision("{}", "chosen", Map.of(), """
+        StackResource r = provisionUpdate("{}", "chosen", Map.of(), """
                 {"LogGroupName": "chosen"}
                 """);
 

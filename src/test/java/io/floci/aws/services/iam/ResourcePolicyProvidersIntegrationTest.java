@@ -88,6 +88,25 @@ class ResourcePolicyProvidersIntegrationTest {
     }
 
     @Test
+    void dynamoDbSuppliesAStreamsPolicyForTheStreamAndNotTheTable() {
+        ValidatableResponse created = json("dynamodb", "DynamoDB_20120810.CreateTable", "1.0",
+                Map.of("TableName", name("table"),
+                        "AttributeDefinitions", List.of(Map.of("AttributeName", "id", "AttributeType", "S")),
+                        "KeySchema", List.of(Map.of("AttributeName", "id", "KeyType", "HASH")),
+                        "BillingMode", "PAY_PER_REQUEST",
+                        "StreamSpecification", Map.of("StreamEnabled", true, "StreamViewType", "KEYS_ONLY")));
+        String tableArn = created.extract().path("TableDescription.TableArn");
+        String streamArn = created.extract().path("TableDescription.LatestStreamArn");
+        String sid = sid();
+        json("dynamodb", "DynamoDB_20120810.PutResourcePolicy", "1.0",
+                Map.of("ResourceArn", streamArn, "Policy", policy(sid, "dynamodb:GetRecords", streamArn)));
+        assertSupplied(streamArn, sid);
+        assertTrue(ResourcePolicyProviders.policiesFor(providers, null, tableArn).stream()
+                .noneMatch(policy -> policy.policyDocument() != null && policy.policyDocument().contains(sid)),
+                () -> tableArn + " supplied the policy of " + streamArn);
+    }
+
+    @Test
     void backupSuppliesAVaultsAccessPolicy() {
         String vault = name("vault");
         String arn = owner("backup").body("{}").put("/backup-vaults/" + vault).then().statusCode(200)
@@ -181,9 +200,10 @@ class ResourcePolicyProvidersIntegrationTest {
                 Map.of("PolicyInJson", policy(sid, "glue:GetDatabase", arn)));
         assertSupplied(arn, sid);
         assertSupplied("arn:aws:glue:" + REGION + ":" + OWNER + ":database/" + name("db"), sid);
-        // A job is no Data Catalog resource, which the catalog's policy governs alone.
+        // A job is no Data Catalog resource, which the catalog's policy governs alone: it is its account's, with none.
         String job = "arn:aws:glue:" + REGION + ":" + OWNER + ":job/" + name("job");
-        assertTrue(ResourcePolicyProviders.policiesFor(providers, null, job).isEmpty(), job);
+        assertEquals(List.of(new ResourcePolicyProvider.ResourcePolicy(null, OWNER)),
+                ResourcePolicyProviders.policiesFor(providers, null, job), job);
     }
 
     @Test
@@ -201,7 +221,8 @@ class ResourcePolicyProvidersIntegrationTest {
     @Test
     void bedrockSuppliesAGuardrailsPolicy() {
         String arn = owner("bedrock").body(Map.of("name", name("guardrail"), "blockedInputMessaging", "no",
-                        "blockedOutputsMessaging", "no")).post("/guardrails").then().statusCode(202)
+                        "blockedOutputsMessaging", "no", "wordPolicyConfig",
+                        Map.of("wordsConfig", List.of(Map.of("text", "blocked"))))).post("/guardrails").then().statusCode(202)
                 .extract().path("guardrailArn");
         String sid = sid();
         owner("bedrock").body(Map.of("resourceArn", arn, "resourcePolicy", policy(sid,

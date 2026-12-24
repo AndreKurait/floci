@@ -4,12 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
 import io.floci.aws.services.identitystore.model.User;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -30,6 +30,9 @@ import java.util.stream.StreamSupport;
 
 @ApplicationScoped
 public class IdentityStoreService implements Resettable {
+    static final String USER_STATUS = "UserStatus";
+    static final String USER_ENABLED = "ENABLED";
+    static final String USER_DISABLED = "DISABLED";
     private static final String GLOBAL_PARTITION = "000000000000";
     private static final Pattern STORE_ID = Pattern.compile(
             "d-[0-9a-f]{10}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");

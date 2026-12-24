@@ -20,6 +20,9 @@ import io.floci.aws.services.iam.IamCloudTrailEvents;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
+import io.floci.aws.services.iam.IamPolicyEvaluator.PolicyLayer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Refusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
@@ -32,11 +35,13 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.StsCloudTrailEvents;
 import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3CloudTrailEvents;
 import io.floci.aws.services.s3.S3CloudTrailFilter;
+import io.floci.aws.services.s3.S3ControlTagConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
@@ -61,14 +66,16 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -89,10 +96,9 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
  *       session, and an {@code Authorization} header with no readable credential are rejected,
  *       not bypassed.</li>
  *   <li>The action cannot be resolved (unknown mapping → permissive)</li>
- *   <li>The action is {@code sts:GetCallerIdentity}, which AWS allows without permissions. The
- *       key itself is still checked.</li>
- *   <li>The action is {@code sts:GetSessionToken}, which AWS also allows without permissions:
- *       policies cannot control authentication operations. The key itself is still checked.</li>
+ *   <li>The action is one botocore documents as needing no permission
+ *       ({@link IamAuthorizedActions#needsNoPermission}): {@code sts:GetCallerIdentity} and
+ *       {@code sts:GetSessionToken}. The key itself is still checked.</li>
  * </ul>
  *
  * <p>Authenticated temporary callers of {@code sts:GetFederationToken} are refused here with
@@ -136,6 +142,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private static final String INCOMPLETE_SIGNATURE = "The request signature does not conform to AWS standards.";
     // The operation the request was matched to ("s3:ListObjectsV2"), which names the CloudTrail event of a denial.
     static final String RESOLVED_OPERATION_PROPERTY = "floci.iam.resolvedOperation";
+    // The resource policies resolved for the request, by credential scope, action and resource.
+    private static final String RESOLVED_POLICIES_PROPERTY = "floci.iam.resolvedPolicies";
 
     /** The IAM User Guide's "Troubleshoot SigV4" wording for an empty header. */
     private static final String EMPTY_AUTHORIZATION = "Authorization header cannot be empty.";
@@ -176,6 +184,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private final Clock clock;
     private final ResourceInfo resourceInfo;
     private final Instance<S3Service> s3ServiceProvider;
+    /** The VPC endpoint a request is made through, or null for a filter that routes none. */
+    private final RequestEndpoints requestEndpoints;
     private final RequestOperationResolver operationResolver;
 
     @Inject
@@ -197,7 +207,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                 Instance<PassedRoleLookup> passedRoleLookups,
                                 Clock clock,
                                 @Context ResourceInfo resourceInfo,
-                                Instance<S3Service> s3ServiceProvider) {
+                                Instance<S3Service> s3ServiceProvider,
+                                RequestEndpoints requestEndpoints) {
         this.config = config;
         this.accountResolver = accountResolver;
         this.iamService = iamService;
@@ -217,6 +228,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this.clock = clock;
         this.resourceInfo = resourceInfo;
         this.s3ServiceProvider = s3ServiceProvider;
+        this.requestEndpoints = requestEndpoints;
         this.operationResolver =
                 new RequestOperationResolver(actionRegistry, queryServiceResolver, arnBuilder, catalog);
     }
@@ -243,7 +255,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 queryServiceResolver, arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, passedRoleLookups, clock, resourceInfo, null);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, passedRoleLookups, clock, resourceInfo,
+                null, null);
     }
 
     /** Package-private constructor for callers predating Query dispatch-aware enforcement. */
@@ -264,7 +277,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, null);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, null, null);
     }
 
     /** Package-private constructor for callers predating resourcePolicyProviders. */
@@ -284,7 +297,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, null, null, Clock.systemUTC(), null, null);
+                scpProvider, sessionAccountLookup, null, null, Clock.systemUTC(), null, null, null);
     }
 
     /** Package-private constructor for testing with S3Service. */
@@ -306,7 +319,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, s3ServiceProvider);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null,
+                s3ServiceProvider, null);
     }
 
     @Override
@@ -374,6 +388,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // roles. Its route may still locate some in its own path or query (S3 Tables' {prefix}).
             IamConditionContextResolver.readNoMembers(ctx);
         }
+        if (servesRestXml(credentialScope)) {
+            // A REST-XML service's body is XML or an object's payload, which no JSON reader parses: it stays unread,
+            // so an S3 upload streams to storage rather than sitting in memory while its resources are read.
+            IamConditionContextResolver.readNoJsonBody(ctx);
+        }
         ResolvedOperation unmodeledRoute = action == null ? operationResolver.unmodeledRoute(ctx, resourceInfo) : null;
         if (action == null) {
             if (!"OPTIONS".equalsIgnoreCase(ctx.getMethod())
@@ -386,7 +405,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
 
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String region = requestRegion();
         String accountId = requestContext.getAccountId() == null
                 ? accountResolver.resolve(auth)
                 : requestContext.getAccountId();
@@ -416,11 +435,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
         CallerContext caller = iamService.resolveCallerContext(akid, now);
-        if (caller == null && !accountRootKey && !iamService.isKnownAccessKey(akid)) {
+        Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
+        if (caller == null && !accountRootKey && serviceKey.isEmpty() && !iamService.isKnownAccessKey(akid)) {
             // No such credential anywhere. Enforcement is on and the caller is unauthenticated,
             // so allowing it would hand an arbitrary access key id every permission there is.
             LOG.debugv("Rejecting request signed with an unknown access key id {0}", loggable(akid));
             ctx.abortWith(unrecognizedClientResponse(credentialScope, ctx));
+            return;
+        }
+        if (serviceKey.isPresent()) {
+            decideServiceCall(ctx, serviceKey.get(), action, credentialScope, resolvedOperation.operation(), region,
+                    accountId);
             return;
         }
         if (unmodeledRoute != null) {
@@ -440,13 +465,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx));
             return;
         }
-        if ("sts:GetCallerIdentity".equals(action)) {
-            return; // AWS returns caller identity even when an identity policy explicitly denies it
-        }
-        if ("sts:GetSessionToken".equals(action)) {
-            // AWS: "No permissions are required for users to perform this operation... You cannot
-            // use policies to control authentication operations." An explicit deny does not stop it.
-            return;
+        if (IamAuthorizedActions.needsNoPermission(action)) {
+            return; // no policy decides it, an explicit deny included
         }
 
         if ("sts:GetFederationToken".equals(action) && IamService.isTemporaryAccessKey(akid)) {
@@ -488,10 +508,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             // A bare 12-digit account-id key is floci's account-root principal: not a registered
             // IAM identity (resolveCallerContext → null), but in AWS the account root is still
-            // bounded by SCPs. Enforce them when the account actually has an SCP ceiling.
-            if (scpLevels == null) {
-                return; // account root with no ceiling → nothing to enforce
-            }
+            // bounded by SCPs. Enforce them when the account actually has an SCP ceiling, and the
+            // policy of a VPC endpoint the request was made through, which the AWS PrivateLink guide
+            // has control "which AWS principals can use the endpoint", the account root among them.
+            // A request on a resource called in its own Region is routed there, below, once its
+            // resources are known, and one on another account's resource is decided across accounts,
+            // where that resource's own policy has to grant the root as well.
             caller = CallerContext.accountRoot();
             accountRootPrincipal = true;
         }
@@ -501,6 +523,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
         List<String> resources = resolveResourceArns(credentialScope,
                 targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
+        if (accountRootPrincipal && scpLevels == null && !throughEndpoint(action, resources, region)
+                && resources.stream().noneMatch(resource ->
+                        ownedByAnotherAccount(ctx, credentialScope, action, resource, accountId))) {
+            return; // account root with no ceiling, no endpoint in its resources' Regions, and its own resources
+        }
 
         boolean restXml = servesRestXml(credentialScope);
         Optional<PresignedScope> presignedScope = iamService.presignedScope(akid);
@@ -533,7 +560,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
 
         // A policy on the encryption keys would refuse this for keys it cannot have: the handler answers it.
-        if (conditionContextResolver.namesUploadNotHeld(action, ctx)) {
+        if (conditionContextResolver.namesUploadNotHeld(ctx)) {
             return;
         }
 
@@ -610,7 +637,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // tags and carried values, and its resources are the ones the checks after it (the tagging action a create
         // also needs, a companion, a forwarded action) are made on. A part taking a key of whether the parts are
         // checked on the same resource (kms:ReEncryptOnSameKey) has it from the resources of all of them.
-        List<String> checkedOn = resources;
+        List<String> granted = grantedResources(ctx, caller, principal, action, credentialScope,
+                resolvedOperation.operation(), resources, targetContexts, region, accountId, akid);
+        if (granted == null) {
+            return;
+        }
+        List<String> checkedOn = granted;
         if (RequestResources.checkedByParts(resolvedOperation.operation())) {
             List<RequestResources.Target> targets = arnBuilder.targets(credentialScope, resolvedOperation.operation(),
                     ctx, region, accountId, requestPartition());
@@ -651,10 +683,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // Each tag specification's tags on the resources of its type (TagOnCreate#ownChecks).
             List<TagOnCreate.OwnCheck> ownChecks = tagOnCreate.filter(TagOnCreate.Tagging::requestTags)
                     .map(tagging -> TagOnCreate.ownChecks(tagging, resolvedOperation.operation(), requestPartition(),
-                            region, accountId, resources, RequestResources.created(resolvedOperation.operation(), ctx,
+                            region, accountId, granted, RequestResources.created(resolvedOperation.operation(), ctx,
                                     requestPartition(), region, accountId,
                                     IamActionRegistry.pathLabels(credentialScope, ctx))))
-                    .orElse(List.of(new TagOnCreate.OwnCheck(resources, List.of())));
+                    .orElse(List.of(new TagOnCreate.OwnCheck(granted, List.of())));
             for (TagOnCreate.OwnCheck check : ownChecks) {
                 if (abortIfDenied(ctx, caller, principal, action, credentialScope, check.resources(),
                         withTargets.apply(check.requestTags()), region, accountId, akid)) {
@@ -663,7 +695,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         if (abortIfRolePassDenied(ctx, caller, principal, callerArns.orElse(null), action,
-                resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
+                resolvedOperation.operation(), credentialScope, region, regionCalled(action, resources, region),
+                accountId, akid)) {
             return;
         }
         if (abortIfConnectorPassDenied(ctx, caller, callerArns.orElse(null), resolvedOperation.operation(),
@@ -674,9 +707,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resolvedOperation.operation(), credentialScope, checkedOn, region, accountId, akid)) {
             return;
         }
+        if (abortIfLaunchDenied(ctx, caller, principal, callerArns.orElse(null), action,
+                resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
+            return;
+        }
+        if (abortIfRoutedDenied(ctx, caller, principal, action, resolvedOperation.operation(), credentialScope,
+                targetContexts, region, accountId, akid)) {
+            return;
+        }
         if (tagOnCreate.isPresent() && abortIfTagOnCreateDenied(ctx, caller, principal, callerArns.orElse(null),
-                action, resolvedOperation.operation(), tagOnCreate.get(), credentialScope, checkedOn, region,
-                accountId, akid)) {
+                action, resolvedOperation.operation(), tagOnCreate.get(), ownContext, credentialScope, checkedOn,
+                region, accountId, akid)) {
             return;
         }
         // An operation setting a value needs the action the generated table gives it for that as well, on the
@@ -695,27 +736,97 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // s3:PutBucketObjectLockConfiguration. One needed on a copy's source is checked where the source's read is,
         // and one needed for what a copy carries over from its source where the copy reads the source. One checked on
         // * (Companion#anyResource) is so checked whatever the operation acts on, with the keys the request carries
-        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken.
+        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken. A member at a path into the
+        // body, or a label of the URI, is set when the request gives it a value, one of the companion's values where
+        // it names any (Companion#readsPath): a Bedrock organization's storage for openai needs
+        // organizations:DescribeOrganization. One checked on what members name (Companion#on) is checked on each ARN
+        // of its types the request gives there, and on nothing else: a Rerank needs bedrock:InvokeModel on its
+        // reranker model. A key of the OpenAPI definition the request imports is set where the definition gives it
+        // (Companion#readsDefinition): an ImportRestApi giving a resource policy needs apigateway:UpdateRestApiPolicy.
+        // One a resource's record calls for (Companion#held) is checked on each resource the request acts on whose
+        // record, as its service keeps it, holds a value there, or with types on what it holds there of them: a
+        // PublishPortal needs apigateway:GetPortalProduct on the products its portal includes. One a flag of the
+        // request calls for as well is so checked only where the request sets it: an RDS DeleteDBCluster setting
+        // DeleteDBInstances needs rds:DeleteDBInstance on each DB instance its cluster holds. One checked on a key's
+        // resource (Companion#keyResource) is checked on what the request names where that key reads it, as the key
+        // reads it: a Converse applying a guardrail needs bedrock:ApplyGuardrail on that guardrail. One checked in the
+        // Region a value names (Companion#regions) is checked on the operation's resource of its types in that Region,
+        // with the keys the request carries for it: a CreateEmailIdentity replicating a parent identity's signing key
+        // needs ses:ReplicateEmailIdentityDkimSigningKey on the parent identity, with ses:ReplicaRegion its own Region.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
+            if (companion.held() != null) {
+                if (companion.member() != null && !companion.setTo(IamConditionContextResolver.requestValues(
+                        credentialScope, companion.member(), ctx))) {
+                    continue;
+                }
+                List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
+                if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
+                        credentialScope, heldOn, targetContexts, region, accountId, akid)) {
+                    return;
+                }
+                continue;
+            }
+            if (companion.keyResource() != null) {
+                // The resource a key holds the ARN of, where the request names it: the guardrail a Converse applies.
+                List<String> keyed = IamConditionContextResolver.placedResourceArns(resolvedOperation.operation(),
+                        companion.keyResource(), path -> IamConditionContextResolver.requestValues(credentialScope,
+                                path, ctx), requestPartition(), region, accountId);
+                if (!keyed.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
+                        credentialScope, keyed, targetContexts, region, accountId, akid)) {
+                    return;
+                }
+                continue;
+            }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()) {
                 continue;
             }
+            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
+                    : companion.readsPath() ? companion.givenIn(RequestResources.routedValues(
+                            resolvedOperation.operation(), companion.member(), credentialScope, ctx))
+                    : companion.readsDefinition() ? PassedRoles.importedDefinitionHolds(resolvedOperation.operation(),
+                            companion.member(), ctx, lookupsFor(accountId, region))
+                    : !companion.values().isEmpty() ? companion.setTo(IamConditionContextResolver.requestValues(
+                            credentialScope, companion.member(), ctx))
+                    : IamConditionContextResolver.namesMember(ctx, companion.member()))
+                    || (conditionContext != null && companion.carried() != null
+                    && conditionContext.containsKey(companion.carried()));
+            if (!companion.regions().isEmpty()) {
+                List<String> named = sets ? companion.regionsNamed(RequestResources.routedValues(
+                        resolvedOperation.operation(), companion.member(), credentialScope, ctx)) : List.of();
+                List<String> own = named.isEmpty() ? List.of() : RequestResources.ofTypes(
+                        resolvedOperation.operation(), companion.types(), checkedOn, ctx, requestPartition(), region,
+                        accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+                List<Map<String, List<String>>> keyed = named.isEmpty() ? targetContexts
+                        : withCompanionKeys(targetContexts, companion, credentialScope, ctx, region);
+                for (String where : named) {
+                    if (abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope,
+                            RequestResources.inRegion(own, where, requestPartition()), keyed, region, accountId,
+                            akid)) {
+                        return;
+                    }
+                }
+                continue;
+            }
             if (companion.anyResource()) {
-                if (abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
+                if (sets && abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
                         credentialScope, region, accountId, akid)) {
                     return;
                 }
                 continue;
             }
-            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
-                    : IamConditionContextResolver.namesMember(ctx, companion.member()))
-                    || (conditionContext != null && companion.carried() != null
-                    && conditionContext.containsKey(companion.carried()));
-            List<String> companionOn = !sets || companion.types().isEmpty() ? checkedOn
+            List<String> companionOn = !sets ? checkedOn
+                    : !companion.on().isEmpty() ? asStored(RequestResources.namedIn(resolvedOperation.operation(),
+                            companion.action(), companion.types(), companion.on(), credentialScope, ctx),
+                            companion.types())
+                    : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+            if (sets && !companion.on().isEmpty() && companionOn.isEmpty()) {
+                // The request names no ARN of the action's types where the companion looks.
+                continue;
+            }
             if (sets && roleSession && companion.callerPolicyWhenChained()
                     && abortIfOwnPolicyDenies(ctx, caller, companion.action(), credentialScope, companionOn,
                     targetContexts, accountId, akid)) {
@@ -723,6 +834,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             if (sets && abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope,
                     companionOn, targetContexts, region, accountId, akid)) {
+                return;
+            }
+            if (sets && companion.forwarded() != null && abortIfHeldForwardedDenied(ctx, caller, principal,
+                    callerArns.orElse(null), companion.forwarded(), action, credentialScope, companionOn, region,
+                    accountId, akid)) {
                 return;
             }
         }
@@ -744,30 +860,32 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // carrying If-Match, or a DeleteObject carrying an ETag in it, needs s3:GetObject; If-None-Match
         // and If-Match: * need nothing more, nor does a request lacking what botocore says the operation
         // requires (a POST naming no upload). A delete naming a version needs it too: the guide says the
-        // condition is evaluated against the current version only. S3 authorizes that read WITHOUT the
-        // object's tags in the request context. Measured against real AWS for a PutObject: under a
-        // GetObject allow conditioned on s3:ExistingObjectTag the conditional write is AccessDenied,
-        // under a GetObject allow scoped by prefix alone it succeeds, and with no GetObject at all it is
-        // denied.
+        // condition is evaluated against the current version only. That read is offered none of the tags the
+        // request adds, which the tag-on-create table offers its own action and its tagging actions alone, and,
+        // deciding the object's overwrite or deletion, the object's existing tags only where the S3 Control tag
+        // condition key table says such a check reads them
+        // (S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE). Nor is it offered what the
+        // request takes from its upload for its own action alone (withoutUploadKeys).
         for (String needed : IamAuthorizedActions.headerPreconditionActions(resolvedOperation.operation(),
                 ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().containsKey(name))) {
             if (abortIfDenied(ctx, caller, principal, needed, action, credentialScope, checkedOn,
-                    withoutObjectTags(targetContexts), region, accountId, akid)) {
+                    withoutUploadKeys(withoutObjectTags(targetContexts, resolvedOperation.operation()),
+                            resolvedOperation.operation(), action, needed), region, accountId, akid)) {
                 return;
             }
         }
-        // A retention change or a delete that overrides governance-mode retention takes
-        // s3:BypassGovernanceRetention as well, which the user guide's permissions table marks
-        // conditionally required for those operations (IamAuthorizedActions#conditionallyRequired): "if
-        // you want to delete an object that's protected by governance mode" and to "bypass the governance
-        // mode of an Object Lock retention configuration", so the header on a request that overrides
-        // no lock asks for nothing more. The decision is recorded for S3Controller, which lets the operation
-        // bypass a lock only when this approved it, so a lock set after this check is not bypassed.
-        if (IamAuthorizedActions.conditionallyRequired(resolvedOperation.operation())
-                .contains(BYPASS_GOVERNANCE_RETENTION)
-                && "true".equalsIgnoreCase(ctx.getHeaderString("x-amz-bypass-governance-retention"))) {
-            boolean overrides = conditionContextResolver.s3OverridesGovernanceRetention(action, ctx);
-            if (overrides && abortIfDenied(ctx, caller, principal, BYPASS_GOVERNANCE_RETENTION, action,
+        // A retention change or a delete that overrides governance-mode retention takes the action the
+        // generated table gives it (IamAuthorizedActions#governanceBypass), which the user guide's permissions
+        // table marks conditionally required for those operations: "if you want to delete an object that's
+        // protected by governance mode" and to "bypass the governance mode of an Object Lock retention
+        // configuration", so the header on a request that overrides no lock asks for nothing more. The decision
+        // is recorded for S3Controller, which lets the operation bypass a lock only when this approved it, so a
+        // lock set after this check is not bypassed.
+        Optional<IamAuthorizedActions.GovernanceBypass> bypass =
+                IamAuthorizedActions.governanceBypass(resolvedOperation.operation());
+        if (bypass.isPresent() && Boolean.parseBoolean(ctx.getHeaderString(bypass.get().header()))) {
+            boolean overrides = conditionContextResolver.s3OverridesGovernanceRetention(ctx);
+            if (overrides && abortIfDenied(ctx, caller, principal, bypass.get().action(), action,
                     credentialScope, checkedOn, targetContexts, region, accountId, akid)) {
                 return;
             }
@@ -775,7 +893,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         // An object created with an ACL set by a grant header, a retention period or a legal hold also
         // needs that setting's own action, which the generated table's companions (above) name no member
-        // for (S3ObjectActions#settingActionsNamingNoMember); its tags need the tag-on-create table's.
+        // for; the table gives the headers setting each (S3ObjectActions#settingActionsNamingNoMember). Its
+        // tags need the tag-on-create table's.
         // Each is checked with the request's context, which carries its tags and Object Lock settings.
         for (String settingAction : S3ObjectActions.settingActionsNamingNoMember(resolvedOperation.operation(),
                 ctx::getHeaderString)) {
@@ -784,19 +903,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
         }
-        // GetObjectAttributes needs s3:GetObjectAttributes beside s3:GetObject, and for a version
-        // s3:GetObjectVersionAttributes beside s3:GetObjectVersion, as its API reference says. Both
-        // carry the object's tags and the version id, so the read's context serves for either. A
-        // denial is recorded as GetObjectAttributes, the operation it refuses.
-        if ("s3:GetObjectAttributes".equals(resolvedOperation.operation())) {
-            String attributesAction = S3ObjectActions.forVersion(S3ObjectActions.GET_OBJECT_ATTRIBUTES,
-                    ctx.getUriInfo().getQueryParameters().getFirst("versionId"));
-            abortIfDenied(ctx, caller, principal, attributesAction, attributesAction, credentialScope, checkedOn,
-                    targetContexts, region, accountId, akid);
+        // A version choice may need actions beside the one it is checked as, which the generated table gives
+        // (IamAuthorizedActions#versionedAlso): a GetObjectAttributes needs s3:GetObjectAttributes beside
+        // s3:GetObject, and for a version s3:GetObjectVersionAttributes beside s3:GetObjectVersion, as its API
+        // reference says. Each carries the object's tags and the version id, so the read's context serves for it.
+        for (String alsoAction : IamAuthorizedActions.versionedAlso(resolvedOperation.operation(),
+                ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters())) {
+            if (abortIfDenied(ctx, caller, principal, alsoAction, alsoAction, credentialScope, checkedOn,
+                    targetContexts, region, accountId, akid)) {
+                return;
+            }
         }
     }
-
-    private static final String BYPASS_GOVERNANCE_RETENTION = "s3:BypassGovernanceRetention";
 
     private static String accountPolicyTypeAction(String action, JsonNode body) {
         if (body == null) {
@@ -990,28 +1108,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** Floci's account-root principal, which is both the caller and the request's aws:PrincipalArn. */
     /**
-     * The caller as this request authenticated it, which for the two operations that take a device
-     * includes the device the request itself presents. AWS "provides two API operations that let
-     * users pass MFA information: GetSessionToken and AssumeRole", and a policy on such a call is
-     * evaluated against the request carrying the device rather than against the credentials that
-     * signed it: "if a policy includes an MFA condition, a request is denied if users have not been
-     * MFA authenticated, or if they provide an invalid MFA device identifier or invalid TOTP". The
-     * refusal of a claim that fails belongs to the operation, which answers in its own namespace
-     * and reads the same claim this leaves on the request.
+     * The caller as this request authenticated it, which for an operation that takes a device includes the device
+     * the request itself presents, in the members the STS model documents ({@link IamService#presentedMfaClaim}). AWS
+     * "provides two API operations that let users pass MFA information: GetSessionToken and AssumeRole", and a policy
+     * on such a call is evaluated against the request carrying the device rather than against the credentials that
+     * signed it: "if a policy includes an MFA condition, a request is denied if users have not been MFA
+     * authenticated, or if they provide an invalid MFA device identifier or invalid TOTP". The refusal of a claim that
+     * fails belongs to the operation, which answers in its own namespace and reads the same claim this leaves on the
+     * request.
      */
     private CallerArns withPresentedDevice(CallerArns caller, String action,
                                            ContainerRequestContext ctx, String akid) {
-        if (!"sts:AssumeRole".equals(action) && !"sts:GetSessionToken".equals(action)) {
-            return caller;
-        }
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        String serialNumber = form.get("SerialNumber");
-        String tokenCode = form.get("TokenCode");
-        if (serialNumber == null && tokenCode == null) {
-            return caller;
-        }
-        RequestMfaClaim claim = iamService.requestMfaClaim(requestContext, akid, serialNumber, tokenCode);
-        if (claim.authenticatedAt() == null) {
+        RequestMfaClaim claim = iamService.presentedMfaClaim(requestContext, akid, action,
+                () -> IamConditionContextResolver.formParameters(ctx));
+        if (claim == null || claim.authenticatedAt() == null) {
             return caller;
         }
         return caller.withSessionMfa(new CallerArns.SessionMfa(true,
@@ -1039,21 +1149,24 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * service resolves it; one that does not exist passes nothing, and the operation reports it. The roles are
      * read for the request's {@code operation}, which the table of passed roles is keyed by, as AWS's Service
      * Reference lists it: S3's {@code PutBucketReplication} is authorized as {@code s3:PutReplicationConfiguration}.
+     * The check is made in {@code calledIn}, the Region the operation is called in ({@link #regionCalled}), whose
+     * connection, a role naming no Region, gives the keys it is checked with.
      * Returns true when the request was aborted.
      */
     private boolean abortIfRolePassDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                           CallerArns callerArns, String action, String operation,
-                                          String credentialScope, String region, String accountId, String akid) {
+                                          String credentialScope, String region, String calledIn, String accountId,
+                                          String akid) {
         for (PassedRoles.PassedRole passed : PassedRoles.of(operation, ctx, lookupsFor(accountId, region))) {
             Map<String, List<String>> context = new HashMap<>();
             if (callerArns != null) {
                 callerArns.putPrincipalKeys(context);
             }
             if (passed.passedToService() != null) {
-                context.put("iam:PassedToService", List.of(passed.passedToService()));
+                context.put(PassedRoles.passedToServiceKey(), List.of(passed.passedToService()));
             }
-            if (abortIfDenied(ctx, caller, principal, "iam:PassRole", action, credentialScope,
-                    List.of(passed.roleArn()), List.of(context), region, accountId, akid)) {
+            if (abortIfDenied(ctx, caller, principal, PassedRoles.action(), action, credentialScope,
+                    List.of(passed.roleArn()), List.of(context), calledIn, accountId, akid)) {
                 return true;
             }
         }
@@ -1083,9 +1196,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (decided.decision() != Decision.DENY) {
                 continue;
             }
-            LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(connector));
-            String user = callerArns != null ? callerArns.callerArn()
-                    : keyUserArn(accountId, akid);
+            String user = callerArn(callerArns, accountId, akid);
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}", loggable(akid),
+                    loggable(user), loggable(action), loggable(connector));
             String reason = AccessDeniedMessages.reason(decided.refusal(), caller,
                     iamService.heldPolicies(akid).orElse(null), action);
             ctx.abortWith(Response.status(403).type(MediaType.APPLICATION_JSON)
@@ -1111,18 +1224,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                            String credentialScope, List<String> resources, String region,
                                            String accountId, String akid) {
         for (RequestResources.Forwarded forwarded : arnBuilder.forwarded(operation, resources, accountId)) {
-            if (!forwarded.held()) {
-                // The service would ask for what the action's service no longer holds (a deleted key), which that
-                // service refuses, failing the request whatever the policies say.
-                LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}, which its service does not hold",
-                        loggable(akid), forwarded.action(), loggable(forwarded.resource()));
-                ctx.abortWith(accessDeniedForRequest(forwarded.action(), credentialScope, ctx, forwarded.resource()));
-                return true;
-            }
             Map<String, List<String>> context = new HashMap<>();
-            if (callerArns != null) {
-                callerArns.putPrincipalKeys(context);
-            }
             IamConditionContextResolver.putForwardedCallValues(context);
             if (forwarded.viaService() != null) {
                 // The endpoint in the request's partition, which a custom Region of a China or GovCloud deployment keeps.
@@ -1130,8 +1232,168 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
                 context.put(forwarded.viaService(), List.of(partition.regionalHostname(forwarded.endpoint(), region)));
             }
-            if (abortIfDenied(ctx, caller, principal, forwarded.action(), action, credentialScope,
-                    List.of(forwarded.resource()), List.of(context), region, accountId, akid)) {
+            if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, forwarded, context, action,
+                    credentialScope, region, accountId, akid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks one request a service makes to another as the caller, with the keys {@code context} gives it and those
+     * that say who is calling. One naming what the action's service does not hold (a key since deleted) is refused, as
+     * that service refuses it whatever the policies say. Returns true when the request was aborted.
+     */
+    private boolean abortIfForwardedRequestDenied(ContainerRequestContext ctx, CallerContext caller,
+                                                  RequestPrincipal principal, CallerArns callerArns,
+                                                  RequestResources.Forwarded forwarded,
+                                                  Map<String, List<String>> context, String action,
+                                                  String credentialScope, String region, String accountId,
+                                                  String akid) {
+        if (!forwarded.held()) {
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}, which its service does "
+                    + "not hold", loggable(akid), loggable(callerArn(callerArns, accountId, akid)),
+                    loggable(forwarded.action()), loggable(forwarded.resource()));
+            ctx.abortWith(accessDeniedForRequest(forwarded.action(), credentialScope, ctx, forwarded.resource()));
+            return true;
+        }
+        if (callerArns != null) {
+            callerArns.putPrincipalKeys(context);
+        }
+        return abortIfDenied(ctx, caller, principal, forwarded.action(), action, credentialScope,
+                List.of(forwarded.resource()), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * Each of {@code named}, the ARNs of resources of {@code types} a request gives, as the ARN its service stores the
+     * resource under in the account and Region it names, which is what AWS authorizes: a secret named without its
+     * random suffix, as the full ARN a policy denies or the secret's own policy is kept under. One its service does
+     * not hold, or finds by no other ARN, is kept as given.
+     */
+    private List<String> asStored(List<String> named, List<String> types) {
+        return named.stream().map(resource -> {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+            StoredResourceArns stored = arnBuilder.storedResourceArns(arn.service());
+            return stored == null ? resource : types.stream()
+                    .flatMap(type -> stored.findInAccount(type, List.of(resource), arn.accountId(), arn.region())
+                            .stream())
+                    .findFirst().orElse(resource);
+        }).distinct().toList();
+    }
+
+    /**
+     * A request whose companion has its own service ask another, as the caller, to act on what each of
+     * {@code resources} holds ({@link Companion#forwarded}) also needs that action there, as
+     * {@link #abortIfForwardedDenied} checks what the request's own service asks for: the key a secret is encrypted
+     * with, on {@code kms:Decrypt}, through Secrets Manager's endpoint in the secret's Region and with the secret's ARN
+     * in the encryption context. A value naming nothing the action's service holds, or something it does not act on (a
+     * deleted or disabled key), is refused. Nothing is checked for a resource its service does not hold, which is its
+     * handler's to answer, or one that records nothing there (a secret under the AWS managed key). Returns true when
+     * the request was aborted.
+     */
+    private boolean abortIfHeldForwardedDenied(ContainerRequestContext ctx, CallerContext caller,
+                                               RequestPrincipal principal, CallerArns callerArns,
+                                               IamAuthorizedActions.HeldForwarded forwarded, String action,
+                                               String credentialScope, List<String> resources, String region,
+                                               String accountId, String akid) {
+        IamAuthorizedActions.Forwarded use = forwarded.use();
+        StoredResourceArns service = forwardedService(use);
+        if (service == null) {
+            return false;
+        }
+        for (String arn : resources) {
+            AwsArnUtils.Arn holder = AwsArnUtils.parse(arn);
+            StoredResourceArns stored = arnBuilder.storedResourceArns(holder.service());
+            if (stored == null) {
+                continue;
+            }
+            Optional<String> named = stored.recorded(arn, forwarded.held());
+            if (named.isEmpty()) {
+                continue;
+            }
+            Optional<String> target = service.findInAccount(use.type(), List.of(named.get()), holder.accountId(),
+                    holder.region()).filter(service::usable);
+            String on = target.orElse(named.get());
+            Map<String, List<String>> context = target.isEmpty() ? Map.of()
+                    : new HashMap<>(conditionContextResolver.forwardedConditions(use, on, holder.region(),
+                            requestPartition(), holder.accountId(),
+                            use.context() == null ? null : use.context().request(arn)));
+            if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, new RequestResources.Forwarded(
+                    use.action(), on, use.viaService(), use.endpoint(), target.isPresent()), context, action,
+                    credentialScope, region, accountId, akid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A request launching from things it names whose resources AWS checks as another action
+     * ({@link RequestResources#launches}) also needs that action on each resource each launch takes from its thing,
+     * with the keys a request of that action using the thing gives it ({@link RequestResources#inheritedKeys}):
+     * CreateFleet, {@code ec2:RunInstances} on what each config's launch template gives it, with
+     * {@code ec2:LaunchTemplate} and {@code ec2:IsLaunchTemplateResource}, as the Service Authorization Reference says
+     * ("To specify resource-level permissions for resources specified in a launch template, you must include the
+     * resources in the RunInstances action statement"); and on each resource the launch uses beside them, as a request
+     * of that action naming the thing would, under the same keys, one it makes on the keys each of its type the launch
+     * makes will hold ({@link RequestResources.Launch#made}): a fleet's launch's network interface, the {@code default}
+     * security group it takes, and the volumes its image and its template give it. A resource launches of the same
+     * thing take alike, under the same keys, is checked once: a fleet config's overrides share its template's key pair,
+     * groups and capacity reservation; so is one they use where what each makes holds the same keys. Returns true when
+     * the request was aborted.
+     */
+    private boolean abortIfLaunchDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                        CallerArns callerArns, String action, String operation,
+                                        String credentialScope, String region, String accountId, String akid) {
+        Set<List<Object>> checked = new HashSet<>();
+        for (RequestResources.Launch launch : arnBuilder.launches(credentialScope, operation, ctx, region, accountId,
+                requestPartition())) {
+            List<String> resources = new ArrayList<>(launch.inheritance().taken());
+            resources.addAll(launch.used());
+            for (String resource : resources) {
+                Map<String, List<String>> context = new HashMap<>(
+                        RequestResources.inheritedKeys(launch.action(), resource, launch.inheritance()));
+                if (callerArns != null) {
+                    callerArns.putPrincipalKeys(context);
+                }
+                // What one launch makes is its own, checked on the keys it will hold: launches making resources
+                // that hold the same keys are checked once, as are those taking the same resource.
+                Function<String, List<Object>> made = type -> launch.made().getOrDefault(type, List.of());
+                if (!checked.add(List.of(launch.action(), resource, launch.used().contains(resource)
+                        ? conditionContextResolver.withMade(credentialScope, action, resource, region, accountId,
+                                made, List.of(context))
+                        : List.of(context)))) {
+                    continue;
+                }
+                if (abortIfDenied(ctx, caller, principal, launch.action(), action, credentialScope,
+                        resolveResourceArns(credentialScope, List.of(resource)), List.of(context), region, accountId,
+                        akid, made)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A request reaching a resource through a thing it names that the thing's route checks as an action of its own
+     * ({@link ResourceArnBuilder#routedChecks}) also needs that action on it, with the keys of the request's own check:
+     * a request naming one of some models' cross-Region inference profiles, {@code bedrock:InvokeModel} on the
+     * account's default project, as each such model's page in the Bedrock user guide says ("Your IAM identity also
+     * needs bedrock:InvokeModel on your account's default project ... in addition to the inference profile"). The page
+     * names the endpoint, not an API, so a ConverseStream, checked as {@code bedrock:InvokeModelWithResponseStream},
+     * needs it too. Returns true when the request was aborted.
+     */
+    private boolean abortIfRoutedDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                        String action, String operation, String credentialScope,
+                                        List<Map<String, List<String>>> targetContexts, String region,
+                                        String accountId, String akid) {
+        for (RequestResources.Routed routed : arnBuilder.routedChecks(credentialScope, operation, ctx, region,
+                accountId, requestPartition())) {
+            if (abortIfDenied(ctx, caller, principal, routed.action(), action, credentialScope,
+                    resolveResourceArns(credentialScope, List.of(routed.resource())), targetContexts, region,
+                    accountId, akid)) {
                 return true;
             }
         }
@@ -1144,21 +1406,25 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * tag specification names, else on the resource a create makes, under a parent its action acts on or of the type
      * it is named after where it names others too, else on the resources the operation is checked on, with the set's tags as {@code aws:RequestTag/<key>} and
      * {@code aws:TagKeys}, the operation as the namespace's {@code CreateAction} key where the tagging action
-     * takes one, and the keys that say who is calling. Where any one of the actions will do
-     * ({@link TagOnCreate.Tagging#anyTagging}), one allowing every set lets the request through, and one refused by
-     * all of them is refused as the first action is. A member AWS checks a tagging action of its own for
-     * ({@link TagOnCreate.Tagging#scoped}) is checked for that action alone, the same way. Returns true when the
-     * request was aborted.
+     * takes one, the values {@code requestContext}, the operation's own action's keys, gives the keys of the request
+     * the table says the tagging action takes too ({@link TagOnCreateMembers.Entry#sharedKeys}: {@code sts:TagSession}
+     * an AssumeRole's {@code sts:TransitiveTagKeys}), and the keys that say who is calling. Where any one of the
+     * actions will do ({@link TagOnCreate.Tagging#anyTagging}), one allowing every set lets the request through, and
+     * one refused by all of them is refused as the first action is. A member AWS checks a tagging action of its own
+     * for ({@link TagOnCreate.Tagging#scoped}) is checked for that action alone, the same way. An action the tags need
+     * as the namespace's tagging operation needs it ({@link TagOnCreate.Tagging#through}) is checked where that
+     * operation would check it for the resource tagged: API Gateway v1's {@code apigateway:PUT} on
+     * {@code /tags/<the created resource's ARN, URL-encoded>}. Returns true when the request was aborted.
      */
     private boolean abortIfTagOnCreateDenied(ContainerRequestContext ctx, CallerContext caller,
                                              RequestPrincipal principal, CallerArns callerArns, String action,
                                              String operation, TagOnCreate.Tagging tagging,
-                                             String credentialScope, List<String> resources,
-                                             String region, String accountId, String akid) {
+                                             Map<String, List<String>> requestContext, String credentialScope,
+                                             List<String> resources, String region, String accountId, String akid) {
         Denial refused = null;
         for (String tagAction : tagging.actions()) {
             Denial denial = tagOnCreateDenial(ctx, caller, principal, callerArns, action, operation, tagging,
-                    tagAction, tagging.checked(), credentialScope, resources, region, accountId);
+                    tagAction, tagging.checked(), requestContext, credentialScope, resources, region, accountId);
             if (!tagging.anyTagging() && denial != null) {
                 refused = denial;
                 break;
@@ -1176,7 +1442,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 break;
             }
             refused = tagOnCreateDenial(ctx, caller, principal, callerArns, action, operation, tagging,
-                    scoped.action(), scoped.sets(), credentialScope, resources, region, accountId);
+                    scoped.action(), scoped.sets(), requestContext, credentialScope, resources, region, accountId);
         }
         if (refused != null) {
             abortWith(ctx, caller, refused, credentialScope, region, accountId, akid);
@@ -1189,18 +1455,31 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private Denial tagOnCreateDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                      CallerArns callerArns, String action, String operation,
                                      TagOnCreate.Tagging tagging, String tagAction, List<TagOnCreate.TagSet> sets,
-                                     String credentialScope, List<String> resources, String region,
-                                     String accountId) {
-        List<String> created = RequestResources.created(operation, tagAction, ctx,
+                                     Map<String, List<String>> requestContext, String credentialScope,
+                                     List<String> resources, String region, String accountId) {
+        // An action the tags need as the namespace's tagging operation needs it goes where that operation would check
+        // it for what the request creates (RequestResources#taggedThrough), whatever types the action acts on.
+        String through = tagging.through().get(tagAction);
+        List<String> created = RequestResources.created(operation, through == null ? tagAction : null, ctx,
                 requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        List<String> sharedKeys = entry == null ? List.of() : entry.sharedKeys().getOrDefault(tagAction, List.of());
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 requestPartition(), region, accountId)) {
             Map<String, List<String>> context = new HashMap<>(check.context());
+            for (String key : sharedKeys) {
+                List<String> values = requestContext == null ? null : requestContext.get(key);
+                if (values != null) {
+                    context.putIfAbsent(key, values);
+                }
+            }
             if (callerArns != null) {
                 callerArns.putPrincipalKeys(context);
             }
-            Denial denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, check.resources(),
-                    List.of(context), region, accountId);
+            List<String> checkedOn = through == null ? check.resources() : RequestResources.taggedThrough(operation,
+                    through, check.resources(), ctx, requestPartition(), region, accountId);
+            Denial denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, checkedOn,
+                    List.of(context), region, accountId, null);
             if (denial != null) {
                 return denial;
             }
@@ -1208,9 +1487,43 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return null;
     }
 
+    /**
+     * The resources among {@code checkedOn} whose record, as the service holding them keeps it ({@code services}, by
+     * namespace, null for one keeping none), holds a value in the member {@code companion} names
+     * ({@link Companion#held}), or with {@link Companion#types} the resources of those types the records hold there,
+     * by their ARNs or their identifiers ({@link RequestResources#heldOfTypes}): none where the service keeps no such
+     * record.
+     */
+    static List<String> heldBy(Companion companion, List<String> checkedOn,
+                               Function<String, StoredResourceArns> services) {
+        List<String> found = new ArrayList<>();
+        for (String resource : checkedOn) {
+            if (!AwsArnUtils.isArn(resource)) {
+                continue;
+            }
+            StoredResourceArns stored = services.apply(AwsArnUtils.parse(resource).service());
+            List<String> values = stored == null ? List.of()
+                    : stored.recordedValues(resource, List.of(companion.held())).getOrDefault(companion.held(),
+                            List.of());
+            if (companion.types().isEmpty()) {
+                if (!values.isEmpty()) {
+                    found.add(resource);
+                }
+            } else {
+                found.addAll(RequestResources.heldOfTypes(companion.action(), companion.types(), values, resource));
+            }
+        }
+        return found.stream().distinct().toList();
+    }
+
     /** What {@link PassedRoles} looks up, in the request's account and Region. */
     private PassedRoles.Lookups lookupsFor(String accountId, String region) {
         return new PassedRoleLookups(iamService, roleLookups()).in(requestPartition(), accountId, region);
+    }
+
+    /** The operation {@link #filter} matched the request to, or null for a request it matched none to. */
+    private static String resolvedOperation(ContainerRequestContext ctx) {
+        return ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
     }
 
     private Iterable<PassedRoleLookup> roleLookups() {
@@ -1262,15 +1575,43 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                           CallerArns callerArns, Companion companion, String operationAction,
                                           String credentialScope, String region, String accountId, String akid) {
         Map<String, List<String>> context = anyResourceContext(credentialScope, companion.action(), callerArns, ctx);
-        companion.keys().forEach((key, given) -> {
-            List<String> values = given.value() != null ? List.of(given.value())
-                    : IamConditionContextResolver.requestValues(credentialScope, given.member(), ctx);
-            if (!values.isEmpty()) {
-                context.put(key, values);
-            }
-        });
+        context.putAll(companionKeys(companion, credentialScope, ctx, region));
         return abortIfDenied(ctx, caller, principal, companion.action(), operationAction, credentialScope,
                 List.of("*"), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * The condition keys the request carries for {@code companion} ({@link Companion#keys}), each from its member, as
+     * its one value or as the Region it is sent to; a key whose member the request does not give is left out.
+     */
+    private static Map<String, List<String>> companionKeys(Companion companion, String credentialScope,
+                                                           ContainerRequestContext ctx, String region) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        companion.keys().forEach((key, given) -> {
+            List<String> values = given.valuesFor(member -> IamConditionContextResolver.requestValues(credentialScope,
+                    member, ctx), region);
+            if (!values.isEmpty()) {
+                keys.put(key, values);
+            }
+        });
+        return keys;
+    }
+
+    /** Each of {@code contexts} with the condition keys the request carries for {@code companion} put in it. */
+    private static List<Map<String, List<String>>> withCompanionKeys(List<Map<String, List<String>>> contexts,
+                                                                     Companion companion, String credentialScope,
+                                                                     ContainerRequestContext ctx, String region) {
+        Map<String, List<String>> keys = companionKeys(companion, credentialScope, ctx, region);
+        if (keys.isEmpty()) {
+            return contexts;
+        }
+        List<Map<String, List<String>>> keyed = new ArrayList<>();
+        for (Map<String, List<String>> context : contexts) {
+            Map<String, List<String>> with = context == null ? new HashMap<>() : new HashMap<>(context);
+            with.putAll(keys);
+            keyed.add(with);
+        }
+        return keyed;
     }
 
     /**
@@ -1300,9 +1641,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             for (Map<String, List<String>> context : targetContexts) {
                 DecisionRecord decided = evaluator.explain(caller, action, resource, context);
                 if (decided.decision() == Decision.DENY) {
-                    LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(resource));
+                    LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}", loggable(akid),
+                            loggable(callerArn(caller, accountId, akid)), loggable(action), loggable(resource));
                     ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx, resource,
-                            policyRefusal(caller, akid, accountId, action, resource, decided)));
+                            policyRefusal(ctx, credentialScope, caller, akid, accountId, action, resource, decided)));
                     return true;
                 }
             }
@@ -1358,8 +1700,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                   String action, String operationAction, String credentialScope,
                                   List<String> resources, List<Map<String, List<String>>> targetContexts,
                                   String region, String accountId, String akid) {
+        return abortIfDenied(ctx, caller, principal, action, operationAction, credentialScope, resources,
+                targetContexts, region, accountId, akid, null);
+    }
+
+    /**
+     * As {@link #abortIfDenied(ContainerRequestContext, CallerContext, RequestPrincipal, String, String, String, List,
+     * List, String, String, String)}, a resource of a type with its id open ({@code volume/*}) being checked on the
+     * keys each resource of the type {@code made} gives will hold (a fleet's launch's, checked as
+     * {@code ec2:RunInstances}), in place of those the operation's own request makes; null for those.
+     */
+    private boolean abortIfDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                  String action, String operationAction, String credentialScope,
+                                  List<String> resources, List<Map<String, List<String>>> targetContexts,
+                                  String region, String accountId, String akid, Function<String, List<Object>> made) {
         Denial denial = firstDenial(ctx, caller, principal, action, operationAction, credentialScope, resources,
-                targetContexts, region, accountId);
+                targetContexts, region, accountId, made);
         if (denial == null) {
             return false;
         }
@@ -1384,34 +1740,46 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The first check of {@code action} on each resource with each context that refuses it, as
-     * {@link #abortIfDenied} makes them, or null when every one allows it. Aborts nothing.
+     * {@link #abortIfDenied} makes them, the resources {@code made} gives standing for those the operation's request
+     * makes where it is not null, or null when every one allows it. Aborts nothing.
      */
     private Denial firstDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                String action, String operationAction, String credentialScope, List<String> resources,
-                               List<Map<String, List<String>>> targetContexts, String region, String accountId) {
+                               List<Map<String, List<String>>> targetContexts, String region, String accountId,
+                               Function<String, List<Object>> made) {
+        // The targets come first, in request order, and what the operation's own rows give after them.
+        long targets = resources.stream().filter(each -> RequestResources.isTarget(operationAction, each)).count();
         for (int resourceIndex = 0; resourceIndex < resources.size(); resourceIndex++) {
             String resource = resources.get(resourceIndex);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies =
-                    resolveResourcePolicies(credentialScope, operationAction, resource);
-            String resourceOwnerAccountId = resourceOwner(credentialScope, resourcePolicies, resource, accountId);
+                    resolveResourcePolicies(ctx, credentialScope, operationAction, resource);
+            String resourceOwnerAccountId = resourceOwner(credentialScope, operationAction, resourcePolicies, resource,
+                    accountId);
             List<String> policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
                     .toList();
-            List<String> effectiveResourcePolicies = policyDocs.isEmpty() ? null : policyDocs;
 
             ResourceAccountRelationship accountRelationship = resourceOwnerAccountId == null
                     || accountId.equals(resourceOwnerAccountId)
                     ? ResourceAccountRelationship.SAME_ACCOUNT
                     : ResourceAccountRelationship.CROSS_ACCOUNT;
+            // The owner's root calls these past the resource's policy, which only the endpoint's policy and the
+            // Organizations policies, both still checked below, can refuse it.
+            boolean pastPolicy = accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT && principal != null
+                    && IamAuthorizedActions.rootPastPolicy(principal.arn(), action);
+            List<String> effectiveResourcePolicies = policyDocs.isEmpty() || pastPolicy ? null : policyDocs;
 
             List<Map<String, List<String>>> batchContexts = "dynamodb".equals(credentialScope)
                     ? conditionContextResolver.dynamoDbBatchConditionContexts(action, ctx, resource) : null;
             List<Map<String, List<String>>> resourceContexts = targetContexts;
-            if (RequestResources.hasIndividualTargets(operationAction) && !"*".equals(resource)
-                    && resources.size() == targetContexts.size()) {
+            boolean target = RequestResources.isTarget(operationAction, resource);
+            if (target && !"*".equals(resource) && targets == targetContexts.size()) {
                 // Generated target lists preserve request order; wildcard targets retain every context.
                 resourceContexts = targetContexts.subList(resourceIndex, resourceIndex + 1);
+            } else if (!target && RequestResources.hasIndividualTargets(operationAction)) {
+                // What it makes besides its targets (CreateFlowLogs' flow log) holds none of their keys.
+                resourceContexts = IamConditionContextResolver.withoutTargetKeys(operationAction, targetContexts);
             }
             if (batchContexts != null && !batchContexts.isEmpty()) {
                 resourceContexts = new ArrayList<>();
@@ -1428,32 +1796,50 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 }
             }
             // Each resource of its type the request makes is checked on the keys it will hold (a launch's volumes).
-            resourceContexts = conditionContextResolver.withMadeResources(credentialScope, operationAction, resource,
-                    region, accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts);
+            resourceContexts = made == null
+                    ? conditionContextResolver.withMadeResources(credentialScope, operationAction, resource, region,
+                            accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts)
+                    : conditionContextResolver.withMade(credentialScope, operationAction, resource, region,
+                            accountId, made, resourceContexts);
             for (Map<String, List<String>> targetContext : resourceContexts) {
-                Map<String, List<String>> taggedContext = targetContext;
-                if ("ec2".equals(credentialScope) && !RequestResources.hasIndividualTargets(operationAction)
-                        && AwsArnUtils.isArn(resource)) {
+                // A key the Service Reference lists on other resource types alone is in none of this one's checks.
+                Map<String, List<String>> taggedContext = IamConditionContextResolver.withoutKeysOfOtherTypes(
+                        targetContext, action, resource);
+                if ("ec2".equals(credentialScope) && !target && AwsArnUtils.isArn(resource)) {
                     taggedContext = conditionContextResolver.withEc2ResourceContext(credentialScope, operationAction,
                             resource, region, accountId, IamConditionContextResolver.formParameters(ctx),
-                            targetContext);
+                            taggedContext);
                 }
                 if (RequestResources.takesParameters(operationAction) && AwsArnUtils.isArn(resource)) {
                     taggedContext = conditionContextResolver.withInheritedKeys(operationAction, resource, ctx, region,
                             accountId, taggedContext);
                 }
                 taggedContext = conditionContextResolver.withResourceContext(taggedContext, action, resource);
+                // Called in the resource's Region for a service that serves it only there (regionCalled).
                 Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
-                        taggedContext, resource, region, accountId, resourceOwnerAccountId, action);
-                IamConditionContextResolver.putConnectionKeys(effectiveContext, requestConnection());
+                        taggedContext, resource, regionCalled(action, resource, region), accountId,
+                        resourceOwnerAccountId, action);
+                // A resource the request reaches through a thing it names is checked with the keys its route gives
+                // (a foundation model an inference profile routes to, in that model's Region): the routes of the
+                // request's own operation, which say where its request names the thing, not of the action it is
+                // authorized as (StartAsyncInvoke names its model in its body, InvokeModel in its path).
+                conditionContextResolver.putRoutedKeys(resolvedOperation(ctx), resource, ctx, region, accountId,
+                        effectiveContext);
+                // The keys are those of the connection the request's own action is routed on, which a role it passes
+                // is checked with too; the endpoint's policy decides only the actions of the endpoint's service.
+                RequestConnection connection = routed(requestConnection(), operationAction,
+                        regionCalled(operationAction, resource, region));
+                IamConditionContextResolver.putConnectionKeys(effectiveContext, connection, action);
+                RequestConnection checkedConnection = action.equals(operationAction)
+                        ? connection : routed(requestConnection(), action, regionCalled(action, resource, region));
                 ResourcePolicyDecision resourcePolicyDecision = ResourcePolicyProviders.withGrants(
                         resourcePolicyProviders, evaluator, IamPolicyEvaluator.withRequirement(
                                 evaluator.evaluateResourcePolicyFor(effectiveResourcePolicies, principal, action,
                                         resource, effectiveContext), effectiveResourcePolicies != null, resource),
-                        principal, action, resource, effectiveContext,
-                        ResourcePolicyRequirements.grantsAllowIn(action) ? arnBuilder.readJsonBody(ctx) : null);
-                DecisionRecord decided = evaluator.explain(
-                        caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext);
+                        principal, action, resource, effectiveContext, () -> arnBuilder.readJsonBody(ctx));
+                DecisionRecord decided = withEndpointPolicy(evaluator.explain(
+                        caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext),
+                        checkedConnection, principal, action, resource, effectiveContext);
                 if (decided.decision() == Decision.DENY) {
                     return new Denial(action, resource, resourceOwnerAccountId, decided);
                 }
@@ -1462,19 +1848,52 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return null;
     }
 
+    /**
+     * {@code resources} without those a caller needs only one of ({@link RequestResources#oneOf}) that their policies
+     * refuse, the values of the ones they allow being left on the request for its handler: an Amazon MWAA login has
+     * each Airflow role its caller is allowed. Null when they allow none, the request being aborted.
+     */
+    private List<String> grantedResources(ContainerRequestContext ctx, CallerContext caller,
+                                          RequestPrincipal principal, String action, String credentialScope,
+                                          String operation, List<String> resources,
+                                          List<Map<String, List<String>>> targetContexts, String region,
+                                          String accountId, String akid) {
+        Map<String, String> oneOf = RequestResources.oneOf(operation, resources);
+        if (oneOf.isEmpty()) {
+            return resources;
+        }
+        Map<String, Denial> denied = new LinkedHashMap<>();
+        for (String resource : oneOf.keySet()) {
+            Denial denial = firstDenial(ctx, caller, principal, action, action, credentialScope, List.of(resource),
+                    targetContexts, region, accountId, null);
+            if (denial != null) {
+                denied.put(resource, denial);
+            }
+        }
+        if (denied.size() == oneOf.size()) {
+            abortWith(ctx, caller, denied.values().iterator().next(), credentialScope, region, accountId, akid);
+            return null;
+        }
+        requestContext.setAuthorizedValues(new AuthorizedValues(oneOf.entrySet().stream()
+                .filter(each -> !denied.containsKey(each.getKey())).map(Map.Entry::getValue).toList(),
+                List.copyOf(oneOf.values())));
+        return resources.stream().filter(resource -> !denied.containsKey(resource)).toList();
+    }
+
     /** Aborts the request with AccessDenied for {@code denial}, naming its action, the permission that is missing. */
     private void abortWith(ContainerRequestContext ctx, CallerContext caller, Denial denial, String credentialScope,
                            String region, String accountId, String akid) {
         String action = denial.action();
         String resource = denial.resource();
-        LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(resource));
+        String callerArn = callerArn(caller, accountId, akid);
+        LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}", loggable(akid),
+                loggable(callerArn), loggable(action), loggable(resource));
         // S3 answers the refusal with the caller, the resource and the policy that refused it, and
         // CloudTrail records the message S3 answered; S3 Control keeps its own envelope.
         boolean s3Request = "s3".equals(credentialScope)
                 && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx);
         String s3Message = null;
         if (s3Request) {
-            String callerArn = caller.principalArn() != null ? caller.principalArn() : keyUserArn(accountId, akid);
             String reason = refusalReason(denial.decided(), caller, akid, action);
             s3Message = refusalMessage(callerArn, accountId, denial.resourceOwnerAccountId(), action, resource,
                     reason);
@@ -1483,13 +1902,49 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         abortIamAware(ctx, s3Message != null
                         ? s3XmlAccessDenied(s3Message, formatS3ResourcePath(resource))
                         : accessDeniedForRequest(action, credentialScope, ctx, resource,
-                                policyRefusal(caller, akid, accountId, action, resource, denial.decided())),
+                                policyRefusal(ctx, credentialScope, caller, akid, accountId, action, resource,
+                                        denial.decided())),
                 akid, action, credentialScope, region);
     }
 
-    /** The same contexts with every object-tag key removed, keeping the principal and global keys. */
+    /**
+     * {@code contexts} for {@code needed}, a read a precondition of {@code operation} needs beside {@code action},
+     * without the keys the request condition key table gives {@code operation} from what its upload recorded for
+     * {@code action} and not for {@code needed} ({@link IamConditionContextResolver#uploadKeys}): a completion's
+     * encryption, which its request does not send, is offered {@code s3:PutObject} only.
+     */
+    static List<Map<String, List<String>>> withoutUploadKeys(List<Map<String, List<String>>> contexts,
+                                                             String operation, String action, String needed) {
+        List<String> withheld = new ArrayList<>(IamConditionContextResolver.uploadKeys(operation, action));
+        withheld.removeAll(IamConditionContextResolver.uploadKeys(operation, needed));
+        if (withheld.isEmpty()) {
+            return contexts;
+        }
+        List<Map<String, List<String>>> stripped = new ArrayList<>();
+        for (Map<String, List<String>> context : contexts) {
+            if (context == null) {
+                stripped.add(null);
+                continue;
+            }
+            Map<String, List<String>> copy = new HashMap<>(context);
+            copy.keySet().removeAll(withheld);
+            stripped.add(copy.isEmpty() ? null : copy);
+        }
+        return stripped;
+    }
+
+    /**
+     * The same contexts for a precondition's read of the object an operation overwrites or deletes: without the tags
+     * the request adds, under the keys the tag-on-create table checks {@code operation}'s under
+     * ({@link TagOnCreateMembers.RequestTagNames}), and, unless the S3 Control tag condition key table says a check
+     * deciding an overwrite or a deletion reads them, without the existing object's tags
+     * ({@link S3ControlTagConditionKeys#EXISTING_OBJECT_TAG_PREFIX}); every other key kept.
+     */
     private static List<Map<String, List<String>>> withoutObjectTags(
-            List<Map<String, List<String>>> targetContexts) {
+            List<Map<String, List<String>>> targetContexts, String operation) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        TagOnCreateMembers.RequestTagNames added = entry == null ? null : entry.requestTagNames();
+        boolean existing = !S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE;
         List<Map<String, List<String>>> stripped = new ArrayList<>();
         for (Map<String, List<String>> targetContext : targetContexts) {
             if (targetContext == null) {
@@ -1498,9 +1953,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             Map<String, List<String>> copy = new HashMap<>(targetContext);
             copy.keySet().removeIf(key ->
-                    key.startsWith(IamConditionContextResolver.EXISTING_OBJECT_TAG_PREFIX)
-                            || key.startsWith(IamConditionContextResolver.REQUEST_OBJECT_TAG_PREFIX)
-                            || key.equals(IamConditionContextResolver.REQUEST_OBJECT_TAG_KEYS));
+                    existing && key.startsWith(S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX)
+                            || added != null && (key.startsWith(added.tag()) || key.equals(added.keys())));
             stripped.add(copy.isEmpty() ? null : copy);
         }
         return stripped;
@@ -1585,6 +2039,58 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
                                                        Map<String, List<String>> requestConditions) {
+        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions, null, null,
+                requestConnection());
+    }
+
+    /**
+     * As {@link #signedCallerRefusal(String, String, String, Map)}, for {@code operation}, one AWS does not model,
+     * whose action and whose condition keys, read from its request's {@code members}, are those
+     * {@code request-condition-keys.json} gives: Amazon MWAA's check of what a user does in Apache Airflow.
+     */
+    public Optional<CallerRefusal> signedCallerOperationRefusal(String authorizationHeader, String operation,
+                                                                String resource, Map<String, List<String>> members) {
+        String action = RequestConditionKeys.authorizedAs(operation);
+        return signedCallerRefusal(authorizationHeader, action, resource,
+                IamConditionContextResolver.requestConditions(action, members));
+    }
+
+    /**
+     * As {@link #signedCallerRefusal(String, String, String, Map)}, for a resource of a kind that holds no
+     * resource-based policy, whatever policy a resource of another kind under the same ARN holds: an HTTP API's route
+     * ("Resource policies aren't currently supported for HTTP APIs", API Gateway developer guide), whose ARN has the
+     * form of a REST API method's. No {@link ResourcePolicyProvider} is asked, so the caller's own policies alone allow
+     * the action within the account {@code resource} names, and a caller of another account is refused, as on a
+     * resource of another account that supplies no policy.
+     */
+    public Optional<CallerRefusal> signedCallerRefusalWithoutResourcePolicy(
+            String authorizationHeader, String action, String resource, Map<String, List<String>> requestConditions) {
+        return signedCallerRefusalWithoutResourcePolicy(authorizationHeader, action, resource, requestConditions,
+                requestConnection());
+    }
+
+    /**
+     * As {@link #signedCallerRefusalWithoutResourcePolicy(String, String, String, Map)}, for a call made on
+     * {@code connection} rather than on the request being handled: a WebSocket API's {@code $connect}, checked when
+     * its client upgrades the connection, before any request is handled.
+     */
+    public Optional<CallerRefusal> signedCallerRefusalWithoutResourcePolicy(
+            String authorizationHeader, String action, String resource, Map<String, List<String>> requestConditions,
+            RequestConnection connection) {
+        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions,
+                ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.ownerAccount(List.of(), resource), connection);
+    }
+
+    /**
+     * The public overloads' check, with {@code resourcePolicyDecision} and {@code resourceOwnerAccountId} given to
+     * {@link #additionalResourceRefusal} as they are: both null to resolve the resource's policies through
+     * {@link ResourcePolicyProvider}; the call made on {@code connection}.
+     */
+    private Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
+                                                        Map<String, List<String>> requestConditions,
+                                                        ResourcePolicyDecision resourcePolicyDecision,
+                                                        String resourceOwnerAccountId,
+                                                        RequestConnection connection) {
         if (!enforces()) {
             return Optional.empty();
         }
@@ -1608,8 +2114,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
                 requestConditions == null ? Map.of() : requestConditions, action, resource);
-        return additionalResourceRefusal(signedCredential, action, resource, null, null, null, conditions, true,
-                requestConnection());
+        return additionalResourceRefusal(signedCredential, action, resource, resourcePolicyDecision,
+                resourceOwnerAccountId, null, conditions, true, connection);
     }
 
     /**
@@ -1652,7 +2158,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * What the resource's own policy decides for a caller no credential names, as {@link #allowsAnonymousCaller} reads
-     * it, for a handler that tells an explicit deny from a missing allow. {@code ALLOW} with IAM enforcement off.
+     * it, for a handler that tells an explicit deny from a missing allow, and logs any decision but {@code ALLOW} as a
+     * refusal. {@code ALLOW} with IAM enforcement off.
      */
     public ResourcePolicyDecision anonymousCallerDecision(String action, String resource,
                                                           Map<String, List<String>> requestConditions) {
@@ -1666,15 +2173,25 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                 .filter(doc -> doc != null && !doc.isBlank())
                 .toList();
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String region = requestRegion();
+        String calledIn = regionCalled(action, resource, region);
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 conditionContextResolver.withResourceContext(
                         requestConditions == null ? Map.of() : requestConditions, action, resource),
-                resource, region, null, ResourcePolicyProviders.ownerAccount(resourcePolicies, resource), action);
-        IamConditionContextResolver.putConnectionKeys(context, requestConnection());
-        return policyDocs.isEmpty() ? ResourcePolicyDecision.NEUTRAL
+                resource, calledIn, null, ResourcePolicyProviders.ownerAccount(resourcePolicies, resource), action);
+        RequestConnection connection = routed(requestConnection(), action, calledIn);
+        IamConditionContextResolver.putConnectionKeys(context, connection, action);
+        ResourcePolicyDecision decided = policyDocs.isEmpty() ? ResourcePolicyDecision.NEUTRAL
                 : evaluator.evaluateResourcePolicyFor(policyDocs, RequestPrincipal.anonymous(), action, resource,
                         context);
+        Outcome endpoint = endpointRefusal(connection, RequestPrincipal.anonymous(), action, resource, context);
+        ResourcePolicyDecision decision = decided == ResourcePolicyDecision.EXPLICIT_DENY || endpoint == null ? decided
+                : endpoint == Outcome.EXPLICIT_DENY ? ResourcePolicyDecision.EXPLICIT_DENY
+                : ResourcePolicyDecision.NEUTRAL;
+        if (decision != ResourcePolicyDecision.ALLOW) {
+            LOG.infov("IAM enforcement DENY: anonymous action={0} resource={1}", loggable(action), loggable(resource));
+        }
+        return decision;
     }
 
     /**
@@ -1685,11 +2202,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * lambda:InvokeFunction"). Always, with IAM enforcement off.
      */
     public boolean allowsAnonymousCaller(String action, String resource, Map<String, List<String>> requestConditions) {
-        if (anonymousCallerDecision(action, resource, requestConditions) != ResourcePolicyDecision.ALLOW) {
-            LOG.infov("IAM enforcement DENY: anonymous action={0} resource={1}", action, loggable(resource));
-            return false;
-        }
-        return true;
+        return anonymousCallerDecision(action, resource, requestConditions) == ResourcePolicyDecision.ALLOW;
     }
 
     /**
@@ -1736,15 +2249,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * {@link #authorizeAdditionalResource(String, String, String, ResourcePolicyDecision, String)} for an S3 object
      * the request reads beside its own target, a copy's source, with the tags of the version {@code versionId} names,
-     * or the current one, as {@code s3:ExistingObjectTag/<key>} where the action takes the key
-     * ({@link IamConditionContextResolver#existingObjectTags(String, String, String)}), as the object's own request
-     * carries them.
+     * or the current one, as {@code s3:ExistingObjectTag/<key>} where the action takes the key, and for a version
+     * action with the version ({@link IamConditionContextResolver#objectVersionConditions}), as the object's own
+     * request carries them, so the version's ACL is the one its grants are read from.
      */
     public void authorizeObjectResource(String authorizationHeader, String action, String resource, String versionId,
                                         ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId) {
         authorizeAdditionalResource(authorizationHeader, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, null, conditionContextResolver.existingObjectTags(action, resource, versionId),
-                false, requestConnection());
+                resourceOwnerAccountId, null,
+                conditionContextResolver.objectVersionConditions(action, resource, versionId), false,
+                requestConnection());
     }
 
     /**
@@ -1776,7 +2290,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (objectTags != null) {
             objectTags.forEach(conditions::putIfAbsent);
         }
-        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, null, conditions, false, null);
+        authorizeForwardedResource(authorizationHeader, action, resource, conditions);
+    }
+
+    /**
+     * {@link #authorizeAdditionalResource(String, String, String, Map)} for a request another service sends on with the
+     * caller's own credential, as {@link #authorizeForwardedEntryResource} has it: it carries none of this
+     * connection's keys, and no endpoint policy of this connection applies to it.
+     */
+    public void authorizeForwardedResource(String authorizationHeader, String action, String resource,
+                                           Map<String, List<String>> requestConditions) {
+        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, null, requestConditions, false,
+                null);
     }
 
     /**
@@ -1801,9 +2326,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * account and Region an ARN names, else in {@code account}, the caller's where it is null, and {@code region},
      * checked as the caller against the resource's own policy with {@code aws:ViaAWSService} true and the action's
      * {@code ViaService} key naming the service's endpoint there. An S3 PutObject encrypting with a customer managed
-     * key has S3 ask KMS for {@code kms:GenerateDataKey} so. Nothing is checked for a resource whose policy lets every
-     * principal of its account have a service act on it (an AWS managed key), nor for a name the action's service holds
-     * nothing under, which the handler takes as it does with IAM enforcement off; one it holds but no longer acts on
+     * key has S3 ask KMS for {@code kms:GenerateDataKey} so, and an AWS managed key is decided by the key policy it
+     * holds. Nothing is checked for a name the action's service holds nothing under, which the handler takes as it
+     * does with IAM enforcement off; one it holds but no longer acts on
      * (a disabled key) is refused, as that service refuses it. The request also carries the keys its JSON body
      * {@code request} gives, where it has one ({@link IamConditionContextResolver#jsonRequestConditions}): the
      * encryption context S3 sends KMS gives {@code kms:EncryptionContext:aws:s3:arn}. The resource's own keys, its
@@ -1862,8 +2387,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return Optional.empty();
         }
         return service.findInAccount(use.type(), List.of(name),
-                        account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region)
-                .filter(target -> !service.grantsItsAccountThroughServices(target));
+                account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region);
     }
 
     /**
@@ -1880,19 +2404,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * Authorizes a secondary resource for a request {@link #filter} never sees, such as a WebSocket upgrade,
      * with the condition keys the request carries in the members {@code request-condition-keys.json} names
-     * for {@code action}, read through {@code parameter}.
+     * for {@code action}, read through {@code parameter}, and those {@code resource} gives it, its tags among them
+     * ({@link IamConditionContextResolver#withResourceContext}).
      */
     public void authorizeRequestParameters(
             String authorizationHeader,
             String action,
             String resource,
             Function<String, String> parameter) {
-        authorizeAdditionalResource(authorizationHeader, action, resource,
-                IamConditionContextResolver.requestConditions(action, parameter));
+        Map<String, List<String>> context = conditionContextResolver.withResourceContext(
+                IamConditionContextResolver.requestConditions(action, parameter), action, resource);
+        authorizeAdditionalResource(authorizationHeader, action, resource, context == null ? Map.of() : context);
     }
 
     /**
-     * Authorizes a browser POST upload, a PostObject, as {@code s3:PutObject} on {@code resource}.
+     * Authorizes a browser POST upload, a PostObject, on {@code resource} as the actions the IAM table gives it
+     * ({@link IamAuthorizedActions#postObject}: {@code s3:PutObject}).
      * Its credential is only in the form body, so {@link #filter} never sees it, and a denial is
      * recorded in CloudTrail here, under {@code PostObject}, as the denials {@link #filter} refuses
      * are recorded under their operation. AWS's S3 developer guide lists PostObject among "the
@@ -1906,12 +2433,36 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     public void authorizePostObject(String authorizationHeader, String resource, String region,
                                     Map<String, List<String>> requestConditions) {
-        authorizeAdditionalResource(authorizationHeader, "s3:PutObject", resource, null, null,
+        for (String action : IamAuthorizedActions.postObject()) {
+            authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
+                    new DeniedEvent("PostObject", region), requestConditions, false, requestConnection());
+        }
+    }
+
+    /**
+     * Authorizes the tags a browser POST upload sets, as the tagging action the tag-on-create table gives them, on
+     * {@code resource}, recording a denial as {@link #authorizePostObject} does.
+     */
+    public void authorizePostObjectTagging(String authorizationHeader, String action, String resource, String region,
+                                           Map<String, List<String>> requestConditions) {
+        authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
                 new DeniedEvent("PostObject", region), requestConditions, false, requestConnection());
     }
 
     /** A CloudTrail record to write when IAM refuses a request: its event name and its Region. */
     private record DeniedEvent(String name, String region) {
+    }
+
+    /**
+     * Records in CloudTrail, under {@code PostObject} in {@code region}, a browser POST upload to {@code resource} that
+     * a check of what S3 asks another service for as its caller refused with {@code refusal}
+     * ({@link #authorizeForwarded}), as {@link #authorizePostObject} records the POST's own refusals: no filter sees
+     * the form's credential, and no response filter records a POST.
+     */
+    public void recordPostObjectDenial(String authorizationHeader, String resource, String region,
+                                       AwsException refusal) {
+        emitS3Denial(accountResolver.extractAccessKeyId(authorizationHeader), "PostObject", Map.of(), null, resource,
+                region, refusal.getMessage());
     }
 
     /**
@@ -2010,7 +2561,23 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // no action maps the route. For both, S3 refuses an unknown key itself, under S3 auth
             // enforcement by verifying the signature and under IAM enforcement alone by asking
             // whether IAM holds the key.
-            Caller caller = callerOf(akid, accountId, now, accountRootChecked);
+            String region = requestRegion();
+            // A service's key is decided as filter() decides it, by the resource's policy alone.
+            Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
+            if (serviceKey.isPresent()) {
+                return serviceAllowed(serviceKey.get(), action, resource,
+                        requestConditions == null ? Map.of() : requestConditions) ? Optional.empty()
+                        : Optional.of(new CallerRefusal(ServicePrincipals.of(serviceKey.get().service()), null,
+                                accessDeniedMessage(action)));
+            }
+            // The policy of a VPC endpoint the request was made through limits an account's root as well, and
+            // another account's resource is decided across accounts, its own policy having to grant the root.
+            Caller caller = callerOf(akid, accountId, now,
+                    accountRootChecked || throughEndpoint(connection, action, regionCalled(action, resource, region))
+                            || accountRootKey && (resourceOwnerAccountId != null
+                            ? ownedByAnother(resourceOwnerAccountId, accountId)
+                            : ownedByAnotherAccount(null, catalog.canonicalCredentialScope(action.split(":", 2)[0]),
+                                    action, resource, accountId)));
             if (caller == null) {
                 return Optional.empty();
             }
@@ -2027,17 +2594,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 conditionContext.putAll(requestConditions);
             }
 
-            String region = requestContext.getRegion() == null
-                    ? config.defaultRegion() : requestContext.getRegion();
             Decided decided = decideAs(caller, accountId, region, action, resource, conditionContext,
                     resourcePolicyDecision, resourceOwnerAccountId, connection);
             if (decided.decision() != Decision.DENY) {
                 return Optional.empty();
             }
-            LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(resource));
             // The owner and the resource policy decision as the decision resolved them: a presigned POST names
             // neither, and a caller outside the owner's organization is told Access Denied alone.
-            String callerArn = caller.arns().map(CallerArns::callerArn).orElseGet(() -> keyUserArn(accountId, akid));
+            String callerArn = callerArn(caller.arns().orElse(null), accountId, akid);
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}", loggable(akid),
+                    loggable(callerArn), loggable(action), loggable(resource));
             String reason = refusalReason(decided.explained(), caller.context(), akid, action);
             String denyMessage = refusalMessage(callerArn, accountId, decided.resourceOwnerAccountId(), action,
                     resource, reason);
@@ -2064,30 +2630,99 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<String> statementRefusal(String operation, String statement, Map<String, String> names,
                                              boolean partitioned) {
+        if (!enforces()) {
+            return Optional.empty();
+        }
+        return serviceRequestRefusal(RequestResources.statementRequests(operation, statement, names, partitioned,
+                requestPartition(), requestRegion(), requestContext.getAccountId()));
+    }
+
+    /**
+     * As {@link #statementRefusal}, for one request the operation's service makes as the caller: Athena writing a
+     * statement's result to the caller's output location.
+     */
+    public Optional<String> serviceRequestRefusal(String action, String resource) {
+        return serviceRequestRefusal(action, resource, Map.of());
+    }
+
+    /**
+     * {@link #serviceRequestRefusal(String, String)}, for a request that carries the condition keys
+     * {@code requestKeys} itself, such as the tags of what it creates.
+     */
+    public Optional<String> serviceRequestRefusal(String action, String resource,
+                                                  Map<String, List<String>> requestKeys) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                requestConnection(), requestKeys);
+    }
+
+    /**
+     * {@link #serviceRequestRefusal(String, String)} for the caller of the current request, to be asked on any thread
+     * and after the request was answered: a query learns some of what it writes only while it runs. The connection the
+     * request arrived on still gives the condition keys, its source address among them.
+     */
+    public BiFunction<String, String, Optional<String>> serviceRequestCheck() {
+        if (!enforces()) {
+            return (action, resource) -> Optional.empty();
+        }
+        String accountId = requestContext.getAccountId();
+        String region = requestRegion();
+        String accessKeyId = requestContext.getAccessKeyId();
+        String sessionToken = requestContext.getSessionToken();
+        RequestConnection connection = requestConnection();
+        return (action, resource) -> RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
+                () -> serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                        connection));
+    }
+
+    private String requestRegion() {
+        return RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
+    }
+
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests) {
+        return serviceRequestRefusal(requests, requestConnection());
+    }
+
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
+                                                   RequestConnection connection) {
+        return serviceRequestRefusal(requests, connection, Map.of());
+    }
+
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests,
+                                                   RequestConnection connection,
+                                                   Map<String, List<String>> requestKeys) {
         String akid = requestContext.getAccessKeyId();
-        if (!config.services().iam().enforcementEnabled() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
+        if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
         }
         String accountId = requestContext.getAccountId();
+        // A service's key is decided by each resource's policy alone, as filter() decides it.
+        Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
+        if (serviceKey.isPresent()) {
+            return requests.stream()
+                    .filter(request -> !serviceAllowed(serviceKey.get(), request.action(), request.resource(),
+                            requestKeys))
+                    .findFirst().map(request -> accessDeniedMessage(request.action()));
+        }
         Caller caller = callerOf(akid, accountId, clock.instant(), false);
         if (caller == null) {
             return Optional.empty();
         }
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
-        for (RequestResources.StatementRequest request : RequestResources.statementRequests(operation, statement,
-                names, partitioned, requestPartition(), region, accountId)) {
-            Map<String, List<String>> context = new HashMap<>();
-            caller.arns().ifPresent(arns -> arns.putPrincipalKeys(context));
-            IamConditionContextResolver.putForwardedCallValues(context);
+        String region = requestRegion();
+        for (RequestResources.StatementRequest request : requests) {
+            Map<String, List<String>> callContext = new HashMap<>(requestKeys);
+            caller.arns().ifPresent(arns -> arns.putPrincipalKeys(callContext));
+            IamConditionContextResolver.putForwardedCallValues(callContext);
+            Map<String, List<String>> context = conditionContextResolver.withResourceContext(callContext,
+                    request.action(), request.resource());
             Decided decided = decideAs(caller, accountId, region, request.action(), request.resource(), context,
-                    null, null, requestConnection());
+                    null, null, connection);
             if (decided.decision() != Decision.DENY) {
                 continue;
             }
-            LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}, which its service makes as the caller",
-                    loggable(akid), request.action(), loggable(request.resource()));
-            String user = caller.arns().map(CallerArns::callerArn).orElseGet(() ->
-                    keyUserArn(accountId, akid));
+            String user = callerArn(caller.arns().orElse(null), accountId, akid);
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}, which its service makes as "
+                    + "the caller", loggable(akid), loggable(user), loggable(request.action()),
+                    loggable(request.resource()));
             String reason = AccessDeniedMessages.reason(decided.explained().refusal(), caller.context(),
                     iamService.heldPolicies(akid).orElse(null), request.action());
             return Optional.of(AccessDeniedMessages.notAuthorized(user, request.action(), request.resource(), reason));
@@ -2142,16 +2777,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The access denied message for a request a policy refused: the caller, the action, the resource and the policy
-     * type that refused it, as the decision record names it ({@link DecisionRecord#refusal}). "Most access denied
-     * error messages appear in the format User: user is not authorized to perform: action on resource: resource
-     * because context" (IAM User Guide, "Access denied error message examples").
+     * type that refused it, as the decision record names it ({@link DecisionRecord#refusal}), in the form the API the
+     * request reached words it in ({@link AccessDeniedForms}), and otherwise as most do: "Most access denied error
+     * messages appear in the format User: user is not authorized to perform: action on resource: resource because
+     * context" (IAM User Guide, "Access denied error message examples").
      */
-    private String policyRefusal(CallerContext caller, String akid, String accountId, String action, String resource,
+    private String policyRefusal(ContainerRequestContext ctx, String credentialScope, CallerContext caller,
+                                 String akid, String accountId, String action, String resource,
                                  DecisionRecord decided) {
-        String callerArn = caller.principalArn() != null ? caller.principalArn() : keyUserArn(accountId, akid);
-        return AccessDeniedMessages.notAuthorized(callerArn, action, resource,
-                AccessDeniedMessages.reason(decided.refusal(), caller, iamService.heldPolicies(akid).orElse(null),
-                        action));
+        String callerArn = callerArn(caller, accountId, akid);
+        String reason = AccessDeniedMessages.reason(decided.refusal(), caller,
+                iamService.heldPolicies(akid).orElse(null), action);
+        String operation = resolvedOperation(ctx);
+        RequestResources.Api api = operation == null ? null : RequestResources.requestApi(operation, ctx);
+        return AccessDeniedForms.message(credentialScope, api, RequestResources.queryWire(ctx), callerArn, action,
+                        resource, reason)
+                .orElseGet(() -> AccessDeniedMessages.notAuthorized(callerArn, action, resource, reason));
     }
 
     /** Whether both accounts belong to one organization. */
@@ -2160,6 +2801,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .map(PrincipalOrganization.OrganizationContext::organizationId);
         return organization.isPresent() && organization.equals(iamService.organizationContextOf(otherAccountId)
                 .map(PrincipalOrganization.OrganizationContext::organizationId));
+    }
+
+    /** The ARN a refusal names {@code caller} by: its principal's, or {@link #keyUserArn} when it has none. */
+    private String callerArn(CallerContext caller, String accountId, String akid) {
+        return caller.principalArn() != null ? caller.principalArn() : keyUserArn(accountId, akid);
+    }
+
+    /** As {@link #callerArn(CallerContext, String, String)}, for the ARNs IAM resolved for the key, null for none. */
+    private String callerArn(CallerArns callerArns, String accountId, String akid) {
+        return callerArns != null ? callerArns.callerArn() : keyUserArn(accountId, akid);
     }
 
     /** The user ARN a message names a caller by when IAM resolves no ARN for its key: the key in the user's place. */
@@ -2199,15 +2850,45 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The account that owns {@code resource}, as {@link ResourcePolicyProviders#ownerAccount} answers, except for
-     * another account's resource that supplies no policy and that the service of {@code namespace} acts on in that
-     * account (a RAM invitation sent to the caller, an SSM document another account owns): whether the caller may use
-     * it is then the handler's to answer after the check, as {@link StoredResourceArns#reachedInItsAccount} says, so
-     * the request is judged within the caller's account.
+     * another account's resource that no resource-based policy can give {@code action} on, as the vendored
+     * {@link ResourcePolicyRequirements#givenByNoPolicy} says ("Systems Manager doesn't support resource-based
+     * policies"), and that the service of {@code namespace} acts on in that account (a RAM invitation sent to the
+     * caller, an SSM document another account owns), as {@link StoredResourceArns#reachedInItsAccount} looks it up:
+     * that account has no policy to judge the request by, its service sharing the resource by its own means, so the
+     * request is judged within the caller's account and the handler answers whether it was shared.
      */
-    private String resourceOwner(String namespace, List<ResourcePolicyProvider.ResourcePolicy> policies,
+    private String resourceOwner(String namespace, String action, List<ResourcePolicyProvider.ResourcePolicy> policies,
                                  String resource, String accountId) {
-        return policies.isEmpty() && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
+        boolean noPolicy = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .allMatch(document -> document == null || document.isBlank());
+        return noPolicy && ResourcePolicyRequirements.givenByNoPolicy(action, resource)
+                && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
                 ? null : ResourcePolicyProviders.ownerAccount(policies, resource);
+    }
+
+    /**
+     * Whether {@code resource} belongs to an account other than {@code accountId}, as {@link #resourceOwner} reads its
+     * owner from the policies the providers of {@code namespace} give it for {@code action}, a provider giving a
+     * resource it holds with its owner whether or not a policy is set on it ({@link ResourcePolicyProvider#attached}).
+     * A resource no provider holds is not: no account has a policy on it to grant or refuse the request, as on one the
+     * request makes for another account (IAM's CreateDelegationRequest "Creates a delegation request for a customer's
+     * AWS account"), which the caller's own side decides. The policies are resolved once for the request {@code ctx}, which the check
+     * of the request reads after it; null for a check made off a request.
+     */
+    private boolean ownedByAnotherAccount(ContainerRequestContext ctx, String namespace, String action,
+                                          String resource, String accountId) {
+        List<ResourcePolicyProvider.ResourcePolicy> policies = resolveResourcePolicies(ctx, namespace, action,
+                resource);
+        return !policies.isEmpty()
+                && ownedByAnother(resourceOwner(namespace, action, policies, resource, accountId), accountId);
+    }
+
+    /**
+     * Whether {@code owner}, a resource's owning account where one is known, is an account other than
+     * {@code accountId}.
+     */
+    private static boolean ownedByAnother(String owner, String accountId) {
+        return owner != null && !owner.equals(accountId);
     }
 
     /** The connection the request being checked arrived on, or null for a check made off a request. */
@@ -2216,10 +2897,107 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * {@code connection}, made through the VPC endpoint the route of its client sends a request for {@code action}
+     * called in {@code region} through ({@link RequestEndpoints#route}); as it is for a filter that routes none.
+     */
+    private RequestConnection routed(RequestConnection connection, String action, String region) {
+        return requestEndpoints == null ? connection : requestEndpoints.route(connection, action, region);
+    }
+
+    /** Whether {@code connection}, routed for {@code action} called in {@code region}, is made through an endpoint. */
+    private boolean throughEndpoint(RequestConnection connection, String action, String region) {
+        RequestConnection routedConnection = routed(connection, action, region);
+        return routedConnection != null && routedConnection.endpoint() != null;
+    }
+
+    /**
+     * Whether the request being checked, for {@code action} on {@code resources}, signed for {@code region}, is made
+     * through an endpoint: on any resource, routed in the Region it is called in ({@link #regionCalled}).
+     */
+    private boolean throughEndpoint(String action, List<String> resources, String region) {
+        if (resources.isEmpty()) {
+            return throughEndpoint(requestConnection(), action, region);
+        }
+        return resources.stream()
+                .anyMatch(resource -> throughEndpoint(requestConnection(), action,
+                        regionCalled(action, resource, region)));
+    }
+
+    /**
+     * The Region a request for {@code action} on {@code resource}, signed for {@code region}, is called in, which its
+     * connection is routed in and the keys that take the Region called hold: the resource's own for a service that
+     * serves a resource only at its Region's endpoint ({@link IamGlobalConditionKeys#calledInResourceRegion}), as S3
+     * routes it, so a URL presigned for another Region is made through the endpoint of its bucket's and is called in
+     * the bucket's Region; {@code region} otherwise, and when the resource's is not known.
+     */
+    private String regionCalled(String action, String resource, String region) {
+        if (resource == null || !calledInResourceRegion(action)) {
+            return region;
+        }
+        String resourceRegion = ResourcePolicyProviders.resourceRegion(resourcePolicyProviders,
+                IamAuthorizedActions.namespaceOf(action.split(":", 2)[0]), resource);
+        return resourceRegion == null ? region : resourceRegion;
+    }
+
+    /**
+     * The Region the request being checked, for {@code action} on {@code resources}, signed for {@code region}, is
+     * called in: that of the first of its resources called in another ({@link #regionCalled}), and {@code region}
+     * when none is.
+     */
+    private String regionCalled(String action, List<String> resources, String region) {
+        for (String resource : resources) {
+            String calledIn = regionCalled(action, resource, region);
+            if (!region.equals(calledIn)) {
+                return calledIn;
+            }
+        }
+        return region;
+    }
+
+    /**
+     * Whether {@code action}'s service serves a resource only at the endpoint of the resource's own Region
+     * ({@link IamGlobalConditionKeys#calledInResourceRegion}).
+     */
+    private static boolean calledInResourceRegion(String action) {
+        return IamGlobalConditionKeys.calledInResourceRegion(IamAuthorizedActions.namespaceOf(action.split(":", 2)[0]));
+    }
+
+    /**
+     * {@code decided}, with the policy of the VPC endpoint the request was made through deciding beside the others
+     * ({@link #endpointRefusal}): a refusal names the VPC endpoint policy.
+     * As decided for a request made through no endpoint, and for one another policy explicitly denies.
+     */
+    private DecisionRecord withEndpointPolicy(DecisionRecord decided, RequestConnection connection,
+                                              RequestPrincipal principal, String action, String resource,
+                                              Map<String, List<String>> context) {
+        if (decided.outcome() == Outcome.EXPLICIT_DENY) {
+            return decided;
+        }
+        Outcome refused = endpointRefusal(connection, principal, action, resource, context);
+        if (refused == null || refused == Outcome.IMPLICIT_DENY && decided.outcome() != Outcome.ALLOW) {
+            return decided;
+        }
+        return new DecisionRecord(refused, PolicyLayer.VPC_ENDPOINT, null,
+                new Refusal(refused, PolicyLayer.VPC_ENDPOINT, null));
+    }
+
+    /**
+     * How the policy of the VPC endpoint the request was made through refuses it ({@link RequestEndpoint#refusal});
+     * null when it allows it, or the request was made through no endpoint.
+     */
+    private Outcome endpointRefusal(RequestConnection connection, RequestPrincipal principal, String action,
+                                    String resource, Map<String, List<String>> context) {
+        RequestEndpoint endpoint = connection == null ? null : connection.endpoint();
+        return endpoint == null ? null : endpoint.refusal(evaluator, principal, action, resource, context);
+    }
+
+    /**
      * The decision on {@code action} on {@code resource} for {@code caller}, and the context it was made in: the
      * resource's own policy decides beside the caller's, both having to allow across accounts. Without a
      * {@code resourcePolicyDecision} of the caller's own, the policies are resolved here through
-     * {@link ResourcePolicyProvider}, under the account they belong to. {@code connection} gives the context its keys
+     * {@link ResourcePolicyProvider}, under the account they belong to. The grants on the resource decide beside its
+     * policy either way ({@link ResourcePolicyProviders#withGrants}): a copy's source S3 decided the bucket policy of
+     * is still shared by its ACL. {@code connection} gives the context its keys
      * ({@link IamConditionContextResolver#putConnectionKeys}).
      */
     private Decided decideAs(Caller caller, String accountId, String region, String action, String resource,
@@ -2236,30 +3014,33 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resourcePolicyScope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = resolveResourcePolicies(
                     resourcePolicyScope, action, resource);
-            effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, resourcePolicies, resource, accountId);
+            effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, action, resourcePolicies, resource,
+                    accountId);
             policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
                     .toList();
         }
+        String calledIn = regionCalled(action, resource, region);
         Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
-                conditionContext, resource, region, accountId, effectiveOwnerAccountId, action);
-        IamConditionContextResolver.putConnectionKeys(effectiveContext, connection);
-        if (effectiveDecision == null) {
-            RequestPrincipal principal = RequestPrincipal.caller(caller.arns().orElse(null));
-            effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator,
-                    IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
-                            policyDocs.isEmpty() ? null : policyDocs, principal, action, resource, effectiveContext),
-                            !policyDocs.isEmpty(), resource),
-                    principal, action, resource, effectiveContext, null);
-        }
+                conditionContext, resource, calledIn, accountId, effectiveOwnerAccountId, action);
+        RequestConnection routedConnection = routed(connection, action, calledIn);
+        IamConditionContextResolver.putConnectionKeys(effectiveContext, routedConnection, action);
+        RequestPrincipal principal = RequestPrincipal.caller(caller.arns().orElse(null));
+        ResourcePolicyDecision policyDecision = effectiveDecision != null ? effectiveDecision
+                : IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                        policyDocs.isEmpty() ? null : policyDocs, principal, action, resource, effectiveContext),
+                        !policyDocs.isEmpty(), resource);
+        effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator, policyDecision,
+                principal, action, resource, effectiveContext, null);
 
         ResourceAccountRelationship accountRelationship = effectiveOwnerAccountId == null
                 || accountId.equals(effectiveOwnerAccountId)
                 ? ResourceAccountRelationship.SAME_ACCOUNT
                 : ResourceAccountRelationship.CROSS_ACCOUNT;
-        return new Decided(evaluator.explain(caller.context(), effectiveDecision, accountRelationship,
-                action, resource, effectiveContext), effectiveOwnerAccountId);
+        return new Decided(withEndpointPolicy(evaluator.explain(caller.context(), effectiveDecision,
+                accountRelationship, action, resource, effectiveContext), routedConnection, principal, action,
+                resource, effectiveContext), effectiveOwnerAccountId);
     }
 
     /**
@@ -2290,7 +3071,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private void emitS3DenialIfApplicable(String akid, String resource, ContainerRequestContext ctx, String region,
                                           String denyMessage) {
-        String operation = ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
+        String operation = resolvedOperation(ctx);
         try {
             if (operation == null || !operation.startsWith("s3:")) {
                 return;
@@ -2391,6 +3172,50 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * Decides a request signed with a key standing for an AWS service acting for one of its resources
+     * ({@link ServicePrincipalKeys}) as AWS decides the call the service makes: by each target's resource policy alone,
+     * for the service principal, with {@code aws:SourceArn} and {@code aws:SourceAccount} the key's resource
+     * ({@link ServiceCallAuthorizer}). The key reaches only the actions the guides give the service on the target's
+     * namespace (the generated service grants, {@link IamAuthorizedActions#grantedTo}); any other action, and a request
+     * that names no resource, is denied.
+     */
+    private void decideServiceCall(ContainerRequestContext ctx, ServicePrincipalKeys.Key key, String action,
+                                   String credentialScope, String operation, String region, String accountId) {
+        List<String> resources = granted(key, action) ? resolveResourceArns(credentialScope,
+                targetResources(credentialScope, operation, ctx, region, accountId)) : List.of();
+        Map<String, List<String>> requestKeys = resources.isEmpty() ? null
+                : conditionContextResolver.resolve(credentialScope, action, ctx);
+        Map<String, List<String>> keys = requestKeys == null ? Map.of() : requestKeys;
+        if (resources.isEmpty() || !resources.stream().allMatch(resource -> serviceAllowed(key, action, resource,
+                keys))) {
+            ctx.abortWith(accessDeniedForRequest(action == null ? "Unknown" : action, credentialScope, ctx));
+        }
+    }
+
+    /** Whether the guides give the service {@code key} stands for {@code action} (the generated service grants). */
+    private static boolean granted(ServicePrincipalKeys.Key key, String action) {
+        return action != null && action.indexOf(':') > 0 && IamAuthorizedActions.grantedTo(key.service(),
+                action.substring(0, action.indexOf(':'))).stream().anyMatch(action::equalsIgnoreCase);
+    }
+
+    /**
+     * Whether the service {@code key} stands for may perform {@code action} on {@code resource}, an action the guides
+     * give it ({@link #granted}): the resource's policy decides alone, for the service principal acting for the key's
+     * source ({@link ServiceCallAuthorizer}).
+     */
+    private boolean serviceAllowed(ServicePrincipalKeys.Key key, String action, String resource,
+                                   Map<String, List<String>> requestKeys) {
+        boolean allowed = granted(key, action) && resource != null
+                && new ServiceCallAuthorizer(config, evaluator, resourcePolicyProviders).authorize(key.service(),
+                action, resource, key.sourceArn(), key.sourceAccount(), requestKeys) == Decision.ALLOW;
+        if (!allowed) {
+            LOG.infov("IAM enforcement DENY: {0} acting for {1}, action={2} resource={3}", key.service(),
+                    key.sourceArn(), action, loggable(resource));
+        }
+        return allowed;
+    }
+
+    /**
      * The targets of a request, which the table of request resources reads on {@code operation}, the one the request
      * is dispatched as, for a namespace it reads (see {@link RequestResources}).
      */
@@ -2484,6 +3309,31 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private List<ResourcePolicyProvider.ResourcePolicy> resolveResourcePolicies(
             String credentialScope, String action, String resourceArn) {
         return ResourcePolicyProviders.policiesFor(resourcePolicyProviders, credentialScope, action, resourceArn);
+    }
+
+    /**
+     * {@link #resolveResourcePolicies(String, String, String)}, resolved once for each credential scope, action and
+     * resource of the request {@code ctx}, which holds them: whether an account root's resource is another account's
+     * and the check of the request that follows read the same policies. Resolved each time for a check made off a
+     * request ({@code ctx} null).
+     */
+    private List<ResourcePolicyProvider.ResourcePolicy> resolveResourcePolicies(
+            ContainerRequestContext ctx, String credentialScope, String action, String resourceArn) {
+        if (ctx == null) {
+            return resolveResourcePolicies(credentialScope, action, resourceArn);
+        }
+        Map<List<String>, List<ResourcePolicyProvider.ResourcePolicy>> resolved = new HashMap<>();
+        if (ctx.getProperty(RESOLVED_POLICIES_PROPERTY) instanceof ResolvedPolicies held) {
+            resolved = held.byRequest();
+        } else {
+            ctx.setProperty(RESOLVED_POLICIES_PROPERTY, new ResolvedPolicies(resolved));
+        }
+        return resolved.computeIfAbsent(Arrays.asList(credentialScope, action, resourceArn),
+                key -> resolveResourcePolicies(credentialScope, action, resourceArn));
+    }
+
+    /** The resource policies a request resolved, by credential scope, action and resource. */
+    private record ResolvedPolicies(Map<List<String>, List<ResourcePolicyProvider.ResourcePolicy>> byRequest) {
     }
 
     /**
@@ -2651,7 +3501,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** An error in S3 Control's own envelope, as {@link #s3ControlXmlAccessDenied} answers a denial. */
     private static Response s3ControlXmlError(String code, String message, int status) {
-        String requestId = UUID.randomUUID().toString();
+        String requestId = AwsRequestIds.current();
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)

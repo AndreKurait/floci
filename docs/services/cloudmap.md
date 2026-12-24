@@ -29,8 +29,14 @@ returns `NamespaceNotFound`, `ServiceNotFound`, `OperationNotFound` or
 `ResourceNotFoundException` for one created in another region. A record stored
 before Floci recorded its region is answered in every region.
 
-`ListNamespaces`, `ListServices`, and `ListOperations` accept `MaxResults` from
-1 to 100 (default 100) and an opaque `NextToken`. Final and empty collections
+CloudFormation uses the stack Region for namespace and service updates, tags,
+rollback and deletion. ECS instance cleanup and Service Connect target refresh
+use the owning resource's Region. HTTP API private integrations discover only
+services in the API's Region; a service ARN from another Region cannot supply
+a backend. DNS queries carry no Region and retain the behavior described below.
+
+`ListNamespaces`, `ListServices`, `ListOperations`, and `ListInstances` accept
+`MaxResults` from 1 to 100 (default 100) and an opaque `NextToken`. Final and empty collections
 omit the token. Tokens are scoped to the action, account, region, and effective
 filters; changing the page size while continuing is supported. Invalid or
 oversized tokens (over 4096 characters) return `InvalidInput`.

@@ -147,19 +147,21 @@ AWS::Events::EventBus	own
 AWS::Events::EventBusPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
+AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet
-AWS::IAM::ManagedPolicy	unchecked:replaying the previous properties is not checked yet
-AWS::IAM::Policy	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::ManagedPolicy	own
+AWS::IAM::Policy	own
 AWS::IAM::Role	own
+AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
-AWS::IoT::Policy	unchecked:replaying the previous properties is not checked yet
-AWS::IoT::Thing	unchecked:replaying the previous properties is not checked yet
-AWS::IoT::TopicRule	unchecked:replaying the previous properties is not checked yet
+AWS::IoT::Policy	replay
+AWS::IoT::Thing	replay
+AWS::IoT::TopicRule	replay
 AWS::KMS::Alias	unchecked:replaying the previous properties is not checked yet
 AWS::KMS::Key	own
 AWS::Kinesis::Stream	none:the update cannot clear every property
@@ -173,6 +175,7 @@ AWS::Lambda::LayerVersion	none:no property is updated in place
 AWS::Lambda::MicrovmImage	unchecked:replaying the previous properties is not checked yet
 AWS::Lambda::NetworkConnector	own
 AWS::Lambda::Permission	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::ResourcePolicy	own
 AWS::Lambda::Url	none:the update cannot clear every property
 AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
@@ -181,6 +184,7 @@ AWS::Lambda::WebFunctionRevision	none:no property is updated in place
 AWS::Logs::LogGroup	unchecked:replaying the previous properties is not checked yet
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
+AWS::MWAA::Environment	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::Organizations::Account	none:the update keeps a property the template drops
 AWS::Organizations::Organization	none:the update keeps a property the template drops
@@ -208,6 +212,8 @@ AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
 AWS::S3::Bucket	own
 AWS::S3::BucketPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::S3Tables::Namespace	own
+AWS::S3Tables::TableBucket	own
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
 AWS::SES::ConfigurationSet	own
@@ -230,14 +236,15 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own
 AWS::Signer::SigningProfile	own
+AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own
 AWS::VerifiedPermissions::Policy	own
 AWS::VerifiedPermissions::PolicyStore	own
 AWS::VerifiedPermissions::PolicyTemplate	own
-AWS::WAFv2::IPSet	unchecked:replaying the previous properties is not checked yet
+AWS::WAFv2::IPSet	replay
 AWS::WAFv2::LoggingConfiguration	own
-AWS::WAFv2::WebACL	unchecked:replaying the previous properties is not checked yet
+AWS::WAFv2::WebACL	replay
 AWS::WAFv2::WebACLAssociation	own
 Custom::DynamoDBReplica	none:no property is updated in place
