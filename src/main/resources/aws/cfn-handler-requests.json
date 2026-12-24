@@ -1153,13 +1153,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "CustomerGatewayId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "CustomerGatewayId"
+            }
           }
         ]
       }
@@ -1188,13 +1194,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "DhcpOptionsId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "DhcpOptionsId"
+            }
           }
         ]
       }
@@ -1321,13 +1333,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -1356,13 +1374,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -1455,7 +1479,10 @@
           },
           {
             "action": "ec2:MonitorInstances",
-            "call": "ec2:MonitorInstances"
+            "call": "ec2:MonitorInstances",
+            "members": {
+              "InstanceIds[]": "InstanceId"
+            }
           },
           {
             "action": "ec2:AttachVolume",
@@ -1471,33 +1498,51 @@
           },
           {
             "action": "ec2:StartInstances",
-            "call": "ec2:StartInstances"
+            "call": "ec2:StartInstances",
+            "members": {
+              "InstanceIds[]": "InstanceId"
+            }
           },
           {
             "action": "ec2:StopInstances",
-            "call": "ec2:StopInstances"
+            "call": "ec2:StopInstances",
+            "members": {
+              "InstanceIds[]": "InstanceId"
+            }
           },
           {
             "action": "ec2:UnmonitorInstances",
-            "call": "ec2:UnmonitorInstances"
+            "call": "ec2:UnmonitorInstances",
+            "members": {
+              "InstanceIds[]": "InstanceId"
+            }
           }
         ],
         "delete": [
           {
             "action": "ec2:TerminateInstances",
-            "call": "ec2:TerminateInstances"
+            "call": "ec2:TerminateInstances",
+            "members": {
+              "InstanceIds[]": "InstanceId"
+            }
           }
         ],
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "InstanceId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "InstanceId"
+            }
           }
         ]
       }
@@ -1530,13 +1575,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -1565,13 +1616,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "InternetGatewayId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "InternetGatewayId"
+            }
           }
         ]
       }
@@ -1706,13 +1763,19 @@
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "NatGatewayId"
+            }
           }
         ],
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "NatGatewayId"
+            }
           }
         ]
       }
@@ -1744,13 +1807,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -1858,13 +1927,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -1987,13 +2062,19 @@
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "PrefixListId"
+            }
           }
         ],
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "PrefixListId"
+            }
           }
         ]
       }
@@ -2064,13 +2145,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "RouteTableId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "RouteTableId"
+            }
           }
         ]
       }
@@ -2151,13 +2238,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       },
@@ -2333,13 +2426,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "SubnetId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "SubnetId"
+            }
           }
         ]
       }
@@ -2437,13 +2536,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -2502,13 +2607,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -2540,13 +2651,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "TransitGatewayAttachmentId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "TransitGatewayAttachmentId"
+            }
           }
         ]
       }
@@ -2605,13 +2722,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "TransitGatewayRouteTableId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "TransitGatewayRouteTableId"
+            }
           }
         ]
       }
@@ -2701,33 +2824,46 @@
           },
           {
             "action": "ec2:DeleteTransitGatewayVpcAttachment",
-            "call": "ec2:DeleteTransitGatewayVpcAttachment"
+            "call": "ec2:DeleteTransitGatewayVpcAttachment",
+            "members": {
+              "TransitGatewayAttachmentId": "Id"
+            }
           },
           {
             "action": "ec2:ModifyTransitGatewayVpcAttachment",
             "call": "ec2:ModifyTransitGatewayVpcAttachment",
             "members": {
               "AddSubnetIds[]": "AddSubnetIds",
-              "RemoveSubnetIds[]": "RemoveSubnetIds"
+              "RemoveSubnetIds[]": "RemoveSubnetIds",
+              "TransitGatewayAttachmentId": "Id"
             }
           }
         ],
         "delete": [
           {
             "action": "ec2:DeleteTransitGatewayVpcAttachment",
-            "call": "ec2:DeleteTransitGatewayVpcAttachment"
+            "call": "ec2:DeleteTransitGatewayVpcAttachment",
+            "members": {
+              "TransitGatewayAttachmentId": "Id"
+            }
           }
         ],
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -2775,13 +2911,19 @@
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "VpcId"
+            }
           }
         ],
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "VpcId"
+            }
           }
         ]
       }
@@ -2891,13 +3033,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -2946,13 +3094,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "ServiceId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "ServiceId"
+            }
           }
         ]
       }
@@ -3160,13 +3314,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
           }
         ]
       }
@@ -3223,13 +3383,19 @@
         "tag": [
           {
             "action": "ec2:CreateTags",
-            "call": "ec2:CreateTags"
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "VolumeId"
+            }
           }
         ],
         "untag": [
           {
             "action": "ec2:DeleteTags",
-            "call": "ec2:DeleteTags"
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "VolumeId"
+            }
           }
         ]
       }

@@ -76,7 +76,8 @@ or the URL of (`Queues`, for `QueueUrl`), letter case aside. For a create or a d
 gives the variable named after the type (`StreamName`, of a Stream). A create reads every property. Any other operation
 has the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property
 and the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves
-out a member no property gives, and an update's reads the type's other properties too.
+out a member no property gives, and an update's reads the type's other properties too. An identifier that is an ID also
+gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`).
 
 `conditions` are the other members of a create that condition keys read (`AlarmActions`, by `cloudwatch:AlarmActions`),
 each a top-level member of the request's body given by the property of its own name. A key read from a header, from
@@ -188,6 +189,11 @@ ENDPOINT_PERMISSIONS = {
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePermissions.html",
     "needs": "ec2:ModifyVpcEndpointServicePermissions"}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
+TRANSIT_GATEWAY_ATTACHMENT = {
+    # "Id": "The ID of the attachment", which "TransitGatewayAttachmentId" is in the requests on it.
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+            "aws-resource-ec2-transitgatewayvpcattachment.html",
+    "members": {"TransitGatewayAttachmentId": "Id"}}
 PAGES = {
     # "Required permissions: kms:CreateKey (IAM policy)", of a request whose Policy is the key policy.
     ("AWS::KMS::Key", CREATE): {
@@ -220,6 +226,8 @@ PAGES = {
         "own": {"AccessPolicies": ("es:UpdateDomainConfig",)}},
     ("AWS::EC2::SecurityGroup", CREATE): {"page": GROUP_RULES, "own": INBOUND},
     ("AWS::EC2::SecurityGroup", UPDATE): {"page": GROUP_RULES, "own": INBOUND | OUTBOUND},
+    ("AWS::EC2::TransitGatewayVpcAttachment", UPDATE): TRANSIT_GATEWAY_ATTACHMENT,
+    ("AWS::EC2::TransitGatewayVpcAttachment", DELETE): TRANSIT_GATEWAY_ATTACHMENT,
     ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
@@ -475,7 +483,9 @@ class Needs:
         alone = page.get("alone")
         members = {member: name for each in naming for member, name in
                    {**giving(each, properties, False), **giving(each, identifier, single)}.items()
-                   if alone in (None, name)} | page.get("members", {})
+                   if alone in (None, name)}
+        members |= {member: name for member, name in page.get("members", {}).items()
+                    if any(member in each for each in naming)}
         if operation in VERBS:
             # `Name` or `Id` alone is the type's own: `StreamName` of a Stream, `SecurityGroupId` of a SecurityGroup.
             own = {noun + name.lower(): name for noun in nouns(resource_type) for name in ("Name", "Id")
@@ -483,6 +493,9 @@ class Needs:
             known = {variable for each in naming for member, variable in each.items() if member in members}
             members |= {member: own[variable.lower()] for each in naming for member, variable in each.items()
                         if variable not in known and variable.lower() in own}
+        listed = self.requests[call].get("targets", {}).get("member")
+        if listed and operation != CREATE and len(identifier) == 1 and identifier[0].endswith("Id"):
+            members[listed] = identifier[0]
         named = {step for member in members for step in (member, member.split(".")[0])}
         read = conditions(self.condition_keys.get(call, {}), named, properties) if operation == CREATE else {}
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}

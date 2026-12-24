@@ -370,6 +370,28 @@ def test_a_page_says_what_gives_a_member_named_apart_and_the_other_request_is_as
     assert needed["delete"][0]["members"] == {"Target": "ThingArn"}
 
 
+def test_ids_listed_whatever_they_are_of_are_the_resources():
+    entry = {"handlers": {"create": ["test:CreateThing"], "update": ["test:TagThings"]}, "identifier": ["Id"],
+             "tagging": {"property": "/properties/Tags", "permissions": ["test:TagThings"]}}
+    listing = {"action": "test:TagThings", "types": ["thing"], "resources": [], "targets": {"member": "Resources[]"}}
+
+    built = r.build({"types": {}, "unread": []}, {"types": {THING: entry}}, {"operations": {"test:TagThings": listing}},
+                    {"members": {}}, {"writes": {}, "tagging": {"test": ["TagThings"]}, "permissions": {},
+                                      "unknown": {}}, {"operations": {}}, {THING: []}, services=("Test",))
+
+    assert built["types"][THING]["needs"]["tag"] == [
+        {"action": "test:TagThings", "call": "test:TagThings", "members": {"Resources[]": "Id"}}]
+
+
+def test_a_page_names_the_member_of_the_requests_that_have_it(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"members": {"JoinedThingId": "Id"}}})
+    operations = {"test:UpdateThing": [fill("JoinedThingId", "JoinedThingId")],
+                  "test:PutThingSize": [fill("Size", "Size")]}
+    needed, _ = needs({"update": list(operations)}, operations=operations, identifier=("Id",))
+
+    assert [need["members"] for need in needed["update"]] == [{"JoinedThingId": "Id"}, {"Size": "Size"}]
+
+
 def test_check_fails_on_a_changed_table(tmp_path):
     output = tmp_path / "requests.json"
     assert r.main(["--output", str(output)]) == 0
