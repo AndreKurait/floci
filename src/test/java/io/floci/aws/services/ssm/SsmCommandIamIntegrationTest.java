@@ -98,6 +98,18 @@ class SsmCommandIamIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"InstanceIds", "instanceids"})
+    void explicitInstanceDenyHoldsForANodeThatATargetNames(String key) throws Exception {
+        Fixture fixture = fixture();
+        try (SignedIamUsers.User user = user(List.of(
+                grant("Allow", "*"), grant("Deny", INSTANCE + fixture.instance())));
+             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
+            denied(() -> actor.sendCommand(request -> request.documentName(fixture.name())
+                    .targets(target -> target.key(key).values(fixture.instance()))));
+        }
+    }
+
     @Test
     void documentTagsRoundTripWithoutAliasingAParameter() throws Exception {
         Fixture fixture = fixture();
