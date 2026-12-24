@@ -178,6 +178,16 @@ public interface CfnResourceProvisioner {
         return Optional.empty();
     }
 
+    /**
+     * The requests, besides the delete itself, that the delete of {@code resource} makes of other operations of the
+     * service: the snapshot a {@code DeletionPolicy: Snapshot} takes of what it deletes. Each is an operation, as
+     * {@link CfnResourceAccess#require} names it, with the body it is made with; the caller asks for them before
+     * anything is deleted, where access is checked. Empty, the default, for a delete that makes none.
+     */
+    default Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        return Map.of();
+    }
+
     /** Most implementations delegate to {@code service.deleteX(physicalId, region)}. */
     default void delete(String resourceType, String physicalId, String region) {
         // no-op by default: some resource types have no backing delete

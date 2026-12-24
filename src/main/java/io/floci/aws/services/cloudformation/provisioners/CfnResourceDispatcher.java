@@ -683,14 +683,38 @@ public class CfnResourceDispatcher {
 
     /**
      * Why the stack operation being run may not have the handler of {@code resource} delete it, or empty when it may:
-     * nothing is deleted for a stub.
+     * nothing is deleted for a stub. The requests the delete makes besides itself, a snapshot taken first, are asked
+     * for too ({@link CfnResourceProvisioner#deleteRequests}): the handler's own permissions are met by any one of
+     * the actions it lists, so one of them being allowed says nothing of the snapshot.
      */
     public Optional<String> deleteRefusal(StackResource resource, String region) {
         return isStub(resource.getPhysicalId(), resource.getAttributes()) ? Optional.empty()
                 : handlers.refusal(resource.getResourceType(), Work.DELETE, resource.getPhysicalId(),
                         resource.getAttributes(), region)
                         .or(() -> registry.forType(resource.getResourceType())
-                                .flatMap(owner -> owner.deleteRefusal(resource, region)));
+                                .flatMap(owner -> owner.deleteRefusal(resource, region)))
+                        .or(() -> deleteRequestRefusal(resource, region));
+    }
+
+    private Optional<String> deleteRequestRefusal(StackResource resource, String region) {
+        if (!access.enforces()) {
+            return Optional.empty();
+        }
+        CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElse(null);
+        if (owner == null) {
+            return Optional.empty();
+        }
+        for (Map.Entry<String, JsonNode> request : owner.deleteRequests(resource, region).entrySet()) {
+            try {
+                access.require(request.getKey(), request.getValue(), region);
+            } catch (AwsException refused) {
+                if (!"AccessDenied".equals(refused.getErrorCode())) {
+                    throw refused;
+                }
+                return Optional.of(refused.getMessage());
+            }
+        }
+        return Optional.empty();
     }
 
     private static void requireDelete(Optional<String> refusal) {

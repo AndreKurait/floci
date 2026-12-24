@@ -7195,8 +7195,8 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Applies a resource's {@code DeletionPolicy}. {@code Retain} keeps the resource on every stack
      * operation; {@code RetainExceptOnCreate} keeps it too, except when the create that made it is
-     * rolled back. Every other value — including {@code Snapshot}, which floci cannot snapshot —
-     * falls through to a normal delete, matching the default.
+     * rolled back. Every other value falls through to the delete, which under {@code Snapshot} takes a snapshot first
+     * where the type's provisioner does so, and is a plain delete otherwise.
      *
      * @return {@code true} when the resource was kept and reported as {@code DELETE_SKIPPED}
      */

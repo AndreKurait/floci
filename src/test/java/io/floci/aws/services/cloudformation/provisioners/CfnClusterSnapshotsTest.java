@@ -76,4 +76,29 @@ class CfnClusterSnapshotsTest {
                     throw failure;
                 })));
     }
+
+    @Test
+    void aFinalSnapshotAlreadyTakenIsLeftAsItIs() {
+        AtomicInteger attempts = new AtomicInteger();
+
+        assertDoesNotThrow(() -> CfnClusterSnapshots.takeFinal("DB", "orders", "orders-abc", () -> {
+            attempts.incrementAndGet();
+            throw new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400);
+        }));
+
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    void aFinalSnapshotThatCannotBeTakenFailsTheDeleteWithTheReasonAndItsId() {
+        AwsException failure = assertThrows(AwsException.class,
+                () -> CfnClusterSnapshots.takeFinal("Neptune", "orders", "orders-abc", () -> {
+                    throw new AwsException("InvalidDBClusterStateFault", "not available", 400);
+                }));
+
+        assertEquals("InvalidDBClusterStateFault", failure.getErrorCode());
+        assertEquals(400, failure.getHttpStatus());
+        assertEquals("Could not take the final snapshot orders-abc of Neptune cluster orders, so it was not "
+                + "deleted: not available", failure.getMessage());
+    }
 }

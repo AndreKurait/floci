@@ -66,4 +66,16 @@ final class CfnClusterSnapshots {
             LOG.debugv("Snapshot {0} of {1} cluster {2} is already taken", snapshotId, kind, clusterId);
         }
     }
+
+    /**
+     * As {@link #take}, for the snapshot a delete takes first: one that cannot be taken fails the delete, with the
+     * reason in the message ({@link CfnFinalSnapshots#refused}).
+     */
+    static void takeFinal(String kind, String clusterId, String snapshotId, Runnable create) {
+        try {
+            take(kind, clusterId, snapshotId, create);
+        } catch (AwsException failure) {
+            throw CfnFinalSnapshots.refused(kind + " cluster", clusterId, snapshotId, failure);
+        }
+    }
 }

@@ -3323,6 +3323,11 @@ update removes the resource from the template, where it applies as on `DeleteSta
 | `Delete` (default) | deleted | deleted |
 | `Retain` | kept | kept |
 | `RetainExceptOnCreate` | kept | deleted |
+| `Snapshot` | snapshot taken, then deleted | snapshot taken, then deleted |
+
+`Snapshot` takes a snapshot only for the types named in the deviations below. A resource whose own create
+failed is undone by its provisioner with no snapshot, as nothing of it was ever available; a resource whose
+create completed gets its snapshot when the rollback of the stack's create deletes it.
 
 A kept resource is reported as `DELETE_SKIPPED` in `DescribeStackEvents` and does not fail the
 deletion — the stack still reaches `DELETE_COMPLETE` while the resource keeps existing. This also
@@ -3372,9 +3377,19 @@ Deviations from AWS to be aware of:
 - A delete that arrives during a create does not interrupt the resource being created; that
   resource finishes, and is then deleted with the rest.
 
-- `Snapshot` deletes the resource without taking a snapshot; floci takes one only for
-  `UpdateReplacePolicy: Snapshot` on an `AWS::RDS::DBInstance`, an `AWS::RDS::DBCluster`, an
-  `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster` or an `AWS::Neptune::DBCluster`. A cluster
+- `DeletionPolicy: Snapshot` takes a snapshot of an `AWS::RDS::DBInstance` that is not a cluster member, or of an
+  `AWS::RDS::DBCluster`, before the resource is deleted: by `DeleteStack`, when an update drops the resource from
+  the template, and when the rollback of a create or of an update deletes it. Any other type is deleted without
+  one. The resource is deleted only once its snapshot exists. A snapshot that cannot be taken (an RDS cluster of
+  an engine other than PostgreSQL, a cluster that is not available, a SQL Server instance) fails the delete with
+  the reason, naming the snapshot, and keeps the resource: it is reported `DELETE_FAILED`, and a retry of the
+  delete tries to take the snapshot again. The snapshot is named after the instance or cluster and its resource id, a cluster's cut
+  to the 63 characters an identifier may have, so a retry that finds it taken takes no second one and a later
+  resource of the same name gets its own. A resource already gone takes none. The stack's role needs
+  `rds:CreateDBSnapshot` or `rds:CreateDBClusterSnapshot` as well as the action that deletes the resource, which
+  is asked right before that resource is deleted; one that may not take the snapshot is left as it is.
+- `UpdateReplacePolicy: Snapshot` takes a snapshot only for an `AWS::RDS::DBInstance`, an `AWS::RDS::DBCluster`,
+  an `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster` or an `AWS::Neptune::DBCluster`. A cluster
   snapshot is taken before the displaced cluster is deleted, and a snapshot that cannot be taken (an RDS
   cluster of an engine other than PostgreSQL, a paused Redshift cluster, or a DocumentDB or Neptune cluster
   that is not available) keeps the cluster, which the stack retries deleting. The snapshot of an RDS,
