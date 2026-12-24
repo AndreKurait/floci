@@ -108,6 +108,8 @@ Each enabled log type gets the log group AWS gives it, `airflow-<name>-DAGProces
 
 The startup script's output (`startup_script_execution_<host>_<time>.log`) and pip's (`requirements_install_<host>_<time>.log`) go to `Scheduler`, `WebServer` and `Worker`, each if enabled, since Amazon MWAA runs both on all three. `Worker` gets nothing else: tasks run inside the scheduler, so what a worker would log is in `Scheduler`.
 
+With [IAM enforcement](iam.md) on, the streams are created and the lines written as the environment's execution role, which needs `logs:CreateLogStream` and `logs:PutLogEvents` on `airflow-<name>-*`, as in [the policy](https://docs.aws.amazon.com/mwaa/latest/userguide/mwaa-create-role.html) AWS gives it. The log groups are Amazon MWAA's to create and need nothing of the role. Lines it may not write are left out, and the environment runs on.
+
 A line is sent when its level is `LogLevel` or above, and one that names no level, such as a traceback's, goes with the line before it. The startup script's and pip's lines are always sent. A change through `UpdateEnvironment` applies to the next line, except that one to or from `DEBUG` replaces the containers, as Airflow logs at that level only when started with it. Lines arrive a few seconds after they are written. A log group you delete is created again only when you disable its log type and enable it again.
 
 ### Customer managed key (`KmsKey`)

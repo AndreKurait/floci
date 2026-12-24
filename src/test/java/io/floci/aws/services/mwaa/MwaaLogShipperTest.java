@@ -34,12 +34,16 @@ import static org.mockito.Mockito.verify;
 class MwaaLogShipperTest {
 
     private static final String CONTAINER = "0123456789abcdef";
+    private static final ContainerLogSink.Writer EXECUTION_ROLE = new ContainerLogSink.Writer("111111111111",
+            "arn:aws-cn:iam::111111111111:role/mwaa", "airflow-env.amazonaws.com",
+            "arn:aws-cn:airflow:cn-north-1:111111111111:environment/my-env");
 
     /** What the shipper sent, as {@code group|stream without its time|message}. */
     private final List<String> sent = new ArrayList<>();
     private final Set<String> groups = new LinkedHashSet<>();
     private final List<String> groupKeys = new ArrayList<>();
     private final Set<String> streams = new LinkedHashSet<>();
+    private final Set<String> refused = new LinkedHashSet<>();
     private final Environment environment = new Environment();
     private ContainerLogStreamer streamer;
     private MwaaLogShipper shipper;
@@ -47,10 +51,11 @@ class MwaaLogShipperTest {
     @BeforeEach
     void setUp() {
         streamer = Mockito.mock(ContainerLogStreamer.class);
-        shipper = new MwaaLogShipper(streamer, new RecordingSink(), new RegionResolver("us-east-1", "000000000000"));
+        shipper = new MwaaLogShipper(streamer, new RecordingSink(null), new RegionResolver("us-east-1", "000000000000"));
         environment.setName("my-env");
         environment.setAccountId("111111111111");
         environment.setArn("arn:aws-cn:airflow:cn-north-1:111111111111:environment/my-env");
+        environment.setExecutionRoleArn(EXECUTION_ROLE.roleArn());
         environment.setLoggingConfiguration(new LoggingConfiguration());
     }
 
@@ -103,6 +108,19 @@ class MwaaLogShipperTest {
                 "airflow-my-env-WebServer|webserver_0123456789ab|serving",
                 "airflow-my-env-Task|dag_id=d/attempt=1.log|a\nb",
                 "airflow-my-env-DAGProcessing|scheduler_d.py.log|parsed"), sent);
+    }
+
+    @Test
+    void aGroupTheExecutionRoleMayNotWriteGetsNothingAndTheOthersDo() {
+        enableAll("INFO");
+        refused.add("airflow-my-env-Scheduler");
+        Consumer<String> container = follow();
+
+        container.accept("[scheduler] scheduling");
+        container.accept("[scheduler] scheduling again");
+        container.accept("[dag-processor] parsing");
+
+        assertEquals(List.of("airflow-my-env-DAGProcessing|dag-processor-manager.log|parsing"), sent);
     }
 
     @Test
@@ -309,9 +327,15 @@ class MwaaLogShipperTest {
     }
 
     private final class RecordingSink implements ContainerLogSink {
+        private final Writer writer;
+
+        private RecordingSink(Writer writer) {
+            this.writer = writer;
+        }
+
         @Override
         public ContainerLogSink writingAs(Writer writer) {
-            throw new AssertionError("The environment's logs are written without a role");
+            return new RecordingSink(writer);
         }
 
         @Override
@@ -321,12 +345,14 @@ class MwaaLogShipperTest {
 
         @Override
         public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
+            assertNull(writer, "Amazon MWAA creates the log groups, not the execution role");
             groups.add(accountId + "/" + region + "/" + logGroup);
             groupKeys.add(kmsKeyArn);
         }
 
         @Override
         public void ensureStream(String accountId, String logGroup, String logStream, String region) {
+            assertEquals(EXECUTION_ROLE, writer);
             if (groups.contains(accountId + "/" + region + "/" + logGroup)) {
                 streams.add(logGroup + "|" + logStream);
             }
@@ -334,6 +360,10 @@ class MwaaLogShipperTest {
 
         @Override
         public void putEvents(String accountId, String logGroup, String logStream, List<Event> events, String region) {
+            assertEquals(EXECUTION_ROLE, writer);
+            if (refused.contains(logGroup)) {
+                throw new AwsException("AccessDeniedException", "not authorized", 400);
+            }
             if (!streams.contains(logGroup + "|" + logStream)) {
                 throw new AwsException("ResourceNotFoundException", "The specified log stream does not exist.", 400);
             }

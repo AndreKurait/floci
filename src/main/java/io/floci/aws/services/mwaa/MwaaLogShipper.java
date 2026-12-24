@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
@@ -185,8 +186,14 @@ public class MwaaLogShipper {
         levelsByEnvironment.remove(environment.getArn());
     }
 
-    /** Sends the lines of one container on. One reader at a time calls it. */
+    /**
+     * Sends the lines of one container on, as the execution role the container was started with: Airflow's own log
+     * handler writes them on Amazon MWAA, which has the role allow {@code logs:CreateLogStream} and
+     * {@code logs:PutLogEvents} (https://docs.aws.amazon.com/mwaa/latest/userguide/mwaa-create-role.html). One reader
+     * at a time calls it.
+     */
     private final class Follower {
+        private final ContainerLogSink asRole;
         private final String environmentArn;
         private final String environmentName;
         private final String accountId;
@@ -204,8 +211,12 @@ public class MwaaLogShipper {
         private final StringBuilder fileMessage = new StringBuilder();
         /** What the container's unmarked lines are from. */
         private String step;
+        private boolean refusalReported;
 
         private Follower(Environment environment, String containerId, String step) {
+            ServiceRole role = MwaaExecutionRole.assumedFor(environment);
+            this.asRole = sink.writingAs(new ContainerLogSink.Writer(role.accountId(), role.arn(),
+                    role.servicePrincipal(), role.sourceArn()));
             this.environmentArn = environment.getArn();
             this.environmentName = environment.getName();
             this.accountId = MwaaEnvironmentManager.environmentAccount(environment);
@@ -218,6 +229,13 @@ public class MwaaLogShipper {
         private void accept(String line) {
             try {
                 route(line);
+            } catch (AwsException e) {
+                // One warning for a role that may not write the logs, not one for each line.
+                boolean refused = "AccessDeniedException".equals(e.getErrorCode());
+                if (!refused || !refusalReported) {
+                    LOG.warnv("Dropped a log line of MWAA environment {0}: {1}", environmentName, e.getMessage());
+                }
+                refusalReported |= refused;
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Dropped a log line of MWAA environment {0}", environmentName);
             }
@@ -304,7 +322,7 @@ public class MwaaLogShipper {
             List<ContainerLogSink.Event> events = eventsOf(message);
             if (state.created) {
                 try {
-                    sink.putEvents(accountId, group, stream, events, region);
+                    asRole.putEvents(accountId, group, stream, events, region);
                     return;
                 } catch (AwsException e) {
                     if (!NOT_FOUND.equals(e.getErrorCode())) {
@@ -313,9 +331,9 @@ public class MwaaLogShipper {
                     // The stream was deleted: it is made again below.
                 }
             }
-            sink.ensureStream(accountId, group, stream, region);
+            asRole.ensureStream(accountId, group, stream, region);
             try {
-                sink.putEvents(accountId, group, stream, events, region);
+                asRole.putEvents(accountId, group, stream, events, region);
                 state.created = true;
             } catch (AwsException e) {
                 if (!NOT_FOUND.equals(e.getErrorCode())) {
