@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class IssuedSessionVerifier {
     private static final Pattern ACCESS_KEY = Pattern.compile("ASIA[A-Z0-9]{16}");
+    private static final Pattern USER_KEY = Pattern.compile("AKIA[A-Z0-9]{16}");
     private static final Pattern PRINCIPAL_ID = Pattern.compile("AROA[A-Z0-9]+:[A-Za-z0-9_+=,.@-]{2,64}");
     private static final Pattern PRINCIPAL_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX
             + ":sts::[0-9]{12}:" + StsResourceType.ASSUMED_ROLE.prefix()
@@ -57,12 +58,16 @@ public class IssuedSessionVerifier {
     /**
      * Safe response only. Lookup does not authenticate; Verify authenticates the supplied proof only.
      * {@code ecsServiceArn} is present only for the role session of a task an ECS service launched, and
-     * {@code sessionPolicy} and {@code sessionPolicyArns} only in Verify, for a session issued with them.
+     * {@code sessionPolicy} and {@code sessionPolicyArns} only in Verify, for a session issued with them. An IAM user
+     * has no role, and its own access key no end.
      */
     @RegisterForReflection
     public record Identity(String correlationId, String operation, String kind, String accountId,
-                           String originAccountId, String roleArn, String roleId, String roleSessionName,
-                           String principalArn, String principalId, String expiresAt, boolean sessionPolicyPresent,
+                           String originAccountId, @JsonInclude(JsonInclude.Include.NON_NULL) String roleArn,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String roleId,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String roleSessionName,
+                           String principalArn, String principalId,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String expiresAt, boolean sessionPolicyPresent,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String accessKeyId,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String ecsServiceArn,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String sessionPolicy,
@@ -79,7 +84,7 @@ public class IssuedSessionVerifier {
 
         Identity verified(String correlation) {
             return new Identity(correlation, "Verify", kind, account, origin, roleArn, roleId,
-                    sessionName, principalArn, principalId, expiry.toString(), policyPresent, null, ecsServiceArn,
+                    sessionName, principalArn, principalId, Objects.toString(expiry, null), policyPresent, null, ecsServiceArn,
                     sessionPolicy, sessionPolicyArns);
         }
 
@@ -91,12 +96,27 @@ public class IssuedSessionVerifier {
     }
 
     Identity verify(Map<String, String> request) {
-        List<Snapshot> initial = snapshots("accessKeyId", request.get("accessKeyId"));
+        List<Snapshot> initial = signers(request.get("accessKeyId"));
         require(initial.size() == 1);
         Snapshot session = initial.getFirst();
         verifyProof(session, request, clock, 900, 300, true);
-        require(initial.equals(snapshots("accessKeyId", request.get("accessKeyId"))));
+        require(initial.equals(signers(request.get("accessKeyId"))));
         return session.verified(request.get("correlationId"));
+    }
+
+    /** The session of a role that signs with this key, else the IAM user that does. */
+    private List<Snapshot> signers(String accessKeyId) {
+        List<Snapshot> sessions = snapshots("accessKeyId", accessKeyId);
+        return !sessions.isEmpty() ? sessions : iam.userCredential(accessKeyId).stream().map(found -> new Snapshot(
+                "USER", accessKeyId, found.secretAccessKey(), found.sessionToken(), found.accountId(), found.accountId(),
+                null, null, null, found.user().getArn(), found.user().getUserId(), found.expiration(), false, null, null,
+                List.of())).toList();
+    }
+
+    /** Whether a proof names a role's or a user's key, with the token that a temporary one has. */
+    static boolean validSigner(String accessKeyId, String sessionToken) {
+        return ACCESS_KEY.matcher(accessKeyId).matches() && !sessionToken.isEmpty()
+                || USER_KEY.matcher(accessKeyId).matches();
     }
 
     static Instant verifyProof(Snapshot session, Map<String, String> request, Clock clock,

@@ -6870,8 +6870,13 @@ change how the other AWS-compatible APIs are configured or authorized.
   selector or wildcard. Matching issuances must agree on identity, origin account
   and restriction presence; the earliest current expiry is returned.
 
+`Verify` also takes a proof signed by an IAM user: with its access key and an empty `sessionToken`, or with a
+session of GetSessionToken and its token. The answer has `kind` `USER`, the user's ARN and unique ID as
+`principalArn` and `principalId`, no role fields, and `expiresAt` only for a session. An inactive key, a deleted
+user and a session of the account's root are refused.
+
 Success returns `correlationId`, `operation` (`Verify` or `Lookup`),
-`kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE` or `ECS_TASK_ROLE`), `accountId`, `originAccountId`,
+`kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE`, `ECS_TASK_ROLE` or `USER`), `accountId`, `originAccountId`,
 `roleArn`, `roleId`, `roleSessionName`, `principalArn`, `principalId`, `expiresAt` and the explicit
 boolean `sessionPolicyPresent`. Only `Lookup` selected by `accessKeyId` also returns
 `accessKeyId`, bound to the current selected issuer record. `Verify` and principal
@@ -6897,8 +6902,8 @@ task runs with that role, from its launch until ECS begins to stop its container
 stop before it is `RUNNING` is refused at once. The task's service comes from the scheduler's own
 record, never from the `group` a `RunTask` caller chose. The service-role session of a CodeBuild build
 does not qualify, though the same endpoint serves it.
-The AssumeRole provenance marker is not persisted; restored sessions, WebIdentity, SAML, other workload credentials,
-GetSessionToken, federation and long-term credentials refuse. Removing or replacing
+The AssumeRole provenance marker is not persisted; restored sessions of roles, WebIdentity, SAML, other workload
+credentials and federation refuse, and `Lookup` names no user. Removing or replacing
 the issuer role invalidates admission. The role and registry are checked again
 before returning. Registry scans are bounded to 4,096 entries and 128 matches.
 
