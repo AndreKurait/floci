@@ -84,7 +84,7 @@ public final class DeploymentPackage implements AutoCloseable {
             }
             Files.createDirectories(stagingDir);
             // With the permissions of any other object of S3, as it becomes the function's stored ZIP (putObject).
-            Path staged = stagingDir.resolve(".floci-staging-" + UUID.randomUUID() + ".zip");
+            Path staged = stagingDir.resolve(ZipExtractor.STAGING + UUID.randomUUID() + ".zip");
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long size;

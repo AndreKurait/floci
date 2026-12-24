@@ -13,6 +13,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
@@ -764,12 +765,11 @@ public class LambdaLayerService implements AccountPurgeable {
     }
 
     private Path layersRoot() {
-        return Path.of(config.services().lambda().codePath()).resolve("layers");
+        return Path.of(config.services().lambda().codePath()).resolve(CodeStore.LAYERS_DIR);
     }
 
     private Path getLayerCodePath(String accountId, String region, String layerName, long version) {
-        return Path.of(config.services().lambda().codePath())
-                .resolve("layers")
+        return layersRoot()
                 .resolve(pathSegment(accountId))
                 .resolve(pathSegment(region))
                 .resolve(pathSegment(layerName))

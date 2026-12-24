@@ -33,6 +33,8 @@ public class ZipExtractor {
     static final long MAX_EXPANDED_BYTES = 250L * 1024 * 1024;
     static final long MAX_ENTRY_BYTES = 250L * 1024 * 1024;
     public static final int DEFAULT_MAX_ENTRIES = 100_000;
+    /** In the name of all that is not in place yet. {@link CodeStore#deleteUnfinished} deletes it after a crash. */
+    static final String STAGING = ".floci-staging-";
 
     public void extractTo(byte[] zipBytes, Path targetDir) throws IOException {
         extractTo(zipBytes, targetDir, DEFAULT_MAX_ENTRIES);
@@ -55,7 +57,7 @@ public class ZipExtractor {
         // services would then fail on. The code store already has to hold this package's
         // *uncompressed* contents — always at least as large as the archive — so it is already
         // provisioned for the size, and the staged copy is released as soon as extraction ends.
-        Path staged = Files.createTempFile(absTarget.getParent(), ".floci-staging-", ".zip");
+        Path staged = Files.createTempFile(absTarget.getParent(), STAGING, ".zip");
         try {
             Files.write(staged, zipBytes);
             extract(staged, absTarget, maxEntries, MAX_ENTRY_BYTES, MAX_EXPANDED_BYTES, beforeInstall);
@@ -107,7 +109,7 @@ public class ZipExtractor {
         // makes extraction all-or-nothing: a failure part-way through leaves the previous
         // deployment intact instead of a half-replaced mixture of the two.
         Path staging = absTarget.resolveSibling(
-                absTarget.getFileName() + ".floci-staging-" + UUID.randomUUID());
+                absTarget.getFileName() + STAGING + UUID.randomUUID());
         Files.createDirectories(staging);
 
         // Read the archive through its central directory (ZipFile) rather than sequentially

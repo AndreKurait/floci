@@ -3,8 +3,12 @@ package io.floci.aws.services.lambda.zip;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.FileTrees;
+import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -57,6 +61,9 @@ public class CodeStore implements AccountPurgeable {
 
     private static final String PACKAGES_DIR = "@packages";
 
+    /** Holds the content of layer versions, in {@code <account>/<region>/<layer>/<version>}. */
+    public static final String LAYERS_DIR = "layers";
+
     /** Writes the files of a package into a directory that does not exist yet. */
     @FunctionalInterface
     public interface Unpacking {
@@ -97,6 +104,39 @@ public class CodeStore implements AccountPurgeable {
 
     public CodeStore(Path baseDir) {
         this.baseDir = baseDir;
+    }
+
+    /**
+     * Deletes what deployments left that an earlier run ended in the middle of: a package's ZIP, a part of its files, or
+     * a link that was not in place yet. Runs before the first deployment. A package that was moved aside stays, as it
+     * may be the only one its function has ({@link ZipExtractor#install}).
+     */
+    void deleteUnfinished(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent ignored) {
+        for (Path account : entries(baseDir)) {
+            deleteStaged(account.resolve(PACKAGES_DIR));
+            for (Path region : entries(account.resolve(REGIONS_DIR))) {
+                deleteStaged(region);
+                entries(region).stream().filter(path -> path.toString().endsWith(VERSIONS_DIR_SUFFIX))
+                        .forEach(this::deleteStaged);
+            }
+        }
+        Path layers = baseDir.resolve(LAYERS_DIR);
+        deleteStaged(layers);
+        for (Path account : entries(layers)) {
+            for (Path region : entries(account)) {
+                entries(region).forEach(this::deleteStaged);
+            }
+        }
+    }
+
+    private void deleteStaged(Path directory) {
+        for (Path path : entries(directory)) {
+            String name = path.getFileName().toString();
+            if (name.contains(ZipExtractor.STAGING)) {
+                LOG.infov("Deleting {0}, which a deployment of an earlier run did not finish", path);
+                deleteDirectory(path, name);
+            }
+        }
     }
 
     public Path getCodePath(String accountId, String region, String functionName) {
@@ -178,7 +218,7 @@ public class CodeStore implements AccountPurgeable {
     Path link(Path directory, Path codePath) throws IOException {
         Path target = codePath.toAbsolutePath().normalize();
         Files.createDirectories(target.getParent());
-        Path link = target.resolveSibling(target.getFileName() + ".floci-staging-" + UUID.randomUUID());
+        Path link = target.resolveSibling(target.getFileName() + ZipExtractor.STAGING + UUID.randomUUID());
         synchronized (users) {
             int before = usersOf(directory);
             if (before == 0) {
