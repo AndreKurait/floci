@@ -307,11 +307,12 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // What the update added comes off first, its tags included. Then what the role had before
             // decides who may assume it and what caps it, one step after the other: a boundary it held,
             // then its trust policy, then a boundary the update added goes. Only then do the old tags and
-            // policies go back. The
-            // role never holds a policy the update added under the trust policy or boundary it had
-            // before the update, and never a trust policy or boundary of the update next to one of the
-            // old: if a removal or a step fails, what is left of the update stays in place and nothing
-            // later is put back. The trust policy is ID-verified, same as the primary write above:
+            // policies go back. The role never holds a policy the update added under the trust policy
+            // or boundary it had before the update. If a removal or a step fails, what is left of the
+            // update stays in place and nothing later is put back; where the update changed a held
+            // boundary and the trust write fails, the old boundary, which only caps the role further,
+            // then stands next to the update's trust policy. The trust policy is ID-verified, same as
+            // the primary write above:
             // if the role was deleted and recreated under this name in between, this must not write
             // the restored document onto the replacement.
             boolean removalsDone = true;
