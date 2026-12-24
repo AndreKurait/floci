@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
+import io.floci.aws.services.ec2.Ec2IpamService.PoolSettings;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.AsnAssociation;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
@@ -607,6 +608,7 @@ public class Ec2QueryHandler {
                 case "DescribeIpamByoasn" -> handleDescribeIpamByoasn(params, region);
                 case "DisassociateIpamByoasn" -> handleDisassociateIpamByoasn(params, region);
                 case "ProvisionIpamPoolCidr" -> handleProvisionIpamPoolCidr(params, region);
+                case "DeprovisionIpamPoolCidr" -> handleDeprovisionIpamPoolCidr(params, region);
                 case "GetIpamPoolCidrs" -> handleGetIpamPoolCidrs(params, region);
                 case "AllocateIpamPoolCidr" -> handleAllocateIpamPoolCidr(params, region);
                 case "ReleaseIpamPoolAllocation" -> handleReleaseIpamPoolAllocation(params, region);
@@ -3108,6 +3110,14 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateIpamPool(MultivaluedMap<String, String> p, String region) {
+        PoolSettings settings = new PoolSettings(
+                parseOptionalBoolean(p.getFirst("AutoImport"), "AutoImport"),
+                parseOptionalInt(p.getFirst("AllocationMinNetmaskLength")),
+                parseOptionalInt(p.getFirst("AllocationMaxNetmaskLength")),
+                parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength")),
+                resourceTags(p, "AllocationResourceTag"),
+                parseOptionalBoolean(p.getFirst("PubliclyAdvertisable"), "PubliclyAdvertisable"),
+                p.getFirst("PublicIpSource"), p.getFirst("AwsService"));
         checkDryRun(p);
         IpamPool pool = ipamService.createIpamPool(region,
                 p.getFirst("IpamScopeId"),
@@ -3116,6 +3126,7 @@ public class Ec2QueryHandler {
                 p.getFirst("AddressFamily"),
                 p.getFirst("Description"),
                 null,
+                settings,
                 p.getFirst("ClientToken"),
                 parseTagsForResource(p, Ec2ResourceType.IPAM_POOL.typeName()));
         XmlBuilder xml = new XmlBuilder()
@@ -3124,6 +3135,15 @@ public class Ec2QueryHandler {
         writeIpamPool(xml, "ipamPool", pool);
         xml.end("CreateIpamPoolResponse");
         return xmlResponse(xml.build());
+    }
+
+    private static List<Tag> resourceTags(MultivaluedMap<String, String> p, String prefix) {
+        List<Tag> tags = new ArrayList<>();
+        for (int i = 1; p.getFirst(prefix + "." + i + ".Key") != null; i++) {
+            String value = p.getFirst(prefix + "." + i + ".Value");
+            tags.add(new Tag(p.getFirst(prefix + "." + i + ".Key"), value == null ? "" : value));
+        }
+        return tags;
     }
 
     private Response handleDescribeIpamPools(MultivaluedMap<String, String> p, String region) {
@@ -3167,7 +3187,9 @@ public class Ec2QueryHandler {
                 minNetmaskLength,
                 maxNetmaskLength,
                 defaultNetmaskLength,
-                Boolean.parseBoolean(p.getFirst("ClearAllocationDefaultNetmaskLength")));
+                Boolean.parseBoolean(p.getFirst("ClearAllocationDefaultNetmaskLength")),
+                resourceTags(p, "AddAllocationResourceTag"),
+                resourceTags(p, "RemoveAllocationResourceTag"));
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyIpamPoolResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString());
@@ -3177,18 +3199,33 @@ public class Ec2QueryHandler {
     }
 
     private Response handleProvisionIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
+        Integer netmaskLength = parseOptionalInt(p.getFirst("NetmaskLength"));
         checkDryRun(p, "IpamPoolId");
         IpamPoolCidr cidr = ipamService.provisionIpamPoolCidr(region,
-                p.getFirst("IpamPoolId"), p.getFirst("Cidr"), p.getFirst("ClientToken"));
+                p.getFirst("IpamPoolId"), p.getFirst("Cidr"), netmaskLength, p.getFirst("ClientToken"));
+        return poolCidrResponse("ProvisionIpamPoolCidrResponse", cidr);
+    }
+
+    private Response handleDeprovisionIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId");
+        return poolCidrResponse("DeprovisionIpamPoolCidrResponse",
+                ipamService.deprovisionIpamPoolCidr(region, p.getFirst("IpamPoolId"), p.getFirst("Cidr")));
+    }
+
+    private Response poolCidrResponse(String name, IpamPoolCidr cidr) {
         XmlBuilder xml = new XmlBuilder()
-                .start("ProvisionIpamPoolCidrResponse", AwsNamespaces.EC2)
-                .elem("requestId", UUID.randomUUID().toString())
-                .start("ipamPoolCidr")
+                .start(name, AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString());
+        writeIpamPoolCidr(xml, "ipamPoolCidr", cidr);
+        return xmlResponse(xml.end(name).build());
+    }
+
+    private static void writeIpamPoolCidr(XmlBuilder xml, String wrapper, IpamPoolCidr cidr) {
+        xml.start(wrapper)
                 .elem("cidr", cidr.getCidr())
                 .elem("state", cidr.getState())
-                .end("ipamPoolCidr")
-                .end("ProvisionIpamPoolCidrResponse");
-        return xmlResponse(xml.build());
+                .elem("ipamPoolCidrId", cidr.getIpamPoolCidrId())
+                .end(wrapper);
     }
 
     private Response handleGetIpamPoolCidrs(MultivaluedMap<String, String> p, String region) {
@@ -3198,10 +3235,7 @@ public class Ec2QueryHandler {
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("ipamPoolCidrSet");
         for (IpamPoolCidr cidr : ipamService.getIpamPoolCidrs(region, p.getFirst("IpamPoolId"))) {
-            xml.start("item")
-                    .elem("cidr", cidr.getCidr())
-                    .elem("state", cidr.getState())
-                    .end("item");
+            writeIpamPoolCidr(xml, "item", cidr);
         }
         xml.end("ipamPoolCidrSet").end("GetIpamPoolCidrsResponse");
         return xmlResponse(xml.build());
@@ -3277,7 +3311,7 @@ public class Ec2QueryHandler {
             xml.start("item").elem("regionName", operatingRegion).end("item");
         }
         xml.end("operatingRegionSet")
-                .raw(tagSetXml(ipam.getTags()))
+                .raw(tagSetXml(service.resourceTags(ipam.getOwnerId(), ipam.getRegion(), ipam.getIpamId())))
                 .end(wrapper);
     }
 
@@ -3290,7 +3324,13 @@ public class Ec2QueryHandler {
                 .elem("locale", pool.getLocale())
                 .elem("addressFamily", pool.getAddressFamily())
                 .elem("state", pool.getState())
-                .elem("autoImport", String.valueOf(pool.isAutoImport()));
+                .elem("autoImport", String.valueOf(pool.isAutoImport()))
+                .elem("poolDepth", String.valueOf(ipamService.poolDepth(pool)))
+                .elem("publicIpSource", pool.getPublicIpSource())
+                .elem("awsService", pool.getAwsService());
+        if (pool.getPubliclyAdvertisable() != null) {
+            xml.elem("publiclyAdvertisable", pool.getPubliclyAdvertisable().booleanValue());
+        }
         ipamService.findScope(pool.getIpamScopeId()).ifPresent(s -> xml
                 .elem("ipamScopeArn", s.scope().getIpamScopeArn())
                 .elem("ipamScopeType", s.scope().getScopeType())
@@ -3310,6 +3350,13 @@ public class Ec2QueryHandler {
         }
         if (pool.getAllocationDefaultNetmaskLength() != null) {
             xml.elem("allocationDefaultNetmaskLength", String.valueOf(pool.getAllocationDefaultNetmaskLength()));
+        }
+        if (!pool.getAllocationResourceTags().isEmpty()) {
+            xml.start("allocationResourceTagSet");
+            for (Tag tag : pool.getAllocationResourceTags()) {
+                xml.start("item").elem("key", tag.getKey()).elem("value", tag.getValue()).end("item");
+            }
+            xml.end("allocationResourceTagSet");
         }
         xml.raw(tagSetXml(service.resourceTags(pool.getRegion(), pool.getIpamPoolId())))
                 .end(wrapper);

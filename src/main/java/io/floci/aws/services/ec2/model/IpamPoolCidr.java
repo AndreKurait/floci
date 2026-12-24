@@ -7,6 +7,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class IpamPoolCidr {
 
+    /** Null for a CIDR provisioned before these had an ID. */
+    private String ipamPoolCidrId;
     private String cidr;
     private String state;
     /** Idempotency token of the ProvisionIpamPoolCidr call that created this CIDR. */
@@ -18,6 +20,9 @@ public class IpamPoolCidr {
         this.cidr = cidr;
         this.state = state;
     }
+
+    public String getIpamPoolCidrId() { return ipamPoolCidrId; }
+    public void setIpamPoolCidrId(String ipamPoolCidrId) { this.ipamPoolCidrId = ipamPoolCidrId; }
 
     public String getCidr() { return cidr; }
     public void setCidr(String cidr) { this.cidr = cidr; }

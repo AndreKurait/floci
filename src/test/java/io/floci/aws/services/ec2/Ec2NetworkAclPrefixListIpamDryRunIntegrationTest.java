@@ -71,6 +71,7 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
             "CancelCapacityReservation|CapacityReservationId=" + RESERVATION,
             "CancelCapacityReservation|CapacityReservationId=cr-xyz",
             "ProvisionIpamPoolCidr|IpamPoolId=" + POOL + "&Cidr=10.0.0.0/16",
+            "DeprovisionIpamPoolCidr|IpamPoolId=" + POOL + "&Cidr=10.0.0.0/16",
             "AllocateIpamPoolCidr|IpamPoolId=" + POOL + "&NetmaskLength=24",
             "AllocateIpamPoolCidr|IpamPoolId=ipam-pool-xyz&NetmaskLength=24",
             "ReleaseIpamPoolAllocation|IpamPoolId=" + POOL + "&Cidr=10.0.0.0/24"
@@ -199,6 +200,7 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
                         + "&AvailabilityZone=us-east-1a"},
                 {"CancelCapacityReservation", "CapacityReservationId=" + reservation},
                 {"ProvisionIpamPoolCidr", "IpamPoolId=" + pool + "&Cidr=10.81.0.0/16"},
+                {"DeprovisionIpamPoolCidr", "IpamPoolId=" + pool + "&Cidr=10.80.0.0/16"},
                 {"AllocateIpamPoolCidr", "IpamPoolId=" + pool + "&NetmaskLength=24"},
                 {"ReleaseIpamPoolAllocation", "IpamPoolId=" + pool + "&Cidr=" + allocationCidr
                         + "&IpamPoolAllocationId=" + allocation}}) {

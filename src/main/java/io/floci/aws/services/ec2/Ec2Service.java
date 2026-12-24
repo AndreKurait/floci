@@ -20704,6 +20704,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         tags.delete(key(region, resourceId));
     }
 
+    /** Puts tags a record held itself with the other tags of {@code accountId}, unless the resource has some there. */
+    void adoptTags(String accountId, String region, String resourceId, List<Tag> held) {
+        if (AccountAwareStorageBackend.getInAccount(tags, accountId, key(region, resourceId)).isEmpty()) {
+            AccountAwareStorageBackend.putInAccount(tags, accountId, key(region, resourceId), new ArrayList<>(held));
+        }
+    }
+
     /** Drops a deleted resource's tags in {@code accountId}, or in the caller's account when that is null. */
     public void removeTags(String accountId, String region, String resourceId) {
         if (tags instanceof AccountAwareStorageBackend<?> tagsByAccount && accountId != null) {
@@ -20934,12 +20941,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (resourceId.startsWith("sir-")) {
             return Ec2ResourceType.SPOT_INSTANCES_REQUEST.typeName();
         }
-        // Checked before the pool prefix, which it starts with.
+        // The longer prefixes come before the ones they start with.
         if (resourceId.startsWith("ipam-pool-alloc-")) {
             return "ipam-pool-allocation";
         }
         if (resourceId.startsWith("ipam-pool-")) {
             return Ec2ResourceType.IPAM_POOL.typeName();
+        }
+        if (resourceId.startsWith("ipam-scope-")) {
+            return Ec2ResourceType.IPAM_SCOPE.typeName();
+        }
+        if (resourceId.startsWith("ipam-")) {
+            return Ec2ResourceType.IPAM.typeName();
         }
         return "unknown";
     }

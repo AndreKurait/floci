@@ -24,6 +24,7 @@ public class Ipam {
     private String clientToken;
     private List<String> operatingRegions = new ArrayList<>();
     private List<IpamScope> scopes = new ArrayList<>();
+    /** Only the tags of an IPAM saved before these moved to EC2's tag store. */
     private List<Tag> tags = new ArrayList<>();
 
     public Ipam() {}

@@ -168,7 +168,51 @@ class Ec2IpamServiceTest {
         assertEquals(true, first.getEnablePrivateGua());
         assertEquals("resource-owner", first.getMeteredAccount());
         assertEquals("advanced", first.getTier());
-        assertEquals("full", first.getTags().getFirst().getValue());
+        assertEquals("full", ec2.resourceTags(REGION, first.getIpamId()).getFirst().getValue());
+    }
+
+    @Test
+    void theTagsOfAnIpamLastUntilItIsDeleted() {
+        Ipam ipam = service.createIpam(REGION, null, List.of(REGION), null, null, null, null, null,
+                List.of(new Tag("team", "red")));
+        ec2.createTags(REGION, List.of(ipam.getIpamId()), List.of(new Tag("env", "dev")));
+        assertEquals(2, ec2.resourceTags(REGION, ipam.getIpamId()).size());
+
+        service.deleteIpam(REGION, ipam.getIpamId());
+
+        assertEquals(List.of(), ec2.resourceTags(REGION, ipam.getIpamId()));
+    }
+
+    @Test
+    void theTagsAnEarlierVersionKeptOnTheIpamMoveToTheOtherTags() {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.defaultAccountId()).thenReturn("000000000000");
+        Ipam saved = new Ipam();
+        saved.setIpamId("ipam-0123456789abcdef0");
+        saved.setOwnerId("000000000000");
+        saved.setRegion(REGION);
+        saved.setTags(new ArrayList<>(List.of(new Tag("team", "red"))));
+        InMemoryStorage<String, Ipam> ipams = new InMemoryStorage<>();
+        ipams.put(REGION + "|" + saved.getIpamId(), saved);
+
+        new Ec2IpamService(config, ipams, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                ec2);
+
+        assertEquals("red", ec2.resourceTags(REGION, saved.getIpamId()).getFirst().getValue());
+        assertEquals(List.of(), ipams.get(REGION + "|" + saved.getIpamId()).orElseThrow().getTags());
+    }
+
+    @Test
+    void anIpamWithPoolsIsOnlyDeletedInCascade() {
+        IpamPool pool = poolWith("10.0.0.0/16");
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.deleteIpam(REGION, pool.getIpamId(), false));
+        assertEquals("DependencyViolation", refused.getErrorCode());
+        assertEquals(1, service.describeIpamPools(REGION, List.of(pool.getIpamPoolId()), List.of()).size());
+
+        service.deleteIpam(REGION, pool.getIpamId());
+
+        assertEquals(List.of(), service.describeIpams(REGION, List.of(pool.getIpamId())));
     }
 
     @Test
@@ -545,6 +589,68 @@ class Ec2IpamServiceTest {
         IpamPoolAllocation again =
                 service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), 24, null, null);
         assertEquals("10.0.0.0/24", again.getCidr());
+    }
+
+    @Test
+    void allocatingWithoutALengthUsesThePoolsDefault() {
+        IpamPool pool = poolWith("10.0.0.0/16");
+        service.modifyIpamPool(REGION, pool.getIpamPoolId(), null, null, null, null, 20, false);
+        assertEquals("10.0.0.0/20",
+                service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), null, null, null).getCidr());
+        assertEquals("10.0.16.0/24",
+                service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), 24, null, null).getCidr());
+    }
+
+    @Test
+    void aPoolTakesACidrOfItsSourceByLengthAndGivesItBack() {
+        IpamPool source = poolWith("10.0.0.0/16");
+        IpamPool child = service.createIpamPool(REGION, source.getIpamScopeId(), null, source.getIpamPoolId(), "ipv4",
+                null);
+        service.allocateIpamPoolCidr(REGION, source.getIpamPoolId(), 24, null, null);
+        IpamPoolCidr taken = service.provisionIpamPoolCidr(REGION, child.getIpamPoolId(), null, 24, null);
+        assertEquals("10.0.1.0/24", taken.getCidr());
+        assertTrue(taken.getIpamPoolCidrId().startsWith("ipam-pool-cidr-"));
+
+        assertEquals("deprovisioned", service.deprovisionIpamPoolCidr(REGION, child.getIpamPoolId(), "10.0.1.0/24")
+                .getState());
+
+        assertEquals(List.of(), service.getIpamPoolCidrs(REGION, child.getIpamPoolId()));
+        assertEquals("10.0.1.0/24",
+                service.allocateIpamPoolCidr(REGION, source.getIpamPoolId(), 24, null, null).getCidr());
+        AwsException topLevel = assertThrows(AwsException.class,
+                () -> service.provisionIpamPoolCidr(REGION, source.getIpamPoolId(), null, 24, null));
+        assertEquals("InvalidParameterValue", topLevel.getErrorCode());
+    }
+
+    @Test
+    void aCidrStaysWhileThePoolHasAllocations() {
+        IpamPool pool = poolWith("10.0.0.0/16", "10.1.0.0/16");
+        IpamPoolAllocation allocation = service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), 24, null, null);
+        for (String cidr : List.of("10.0.0.0/16", "10.1.0.0/16")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.deprovisionIpamPoolCidr(REGION, pool.getIpamPoolId(), cidr));
+            assertEquals("DependencyViolation", refused.getErrorCode());
+        }
+        assertEquals("DependencyViolation", assertThrows(AwsException.class,
+                () -> service.deleteIpamPool(REGION, pool.getIpamPoolId(), false)).getErrorCode());
+        assertEquals(2, service.getIpamPoolCidrs(REGION, pool.getIpamPoolId()).size());
+
+        service.releaseIpamPoolAllocation(REGION, pool.getIpamPoolId(), allocation.getIpamPoolAllocationId(), null);
+        service.deprovisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.0.0/16");
+        assertThrows(AwsException.class,
+                () -> service.deprovisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.0.0/16"));
+        assertThrows(AwsException.class, () -> service.deleteIpamPool(REGION, pool.getIpamPoolId(), false));
+        service.deprovisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.1.0.0/16");
+        service.deleteIpamPool(REGION, pool.getIpamPoolId(), false);
+    }
+
+    @Test
+    void aPoolHasNoOverlappingCidrs() {
+        IpamPool pool = poolWith("10.0.0.0/16");
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.provisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.128.0/17"));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals(1, service.getIpamPoolCidrs(REGION, pool.getIpamPoolId()).size());
     }
 
     @Test
