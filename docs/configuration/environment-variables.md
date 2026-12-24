@@ -202,7 +202,7 @@ Floci's embedded DNS server always resolves the following wildcard suffixes to F
 | `FLOCI_DNS_EXTRA_SUFFIXES` | _(none)_ | Comma-separated list of additional hostname suffixes to resolve to Floci's container IP. Use this for custom domains beyond the built-in ones above (e.g. a private internal suffix). |
 | `FLOCI_DNS_AUTHORITATIVE_SUFFIXES` | _(none)_ | Comma-separated DNS suffixes served from live resource records or matching VPC forwarding rules. Unknown names and children return NXDOMAIN, including beneath a spoofed suffix. These scopes never fall back to recursive upstream DNS. |
 | `FLOCI_DNS_FORWARD_ENABLED` | `true` | Whether the resolver Floci gives the containers it launches forwards names Floci does not own to the upstream resolvers (the container's `/etc/resolv.conf`, then `FLOCI_DNS_CONTAINER_FALLBACK_SERVERS`), as a VPC's Amazon-provided resolver resolves public names. With `false` it answers Floci's own names (its suffixes, resource records, EKS private endpoints, EC2 private DNS names, the reverse lookups of private addresses) and refuses every other name, as the host listener does; a Route 53 Resolver forwarding rule still sends the names it matches to its targets. For networks that must show no external resolution; combine with `FLOCI_DNS_CONTAINER_FALLBACK_ENABLED=false`, so containers are not also given the public resolvers. |
-| `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` | `false` | Resolve every AWS partition's DNS and dual-stack suffix (`amazonaws.com`, `api.aws`, `amazonaws.eu`, and more) and every subdomain to Floci's container IP inside spawned containers (transparent endpoint injection). See below. |
+| `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` | `false` | Resolve every AWS partition's DNS and dual-stack suffix (`amazonaws.com`, `api.aws`, `amazonaws.eu`, and more), the zone of its user pools' prefix domains (`amazoncognito.com`) and every subdomain to Floci's container IP inside spawned containers (transparent endpoint injection). See below. |
 | `FLOCI_DNS_HOST_PORT` | _(none)_ | When Floci runs natively, the UDP port of a resolver on `127.0.0.1` that answers the same names, for the host's own resolver. See [Floci running natively](#floci-running-natively). |
 | `FLOCI_DNS_BRIDGE_LISTENER_ENABLED` | `true` | When Floci runs natively on a host with a `docker0` bridge, listen on that bridge's address, port 53, and give it to the containers Floci launches as their resolver. The EC2 metadata server (IMDS) listens on that address only while this is on, unless `QUARKUS_HTTP_HOST` is a wildcard or `FLOCI_SERVICES_EC2_IMDS_HOST` is set. See [Floci running natively](#floci-running-natively). |
 
@@ -217,13 +217,14 @@ Some tools construct SDK clients with explicit real-AWS endpoints (e.g. `https:/
 - `sc2s.sgov.gov` and `api.aws.scloud` (aws-iso-b)
 - `cloud.adc-e.uk` and `api.cloud-aws.adc-e.uk` (aws-iso-e)
 - `csp.hci.ic.gov` and `api.aws.hci.ic.gov` (aws-iso-f)
+- `amazoncognito.com`, `amazoncognito.com.cn` and `amazoncognito.eu`, for the prefix domains of Cognito user pools
 
-Some of these are live public names, not sandbox-only ones: with the flag on, `api.aws` and `amazonaws.eu` resolve to Floci too, so real endpoints under them are unreachable from spawned containers. All other queries keep the normal forward/fallback behavior.
+Some of these are live public names, not sandbox-only ones: with the flag on, `api.aws`, `amazonaws.eu` and `amazoncognito.com` resolve to Floci too, so real endpoints under them are unreachable from spawned containers. All other queries keep the normal forward/fallback behavior.
 
 Combine it with `FLOCI_TLS_ENABLED=true` so hardcoded `https://` endpoints work end to end:
 
 - the TLS proxy already serves HTTPS on port 443, where those clients connect;
-- the generated self-signed certificate additionally covers each of those suffixes and `*.<region>.<suffix>` for every published region, plus the multi-label and S3 endpoint forms and each region's EKS OIDC issuer host `oidc.eks.<region>.<suffix>` (flipping the flag regenerates the certificate).
+- the generated self-signed certificate additionally covers each of those suffixes and `*.<region>.<suffix>` for every published region, plus the multi-label and S3 endpoint forms, each region's EKS OIDC issuer host `oidc.eks.<region>.<suffix>`, and `*.auth.<region>.amazoncognito.com` for user pools' prefix domains (flipping the flag regenerates the certificate).
 
 With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-Dfloci.dns.spoof-aws-endpoints=true`), because the certificate generator does not read `application.yml`; Floci logs a warning at startup if the flag is only set there.
 

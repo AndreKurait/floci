@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -2159,7 +2160,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             domainStore.put(domain, userPoolDomain);
         }
         // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
-        // A prefix domain is served under amazoncognito.com on AWS, not by Floci; a custom domain is.
+        // The names of prefix domains are on the certificate from the start, or not at all (AwsEndpointSpoofing).
         if (customDomainConfig != null && certificateManager != null) {
             certificateManager.ensureHost(domain);
         }
@@ -2176,9 +2177,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * Resolves a request {@code Host} to the domain whose managed login it asks for: a prefix domain, for
-     * whoever lets its AWS name lead to Floci, or a custom domain. The prefix domain goes first, because
-     * a custom domain of another account may have been given its AWS name.
+     * Resolves a request {@code Host} to the domain whose managed login it asks for: a prefix domain at
+     * its AWS name, or a custom domain. The prefix domain goes first, because a custom domain of another
+     * account may have been given its AWS name.
      */
     public Optional<UserPoolDomain> findServedDomain(String hostname) {
         return allDomains().stream().filter(domain -> {
@@ -2193,7 +2194,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /** The name AWS serves a prefix domain at: {@code <prefix>.auth.<region>.amazoncognito.<partition suffix>}. */
     private static String prefixDomainName(UserPoolDomain domain, String region) {
         return domain.getDomain() + ".auth." + region + "."
-                + AwsRegions.dnsSuffixFor(region).replaceFirst("^amazonaws", "amazoncognito");
+                + AwsEndpointSpoofing.userPoolDomainSuffix(AwsRegions.dnsSuffixFor(region));
     }
 
     /**

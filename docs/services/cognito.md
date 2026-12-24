@@ -357,9 +357,10 @@ another pool is refused with `invalid_client`, and an access token issued by ano
 URLs when one exists.
 
 A prefix domain serves the same paths at its AWS name, `<prefix>.auth.<region>.amazoncognito.com`. That
-name belongs to AWS and does not reach Floci by itself: let it lead there with a DNS entry or a
-proxy of your own, which also shows a certificate for it that your clients trust. The pool's
-`openid-configuration` keeps naming Floci's own host.
+name belongs to AWS. With `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true` it leads to Floci in the containers
+that Floci launches, and Floci's server certificate covers it. Everywhere else let it lead to Floci
+with a DNS entry or a proxy of your own. The pool's `openid-configuration` keeps naming Floci's own
+host.
 
 The paths `/login`, `/signup`, `/confirm`, `/forgotPassword`, `/confirmforgotPassword`, `/logout` and
 `/confirmUser` are served at the root only on the host of a domain. On Floci’s own host, prefix these
@@ -371,7 +372,8 @@ error page instead; Floci answers 405.
 
 With TLS enabled, a custom domain (`CustomDomainConfig` set) is added to Floci's server
 certificate as soon as it is created, so `https://<domain>` verifies without a restart; see
-[TLS](../configuration/tls.md) for the accepted suffixes. The AWS name of a prefix domain is not added.
+[TLS](../configuration/tls.md) for the accepted suffixes. The AWS
+name of a prefix domain is covered with `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true` only.
 
 Custom domains are not available in AWS GovCloud (US)
 ([GovCloud guide](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-cog.html)), in
