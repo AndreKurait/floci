@@ -33,6 +33,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.core.common.docker.DockerStatsNetworks;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
@@ -246,7 +247,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this.serviceConnectProxy = serviceConnectProxy;
         this.taskSecrets = taskSecrets;
         this.roleTrust = roleTrust;
-        this.containerReconciler = new ContainerReconciler(lifecycleManager, LOG);
+        this.containerReconciler = new ContainerReconciler(lifecycleManager, config, LOG);
         this.imagePulls = imagePulls;
         this.hostAlias = new EcsHostAlias(lifecycleManager::getDockerClient, EcsContainerManager::linuxJvm);
     }
@@ -1911,15 +1912,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     /** The labels that tie a container to this deployment and to this process's run of it. */
     private Map<String, String> ownerLabels() {
-        return Map.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
-                RUN_LABEL, runId);
+        return FlociOwnership.filter(config, Map.of(RUN_LABEL, runId));
     }
 
     /** {@link #removeLeftoverContainers()} keeping only the containers of run {@code currentRunId}. */
     public boolean removeLeftoverContainers(String currentRunId) {
         return containerReconciler.reconcile(
-                Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs",
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
+                FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs")),
                 container -> !currentRunId.equals(ContainerStorageHelper.CONTAINER_LABEL_ALIASES
                         .labelValue(container.getLabels(), RUN_LABEL)));
     }
@@ -1935,11 +1934,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     /** {@link #removeLeftoverTaskVolumes()} keeping volumes of {@code currentRunId}. */
     public boolean removeLeftoverTaskVolumes(String currentRunId) {
-        String owner = ContainerStorageHelper.ownerIdentity(config);
         LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
         try {
-            List<InspectVolumeResponse> volumes = aliases.listByLabels(
-                    Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs", ContainerStorageHelper.OWNER_LABEL, owner),
+            List<InspectVolumeResponse> volumes = FlociOwnership.listWithAliases(config,
+                    FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs")),
                     filter -> {
                         ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
                                 .withFilter("label", filter.entrySet().stream()
@@ -1948,7 +1946,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                             throw new IllegalStateException("Docker returned no volume inventory");
                         }
                         return response.getVolumes();
-                    }, InspectVolumeResponse::getName);
+                    }, InspectVolumeResponse::getName, InspectVolumeResponse::getLabels);
             leftoverTaskVolumeListFailureReported = false;
             boolean allRemoved = true;
             for (InspectVolumeResponse volume : volumes) {
@@ -1956,7 +1954,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String previousRun = aliases.labelValue(labels, RUN_LABEL);
                 if (!aliases.consistent(volume.getName(), labels)
                         || !aliases.matches(labels, ContainerStorageHelper.SERVICE_LABEL, "ecs")
-                        || !aliases.matches(labels, ContainerStorageHelper.OWNER_LABEL, owner)
+                        || !FlociOwnership.owns(config, labels)
                         || previousRun == null || currentRunId.equals(previousRun)) {
                     continue;
                 }

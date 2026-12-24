@@ -972,7 +972,8 @@ nothing manages:
 - In Docker mode, every ECS container a previous run of this Floci left on the daemon is
   removed. A graceful shutdown already stops them; this covers a run that ended without one
   (SIGKILL, OOM, a stop timeout that expired mid-drain). Containers are recognised by the
-  `io.floci.owner` label (the resource namespace and API port), so the containers of another
+  `io.floci.owner` label (the resource namespace and API port) or, after a
+  [change of the API port](../configuration/docker.md#changing-the-api-port), by `io.floci.state`, so the containers of another
   Floci sharing the daemon stay, and are told apart from the current run's by a per-process
   `io.floci.ecs.run` label rather than by creation time. Both are also written under their legacy
   names, `floci_owner_port` and `floci.ecs-run`, which are still read for containers an earlier

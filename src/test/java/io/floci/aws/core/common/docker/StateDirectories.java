@@ -1,0 +1,124 @@
+package io.floci.aws.core.common.docker;
+
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CreateVolumeCmd;
+import com.github.dockerjava.api.command.InspectVolumeResponse;
+import com.github.dockerjava.api.command.ListVolumesCmd;
+import com.github.dockerjava.api.command.ListVolumesResponse;
+import com.github.dockerjava.api.command.RemoveVolumeCmd;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.core.storage.StorageFactory;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/** Starts Flocis on state directories of a test's own, against a Docker that has volumes and nothing else. */
+public final class StateDirectories {
+
+    private StateDirectories() {
+    }
+
+    /** The configuration of a Floci on {@code directory} and {@code port}. */
+    public static EmulatorConfig config(Path directory, String namespace, int port) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.port()).thenReturn(port);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.ofNullable(namespace));
+        when(config.storage().mode()).thenReturn("persistent");
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        return config;
+    }
+
+    /** What a Floci on {@code directory} does with its ID at its start. */
+    public static EmulatorConfig start(Path directory, String namespace, int port, DockerClient docker) {
+        return start(directory, config(directory, namespace, port), docker);
+    }
+
+    /** What a Floci that keeps its state in memory does at its start, with nothing written to {@code directory}. */
+    public static EmulatorConfig startInMemory(Path directory, int port, DockerClient docker) {
+        EmulatorConfig config = config(directory, null, port);
+        when(config.storage().mode()).thenReturn("memory");
+        return start(directory, config, docker);
+    }
+
+    private static EmulatorConfig start(Path directory, EmulatorConfig config, DockerClient docker) {
+        StorageFactory storage = mock(StorageFactory.class);
+        when(storage.file(anyString())).thenAnswer(call -> directory.resolve(call.<String>getArgument(0)));
+        new StateDirectoryId(config, storage, docker).load();
+        return config;
+    }
+
+    /** A Docker that keeps its volumes in {@code volumes}, labels by name. */
+    public static DockerClient docker(Map<String, Map<String, String>> volumes) {
+        DockerClient docker = mock(DockerClient.class);
+        when(docker.listVolumesCmd()).thenAnswer(ignored -> {
+            List<String> filters = new ArrayList<>();
+            ListVolumesCmd list = mock(ListVolumesCmd.class);
+            when(list.withFilter(anyString(), any())).thenAnswer(call -> {
+                filters.addAll(call.<List<String>>getArgument(1));
+                return list;
+            });
+            when(list.exec()).thenAnswer(call -> {
+                List<InspectVolumeResponse> found = new ArrayList<>();
+                volumes.forEach((name, labels) -> {
+                    if (filters.stream().allMatch(filter -> carries(labels, filter))) {
+                        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+                        when(volume.getName()).thenReturn(name);
+                        when(volume.getLabels()).thenReturn(labels);
+                        found.add(volume);
+                    }
+                });
+                ListVolumesResponse response = mock(ListVolumesResponse.class);
+                when(response.getVolumes()).thenReturn(found);
+                return response;
+            });
+            return list;
+        });
+        when(docker.createVolumeCmd()).thenAnswer(ignored -> {
+            Map<String, Object> asked = new TreeMap<>();
+            CreateVolumeCmd create = mock(CreateVolumeCmd.class, RETURNS_SELF);
+            when(create.withName(anyString())).thenAnswer(call -> {
+                asked.put("name", call.getArgument(0));
+                return create;
+            });
+            when(create.withLabels(any())).thenAnswer(call -> {
+                asked.put("labels", call.getArgument(0));
+                return create;
+            });
+            doAnswer(call -> {
+                @SuppressWarnings("unchecked")
+                Map<String, String> labels = (Map<String, String>) asked.get("labels");
+                volumes.putIfAbsent((String) asked.get("name"), labels);
+                return null;
+            }).when(create).exec();
+            return create;
+        });
+        when(docker.removeVolumeCmd(anyString())).thenAnswer(call -> {
+            String name = call.getArgument(0);
+            RemoveVolumeCmd remove = mock(RemoveVolumeCmd.class);
+            when(remove.exec()).thenAnswer(ignored -> {
+                volumes.remove(name);
+                return null;
+            });
+            return remove;
+        });
+        return docker;
+    }
+
+    private static boolean carries(Map<String, String> labels, String filter) {
+        int value = filter.indexOf('=');
+        return value < 0 ? labels.containsKey(filter)
+                : filter.substring(value + 1).equals(labels.get(filter.substring(0, value)));
+    }
+}

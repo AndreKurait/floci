@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
@@ -367,11 +368,8 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
         launches.stopEach(owned, lifecycleManager, STOP_TIMEOUT_SECONDS);
         boolean ending = launches.inProgress(owned);
         new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
-        List<Image> images = lifecycleManager.getDockerClient().listImagesCmd()
-                .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
-                        ContainerStorageHelper.ACCOUNT_LABEL, accountId))
-                .exec();
+        List<Image> images = images(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId));
         AccountPurgeable.purgeEach(images, image -> {
             if (!removeImage(image.getId())) {
                 throw new IllegalStateException("Docker kept the bootstrap image " + image.getId());
@@ -396,11 +394,7 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
     @Override
     public void removeImages(Set<String> kept) {
         try {
-            List<Image> images = lifecycleManager.getDockerClient().listImagesCmd()
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec();
-            for (Image image : images) {
+            for (Image image : images(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))) {
                 if (!kept.contains(image.getId())) {
                     removeImage(image.getId());
                 }
@@ -410,12 +404,19 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
         }
     }
 
+    // This Floci's images that carry labels.
+    private List<Image> images(Map<String, String> labels) {
+        return FlociOwnership.list(config, FlociOwnership.filter(config, labels),
+                filter -> lifecycleManager.getDockerClient().listImagesCmd().withLabelFilter(filter).exec(),
+                Image::getId, Image::getLabels);
+    }
+
     // The container's and the image's labels: the cluster's, and the deployment's that runs it.
     private Map<String, String> labels(Bootstrap bootstrap) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 bootstrap.clusterId(), bootstrap.accountId(), bootstrap.region()));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 

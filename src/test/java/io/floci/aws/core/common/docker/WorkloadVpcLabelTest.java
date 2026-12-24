@@ -1,12 +1,18 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.core.docker.FlociLabels;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -41,6 +47,22 @@ class WorkloadVpcLabelTest {
             "111111111111//vpc-x@4566", "/us-east-1/vpc-x@4566", "1/us-east-1/vpc-x/more@4566"})
     void anotherFlocisOrAnIncompleteValueTellsNothing(String value) {
         assertEquals(Optional.empty(), read(value));
+    }
+
+    @Test
+    void aPortChangeKeepsWhatTheLabelTellsForTheFlociThatMovedAlone(@TempDir Path directory) throws IOException {
+        DockerClient docker = StateDirectories.docker(new HashMap<>());
+        Path moving = Files.createDirectory(directory.resolve("moving"));
+        EmulatorConfig before = StateDirectories.start(moving, null, 4566, docker);
+        Map<String, String> labels = new HashMap<>(FlociOwnership.labels(before));
+        labels.put(WorkloadVpcLabel.KEY, WorkloadVpcLabel.of(before, X));
+
+        EmulatorConfig after = StateDirectories.start(moving, null, 4577, docker);
+        Path other = Files.createDirectory(directory.resolve("next"));
+        EmulatorConfig next = StateDirectories.start(other, null, 4566, docker);
+
+        assertEquals(Optional.of(new Told(X)), WorkloadVpcLabel.read(after, labels));
+        assertEquals(Optional.empty(), WorkloadVpcLabel.read(next, labels));
     }
 
     // Catches: a container an older Floci made, without the label, taken for one in no VPC.

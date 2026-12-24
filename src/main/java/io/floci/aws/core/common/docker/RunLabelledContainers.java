@@ -31,20 +31,18 @@ public final class RunLabelledContainers {
         this.service = service;
         this.runLabel = runLabel;
         this.config = config;
-        this.reconciler = new ContainerReconciler(lifecycleManager, log);
+        this.reconciler = new ContainerReconciler(lifecycleManager, config, log);
     }
 
     /** The owner and run labels a container of this run carries, beside its resource identity. */
     public Map<String, String> labels() {
-        return Map.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
-                runLabel, runId);
+        return FlociOwnership.filter(config, Map.of(runLabel, runId));
     }
 
     /** Removes the service's containers an earlier run of this deployment left, until a pass removes them all. */
     public void removeLeftovers() {
         if (!leftoversRemoved.get() && reconciler.reconcile(
-                Map.of(ContainerStorageHelper.SERVICE_LABEL, service,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
+                FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, service)),
                 container -> !runId.equals(ContainerStorageHelper.CONTAINER_LABEL_ALIASES
                         .labelValue(container.getLabels(), runLabel)))) {
             leftoversRemoved.set(true);

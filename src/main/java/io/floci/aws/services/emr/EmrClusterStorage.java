@@ -3,7 +3,6 @@ package io.floci.aws.services.emr;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
-import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -24,6 +23,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.DockerStatsUsage;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
@@ -1449,11 +1449,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // The containers of a cluster's core and task nodes, running or not, by name.
     private Map<String, Container> nodeContainers(String clusterId) {
         Map<String, Container> nodes = new LinkedHashMap<>();
-        List<Container> containers = lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT,
-                        ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                .exec();
+        List<Container> containers = FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT,
+                        ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId));
         for (Container container : containers) {
             nodes.put(container.getNames()[0].substring(1), container);
         }
@@ -1462,20 +1460,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
 
     // The volumes of a cluster's core and task nodes, with their labels, by name, whether a container has them or not.
     private Map<String, Map<String, String>> nodeVolumes(String clusterId) {
-        ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                .withFilter("label", List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + COMPONENT,
-                        ContainerStorageHelper.RESOURCE_ID_LABEL + "=" + clusterId,
-                        ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config),
-                        NODE_HOST_LABEL))
-                .exec();
         Map<String, Map<String, String>> volumes = new LinkedHashMap<>();
-        if (response != null && response.getVolumes() != null) {
-            for (InspectVolumeResponse volume : response.getVolumes()) {
-                Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (clusterId.equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))
-                        && labels.containsKey(NODE_HOST_LABEL)) {
-                    volumes.put(volume.getName(), labels);
-                }
+        for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
+                Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT,
+                        ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId))) {
+            Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
+            if (clusterId.equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))
+                    && labels.containsKey(NODE_HOST_LABEL)) {
+                volumes.put(volume.getName(), labels);
             }
         }
         return volumes;
@@ -2519,10 +2511,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
 
     // The cluster of another HDFS container of this deployment running in the namespace network gives, or null.
     private String otherRunningHdfs(String clusterId, String network) {
-        for (Container container : lifecycleManager.getDockerClient().listContainersCmd()
-                .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                .exec()) {
+        for (Container container : FlociOwnership.list(config,
+                FlociOwnership.filter(config, Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT)),
+                filter -> lifecycleManager.getDockerClient().listContainersCmd().withLabelFilter(filter).exec(),
+                Container::getId, Container::getLabels)) {
             String other = container.getLabels() != null
                     ? container.getLabels().get(ContainerStorageHelper.RESOURCE_ID_LABEL) : null;
             // Only one in this very namespace holds its ports, not one on its own network or in another namespace.
@@ -3040,11 +3032,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     public void removeHistoriesBut(Set<String> kept) {
         removeHistoryContainers(kept);
         try {
-            ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                    .withFilter("label", historyLabels()).exec();
-            List<InspectVolumeResponse> volumes = response != null && response.getVolumes() != null
-                    ? response.getVolumes() : List.of();
-            for (InspectVolumeResponse volume : volumes) {
+            for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HISTORY_COMPONENT))) {
                 Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
                 if (!kept.contains(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))) {
                     removeOwnedVolume(volume.getName());
@@ -3062,8 +3051,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // an earlier process may have left, are known from now, so a reset or a shutdown removes them.
     private void removeHistoryContainers(Set<String> kept) {
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(historyLabels()).exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HISTORY_COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
                 if (!kept.contains(clusterId)) {
@@ -3075,11 +3064,6 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the containers of EMR clusters'' kept histories: {0}", e.getMessage());
         }
-    }
-
-    private List<String> historyLabels() {
-        return List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + HISTORY_COMPONENT,
-                ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config));
     }
 
     // Whether the container became ready by the deadline, false when it stopped first, or the step did, or a teardown
@@ -3164,7 +3148,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 clusterId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, component);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 
@@ -3329,10 +3313,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         // step starts another. It goes first, as it shares its primary node's network.
         for (EmrQueryEngine engine : EmrQueryEngine.all()) {
             try {
-                for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                        .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, engine.component(),
-                                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                        .exec()) {
+                for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                        Map.of(ContainerStorageHelper.COMPONENT_LABEL, engine.component()))) {
                     String name = container.getNames()[0].substring(1);
                     runningEngines.add(name);
                     removeEngineKnown(name);
@@ -3343,10 +3325,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             }
         }
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String name = container.getNames()[0].substring(1);
                 runningNodes.add(name);
@@ -3358,10 +3338,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             LOG.warnv(e, "Could not remove the nodes of EMR clusters that have ended: {0}", e.getMessage());
         }
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
                 if (clusterId == null || !kept.contains(clusterId)) {
@@ -3383,10 +3361,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         // The instance metadata relays an earlier process left, whose networks they would keep: the next bootstrap or
         // step of a cluster still up starts another.
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, EmrMetadataRelays.COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, EmrMetadataRelays.COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 if (EmrMetadataRelays.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))) {
                     lifecycleManager.stopAndRemove(container.getId(), null, 0);
@@ -3396,10 +3372,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             LOG.warnv(e, "Could not remove the instance metadata relays an earlier Floci left: {0}", e.getMessage());
         }
         try {
-            for (Network network : lifecycleManager.getDockerClient().listNetworksCmd()
-                    .withFilter("label", List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + HDFS_COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Network network : FlociOwnership.listNetworks(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT))) {
                 Map<String, String> labels = network.getLabels() != null ? network.getLabels() : Map.of();
                 // An immutable set refuses a null lookup, which would end the sweep at an object without the label.
                 String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
@@ -3412,13 +3386,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             LOG.warnv(e, "Could not remove the HDFS networks of EMR clusters that have ended: {0}", e.getMessage());
         }
         try {
-            ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                    .withFilter("label", List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config)))
-                    .exec();
-            List<InspectVolumeResponse> volumes = response != null && response.getVolumes() != null
-                    ? response.getVolumes() : List.of();
-            for (InspectVolumeResponse volume : volumes) {
+            for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))) {
                 Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
                 String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
                 if (clusterId == null || !kept.contains(clusterId)) {

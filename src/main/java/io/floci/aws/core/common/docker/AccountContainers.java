@@ -23,15 +23,16 @@ public final class AccountContainers {
     private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
     private final ContainerLifecycleManager lifecycleManager;
+    private final EmulatorConfig config;
     private final Map<String, String> filter;
 
     /** @param service the service label they carry, such as {@code emr-serverless} */
     public AccountContainers(ContainerLifecycleManager lifecycleManager, EmulatorConfig config, String service,
                              String accountId) {
         this.lifecycleManager = lifecycleManager;
-        this.filter = Map.of(ContainerStorageHelper.SERVICE_LABEL, service,
-                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
-                ContainerStorageHelper.ACCOUNT_LABEL, accountId);
+        this.config = config;
+        this.filter = FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, service,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId));
     }
 
     /** Removes the containers whose component label {@code component} takes, which is null for one without it. */
@@ -54,7 +55,7 @@ public final class AccountContainers {
         Set<String> ids = new TreeSet<>();
         containers(component).forEach(container -> addResourceId(ids, container.getLabels()));
         volumes(component).forEach(volume -> addResourceId(ids, volume.getLabels()));
-        ALIASES.listByLabels(filter, this::listNetworks, Network::getId).stream()
+        FlociOwnership.listWithAliases(config, filter, this::listNetworks, Network::getId, Network::getLabels).stream()
                 .filter(network -> isOwn(network.getName(), network.getLabels(), component))
                 .forEach(network -> addResourceId(ids, network.getLabels()));
         return ids;
@@ -68,16 +69,17 @@ public final class AccountContainers {
     }
 
     private List<Container> containers(Predicate<String> component) {
-        List<Container> containers = ALIASES.listByLabels(filter,
+        List<Container> containers = FlociOwnership.listWithAliases(config, filter,
                 labels -> lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
                         .withLabelFilter(labels).exec(),
-                Container::getId);
+                Container::getId, Container::getLabels);
         return containers.stream()
                 .filter(container -> isOwn(container.getId(), container.getLabels(), component)).toList();
     }
 
     private List<InspectVolumeResponse> volumes(Predicate<String> component) {
-        return ALIASES.listByLabels(filter, this::listVolumes, InspectVolumeResponse::getName).stream()
+        return FlociOwnership.listWithAliases(config, filter, this::listVolumes, InspectVolumeResponse::getName,
+                        InspectVolumeResponse::getLabels).stream()
                 .filter(volume -> isOwn(volume.getName(), volume.getLabels(), component)).toList();
     }
 
@@ -98,8 +100,7 @@ public final class AccountContainers {
 
     private boolean isOwn(String name, Map<String, String> labels, Predicate<String> component) {
         return labels != null && ALIASES.consistent(name, labels)
-                && filter.entrySet().stream().allMatch(label -> ALIASES.matches(labels, label.getKey(),
-                        label.getValue()))
+                && FlociOwnership.matches(config, labels, filter)
                 && component.test(ALIASES.labelValue(labels, ContainerStorageHelper.COMPONENT_LABEL));
     }
 }

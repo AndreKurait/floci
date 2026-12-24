@@ -18,6 +18,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
@@ -141,7 +142,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         this.config = config;
         this.clock = clock;
         this.pollInterval = pollInterval;
-        this.reconciler = new ContainerReconciler(lifecycleManager, LOG);
+        this.reconciler = new ContainerReconciler(lifecycleManager, config, LOG);
     }
 
     @Override
@@ -307,9 +308,8 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
 
     @Override
     public void removeLeftoverContainers() {
-        String owner = ContainerStorageHelper.ownerIdentity(config);
         reconciler.reconcile(
-                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE, ContainerStorageHelper.OWNER_LABEL, owner),
+                FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE)),
                 container -> true);
     }
 
@@ -452,7 +452,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 SERVICE, run.runId(), run.accountId(), run.region()));
         // The deployment that started the container, which removeLeftoverContainers() goes by.
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 

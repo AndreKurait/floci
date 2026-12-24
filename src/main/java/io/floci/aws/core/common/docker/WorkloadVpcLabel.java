@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.core.docker.FlociLabels;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -37,7 +38,7 @@ final class WorkloadVpcLabel {
     /**
      * What {@code labels} tell. A container Floci did not make is in no VPC as far as they go; one it made is in the
      * VPC they name, or none, and they tell nothing when they leave it out, as an older Floci did, or name another
-     * Floci's.
+     * Floci's. One it made before its API port changed names the old port, and still tells its VPC.
      */
     static Optional<Told> read(EmulatorConfig config, Map<String, String> labels) {
         String value = labels.get(KEY);
@@ -49,7 +50,9 @@ final class WorkloadVpcLabel {
         }
         int at = value.indexOf('@');
         String[] vpc = at < 0 ? new String[0] : value.substring(0, at).split("/", -1);
-        if (vpc.length != 3 || !value.substring(at + 1).equals(ContainerStorageHelper.ownerIdentity(config))) {
+        Map<String, String> owner = new HashMap<>(labels);
+        owner.put(ContainerStorageHelper.OWNER_LABEL, value.substring(at + 1));
+        if (vpc.length != 3 || !FlociOwnership.owns(config, owner)) {
             return Optional.empty();
         }
         return Optional.of(new Told(new VpcNetworkOwner(vpc[0], vpc[1], vpc[2]))).filter(told -> told.vpc().told());

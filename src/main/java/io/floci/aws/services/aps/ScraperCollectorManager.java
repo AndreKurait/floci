@@ -24,6 +24,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -284,7 +285,7 @@ public class ScraperCollectorManager
         this.serviceRoles = serviceRoles;
         this.roleAssumptions = roleAssumptions;
         this.vpcLeases = new VpcContainerLeases(ec2, "AMP scraper", lifecycleManager::getDockerClient);
-        this.leftovers = new ContainerReconciler(lifecycleManager, LOG);
+        this.leftovers = new ContainerReconciler(lifecycleManager, config, LOG);
         this.clock = clock;
     }
 
@@ -679,7 +680,7 @@ public class ScraperCollectorManager
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 scraperId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 
@@ -1234,8 +1235,7 @@ public class ScraperCollectorManager
         }
         // This deployment's collectors only: another Floci on the same Docker daemon keeps its own.
         leftoversGone = leftovers.reconcile(
-                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
+                FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE)),
                 container -> container.getLabels() != null
                         && COMPONENT.equals(container.getLabels().get(ContainerStorageHelper.COMPONENT_LABEL))
                         && running.values().stream().noneMatch(collector -> container.getId().equals(

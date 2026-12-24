@@ -1,7 +1,6 @@
 package io.floci.aws.services.emrserverless;
 
 import com.github.dockerjava.api.command.InspectVolumeResponse;
-import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.AccountContainers;
@@ -10,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -109,7 +109,7 @@ public class EmrServerlessHistories {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 EmrServerlessJobRunService.SERVICE, runId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, component);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 
@@ -249,11 +249,8 @@ public class EmrServerlessHistories {
                     servers.remove(serverName(runId));
                 }
             }
-            ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                    .withFilter("label", List.of(componentLabel(VOLUME_COMPONENT), ownerLabel())).exec();
-            List<InspectVolumeResponse> volumes = response != null && response.getVolumes() != null
-                    ? response.getVolumes() : List.of();
-            for (InspectVolumeResponse volume : volumes) {
+            for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, VOLUME_COMPONENT))) {
                 if (!kept.test(runIdOf(volume.getLabels()))) {
                     lifecycleManager.removeOwnedVolume(volume.getName());
                 }
@@ -277,20 +274,12 @@ public class EmrServerlessHistories {
 
     // The containers serving this Floci's kept histories.
     private List<Container> listServers() {
-        return lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                .withLabelFilter(List.of(componentLabel(SERVER_COMPONENT), ownerLabel())).exec();
-    }
-
-    private String ownerLabel() {
-        return ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config);
+        return FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                Map.of(ContainerStorageHelper.COMPONENT_LABEL, SERVER_COMPONENT));
     }
 
     private static String runIdOf(Map<String, String> labels) {
         return labels != null ? labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL) : null;
-    }
-
-    private static String componentLabel(String component) {
-        return ContainerStorageHelper.COMPONENT_LABEL + "=" + component;
     }
 
     /** Removes the containers an earlier process of this Floci left serving kept histories, which start again. */

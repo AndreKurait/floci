@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.core.docker.LabelAliases;
 import org.jboss.logging.Logger;
 
@@ -19,19 +20,17 @@ final class LambdaContainerReconciler {
 
     private final EmulatorConfig config;
     private final ContainerReconciler containers;
-    private final String owner;
     private final String runId = UUID.randomUUID().toString();
     private boolean reconciled;
 
     LambdaContainerReconciler(EmulatorConfig config, ContainerLifecycleManager lifecycleManager) {
         this.config = config;
-        this.containers = new ContainerReconciler(lifecycleManager, LOG);
-        this.owner = ContainerStorageHelper.ownerIdentity(config);
+        this.containers = new ContainerReconciler(lifecycleManager, config, LOG);
     }
 
     Map<String, String> ownershipLabels() {
-        return Map.of(ContainerStorageHelper.SERVICE_LABEL, "lambda",
-                ContainerStorageHelper.OWNER_LABEL, owner, RUN_LABEL, runId);
+        return FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, "lambda",
+                RUN_LABEL, runId));
     }
 
     synchronized void reconcile() {
@@ -39,7 +38,7 @@ final class LambdaContainerReconciler {
             return;
         }
         reconciled = containers.reconcile(
-                Map.of(ContainerStorageHelper.SERVICE_LABEL, "lambda", ContainerStorageHelper.OWNER_LABEL, owner),
+                FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, "lambda")),
                 container -> {
                     String previousRun = ALIASES.labelValue(container.getLabels(), RUN_LABEL);
                     return previousRun != null && !previousRun.isBlank() && !runId.equals(previousRun);

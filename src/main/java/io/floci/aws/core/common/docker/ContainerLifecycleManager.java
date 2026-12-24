@@ -349,7 +349,6 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Floci's label and this deployment's owner, goes; any other state belongs to the service that keeps it.
      */
     void removeNeverStartedContainers() {
-        String owner = ContainerStorageHelper.ownerIdentity(config);
         List<Container> created;
         try {
             created = dockerClient.listContainersCmd().withShowAll(true).withStatusFilter(List.of("created")).exec();
@@ -360,8 +359,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         for (Container container : created) {
             Map<String, String> labels = container.getLabels();
             if (labels == null || !"true".equals(labels.get("floci"))
-                    || !ContainerStorageHelper.CONTAINER_LABEL_ALIASES.matches(labels,
-                            ContainerStorageHelper.OWNER_LABEL, owner)) {
+                    || !FlociOwnership.owns(config, labels)) {
                 continue;
             }
             try {
@@ -1655,7 +1653,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      */
     public void ensureOwnedVolume(String volumeName, Map<String, String> labels) {
         Map<String, String> wanted = new LinkedHashMap<>(labels == null ? Map.of() : labels);
-        wanted.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        wanted.putAll(FlociOwnership.labels(config));
         InspectVolumeResponse volume;
         try {
             volume = dockerClient.inspectVolumeCmd(volumeName).exec();
@@ -1694,13 +1692,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     /**
      * Default emulator labels overlaid with the spec's labels; a per-spec label
-     * wins on key conflicts. Each new key with a legacy alias also gets that alias, with the
+     * wins on key conflicts. What names an owner names the state directory too
+     * ({@link FlociOwnership}). Each new key with a legacy alias also gets that alias, with the
      * same value (see {@link ContainerStorageHelper#CONTAINER_LABEL_ALIASES}).
      */
     private Map<String, String> mergedLabels(Map<String, String> specLabels) {
         Map<String, String> labels = ContainerStorageHelper.defaultLabels(config);
         if (specLabels != null) {
             labels.putAll(specLabels);
+        }
+        if (labels.containsKey(ContainerStorageHelper.OWNER_LABEL)) {
+            FlociOwnership.labels(config).forEach(labels::putIfAbsent);
         }
         return ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels);
     }

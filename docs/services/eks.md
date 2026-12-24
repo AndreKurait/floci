@@ -1252,7 +1252,8 @@ With a [storage mode](../configuration/storage.md) other than the default `memor
 - A surviving container (for example after a Docker Desktop / daemon reboot) is adopted and
   started in place, keeping its published API server port and data volume: deployments come
   back as they were. It is adopted only when its labels show this Floci created it: Floci's
-  `io.floci.service=eks` label, no other deployment's `io.floci.owner`, and this resource namespace
+  `io.floci.service=eks` label, no other deployment's `io.floci.owner` (one from before a
+  [change of the API port](../configuration/docker.md#changing-the-api-port) is this one's), and this resource namespace
   when `floci.docker.resource-namespace` is set. Any other container under the cluster's name, such
   as a user's, is never adopted, started, replaced or removed: it is kept, and the cluster is
   marked `FAILED` with the reason in Floci's log and in its `health.issues`.
@@ -1290,7 +1291,8 @@ back (for example Docker is unavailable), the cluster is marked `FAILED` instead
 Without `floci.docker.resource-namespace`, Floci removes a container under a cluster's fixed name (a
 leftover node before a start, or a capacity backup) only when its labels show that this Floci deployment
 created it: Floci's `io.floci.service` label and an `io.floci.owner` label equal to this deployment's owner
-(its API port). Floci removes it by its container ID, never by name. Anything else under the name, such as a
+(its API port), or an `io.floci.state` label naming its
+[state directory](../configuration/docker.md#changing-the-api-port). Floci removes it by its container ID, never by name. Anything else under the name, such as a
 user's container or another Floci's, is kept, and the start fails with "name held by a container Floci did not
 create". With a resource namespace, the container must carry that namespace instead.
 

@@ -348,9 +348,8 @@ public class BackendNetworks implements ContainerTeardown {
 
     private void requireOwned(Network existing, String service) {
         Map<String, String> labels = existing.getLabels() == null ? Map.of() : existing.getLabels();
-        boolean owned = ContainerStorageHelper.ownerIdentity(config)
-                .equals(labels.get(ContainerStorageHelper.OWNER_LABEL));
-        if (!owned || !isBackendNetwork(labels) || !service.equals(labels.get(ContainerStorageHelper.SERVICE_LABEL))) {
+        if (!FlociOwnership.owns(config, labels) || !isBackendNetwork(labels)
+                || !service.equals(labels.get(ContainerStorageHelper.SERVICE_LABEL))) {
             throw new IllegalStateException("Docker network " + existing.getName() + " exists, but this Floci did not "
                     + "make it for " + service + "'s backing containers, so they are not placed on it. Remove it if it "
                     + "is not needed, set floci.docker.resource-namespace so this Floci uses names of its own, or name "
@@ -408,7 +407,7 @@ public class BackendNetworks implements ContainerTeardown {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.SERVICE_LABEL, service);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         try {
             docker.createNetworkCmd().withName(name).withDriver("bridge").withInternal(internal).withOptions(options)
                     .withLabels(ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels)).exec();
@@ -459,9 +458,8 @@ public class BackendNetworks implements ContainerTeardown {
             return;
         }
         Optional<String> flociContainer = attachingContainer(null, null);
-        String owner = ContainerStorageHelper.ownerIdentity(config);
         for (Network listed : networks) {
-            if (listed.getLabels() == null || !owner.equals(listed.getLabels().get(ContainerStorageHelper.OWNER_LABEL))) {
+            if (!FlociOwnership.owns(config, listed.getLabels())) {
                 continue;
             }
             try {

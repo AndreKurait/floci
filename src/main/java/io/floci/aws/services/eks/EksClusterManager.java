@@ -42,6 +42,7 @@ import io.floci.aws.core.common.docker.ContainerNetworks;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImageProvider;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.PortAllocator;
@@ -1393,7 +1394,7 @@ public class EksClusterManager
             Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                     "eks", cluster.getName(), labelAccountId, clusterRegion));
             // The owner lets an unscoped start tell this deployment's leftover node from a container it did not create.
-            labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            labels.putAll(FlociOwnership.labels(config));
             labels.put(NODE_CAPACITY_LABEL, capacityLabel(cluster, nodeLimits));
             labels.put(DEFAULT_STORAGE_CLASS_LABEL, String.valueOf(defaultStorageClass));
             labels.put(SHARED_MOUNTS_LABEL, "true");
@@ -1924,10 +1925,8 @@ public class EksClusterManager
         if (!"eks".equals(service)) {
             return "the container " + containerName + " belongs to Floci service " + service + "; it is kept";
         }
-        String owner = ContainerStorageHelper.ownerIdentity(config);
         if (ContainerStorageHelper.labelValue(labels, ContainerStorageHelper.OWNER_LABEL) != null
-                && !ContainerStorageHelper.CONTAINER_LABEL_ALIASES.matches(labels, ContainerStorageHelper.OWNER_LABEL,
-                owner)) {
+                && !FlociOwnership.owns(config, labels)) {
             return "the container " + containerName + " belongs to another Floci deployment; it is kept";
         }
         String namespace = ContainerStorageHelper.resourceNamespace(config);
@@ -5194,6 +5193,9 @@ public class EksClusterManager
                 return;
             }
             throw new IllegalStateException("Could not read the labels of volume " + volumeName + "; it is kept");
+        }
+        if (FlociOwnership.owns(config, labels.get())) {
+            expected.remove(ContainerStorageHelper.OWNER_LABEL);
         }
         for (Map.Entry<String, String> label : expected.entrySet()) {
             if (!label.getValue().equals(labels.get().get(label.getKey()))) {

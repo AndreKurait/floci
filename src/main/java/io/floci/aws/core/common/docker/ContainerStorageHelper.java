@@ -56,6 +56,10 @@ public final class ContainerStorageHelper {
     public static final String REGION_LABEL = FlociLabels.REGION;
     /** The label carrying {@link #ownerIdentity(EmulatorConfig)}. */
     public static final String OWNER_LABEL = FlociLabels.OWNER;
+    /** The label beside {@link #OWNER_LABEL} that names the state directory; see {@link FlociOwnership}. */
+    public static final String STATE_LABEL = FlociLabels.key("state");
+    /** On a volume that says a state directory is no longer used on a port; see {@link StateDirectoryId}. */
+    static final String STATE_MOVED_LABEL = FlociLabels.key("state-moved");
     /** Names a Floci-internal part that backs no single emulated resource on its own. */
     public static final String COMPONENT_LABEL = FlociLabels.key("component");
     /** The Floci process run that created an ECS container. */
@@ -207,6 +211,8 @@ public final class ContainerStorageHelper {
         keys.addAll(CONTAINER_LABEL_ALIASES.keys());
         keys.addAll(NETWORK_LABEL_ALIASES.keys());
         keys.add(WorkloadVpcLabel.KEY);
+        keys.add(STATE_LABEL);
+        keys.add(STATE_MOVED_LABEL);
         return Set.copyOf(keys);
     }
 
@@ -267,13 +273,13 @@ public final class ContainerStorageHelper {
     }
 
     /**
-     * {@link #resourceIdentityLabels} plus {@link #OWNER_LABEL} = {@link #ownerIdentity(EmulatorConfig)}, for a
-     * container whose stale copy is later removed only when its labels show this Floci created it.
+     * {@link #resourceIdentityLabels} plus {@link FlociOwnership#labels}, for a container whose stale copy is later
+     * removed only when its labels show this Floci created it.
      */
     public static Map<String, String> ownedIdentityLabels(EmulatorConfig config,
             String service, String resourceId, String accountId, String region) {
         Map<String, String> labels = new LinkedHashMap<>(resourceIdentityLabels(service, resourceId, accountId, region));
-        labels.put(OWNER_LABEL, ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 
@@ -481,7 +487,7 @@ public final class ContainerStorageHelper {
         String namespace = resourceNamespace(config);
         return labels != null && service.equals(labels.get(SERVICE_LABEL))
                 && (labelValue(labels, OWNER_LABEL) == null
-                || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, ownerIdentity(config)))
+                || FlociOwnership.owns(config, labels))
                 && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE)));
     }
 
@@ -552,9 +558,8 @@ public final class ContainerStorageHelper {
      */
     private static Predicate<Map<String, String>> createdUnder(EmulatorConfig config, boolean currentName) {
         String namespace = resourceNamespace(config);
-        String owner = ownerIdentity(config);
         return namespace.isBlank()
-                ? labels -> createdByThisFloci(labels, owner, currentName)
+                ? labels -> createdByThisFloci(config, labels, currentName)
                 : labels -> namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE));
     }
 
@@ -565,9 +570,8 @@ public final class ContainerStorageHelper {
             lifecycleManager.removeIfOwnedExistsStrict(name, removeAnonymousVolumes, namespace);
             return;
         }
-        String owner = ownerIdentity(config);
         lifecycleManager.removeIfFlociCreatedExistsStrict(name, removeAnonymousVolumes,
-                labels -> createdByThisFloci(labels, owner, currentName));
+                labels -> createdByThisFloci(config, labels, currentName));
     }
 
     /**
@@ -575,13 +579,13 @@ public final class ContainerStorageHelper {
      * owner under the current name or no other owner under the legacy one. Every owner spelling
      * present must agree.
      */
-    private static boolean createdByThisFloci(Map<String, String> labels, String owner, boolean currentName) {
+    private static boolean createdByThisFloci(EmulatorConfig config, Map<String, String> labels, boolean currentName) {
         String service = labels.get(SERVICE_LABEL);
         if (service == null || service.isBlank()) {
             return false;
         }
         if (currentName || labelValue(labels, OWNER_LABEL) != null) {
-            return CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, owner);
+            return FlociOwnership.owns(config, labels);
         }
         return true;
     }
@@ -609,7 +613,7 @@ public final class ContainerStorageHelper {
             }
         }
         return labelValue(labels, OWNER_LABEL) == null
-                || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, ownerIdentity(config));
+                || FlociOwnership.owns(config, labels);
     }
 
     /**

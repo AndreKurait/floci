@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.core.docker.ContainerTeardown;
@@ -128,7 +129,7 @@ public class EmrMetadataRelays implements ContainerTeardown, AccountPurgeable {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 clusterId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         String containerId = lifecycleManager.createAndStart(containerBuilder.newContainer(image)
                 .withName(name)
                 .withUser("root")

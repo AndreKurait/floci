@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.model.Container;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.LabelAliases;
 import org.jboss.logging.Logger;
 
@@ -17,18 +18,21 @@ public final class ContainerReconciler {
     private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
     private final ContainerLifecycleManager lifecycleManager;
+    private final EmulatorConfig config;
     private final Logger log;
     private final Set<String> removalFailuresReported = new HashSet<>();
     private boolean listFailureReported;
 
-    public ContainerReconciler(ContainerLifecycleManager lifecycleManager, Logger log) {
+    public ContainerReconciler(ContainerLifecycleManager lifecycleManager, EmulatorConfig config, Logger log) {
         this.lifecycleManager = lifecycleManager;
+        this.config = config;
         this.log = log;
     }
 
     /**
      * Returns whether every eligible leftover was removed. Filters must identify a service and
-     * owner; both current and legacy label spellings are inventoried before anything is removed.
+     * owner ({@link FlociOwnership#filter}); both current and legacy label spellings are inventoried before anything is
+     * removed.
      * Each failed listing or removal warns once, then logs at DEBUG until it recovers.
      */
     public synchronized boolean reconcile(Map<String, String> filter, Predicate<Container> isLeftover) {
@@ -38,10 +42,10 @@ public final class ContainerReconciler {
         }
         List<Container> containers;
         try {
-            containers = ALIASES.listByLabels(filter,
+            containers = FlociOwnership.listWithAliases(config, filter,
                     labels -> Objects.requireNonNull(lifecycleManager.getDockerClient().listContainersCmd()
                             .withShowAll(true).withLabelFilter(labels).exec(), "Missing Docker container inventory"),
-                    Container::getId);
+                    Container::getId, Container::getLabels);
         } catch (RuntimeException failure) {
             log.logv(listFailureReported ? Logger.Level.DEBUG : Logger.Level.WARN, failure,
                     "Could not list leftover containers matching {0}", filter);
@@ -53,8 +57,7 @@ public final class ContainerReconciler {
         for (Container container : containers) {
             Map<String, String> labels = container.getLabels();
             if (!ALIASES.consistent(container.getId(), labels)
-                    || !filter.entrySet().stream().allMatch(entry -> ALIASES.matches(labels,
-                            entry.getKey(), entry.getValue()))
+                    || !FlociOwnership.matches(config, labels, filter)
                     || !isLeftover.test(container)) {
                 continue;
             }

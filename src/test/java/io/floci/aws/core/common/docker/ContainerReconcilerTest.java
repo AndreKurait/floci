@@ -31,7 +31,7 @@ class ContainerReconcilerTest {
         list = mock(ListContainersCmd.class, RETURNS_SELF);
         when(lifecycle.getDockerClient()).thenReturn(client);
         when(client.listContainersCmd()).thenReturn(list);
-        reconciler = new ContainerReconciler(lifecycle, Logger.getLogger(ContainerReconcilerTest.class));
+        reconciler = new ContainerReconciler(lifecycle, null, Logger.getLogger(ContainerReconcilerTest.class));
     }
 
     @Test

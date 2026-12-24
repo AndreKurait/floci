@@ -23,6 +23,7 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -669,7 +670,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                     job.service(), job.runId(), job.accountId(), job.region()));
             // The deployment that started the driver, which removeLeftoverDrivers() goes by.
-            labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            labels.putAll(FlociOwnership.labels(config));
             // A step on its cluster's YARN, whose executors run on the primary node, reaches Floci at Floci's address on
             // the cluster's network, which its container joins too, and its executors get its AWS environment.
             boolean onYarn = onYarn(job);
@@ -1002,16 +1003,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     @Override
     public void removeLeftoverDrivers(String service) {
-        String owner = ContainerStorageHelper.ownerIdentity(config);
         LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
         try {
-            List<Container> containers = aliases.listByLabels(
-                    Map.of(ContainerStorageHelper.SERVICE_LABEL, service, ContainerStorageHelper.OWNER_LABEL, owner),
+            List<Container> containers = FlociOwnership.listWithAliases(config,
+                    FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, service)),
                     filter -> lifecycleManager.getDockerClient().listContainersCmd()
                             .withShowAll(true)
                             .withLabelFilter(filter)
                             .exec(),
-                    Container::getId);
+                    Container::getId, Container::getLabels);
             for (Container container : containers) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 // A live EMR cluster's HDFS, which its storage keeps, carries the service's labels too.
@@ -1020,7 +1020,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     continue;
                 }
                 if (aliases.consistent(container.getId(), labels)
-                        && aliases.matches(labels, ContainerStorageHelper.OWNER_LABEL, owner)) {
+                        && FlociOwnership.owns(config, labels)) {
                     lifecycleManager.removeIfExists(container.getId());
                     LOG.infov("Removed {0} Spark {1} {2}, left running by an earlier Floci process", service,
                             SparkExecutors.COMPONENT.equals(component) ? "executor" : "driver", container.getId());

@@ -235,9 +235,10 @@ class EmrServerlessHistoriesTest {
         Container goneServer = container("server-gone", "00fgone000000001");
         String owner = ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config);
         // Only this Floci's, by its owner label: another sharing the Docker daemon keeps its own.
-        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(List.of(ContainerStorageHelper.COMPONENT_LABEL
-                + "=" + EmrServerlessHistories.SERVER_COMPONENT, owner)).exec()).thenReturn(List.of(keptServer,
-                goneServer));
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(Map.of(
+                ContainerStorageHelper.COMPONENT_LABEL, EmrServerlessHistories.SERVER_COMPONENT,
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config))).exec())
+                .thenReturn(List.of(keptServer, goneServer));
         InspectVolumeResponse keptVolume = volume("volume-kept", "00fkept000000001");
         InspectVolumeResponse goneVolume = volume("volume-gone", "00fgone000000001");
         when(docker.listVolumesCmd().withFilter(eq("label"), eq(List.of(ContainerStorageHelper.COMPONENT_LABEL + "="

@@ -448,6 +448,8 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 |---|---|---|---|
 | `io.floci.owner` | `floci_owner_port` | ECS task containers, ECS credentials proxies, EC2 instance containers, security-group helpers | The owning deployment: `<namespace>/<port>`, or the bare API port without a resource namespace |
 | `io.floci.owner` | `floci_vpc_owner_port` | EC2 VPC networks | As above |
+| `io.floci.state` | | Everything with `io.floci.owner` | The owning deployment's state directory: `<namespace>/<ID>`, or the bare ID without a resource namespace. Absent when Floci keeps its state in memory |
+| `io.floci.state-moved` | | An empty volume for each API port a state directory was used on before | `<state>@<owner>`, with the two values above |
 | `io.floci.ecs.run` | `floci.ecs-run` | ECS task containers and their security-group helpers | The process run that created the container |
 | `io.floci.ecs.credentials-proxy` | `floci.ecs-task-role-credentials-proxy` | ECS credentials proxies | `true` |
 | `io.floci.security-group.helper` | `floci.security-group-helper` | Security-group helpers | `true` |
@@ -461,6 +463,15 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 | `io.floci.backend-network` | | A service's backing containers | The service whose backend network the container may join |
 
 Startup cleanup acts on an object only when every owner key it carries, new or legacy, names this deployment. An object whose new and legacy labels disagree was relabelled outside Floci and is left alone with a warning.
+
+### Changing the API Port
+
+Floci knows its containers, volumes and networks by its API port and resource namespace, or by its state directory. A Floci started on the same `floci.storage.persistent-path` with another port still finds what it created before: it keeps using its volumes and running EC2 instances, and closes the ports and removes the helper containers it no longer needs.
+
+- The state directory's ID is in its file `docker-state-id`, with the place the file was written to. A copied or restored directory gets an ID of its own when a Floci starts on it, so two Flocis on copies of one directory never take each other's containers. Give them different ports or [resource namespaces](environment-variables.md).
+- The names of VPC networks, their routers and transit gateway links contain the port the state directory was first used on, also after the port changes.
+- Another Floci may use the port once the first one has moved. It leaves alone what the first one created there, which the empty `io.floci.state-moved` volumes tell it.
+- With `floci.storage.mode: memory`, and for what a version of Floci without the `io.floci.state` label created, only the port and the resource namespace count, so change the port only after removing those containers and volumes.
 
 ## Docker Network
 
