@@ -392,6 +392,22 @@ public class NeptuneContainerManager implements ShutdownHook {
     }
 
     /**
+     * Moves a cluster's container to the cluster's new identity, and gives it the name that goes with it. It keeps
+     * running; under the old name it would be removed as a stale one when another cluster is created with the old
+     * identifier.
+     */
+    public void renameCluster(String containerId, String identity, String newIdentity) {
+        lifecycleManager.rename(containerId, containerName(newIdentity));
+        NeptuneContainerHandle active = activeContainers.remove(identity);
+        if (active != null) {
+            NeptuneContainerHandle renamed = new NeptuneContainerHandle(active.getContainerId(), newIdentity,
+                    active.getHost(), active.getPort());
+            renamed.setLogStream(active.getLogStream());
+            activeContainers.put(newIdentity, renamed);
+        }
+    }
+
+    /**
      * Stops and removes the backend container for a cluster by its identity, if one exists. {@code identity} is
      * the account, Region and cluster id {@link #start} registered the container under and named it after, which is
      * what the service's rollback passes. Used by that rollback: {@link #start} registers the container in

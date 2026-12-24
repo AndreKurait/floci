@@ -28,11 +28,11 @@ The management API shares the RDS Query endpoint (`POST /` with an `Action=` par
 | `RestoreDBClusterToPointInTime` | Create a new cluster holding the source cluster's data as it is now, its latest restorable time, read as `CreateDBClusterSnapshot` reads it. Needs `UseLatestRestorableTime=true`; a `RestoreToTime` is refused. Encryption follows the source; a `KmsKeyId` for an unencrypted source is refused |
 | `DescribeGlobalClusters` | List global clusters — always empty, as none are modeled |
 | `DeleteDBCluster` | Stop and remove a cluster (must have no instances) |
-| `ModifyDBCluster` | Update engine version or IAM auth setting |
+| `ModifyDBCluster` | Update engine version or IAM auth setting, or rename the cluster |
 | `CreateDBInstance` | Add an instance to a cluster |
 | `DescribeDBInstances` | List instances |
 | `DeleteDBInstance` | Remove an instance from a cluster |
-| `ModifyDBInstance` | Update instance class or IAM auth setting |
+| `ModifyDBInstance` | Update instance class or IAM auth setting, or rename the instance |
 | `ListTagsForResource` | List a cluster's or instance's tags |
 | `AddTagsToResource` | Add or overwrite tags on a cluster or instance |
 | `RemoveTagsFromResource` | Remove tags by key from a cluster or instance |
@@ -80,6 +80,10 @@ unique for all clusters (across Amazon RDS, Amazon Neptune, and Amazon DocumentD
 and an instance's for all instances. Creating or restoring a cluster or an instance, a read replica included, under
 one that any of the three holds is refused with `DBClusterAlreadyExistsFault` or `DBInstanceAlreadyExists`, by the
 API and in a stack.
+
+`NewDBClusterIdentifier` ([Modifying an Amazon DocumentDB cluster](https://docs.aws.amazon.com/documentdb/latest/developerguide/db-cluster-modify.html))
+and `NewDBInstanceIdentifier` rename a cluster and an instance as [on RDS](rds.md#renaming). The MongoDB container
+keeps running, also when an instance is renamed.
 
 ## CloudFormation
 

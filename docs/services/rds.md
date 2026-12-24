@@ -114,7 +114,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `CreateDBInstance` | Start a new database instance |
 | `DescribeDBInstances` | List instances and their connection info — the list form includes DocumentDB and Neptune instances and takes an `engine` filter |
 | `DeleteDBInstance` | Stop and remove an instance |
-| `ModifyDBInstance` | Update instance settings |
+| `ModifyDBInstance` | Update instance settings, or [rename](#renaming) the instance |
 | `RebootDBInstance` | Restart a database instance |
 | `StopDBInstance` | Stop a standalone instance temporarily: an optional `DBSnapshotIdentifier` first, then its container goes away while the record, endpoint and volume stay |
 | `StartDBInstance` | Start a stopped instance on the volume it kept, same endpoint |
@@ -158,7 +158,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `CreateDBCluster` | Create an Aurora-compatible cluster |
 | `DescribeDBClusters` | List clusters — the list form covers the RDS family, DocumentDB and Neptune clusters included, and takes an `engine` filter |
 | `DeleteDBCluster` | Delete a cluster; refused with `InvalidParameterCombination` while deletion protection is on |
-| `ModifyDBCluster` | Update cluster settings, including deletion protection |
+| `ModifyDBCluster` | Update cluster settings, including deletion protection, or [rename](#renaming) the cluster |
 | `CreateDBParameterGroup` | Create a parameter group |
 | `DescribeDBParameterGroups` | List parameter groups |
 | `DeleteDBParameterGroup` | Delete a parameter group |
@@ -334,6 +334,31 @@ Performance Insights is enabled.
     `InvalidDBInstanceState`. The dump runs in one transaction, so InnoDB tables are copied as of
     one moment; as with `mysqldump --single-transaction` elsewhere, a MyISAM or other
     non-transactional table written to during the snapshot may not be.
+
+## Renaming
+
+`ModifyDBInstance` with `NewDBInstanceIdentifier` and `ModifyDBCluster` with `NewDBClusterIdentifier` rename a DB
+instance or cluster, on RDS, [DocumentDB](docdb.md) and [Neptune](neptune.md):
+
+- The new identifier is kept in lower case. A malformed one is refused with `InvalidParameterValue`, and one that
+  an instance or a cluster of any of the three services holds with `DBInstanceAlreadyExists` or
+  `DBClusterAlreadyExistsFault`, before anything else in the request is done. The old one is free afterwards.
+- The ARN changes, and so does an endpoint [in a VPC](#endpoints-in-a-vpc). The resource ID, the data, the tags and
+  the snapshots stay ([Renaming a DB instance](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RenameInstance.html)).
+- Read replicas, cluster members, custom endpoints, the global cluster and DB proxy targets follow the new name.
+- A renamed DB instance is rebooted. A renamed cluster keeps running, and its instances keep their endpoints, as an
+  outage ["doesn't occur during this change"](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Modifying.html);
+  connections open at that moment are closed.
+- One that is not `available` is refused with `InvalidDBInstanceState` or `InvalidDBClusterStateFault`, and so is one
+  with a [zero-ETL integration](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/zero-etl.reqs-lims.html).
+- A rename that fails leaves everything under the old name, and one that a stop of Floci cuts short is finished at the
+  next start. A DB instance that does not come back from its reboot is `failed` under the new name.
+
+The rename is made at once, whether the request sets `ApplyImmediately` or not. These keep the old name: the source
+that a snapshot taken before reports, event subscriptions, blue/green deployments, Application Auto Scaling targets,
+IAM policies and the CloudFormation stack that made the resource. In a template both identifiers can only be set at
+create, so changing one there replaces the resource. The container of a renamed cluster writes its log to the log
+group of the old name until it next starts.
 
 ## Cluster settings read-back
 

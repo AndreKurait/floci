@@ -21,6 +21,8 @@ public class NeptuneCluster {
     private boolean iamDatabaseAuthenticationEnabled;
     private String dbClusterArn;
     private String dbClusterResourceId;
+    /** The identifier it had, while what names it by that has yet to follow a rename. */
+    private String renamedFrom;
     private List<String> dbClusterMembers = new ArrayList<>();
     private List<String> availabilityZones = new ArrayList<>();
     private int backupRetentionPeriod = 1;
@@ -84,6 +86,9 @@ public class NeptuneCluster {
 
     public String getDbClusterResourceId() { return dbClusterResourceId; }
     public void setDbClusterResourceId(String dbClusterResourceId) { this.dbClusterResourceId = dbClusterResourceId; }
+
+    public String getRenamedFrom() { return renamedFrom; }
+    public void setRenamedFrom(String renamedFrom) { this.renamedFrom = renamedFrom; }
 
     public List<String> getDbClusterMembers() { return dbClusterMembers; }
     public void setDbClusterMembers(List<String> dbClusterMembers) {

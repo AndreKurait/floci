@@ -749,6 +749,12 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
                 .findFirst();
     }
 
+    /** Whether the DB cluster or instance {@code sourceArn} is the source of an integration. */
+    public boolean hasIntegrationOf(String sourceArn) {
+        return regionIntegrations(regionResolver.regionOf(sourceArn)).stream()
+                .anyMatch(integration -> sourceArn.equals(integration.getSourceArn()));
+    }
+
     private Optional<Integration> findBySourceAndTarget(String region, String sourceArn, String targetArn) {
         return regionIntegrations(region).stream()
                 .filter(integration -> sourceArn.equals(integration.getSourceArn())

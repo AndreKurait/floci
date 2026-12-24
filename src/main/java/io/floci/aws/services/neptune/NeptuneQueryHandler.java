@@ -177,6 +177,10 @@ public class NeptuneQueryHandler {
 
         NeptuneCluster cluster = service.modifyDbCluster(id, engineVersion, iamEnabled,
                 clusterSettings(params, false));
+        String newId = params.getFirst("NewDBClusterIdentifier");
+        if (newId != null) {
+            cluster = service.renameDbCluster(id, newId);
+        }
         return Response.ok(AwsQueryResponse.envelope("ModifyDBCluster", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }
@@ -376,6 +380,10 @@ public class NeptuneQueryHandler {
         service.requireInstanceSubnetGroup(params.getFirst("DBSubnetGroupName"));
         NeptuneInstance instance = service.modifyDbInstance(id, dbInstanceClass, iamEnabled,
                 instanceSettings(params, false));
+        String newId = params.getFirst("NewDBInstanceIdentifier");
+        if (newId != null) {
+            instance = service.renameDbInstance(id, newId);
+        }
         return Response.ok(AwsQueryResponse.envelope("ModifyDBInstance", AwsNamespaces.RDS,
                 instanceXml(instance))).build();
     }

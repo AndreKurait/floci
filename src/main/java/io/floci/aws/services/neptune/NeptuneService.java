@@ -25,7 +25,9 @@ import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneAccess;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.RenameRollback;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -39,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -381,6 +384,179 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         }
     }
 
+    /** Refuses a rename of the cluster {@code id} that cannot be made now. */
+    public void requireRenamableCluster(String id) {
+        String status = getDbCluster(id).getStatus();
+        if (status != null && !"available".equals(status)) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + id + " is not in available state.", 400);
+        }
+    }
+
+    /**
+     * Gives a cluster the identifier {@code newId}, kept in lower case, as ModifyDBCluster does with
+     * NewDBClusterIdentifier: its ARN changes with it and its instances and tags follow, while its resource ID, its
+     * graph, its snapshots and its endpoint, which holds no name in Floci, stay. Its database keeps running; the
+     * connections open to it are closed. A rename that fails leaves the cluster under the name it had. The caller
+     * checks the name against the services that share it ({@link RdsFamilyIdentifiers}).
+     */
+    public NeptuneCluster renameDbCluster(String id, String newId) {
+        return whileNoReset(() -> moveDbCluster(id, newId.toLowerCase(Locale.ROOT)));
+    }
+
+    private NeptuneCluster moveDbCluster(String id, String name) {
+        while (true) {
+            List<String> members = List.copyOf(getDbCluster(id).getDbClusterMembers());
+            NeptuneCluster renamed = RenameRollback.holding(instanceMonitors(members),
+                    () -> RenameRollback.holding(clusterMonitors(id, name), () -> {
+                        NeptuneCluster cluster = getDbCluster(id);
+                        if (!members.equals(cluster.getDbClusterMembers())) {
+                            return null;
+                        }
+                        if (!name.equals(id)) {
+                            moveClusterTo(cluster, name);
+                        }
+                        return cluster;
+                    }));
+            if (renamed != null) {
+                return renamed;
+            }
+        }
+    }
+
+    private void moveClusterTo(NeptuneCluster cluster, String name) {
+        String account = arnAccount(cluster.getDbClusterArn());
+        String region = arnRegion(cluster.getDbClusterArn());
+        String oldId = cluster.getDbClusterIdentifier();
+        String oldArn = cluster.getDbClusterArn();
+        String newArn = regionResolver.buildArn("rds", region, account, NeptuneResourceType.CLUSTER.resource(name));
+        String oldIdentity = resourceIdentity(cluster);
+        String newIdentity = resourceIdentity(account, region, name);
+        requireRenamableCluster(oldId);
+        if (getStoredCluster(name).isPresent()) {
+            throw RdsFamilyIdentifiers.clusterExists(name);
+        }
+        if (cluster.getRenamedFrom() != null) {
+            finishRename(cluster);
+        }
+        rds.dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            boolean served = cluster.getContainerId() != null;
+            if (served) {
+                rollback.onFailure(() -> serveCluster(cluster));
+                proxyManager.stopProxy(oldIdentity);
+            }
+            portOwners.replace(cluster.getProxyPort(), oldIdentity, newIdentity);
+            rollback.onFailure(() -> {
+                portOwners.replace(cluster.getProxyPort(), newIdentity, oldIdentity);
+                cluster.setDbClusterIdentifier(oldId);
+                cluster.setDbClusterArn(oldArn);
+                cluster.setRenamedFrom(null);
+                AccountAwareStorageBackend.moveInAccount(clusters, account, clusterKey(region, name),
+                        clusterKey(region, oldId), cluster);
+            });
+            cluster.setDbClusterIdentifier(name);
+            cluster.setDbClusterArn(newArn);
+            cluster.setRenamedFrom(oldId);
+            AccountAwareStorageBackend.moveInAccount(clusters, account, clusterKey(region, oldId),
+                    clusterKey(region, name), cluster);
+            renameReferences(rollback, cluster, oldId);
+            if (served) {
+                rollback.onFailure(() -> proxyManager.stopProxy(newIdentity));
+                serveCluster(cluster);
+            }
+            cluster.setRenamedFrom(null);
+            putCluster(cluster);
+        });
+        LOG.infov("Neptune cluster {0} renamed to {1}", oldId, name);
+    }
+
+    /** Lets the instances, the tags and the container of a renamed cluster follow it from {@code oldId}. */
+    private void renameReferences(RenameRollback rollback, NeptuneCluster cluster, String oldId) {
+        String account = arnAccount(cluster.getDbClusterArn());
+        String region = arnRegion(cluster.getDbClusterArn());
+        for (String member : cluster.getDbClusterMembers()) {
+            getStoredInstance(member).ifPresent(instance -> rollback.change(instance::setDbClusterIdentifier, oldId,
+                    cluster.getDbClusterIdentifier(), () -> putInstance(instance)));
+        }
+        rds.renameTags(rollback, region,
+                regionResolver.buildArn("rds", region, account, NeptuneResourceType.CLUSTER.resource(oldId)),
+                cluster.getDbClusterArn());
+        String containerId = cluster.getContainerId();
+        if (containerId != null) {
+            String oldIdentity = resourceIdentity(account, region, oldId);
+            String newIdentity = resourceIdentity(cluster);
+            rollback.onFailure(() -> containerManager.renameCluster(containerId, newIdentity, oldIdentity));
+            containerManager.renameCluster(containerId, oldIdentity, newIdentity);
+        }
+    }
+
+    /**
+     * At a start, finishes the renames that a stop of Floci cut short. A cluster's container that still has the old
+     * name takes the new one, by which the restore finds and replaces it.
+     */
+    private void finishRenames() {
+        for (NeptuneCluster cluster : List.copyOf(scanEveryAccount(clusters))) {
+            if (cluster.getRenamedFrom() != null) {
+                RenameRollback.finishAtStart(cluster.getDbClusterArn(), () -> finishRename(cluster));
+            }
+        }
+        for (NeptuneInstance instance : List.copyOf(scanEveryAccount(instances))) {
+            if (instance.getRenamedFrom() != null) {
+                RenameRollback.finishAtStart(instance.getDbInstanceArn(), () -> finishRename(instance));
+            }
+        }
+    }
+
+    private static <T> List<T> scanEveryAccount(StorageBackend<String, T> store) {
+        return store instanceof AccountAwareStorageBackend<T> aware
+                ? aware.scanAllAccountEntries(storedKey -> true).stream().map(AccountEntry::value).toList()
+                : store.scan(storedKey -> true);
+    }
+
+    private void finishRename(NeptuneCluster cluster) {
+        String oldId = cluster.getRenamedFrom();
+        // What names a cluster that has taken the former name since is that cluster's.
+        if (getStoredCluster(oldId).isEmpty()) {
+            RenameRollback.finish(rest -> renameReferences(rest, cluster, oldId));
+        }
+        cluster.setRenamedFrom(null);
+        putCluster(cluster);
+        LOG.infov("Finished the rename of Neptune cluster {0} to {1}", oldId, cluster.getDbClusterIdentifier());
+    }
+
+    private void finishRename(NeptuneInstance instance) {
+        String oldId = instance.getRenamedFrom();
+        if (getStoredInstance(oldId).isEmpty()) {
+            RenameRollback.finish(rest -> renameReferences(rest, instance, oldId));
+        }
+        instance.setRenamedFrom(null);
+        putInstance(instance);
+        LOG.infov("Finished the rename of Neptune instance {0} to {1}", oldId, instance.getDbInstanceIdentifier());
+    }
+
+    /** Puts the proxy of a cluster that has a container in front of it. */
+    private void serveCluster(NeptuneCluster cluster) {
+        proxyManager.startProxy(resourceIdentity(cluster), cluster.getProxyPort(), cluster.getContainerHost(),
+                cluster.getContainerPort(), cluster.getDbType(), access(cluster), () -> clusterVpc(cluster));
+    }
+
+    private Map<String, Object> clusterMonitors(String id, String name) {
+        Map<String, Object> monitors = new HashMap<>();
+        for (String each : List.of(id, id.toLowerCase(Locale.ROOT), name)) {
+            monitors.put(each, clusterLock(resourceIdentity(currentAccount(), currentRegion(), each)));
+        }
+        return monitors;
+    }
+
+    private Map<String, Object> instanceMonitors(List<String> ids) {
+        Map<String, Object> monitors = new HashMap<>();
+        for (String id : ids) {
+            monitors.put(id, instanceLock(resourceIdentity(currentAccount(), currentRegion(), id)));
+        }
+        return monitors;
+    }
+
     public void deleteDbCluster(String id) {
         whileNoReset(() -> {
             deleteDbClusterLocked(id);
@@ -458,6 +634,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
      * the restore leaves the clusters not started yet as they are, for the next start.
      */
     public CompletableFuture<Void> restorePersistedRuntime() {
+        finishRenames();
         if (!(clusters instanceof AccountAwareStorageBackend<NeptuneCluster> aware)) {
             return CompletableFuture.completedFuture(null);
         }
@@ -558,6 +735,10 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                 LOG.warnv("Neptune cluster {0} moves from port {1}, which another cluster holds, to {2}",
                         candidate.id(), String.valueOf(taken), String.valueOf(cluster.getProxyPort()));
             }
+            if (cluster.getRenamedFrom() != null) {
+                // Its container may still run under the former name, and two must not open one volume.
+                throw new IllegalStateException("its rename from " + cluster.getRenamedFrom() + " is unfinished");
+            }
             boolean deleting = "deleting".equals(cluster.getStatus());
             restoring = new RestoringCluster(candidate.accountId(), candidate.region(), candidate.id(),
                     cluster.getDbClusterResourceId(), deleting);
@@ -656,8 +837,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                 cluster.setContainerHost(handle.getHost());
                 cluster.setContainerPort(handle.getPort());
                 if (!"deleting".equals(cluster.getStatus())) {
-                    proxyManager.startProxy(identity, cluster.getProxyPort(), handle.getHost(), handle.getPort(),
-                            cluster.getDbType(), access(cluster), () -> clusterVpc(cluster));
+                    serveCluster(cluster);
                 }
             } else {
                 clearContainer(cluster);
@@ -1226,6 +1406,84 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             instance.setPreferredMaintenanceWindow(earlier.getPreferredMaintenanceWindow());
             putInstance(instance);
         }
+    }
+
+    /** Refuses a rename of the instance {@code id} that cannot be made now. */
+    public void requireRenamableInstance(String id) {
+        String status = getDbInstance(id).getStatus();
+        if (status != null && !"available".equals(status)) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + id + " is not in available state.", 400);
+        }
+    }
+
+    /**
+     * As {@link #renameDbCluster} for an instance, as ModifyDBInstance does with NewDBInstanceIdentifier: its cluster's
+     * members name it by the new identifier. AWS restarts it; in Floci it is served by its cluster's database, which
+     * keeps running.
+     */
+    public NeptuneInstance renameDbInstance(String id, String newId) {
+        return whileNoReset(() -> moveDbInstance(id, newId.toLowerCase(Locale.ROOT)));
+    }
+
+    private NeptuneInstance moveDbInstance(String id, String name) {
+        return RenameRollback.holding(instanceMonitors(List.of(id, name)), () -> {
+            NeptuneInstance instance = getDbInstance(id);
+            if (!name.equals(id)) {
+                String clusterId = instance.getDbClusterIdentifier();
+                RenameRollback.holding(clusterMonitors(clusterId, clusterId), () -> {
+                    moveInstanceTo(instance, name);
+                    return instance;
+                });
+            }
+            return instance;
+        });
+    }
+
+    private void moveInstanceTo(NeptuneInstance instance, String name) {
+        String account = arnAccount(instance.getDbInstanceArn());
+        String region = arnRegion(instance.getDbInstanceArn());
+        String oldId = instance.getDbInstanceIdentifier();
+        String oldArn = instance.getDbInstanceArn();
+        String newArn = regionResolver.buildArn("rds", region, account, NeptuneResourceType.DB_INSTANCE.resource(name));
+        requireRenamableInstance(oldId);
+        if (getStoredInstance(name).isPresent()) {
+            throw RdsFamilyIdentifiers.instanceExists();
+        }
+        if (instance.getRenamedFrom() != null) {
+            finishRename(instance);
+        }
+        rds.dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            rollback.onFailure(() -> {
+                instance.setDbInstanceIdentifier(oldId);
+                instance.setDbInstanceArn(oldArn);
+                instance.setRenamedFrom(null);
+                AccountAwareStorageBackend.moveInAccount(instances, account, instanceKey(region, name),
+                        instanceKey(region, oldId), instance);
+            });
+            instance.setDbInstanceIdentifier(name);
+            instance.setDbInstanceArn(newArn);
+            instance.setRenamedFrom(oldId);
+            AccountAwareStorageBackend.moveInAccount(instances, account, instanceKey(region, oldId),
+                    instanceKey(region, name), instance);
+            renameReferences(rollback, instance, oldId);
+            instance.setRenamedFrom(null);
+            putInstance(instance);
+        });
+        LOG.infov("Neptune instance {0} renamed to {1}", oldId, name);
+    }
+
+    /** Lets the cluster and the tags of a renamed instance follow it from {@code oldId}. */
+    private void renameReferences(RenameRollback rollback, NeptuneInstance instance, String oldId) {
+        String account = arnAccount(instance.getDbInstanceArn());
+        String region = arnRegion(instance.getDbInstanceArn());
+        getStoredCluster(instance.getDbClusterIdentifier()).ifPresent(cluster -> rollback.change(
+                cluster::setDbClusterMembers, cluster.getDbClusterMembers(),
+                RenameRollback.replaced(cluster.getDbClusterMembers(), oldId, instance.getDbInstanceIdentifier()),
+                () -> putCluster(cluster)));
+        rds.renameTags(rollback, region,
+                regionResolver.buildArn("rds", region, account, NeptuneResourceType.DB_INSTANCE.resource(oldId)),
+                instance.getDbInstanceArn());
     }
 
     public void deleteDbInstance(String id) {

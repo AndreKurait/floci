@@ -20,6 +20,8 @@ public class NeptuneInstance {
     private boolean iamDatabaseAuthenticationEnabled;
     private String dbInstanceArn;
     private String dbiResourceId;
+    /** The identifier it had, while what names it by that has yet to follow a rename. */
+    private String renamedFrom;
     private String availabilityZone;
     private boolean autoMinorVersionUpgrade = true;
     private int promotionTier = 1;
@@ -66,6 +68,9 @@ public class NeptuneInstance {
 
     public String getDbiResourceId() { return dbiResourceId; }
     public void setDbiResourceId(String dbiResourceId) { this.dbiResourceId = dbiResourceId; }
+
+    public String getRenamedFrom() { return renamedFrom; }
+    public void setRenamedFrom(String renamedFrom) { this.renamedFrom = renamedFrom; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) {

@@ -112,6 +112,24 @@ class NeptuneContainerManagerTest {
     }
 
     @Test
+    void aRenamedClustersContainerIsStoppedByItsNewIdentityAndNotByItsOldOne() throws IOException {
+        try (ServerSocket backend = backend(BOLT_REPLY)) {
+            ContainerLifecycleManager lifecycle = startsOn(backend, 7687);
+            NeptuneContainerManager manager = newManager(lifecycle);
+            String container = manager.start("orders", "neo4j:5-community", NeptuneDbType.NEO4J, "000000000000",
+                    "us-east-1", null).getContainerId();
+
+            manager.renameCluster(container, "000000000000-us-east-1-orders", "000000000000-us-east-1-billing");
+
+            verify(lifecycle).rename(container, "floci-aws-neptune-000000000000-us-east-1-billing");
+            manager.stopByClusterId("000000000000-us-east-1-orders");
+            verify(lifecycle, never()).stopAndConfirmRemoved(any(), any(), anyInt(), anyBoolean());
+            manager.stopByClusterId("000000000000-us-east-1-billing");
+            verify(lifecycle).stopAndConfirmRemoved(eq(container), any(), anyInt(), eq(true));
+        }
+    }
+
+    @Test
     void tryStartReportsUnavailableInsteadOfThrowingWhenNoDockerDaemonIsReachable() {
         // Floci running inside Docker without a mounted daemon socket: the Neptune control
         // plane must keep working, so the failure is reported rather than propagated.

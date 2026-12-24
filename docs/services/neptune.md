@@ -53,7 +53,7 @@ A cluster created or modified with `EnableIAMDatabaseAuthentication` lets in onl
 | `CreateDBCluster` | Create a Neptune cluster (tags, placement, backup, protection and log-export settings included) and start a graph database container |
 | `DescribeDBClusters` | List clusters and their connection details |
 | `DeleteDBCluster` | Stop and remove a cluster |
-| `ModifyDBCluster` | Update cluster settings, including deletion protection, backup retention, log exports and security groups |
+| `ModifyDBCluster` | Update cluster settings, including deletion protection, backup retention, log exports and security groups, or rename the cluster |
 | `CreateDBClusterSnapshot` | Capture a manual snapshot of a Gremlin cluster, including its graph data |
 | `DescribeDBClusterSnapshots` | Read manual snapshot metadata by identifier, ARN or source cluster |
 | `DeleteDBClusterSnapshot` | Delete a snapshot and its stored graph archive |
@@ -64,7 +64,7 @@ A cluster created or modified with `EnableIAMDatabaseAuthentication` lets in onl
 | `CreateDBInstance` | Add an instance to a cluster |
 | `DescribeDBInstances` | List instances |
 | `DeleteDBInstance` | Remove an instance from a cluster |
-| `ModifyDBInstance` | Update instance settings |
+| `ModifyDBInstance` | Update instance settings, or rename the instance |
 | `ListTagsForResource` | List the tags on a cluster or instance by ARN |
 | `AddTagsToResource` | Add or overwrite tags on a cluster or instance |
 | `RemoveTagsFromResource` | Remove tags from a cluster or instance by key |
@@ -87,6 +87,9 @@ unique for all clusters (across Amazon RDS, Amazon Neptune, and Amazon DocumentD
 and an instance's for all instances. Creating or restoring a cluster or an instance, a read replica included, under
 one that any of the three holds is refused with `DBClusterAlreadyExistsFault` or `DBInstanceAlreadyExists`, by the
 API and in a stack.
+
+`NewDBClusterIdentifier` and `NewDBInstanceIdentifier` rename a cluster and an instance as
+[on RDS](rds.md#renaming). The graph database keeps running; the connections open to a renamed cluster are closed.
 
 ## CloudFormation
 

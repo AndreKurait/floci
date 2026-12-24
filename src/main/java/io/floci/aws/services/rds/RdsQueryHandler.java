@@ -1002,6 +1002,10 @@ public class RdsQueryHandler {
             if (networkType != null && !networkType.isBlank()) {
                 instance = service.setInstanceNetworkType(region, id, networkType);
             }
+            String newId = params.getFirst("NewDBInstanceIdentifier");
+            if (newId != null) {
+                instance = service.renameDbInstance(id, newId, region);
+            }
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("ModifyDBInstance", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -1784,6 +1788,10 @@ public class RdsQueryHandler {
             }
             if (deletionProtection != null) {
                 cluster = service.setDeletionProtection(region, id, deletionProtection);
+            }
+            String newId = params.getFirst("NewDBClusterIdentifier");
+            if (newId != null) {
+                cluster = service.renameDbCluster(id, newId, region);
             }
             String result = dbClusterXml(cluster);
             return Response.ok(AwsQueryResponse.envelope("ModifyDBCluster", AwsNamespaces.RDS, result)).build();

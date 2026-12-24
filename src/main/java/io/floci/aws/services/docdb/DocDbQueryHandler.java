@@ -273,6 +273,10 @@ public class DocDbQueryHandler {
         Boolean iamEnabled = iamStr != null ? Boolean.parseBoolean(iamStr) : null;
 
         DocDbCluster cluster = service.modifyDbCluster(id, engineVersion, iamEnabled, clusterSettings(params, false));
+        String newId = params.getFirst("NewDBClusterIdentifier");
+        if (newId != null) {
+            cluster = service.renameDbCluster(id, newId);
+        }
         return Response.ok(AwsQueryResponse.envelope("ModifyDBCluster", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }
@@ -347,6 +351,10 @@ public class DocDbQueryHandler {
         Boolean iamEnabled = iamStr != null ? Boolean.parseBoolean(iamStr) : null;
 
         DocDbInstance instance = service.modifyDbInstance(id, dbInstanceClass, iamEnabled, instanceSettings(params));
+        String newId = params.getFirst("NewDBInstanceIdentifier");
+        if (newId != null) {
+            instance = service.renameDbInstance(id, newId);
+        }
         return Response.ok(AwsQueryResponse.envelope("ModifyDBInstance", AwsNamespaces.RDS,
                 instanceXml(instance))).build();
     }

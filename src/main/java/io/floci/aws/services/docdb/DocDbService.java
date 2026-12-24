@@ -24,8 +24,10 @@ import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsSecurityGroups;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.RenameRollback;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.core.lifecycle.Resettable;
@@ -42,6 +44,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -53,6 +56,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class DocDbService implements Resettable, AccountPurgeable {
@@ -719,6 +723,156 @@ public class DocDbService implements Resettable, AccountPurgeable {
         }
     }
 
+    /** Refuses a rename of the cluster {@code id} that cannot be made now. */
+    public void requireRenamableCluster(String id) {
+        String status = getDbCluster(id).getStatus();
+        if (status != null && !"available".equals(status)) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + id + " is not in available state.", 400);
+        }
+    }
+
+    /**
+     * Gives a cluster the identifier {@code newId}, kept in lower case, as ModifyDBCluster does with
+     * NewDBClusterIdentifier: its ARN changes with it and its instances and tags follow, while its resource ID, its
+     * data, its snapshots and its endpoint, which holds no name in Floci, stay. Its database keeps running. A rename
+     * that fails leaves the cluster under the name it had. The caller checks the name against the services that share
+     * it ({@link RdsFamilyIdentifiers}).
+     */
+    public DocDbCluster renameDbCluster(String id, String newId) {
+        return whileNoReset(() -> moveDbCluster(id, newId.toLowerCase(Locale.ROOT)));
+    }
+
+    private DocDbCluster moveDbCluster(String id, String name) {
+        String region = regionResolver.getRegion();
+        while (true) {
+            List<String> members = List.copyOf(getDbCluster(id).getDbClusterMembers());
+            DocDbCluster renamed = RenameRollback.holding(instanceMonitors(region, members),
+                    () -> RenameRollback.holding(clusterMonitors(region, List.of(id, name)), () -> {
+                        DocDbCluster cluster = getDbCluster(id);
+                        if (!members.equals(cluster.getDbClusterMembers())) {
+                            return null;
+                        }
+                        if (!name.equals(id)) {
+                            moveClusterTo(cluster, name, region);
+                        }
+                        return cluster;
+                    }));
+            if (renamed != null) {
+                return renamed;
+            }
+        }
+    }
+
+    private void moveClusterTo(DocDbCluster cluster, String name, String region) {
+        String oldId = cluster.getDbClusterIdentifier();
+        String oldArn = cluster.getDbClusterArn();
+        String newArn = regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER.resource(name));
+        requireRenamableCluster(oldId);
+        if (findCluster(region, name).isPresent()) {
+            throw RdsFamilyIdentifiers.clusterExists(name);
+        }
+        if (cluster.getRenamedFrom() != null) {
+            finishRename(cluster);
+        }
+        rdsService.dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            rollback.onFailure(() -> {
+                cluster.setDbClusterIdentifier(oldId);
+                cluster.setDbClusterArn(oldArn);
+                cluster.setRenamedFrom(null);
+                moveRecord(clusters, region, name, oldId, cluster);
+            });
+            cluster.setDbClusterIdentifier(name);
+            cluster.setDbClusterArn(newArn);
+            cluster.setRenamedFrom(oldId);
+            moveRecord(clusters, region, oldId, name, cluster);
+            renameReferences(rollback, cluster, oldId, region);
+            cluster.setRenamedFrom(null);
+            clusters.put(key(region, name), cluster);
+        });
+        LOG.infov("DocDB cluster {0} renamed to {1}", oldId, name);
+    }
+
+    /** Lets the instances, the tags and the container of a renamed cluster follow it from {@code oldId}. */
+    private void renameReferences(RenameRollback rollback, DocDbCluster cluster, String oldId, String region) {
+        String name = cluster.getDbClusterIdentifier();
+        for (String member : cluster.getDbClusterMembers()) {
+            findInstance(region, member).ifPresent(instance -> rollback.change(
+                    instance::setDbClusterIdentifier, oldId, name,
+                    () -> instances.put(key(region, member), instance)));
+        }
+        rdsService.renameTags(rollback, region,
+                regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER.resource(oldId)),
+                cluster.getDbClusterArn());
+        String containerId = cluster.getContainerId();
+        if (containerId != null) {
+            rollback.onFailure(() -> containerManager.renameCluster(containerId, region, oldId));
+            containerManager.renameCluster(containerId, region, name);
+        }
+    }
+
+    /**
+     * At a start, finishes the renames that a stop of Floci cut short. A cluster's container that still has the old
+     * name takes the new one, by which the restore finds and replaces it.
+     */
+    private void finishRenames() {
+        if (clusters instanceof AccountAwareStorageBackend<DocDbCluster> aware) {
+            for (AccountEntry<DocDbCluster> entry : aware.scanAllAccountEntries(storedKey -> true)) {
+                DocDbCluster cluster = entry.value();
+                if (cluster.getRenamedFrom() != null) {
+                    RenameRollback.finishAtStart(cluster.getDbClusterArn(), () -> finishRename(cluster));
+                }
+            }
+        }
+        if (instances instanceof AccountAwareStorageBackend<DocDbInstance> aware) {
+            for (AccountEntry<DocDbInstance> entry : aware.scanAllAccountEntries(storedKey -> true)) {
+                DocDbInstance instance = entry.value();
+                if (instance.getRenamedFrom() != null) {
+                    RenameRollback.finishAtStart(instance.getDbInstanceArn(), () -> finishRename(instance));
+                }
+            }
+        }
+    }
+
+    private void finishRename(DocDbCluster cluster) {
+        String region = regionResolver.regionOf(cluster.getDbClusterArn());
+        String oldId = cluster.getRenamedFrom();
+        // What names a cluster that has taken the former name since is that cluster's.
+        if (findCluster(region, oldId).isEmpty()) {
+            RenameRollback.finish(rest -> renameReferences(rest, cluster, oldId, region));
+        }
+        cluster.setRenamedFrom(null);
+        clusters.put(key(region, cluster.getDbClusterIdentifier()), cluster);
+        LOG.infov("Finished the rename of DocDB cluster {0} to {1}", oldId, cluster.getDbClusterIdentifier());
+    }
+
+    private void finishRename(DocDbInstance instance) {
+        String region = regionResolver.regionOf(instance.getDbInstanceArn());
+        String oldId = instance.getRenamedFrom();
+        if (findInstance(region, oldId).isEmpty()) {
+            RenameRollback.finish(rest -> renameReferences(rest, instance, oldId, region));
+        }
+        instance.setRenamedFrom(null);
+        instances.put(key(region, instance.getDbInstanceIdentifier()), instance);
+        LOG.infov("Finished the rename of DocDB instance {0} to {1}", oldId, instance.getDbInstanceIdentifier());
+    }
+
+    private <T> void moveRecord(StorageBackend<String, T> store, String region, String from, String to, T record) {
+        AccountAwareStorageBackend.moveInAccount(store, regionResolver.getAccountId(), key(region, from),
+                key(region, to), record);
+    }
+
+    private Map<String, Object> instanceMonitors(String region, List<String> ids) {
+        return ids.stream().distinct().collect(Collectors.toMap(id -> id,
+                id -> lockFor("instance:" + key(region, id))));
+    }
+
+    private Map<String, Object> clusterMonitors(String region, List<String> ids) {
+        return ids.stream().distinct().collect(Collectors.toMap(id -> id,
+                id -> lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))));
+    }
+
     public void deleteDbCluster(String id) {
         whileNoReset(() -> {
             deleteDbClusterLocked(id);
@@ -799,6 +953,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
      * clusters not started yet as they are, for the next start.
      */
     public CompletableFuture<Void> restorePersistedRuntime() {
+        finishRenames();
         if (config.services().docdb().mock()
                 || !(clusters instanceof AccountAwareStorageBackend<DocDbCluster> aware)) {
             return CompletableFuture.completedFuture(null);
@@ -878,6 +1033,10 @@ public class DocDbService implements Resettable, AccountPurgeable {
             DocDbCluster cluster = findCluster(region, candidate.id()).orElse(null);
             if (cluster == null) {
                 return null;
+            }
+            if (cluster.getRenamedFrom() != null) {
+                // Its container may still run under the former name, and two must not open one volume.
+                throw new IllegalStateException("its rename from " + cluster.getRenamedFrom() + " is unfinished");
             }
             boolean deleting = "deleting".equals(cluster.getStatus());
             restoring = new RestoringCluster(candidate.accountId(), region, candidate.id(),
@@ -1632,6 +1791,78 @@ public class DocDbService implements Resettable, AccountPurgeable {
             LOG.infov("DocDB instance {0} modified", id);
             return instance;
         }
+    }
+
+    /** Refuses a rename of the instance {@code id} that cannot be made now. */
+    public void requireRenamableInstance(String id) {
+        String status = getDbInstance(id).getStatus();
+        if (status != null && !"available".equals(status)) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + id + " is not in available state.", 400);
+        }
+    }
+
+    /**
+     * As {@link #renameDbCluster} for an instance, as ModifyDBInstance does with NewDBInstanceIdentifier: its cluster's
+     * members name it by the new identifier. AWS restarts it; in Floci it is served by its cluster's database, which
+     * keeps running.
+     */
+    public DocDbInstance renameDbInstance(String id, String newId) {
+        return whileNoReset(() -> moveDbInstance(id, newId.toLowerCase(Locale.ROOT)));
+    }
+
+    private DocDbInstance moveDbInstance(String id, String name) {
+        String region = regionResolver.getRegion();
+        return RenameRollback.holding(instanceMonitors(region, List.of(id, name)), () -> {
+            DocDbInstance instance = getDbInstance(id);
+            if (!name.equals(id)) {
+                synchronized (lockFor(DocDbResourceType.CLUSTER.prefix()
+                        + key(region, instance.getDbClusterIdentifier()))) {
+                    moveInstanceTo(instance, name, region);
+                }
+            }
+            return instance;
+        });
+    }
+
+    private void moveInstanceTo(DocDbInstance instance, String name, String region) {
+        String oldId = instance.getDbInstanceIdentifier();
+        String oldArn = instance.getDbInstanceArn();
+        String newArn = regionResolver.buildArn("rds", region, DocDbResourceType.DB_INSTANCE.resource(name));
+        requireRenamableInstance(oldId);
+        if (findInstance(region, name).isPresent()) {
+            throw RdsFamilyIdentifiers.instanceExists();
+        }
+        if (instance.getRenamedFrom() != null) {
+            finishRename(instance);
+        }
+        rdsService.dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            rollback.onFailure(() -> {
+                instance.setDbInstanceIdentifier(oldId);
+                instance.setDbInstanceArn(oldArn);
+                instance.setRenamedFrom(null);
+                moveRecord(instances, region, name, oldId, instance);
+            });
+            instance.setDbInstanceIdentifier(name);
+            instance.setDbInstanceArn(newArn);
+            instance.setRenamedFrom(oldId);
+            moveRecord(instances, region, oldId, name, instance);
+            renameReferences(rollback, instance, oldId, region);
+            instance.setRenamedFrom(null);
+            instances.put(key(region, name), instance);
+        });
+        LOG.infov("DocDB instance {0} renamed to {1}", oldId, name);
+    }
+
+    /** Lets the cluster and the tags of a renamed instance follow it from {@code oldId}. */
+    private void renameReferences(RenameRollback rollback, DocDbInstance instance, String oldId, String region) {
+        findCluster(region, instance.getDbClusterIdentifier()).ifPresent(cluster -> rollback.change(
+                cluster::setDbClusterMembers, cluster.getDbClusterMembers(),
+                RenameRollback.replaced(cluster.getDbClusterMembers(), oldId, instance.getDbInstanceIdentifier()),
+                () -> clusters.put(key(region, cluster.getDbClusterIdentifier()), cluster)));
+        rdsService.renameTags(rollback, region,
+                regionResolver.buildArn("rds", region, DocDbResourceType.DB_INSTANCE.resource(oldId)),
+                instance.getDbInstanceArn());
     }
 
     public void deleteDbInstance(String id) {

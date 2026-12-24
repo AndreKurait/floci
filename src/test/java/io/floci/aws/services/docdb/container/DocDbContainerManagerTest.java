@@ -83,6 +83,15 @@ class DocDbContainerManagerTest {
     }
 
     @Test
+    void aRenamedClustersContainerIsNamedAsAStartWouldNameIt() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+
+        newManager(lifecycle).renameCluster("orders-container", "us-east-1", "billing");
+
+        verify(lifecycle).rename("orders-container", "floci-aws-docdb-000000000000-us-east-1-billing");
+    }
+
+    @Test
     void tryStartPropagatesFailuresRaisedWhileTheDaemonIsReachable() {
         // A reachable daemon that cannot start the container is a genuine failure, not a
         // degraded mode: CreateDBCluster must still surface it.

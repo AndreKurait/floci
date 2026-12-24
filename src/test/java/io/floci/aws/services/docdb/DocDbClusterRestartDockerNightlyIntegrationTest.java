@@ -137,12 +137,41 @@ class DocDbClusterRestartDockerNightlyIntegrationTest {
             given().header("Authorization", defaultAuth).contentType(FORM)
                     .formParam("Action", "DeleteDBInstance").formParam("DBInstanceIdentifier", instanceId)
                     .when().post("/");
-            for (String auth : new String[] {defaultAuth, otherAuth}) {
-                given().header("Authorization", auth).contentType(FORM)
-                        .formParam("Action", "DeleteDBCluster").formParam("DBClusterIdentifier", id)
-                        .formParam("SkipFinalSnapshot", "true").when().post("/");
-            }
+            deleteCluster(defaultAuth, id);
+            deleteCluster(otherAuth, id);
         }
+    }
+
+    @Test
+    void aRenamedClusterKeepsItsDataBesideANewOneUnderItsOldName() {
+        String id = "rename-" + UUID.randomUUID().toString().substring(0, 8);
+        String renamed = id + "-new";
+        String auth = auth("000000000000", "us-east-1");
+        Map<String, String> create = Map.of("DBClusterIdentifier", id, "Engine", "docdb",
+                "MasterUsername", USERNAME, "MasterUserPassword", PASSWORD);
+        try {
+            call(auth, "CreateDBCluster", create);
+            String container = docDbService.getDbCluster(id, "us-east-1").getContainerId();
+            write(container, "before");
+
+            call(auth, "ModifyDBCluster", Map.of("DBClusterIdentifier", id, "NewDBClusterIdentifier", renamed,
+                    "ApplyImmediately", "true"));
+            // A create removes a container left under the name it gives its own.
+            call(auth, "CreateDBCluster", create);
+
+            assertEquals(container, docDbService.getDbCluster(renamed, "us-east-1").getContainerId());
+            assertEquals("before", read(container));
+            assertNotEquals(container, docDbService.getDbCluster(id, "us-east-1").getContainerId());
+        } finally {
+            deleteCluster(auth, id);
+            deleteCluster(auth, renamed);
+        }
+    }
+
+    private static void deleteCluster(String auth, String id) {
+        given().header("Authorization", auth).contentType(FORM)
+                .formParam("Action", "DeleteDBCluster").formParam("DBClusterIdentifier", id)
+                .formParam("SkipFinalSnapshot", "true").when().post("/");
     }
 
     private DocDbCluster otherCluster(String id) {

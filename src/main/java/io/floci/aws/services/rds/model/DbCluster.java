@@ -62,6 +62,8 @@ public class DbCluster {
     private boolean multiAz;
     private Map<String, String> subnetAvailabilityZones = new LinkedHashMap<>();
     private String dbClusterResourceId;
+    /** The identifier it had, while what names it by that has yet to follow a rename. */
+    private String renamedFrom;
     private String dbClusterArn;
     private String masterUserSecretArn;
     private String masterUserSecretStatus;
@@ -223,6 +225,9 @@ public class DbCluster {
 
     public String getDbClusterResourceId() { return dbClusterResourceId; }
     public void setDbClusterResourceId(String dbClusterResourceId) { this.dbClusterResourceId = dbClusterResourceId; }
+
+    public String getRenamedFrom() { return renamedFrom; }
+    public void setRenamedFrom(String renamedFrom) { this.renamedFrom = renamedFrom; }
 
     public String getDbClusterArn() { return dbClusterArn; }
     public void setDbClusterArn(String dbClusterArn) { this.dbClusterArn = dbClusterArn; }

@@ -71,6 +71,7 @@ import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.KilledProcess;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testutil.FreePorts;
@@ -8474,6 +8475,272 @@ class RdsServiceTest {
         verify(containerManager, times(1)).tryStart(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
         verify(proxyManager).stopProxy("rds-resource:" + instance.getDbInstanceArn());
+    }
+
+    @ParameterizedTest(name = "stored before volumes had names: {0}")
+    @ValueSource(booleans = {false, true})
+    void aRenamedInstanceRestartsOnTheVolumeItHad(boolean legacy) {
+        DbInstance orders = rdsService.createDbInstance("orders", "postgres", "16", "admin", "password", "dbname",
+                "db.t3.micro", 20, false, null, null, null);
+        if (legacy) {
+            orders.setContainerStorageResourceId(null);
+            orders.setDockerVolumeName(null);
+            orders.setVolumeId(null);
+        }
+        String oldArn = orders.getDbInstanceArn();
+        String newArn = "arn:aws:rds:us-east-1:123456789012:db:billing";
+        String volume = legacy ? "floci-rds-orders" : orders.getDockerVolumeName();
+        String storage = legacy ? "orders" : orders.getContainerStorageResourceId();
+        clearInvocations(containerManager, proxyManager);
+
+        DbInstance renamed = rdsService.renameDbInstance("orders", "Billing", "us-east-1");
+
+        assertEquals("billing", renamed.getDbInstanceIdentifier());
+        assertEquals(newArn, renamed.getDbInstanceArn());
+        assertEquals(DbInstanceStatus.AVAILABLE, renamed.getStatus());
+        assertSame(renamed, rdsService.getDbInstance("billing"));
+        InOrder order = inOrder(containerManager, proxyManager);
+        order.verify(proxyManager).stopProxy("rds-resource:" + oldArn);
+        order.verify(containerManager).renameRuntime(oldArn, newArn, "billing");
+        order.verify(containerManager).stop(any());
+        order.verify(containerManager).tryStart(eq(newArn), eq("billing"), eq(storage), eq(volume), any(), any(),
+                any(), any(), any(), any());
+        order.verify(proxyManager).startProxy(eq("rds-resource:" + newArn), eq(newArn), any(), anyBoolean(), anyInt(),
+                any(), anyInt(), any(), any(), any(), any(), any(), any());
+        assertEquals("DBInstanceNotFound",
+                assertThrows(AwsException.class, () -> rdsService.getDbInstance("orders")).getErrorCode());
+    }
+
+    @Test
+    void aRenamedInstanceThatDoesNotRestartIsFailedUnderItsNewName() {
+        DbInstance orders = rdsService.createDbInstance("orders", "postgres", "16", "admin", "password", "dbname",
+                "db.t3.micro", 20, false, null, null, null);
+        doThrow(new IllegalStateException("Docker cleanup failed")).when(containerManager).stop(any());
+
+        assertSame(orders, rdsService.renameDbInstance("orders", "billing", "us-east-1"));
+
+        assertEquals(DbInstanceStatus.FAILED, rdsService.getDbInstance("billing").getStatus());
+        assertThrows(AwsException.class, () -> rdsService.getDbInstance("orders"));
+    }
+
+    @Test
+    void aRenamedClusterKeepsRunningBehindTheRelaysOfItsNewName() {
+        DbInstance member = clusterBehindAProxy();
+        DbCluster orders = rdsService.getDbCluster("orders");
+        String oldArn = orders.getDbClusterArn();
+        String newArn = "arn:aws:rds:us-east-1:123456789012:cluster:billing";
+        String proxyKey = "db-proxy:" + rdsService.getDbProxy("front").getDbProxyArn();
+        clearInvocations(containerManager, proxyManager);
+
+        assertSame(orders, rdsService.renameDbCluster("orders", "Billing", "us-east-1"));
+
+        InOrder order = inOrder(containerManager, proxyManager);
+        order.verify(proxyManager).stopProxy(proxyKey);
+        order.verify(proxyManager).stopProxy("rds-resource:" + oldArn);
+        order.verify(containerManager).renameRuntime(oldArn, newArn, "billing");
+        ArgumentCaptor<RdsAuthProxy.MasterPasswordCheck> login =
+                ArgumentCaptor.forClass(RdsAuthProxy.MasterPasswordCheck.class);
+        order.verify(proxyManager).startProxy(eq("rds-resource:" + newArn), eq(newArn), any(), anyBoolean(), anyInt(),
+                eq("localhost"), eq(5432), any(), any(), any(), any(), login.capture(), any());
+        order.verify(proxyManager).startProxy(eq("rds-resource:" + member.getDbInstanceArn()), eq(newArn), any(),
+                anyBoolean(), anyInt(), eq("localhost"), eq(5432), any(), any(), any(), any(), any(), any());
+        order.verify(proxyManager).startProxy(eq(proxyKey), eq(newArn), any(), anyBoolean(), anyInt(),
+                eq("localhost"), eq(5432), any(), any(), any(), any(), any(), any(), any());
+        assertTrue(login.getValue().validate("admin", "password"));
+        verify(containerManager, never()).stop(any());
+        verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void aClusterStoredBeforeVolumesHadNamesKeepsItsVolumeUnderANewName() {
+        DbCluster orders = rdsService.createDbCluster("orders", "aurora-postgresql", "16.3",
+                "admin", "password", "dbname", false, null);
+        orders.setContainerStorageResourceId(null);
+        orders.setDockerVolumeName(null);
+        orders.setVolumeId(null);
+        rdsService.renameDbCluster("orders", "billing", "us-east-1");
+        clearInvocations(containerManager);
+
+        rdsService.rebootDbCluster("billing", "us-east-1");
+
+        verify(containerManager).tryStart(eq(orders.getDbClusterArn()), eq("billing"), eq("orders"),
+                eq("floci-rds-orders"), any(), any(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"cluster", "db"})
+    void aRenameWhoseRelayDoesNotStartIsUndone(String type) {
+        DbInstance member = clusterBehindAProxy();
+        DbCluster orders = rdsService.getDbCluster("orders");
+        String clusterArn = orders.getDbClusterArn();
+        String memberArn = member.getDbInstanceArn();
+        boolean cluster = "cluster".equals(type);
+        String oldArn = cluster ? clusterArn : memberArn;
+        String newArn = "arn:aws:rds:us-east-1:123456789012:" + type + ":billing";
+        IllegalStateException failure = new IllegalStateException("no relay");
+        doThrow(failure).when(proxyManager).startProxy(eq("rds-resource:" + newArn), any(), any(), anyBoolean(),
+                anyInt(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        clearInvocations(containerManager, proxyManager);
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> {
+            if (cluster) {
+                rdsService.renameDbCluster("orders", "billing", "us-east-1");
+            } else {
+                rdsService.renameDbInstance("orders-1", "billing", "us-east-1");
+            }
+        }));
+
+        assertSame(orders, rdsService.getDbCluster("orders"));
+        assertSame(member, rdsService.getDbInstance("orders-1"));
+        assertFalse(rdsService.hasClusterOrInstance("billing", "billing", "us-east-1"));
+        assertEquals(clusterArn, orders.getDbClusterArn());
+        assertEquals(memberArn, member.getDbInstanceArn());
+        assertEquals("orders", member.getDbClusterIdentifier());
+        assertEquals(List.of("orders-1"), orders.getDbClusterMembers());
+        assertEquals("orders-1", orders.getClusterWriterIdentifier());
+        assertEquals(List.of("orders"), rdsService.describeDbProxyTargets("front", "default").stream()
+                .map(DbProxyTarget::getRdsResourceId).toList());
+        InOrder order = inOrder(containerManager, proxyManager);
+        order.verify(containerManager).renameRuntime(oldArn, newArn, "billing");
+        order.verify(containerManager).renameRuntime(newArn, oldArn, cluster ? "orders" : "orders-1");
+        order.verify(proxyManager).startProxy(eq("rds-resource:" + oldArn), eq(clusterArn), any(), anyBoolean(),
+                anyInt(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        assertEquals("orders", rdsService.renameDbCluster("orders", "Orders", "us-east-1").getDbClusterIdentifier());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"orders, true", "orders-1, false", "shop, false", "shop-copy, false"})
+    void aRenameKilledAfterAnyWriteIsFinishedAtTheNextStart(String id, boolean cluster, @TempDir Path directory) {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> new RdsContainerHandle(
+                        "container-" + call.getArgument(1), call.getArgument(1), "localhost", 5432));
+        when(containerManager.createPostgresSnapshot("container-shop", "admin")).thenReturn("DUMP");
+        boolean killed = true;
+        for (int writes = 0; killed; writes++) {
+            Path files = directory.resolve("killed-after-" + writes);
+            KilledProcess process = new KilledProcess();
+            RdsService service = storedIn(files, process);
+            String clusterVolume = service.createDbCluster("orders", "aurora-postgresql", "16.3", "admin", "password",
+                    "dbname", false, null).getDockerVolumeName();
+            service.createDbInstance("orders-1", "aurora-postgresql", "16.3", null, null, "dbname", "db.r5.large", 0,
+                    false, null, null, "orders");
+            String shopVolume = service.createDbInstance("shop", "postgres", "16", "admin", "password", "dbname",
+                    "db.t3.micro", 20, false, null, null, null).getDockerVolumeName();
+            service.createDbInstanceReadReplica(replicaRequest("shop-copy", "shop"), null);
+            for (String proxy : List.of("orders-proxy", "shop-proxy")) {
+                service.createDbProxy(proxy, "POSTGRESQL", true, false, PROXY_ROLE_ARN, PROXY_SUBNET_IDS, List.of(),
+                        PROXY_AUTH, Map.of());
+            }
+            service.registerDbProxyTargets("orders-proxy", null, List.of("orders"), List.of(), 0, 0);
+            service.registerDbProxyTargets("shop-proxy", null, List.of(), List.of("shop"), 0, 0);
+            process.killAfter(writes);
+            killed = KilledProcess.cutsShort(() -> {
+                if (cluster) {
+                    service.renameDbCluster(id, "renamed", "us-east-1");
+                } else {
+                    service.renameDbInstance(id, "renamed", "us-east-1");
+                }
+            });
+            clearInvocations(containerManager);
+
+            RdsService restarted = storedIn(files, new KilledProcess());
+            restarted.restorePersistedRuntime();
+
+            String now = writes == 0 ? id : "renamed";
+            String orders = cluster ? now : "orders";
+            String member = "orders-1".equals(id) ? now : "orders-1";
+            String shop = "shop".equals(id) ? now : "shop";
+            String copy = "shop-copy".equals(id) ? now : "shop-copy";
+            assertEquals(List.of(orders), restarted.listDbClusters(null, "us-east-1").stream()
+                    .map(DbCluster::getDbClusterIdentifier).toList());
+            assertEquals(Set.of(member, shop, copy), restarted.listDbInstances(null, "us-east-1").stream()
+                    .map(DbInstance::getDbInstanceIdentifier).collect(Collectors.toSet()));
+            assertEquals(3, restarted.listDbInstances(null, "us-east-1").size());
+            assertEquals(List.of(member), restarted.getDbCluster(orders).getDbClusterMembers());
+            assertEquals(orders, restarted.getDbInstance(member).getDbClusterIdentifier());
+            assertEquals(List.of(copy), restarted.getDbInstance(shop).getReadReplicaDbInstanceIdentifiers());
+            assertEquals(shop, restarted.getDbInstance(copy).getReadReplicaSourceDbInstanceIdentifier());
+            assertEquals(List.of(orders), restarted.describeDbProxyTargets("orders-proxy", "default").stream()
+                    .map(DbProxyTarget::getRdsResourceId).toList());
+            assertEquals(List.of(shop), restarted.describeDbProxyTargets("shop-proxy", "default").stream()
+                    .map(DbProxyTarget::getRdsResourceId).toList());
+            assertNull(restarted.getDbCluster(orders).getRenamedFrom());
+            restarted.listDbInstances(null, "us-east-1")
+                    .forEach(instance -> assertNull(instance.getRenamedFrom()));
+            verify(containerManager).tryStart(any(), eq(orders), any(), eq(clusterVolume), any(), any(), any(), any(),
+                    any(), any());
+            verify(containerManager).tryStart(any(), eq(shop), any(), eq(shopVolume), any(), any(), any(), any(),
+                    any(), any());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    void aRenameLeftUnfinishedIsFinishedBeforeTheNextOneUnlessItsNameIsTaken(boolean cluster, boolean taken,
+                                                                             @TempDir Path directory) {
+        KilledProcess process = new KilledProcess();
+        RdsService service = storedIn(directory, process);
+        createOrders(service, cluster);
+        service.createDbProxy("front", "POSTGRESQL", true, false, PROXY_ROLE_ARN, PROXY_SUBNET_IDS, List.of(),
+                PROXY_AUTH, Map.of());
+        List<String> orders = List.of("orders");
+        service.registerDbProxyTargets("front", null, cluster ? orders : List.of(), cluster ? List.of() : orders, 0, 0);
+        process.killAfter(1);
+        assertTrue(KilledProcess.cutsShort(() -> renameTo("billing", service, "orders", cluster)));
+
+        RdsService next = storedIn(directory, new KilledProcess());
+        if (taken) {
+            createOrders(next, cluster);
+        }
+        renameTo("sales", next, "billing", cluster);
+
+        assertEquals(List.of(taken ? "orders" : "sales"), next.describeDbProxyTargets("front", "default").stream()
+                .map(DbProxyTarget::getRdsResourceId).toList());
+        assertNull(cluster ? next.getDbCluster("sales").getRenamedFrom()
+                : next.getDbInstance("sales").getRenamedFrom());
+    }
+
+    private static void createOrders(RdsService service, boolean cluster) {
+        if (cluster) {
+            service.createDbCluster("orders", "aurora-postgresql", "16.3", "admin", "password", "dbname", false, null);
+        } else {
+            service.createDbInstance("orders", "postgres", "16", "admin", "password", "dbname", "db.t3.micro", 20,
+                    false, null, null, null);
+        }
+    }
+
+    private static void renameTo(String name, RdsService service, String id, boolean cluster) {
+        if (cluster) {
+            service.renameDbCluster(id, name, "us-east-1");
+        } else {
+            service.renameDbInstance(id, name, "us-east-1");
+        }
+    }
+
+    /** A service whose instances, clusters and DB proxies are kept in {@code directory}. */
+    private RdsService storedIn(Path directory, KilledProcess process) {
+        String account = "123456789012";
+        return new RdsService(containerManager, proxyManager, ec2Service, regionResolver, config,
+                process.store(directory.resolve("instances.json"), new TypeReference<Map<String, DbInstance>>() {},
+                        account),
+                process.store(directory.resolve("clusters.json"), new TypeReference<Map<String, DbCluster>>() {},
+                        account),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), null, null, null,
+                process.store(directory.resolve("proxies.json"), new TypeReference<Map<String, DbProxy>>() {}, account),
+                process.store(directory.resolve("target-groups.json"),
+                        new TypeReference<Map<String, DbProxyTargetGroup>>() {}, account));
+    }
+
+    /** The cluster {@code orders} with a database that runs and DB proxy {@code front}, and its one instance. */
+    private DbInstance clusterBehindAProxy() {
+        rdsService.createDbCluster("orders", "aurora-postgresql", "16.3", "admin", "password", "dbname", false, null);
+        DbInstance member = rdsService.createDbInstance("orders-1", "aurora-postgresql", "16.3", null, null, "dbname",
+                "db.r5.large", 0, false, null, null, "orders");
+        rdsService.createDbProxy("front", "POSTGRESQL", true, false, PROXY_ROLE_ARN, PROXY_SUBNET_IDS, List.of(),
+                PROXY_AUTH, Map.of());
+        rdsService.registerDbProxyTargets("front", null, List.of("orders"), List.of(), 0, 0);
+        return member;
     }
 
     @Test

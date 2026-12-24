@@ -25,6 +25,8 @@ public class DocDbInstance {
     private boolean copyTagsToSnapshot;
     private int promotionTier = 1;
     private String dbiResourceId;
+    /** The identifier it had, while what names it by that has yet to follow a rename. */
+    private String renamedFrom;
     private Instant createdAt;
 
     public DocDbInstance(){}
@@ -72,6 +74,9 @@ public class DocDbInstance {
 
     public String getDbiResourceId() { return dbiResourceId; }
     public void setDbiResourceId(String dbiResourceId) { this.dbiResourceId = dbiResourceId; }
+
+    public String getRenamedFrom() { return renamedFrom; }
+    public void setRenamedFrom(String renamedFrom) { this.renamedFrom = renamedFrom; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

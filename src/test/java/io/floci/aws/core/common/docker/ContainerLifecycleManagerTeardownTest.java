@@ -1,8 +1,12 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
+import com.github.dockerjava.api.command.RenameContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import org.junit.jupiter.api.Test;
@@ -19,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -35,6 +40,32 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ContainerLifecycleManagerTeardownTest {
+
+    @Test
+    void aContainerIsRenamedAndOneThatIsGoneIsLeftAtThat() {
+        DockerClient docker = mock(DockerClient.class);
+        ContainerLifecycleManager manager = new ContainerLifecycleManager(docker, docker, null, null, null);
+        RenameContainerCmd rename = mock(RenameContainerCmd.class);
+        when(docker.renameContainerCmd("container")).thenReturn(rename);
+        when(rename.withName("billing")).thenReturn(rename);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse container = mock(InspectContainerResponse.class);
+        when(docker.inspectContainerCmd("container")).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(container);
+
+        when(container.getName()).thenReturn("/billing");
+        manager.rename("container", "billing");
+        verify(rename, never()).exec();
+
+        when(container.getName()).thenReturn("/orders");
+        manager.rename("container", "billing");
+
+        verify(rename).exec();
+        doThrow(new NotFoundException("gone")).when(rename).exec();
+        assertDoesNotThrow(() -> manager.rename("container", "billing"));
+        doThrow(new ConflictException("billing is in use")).when(rename).exec();
+        assertThrows(ConflictException.class, () -> manager.rename("container", "billing"));
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

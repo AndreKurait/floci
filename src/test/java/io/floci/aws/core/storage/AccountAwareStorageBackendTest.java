@@ -1068,6 +1068,21 @@ class AccountAwareStorageBackendTest {
 
     /** A batch the store refuses leaves a record and its copy from before accounts both in place. */
     @Test
+    void aRecordMovesToAnotherKeyOfItsAccount() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        raw.put("111111111111/orders", "theirs");
+        raw.put("222222222222/orders", "ours");
+
+        AccountAwareStorageBackend.moveInAccount(new AccountAwareStorageBackend<>(raw, null, "000000000000"),
+                "222222222222", "orders", "billing", "ours");
+
+        assertEquals(Set.of("111111111111/orders", "222222222222/billing"), raw.keys());
+        AccountAwareStorageBackend.moveInAccount(raw, null, "222222222222/billing", "plain", "ours");
+        assertEquals(Set.of("111111111111/orders", "plain"), raw.keys());
+        assertEquals(Optional.of("ours"), raw.get("plain"));
+    }
+
+    @Test
     void aRefusedRecordDeleteLeavesTheRecordAndItsOldCopy() {
         InMemoryStorage<String, String> raw = new InMemoryStorage<>() {
             @Override

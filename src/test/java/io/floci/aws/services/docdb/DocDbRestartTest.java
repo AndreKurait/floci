@@ -13,14 +13,21 @@ import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.testing.KilledProcess;
 import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -48,13 +56,16 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -77,11 +88,14 @@ class DocDbRestartTest {
     /** The cluster whose marking for the restore the cluster store refuses to write. */
     private volatile String refuseMarking;
     private final AtomicBoolean shuttingDown = new AtomicBoolean();
+    private EmulatorConfig config;
+    private Ec2Service ec2Service;
     private RegionResolver regionResolver;
     private EmulatorConfig.DocDbServiceConfig docdbConfig;
     private DocDbContainerManager containers;
     private StorageBackend<String, DocDbCluster> clusterStore;
     private DocDbService service;
+    private RdsService rdsService;
 
     @BeforeEach
     void setUp() {
@@ -99,7 +113,7 @@ class DocDbRestartTest {
             }
             return store;
         });
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         docdbConfig = mock(EmulatorConfig.DocDbServiceConfig.class);
         EmulatorConfig.StorageConfig storageConfig = mock(EmulatorConfig.StorageConfig.class);
@@ -116,9 +130,9 @@ class DocDbRestartTest {
         containers = mock(DocDbContainerManager.class);
         startsContainers();
         when(containers.isShuttingDown()).thenAnswer(inv -> shuttingDown.get());
-        RdsService rdsService = mock(RdsService.class);
+        rdsService = mock(RdsService.class);
         when(rdsService.isManagedClusterParameterGroup(any())).thenReturn(true);
-        Ec2Service ec2Service = mock(Ec2Service.class);
+        ec2Service = mock(Ec2Service.class);
         when(ec2Service.resolveDefaultSecurityGroupId(anyString()))
                 .thenAnswer(inv -> Ec2Service.defaultSecurityGroupId(inv.getArgument(0), DEFAULT_ACCOUNT));
         service = new DocDbService(config, regionResolver, containers, storageFactory, rdsService, ec2Service,
@@ -153,6 +167,158 @@ class DocDbRestartTest {
         assertEquals("available", restoredOther.getStatus());
         assertNotEquals(otherBefore, restoredOther.getContainerId());
         assertNotEquals(restored.getContainerId(), restoredOther.getContainerId());
+    }
+
+    @Test
+    void aRenamedClusterKeepsItsContainerAndComesBackOnItsVolume() {
+        DocDbCluster orders = service.createDbCluster("orders", null, "admin", "secret", false);
+        service.createDbInstance("orders-1", "orders", null, null, false);
+        String container = orders.getContainerId();
+        clearInvocations(containers);
+
+        service.renameDbCluster("orders", "Billing");
+        service.renameDbInstance("orders-1", "Billing-1");
+
+        verify(containers).renameCluster(container, "us-east-1", "billing");
+        verifyNoMoreInteractions(containers);
+        assertEquals(container, service.getDbCluster("billing").getContainerId());
+
+        service.restorePersistedRuntime().join();
+
+        verify(containers).tryStart("billing", "mongo:7.0", "admin", "secret", "us-east-1", orders.getVolumeId());
+        assertEquals("available", service.getDbCluster("billing").getStatus());
+        assertEquals("available", service.getDbInstance("billing-1").getStatus());
+    }
+
+    @Test
+    void aRenameThatFailsLeavesTheClusterAndInstanceAsTheyWere() {
+        DocDbCluster orders = service.createDbCluster("orders", null, "admin", "secret", false);
+        DocDbInstance member = service.createDbInstance("orders-1", "orders", null, null, false);
+        String clusterArn = orders.getDbClusterArn();
+        String memberArn = member.getDbInstanceArn();
+        IllegalStateException failure = new IllegalStateException("refused");
+        doThrow(failure).when(containers).renameCluster(any(), any(), eq("billing"));
+        doNothing().doThrow(failure).when(rdsService).renameTags(any(), any(), any(), any());
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.renameDbCluster("orders", "billing")));
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.renameDbInstance("orders-1", "billing-1")));
+
+        assertSame(orders, service.getDbCluster("orders"));
+        assertSame(member, service.getDbInstance("orders-1"));
+        assertEquals("orders", orders.getDbClusterIdentifier());
+        assertEquals(clusterArn, orders.getDbClusterArn());
+        assertEquals(List.of("orders-1"), orders.getDbClusterMembers());
+        assertEquals("orders-1", member.getDbInstanceIdentifier());
+        assertEquals(memberArn, member.getDbInstanceArn());
+        assertEquals("orders", member.getDbClusterIdentifier());
+        assertFalse(service.hasCluster("billing", "us-east-1"));
+        assertFalse(service.hasInstance("billing-1", "us-east-1"));
+        assertNull(orders.getRenamedFrom());
+        assertNull(member.getRenamedFrom());
+        verify(containers).renameCluster(orders.getContainerId(), "us-east-1", "orders");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"orders, true", "orders-1, false"})
+    void aRenameKilledAfterAnyWriteIsFinishedAtTheNextStart(String id, boolean cluster, @TempDir Path directory) {
+        boolean killed = true;
+        for (int writes = 0; killed; writes++) {
+            Path files = directory.resolve("killed-after-" + writes);
+            KilledProcess process = new KilledProcess();
+            DocDbService before = storedIn(files, process);
+            DocDbCluster stored = before.createDbCluster("orders", null, "admin", "secret", false);
+            before.createDbInstance("orders-1", "orders", null, null, false);
+            String container = stored.getContainerId();
+            process.killAfter(writes);
+            killed = KilledProcess.cutsShort(() -> {
+                if (cluster) {
+                    before.renameDbCluster(id, "renamed");
+                } else {
+                    before.renameDbInstance(id, "renamed");
+                }
+            });
+            clearInvocations(containers);
+
+            service = storedIn(files, new KilledProcess());
+            service.restorePersistedRuntime().join();
+
+            String now = writes == 0 ? id : "renamed";
+            String orders = cluster ? now : "orders";
+            String member = cluster ? "orders-1" : now;
+            assertEquals(List.of(orders), service.listDbClusters(null).stream()
+                    .map(DocDbCluster::getDbClusterIdentifier).toList());
+            assertEquals(List.of(member), service.listDbInstances(null).stream()
+                    .map(DocDbInstance::getDbInstanceIdentifier).toList());
+            assertEquals(List.of(member), service.getDbCluster(orders).getDbClusterMembers());
+            assertEquals(orders, service.getDbInstance(member).getDbClusterIdentifier());
+            assertEquals("available", service.getDbInstance(member).getStatus());
+            assertNull(service.getDbCluster(orders).getRenamedFrom());
+            assertNull(service.getDbInstance(member).getRenamedFrom());
+            InOrder order = inOrder(containers);
+            order.verify(containers, times(cluster && killed && writes > 0 ? 1 : 0))
+                    .renameCluster(container, "us-east-1", "renamed");
+            order.verify(containers).tryStart(orders, "mongo:7.0", "admin", "secret", "us-east-1",
+                    stored.getVolumeId());
+        }
+    }
+
+    @Test
+    void aClusterWhoseContainerKeepsTheFormerNameIsNotStartedBesideIt(@TempDir Path directory) {
+        KilledProcess process = new KilledProcess();
+        DocDbService before = storedIn(directory, process);
+        DocDbCluster orders = before.createDbCluster("orders", null, "admin", "secret", false);
+        process.killAfter(1);
+        assertTrue(KilledProcess.cutsShort(() -> before.renameDbCluster("orders", "billing")));
+        clearInvocations(containers);
+        doThrow(new IllegalStateException("refused")).when(containers).renameCluster(any(), any(), any());
+
+        service = storedIn(directory, new KilledProcess());
+        assertThrows(CompletionException.class, () -> service.restorePersistedRuntime().join());
+
+        verify(containers, never()).tryStart(any(), any(), any(), any(), any(), any());
+        assertEquals(orders.getContainerId(), service.getDbCluster("billing").getContainerId());
+
+        doNothing().when(containers).renameCluster(any(), any(), any());
+        service = storedIn(directory, new KilledProcess());
+        service.restorePersistedRuntime().join();
+
+        verify(containers).tryStart("billing", "mongo:7.0", "admin", "secret", "us-east-1", orders.getVolumeId());
+        assertEquals("available", service.getDbCluster("billing").getStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRenameLeftUnfinishedIsFinishedBeforeTheNextOneUnlessItsNameIsTaken(boolean taken, @TempDir Path directory) {
+        KilledProcess process = new KilledProcess();
+        DocDbService before = storedIn(directory, process);
+        before.createDbCluster("orders", null, "admin", "secret", false);
+        before.createDbInstance("orders-1", "orders", null, null, false);
+        process.killAfter(1);
+        assertTrue(KilledProcess.cutsShort(() -> before.renameDbCluster("orders", "billing")));
+        DocDbService next = storedIn(directory, new KilledProcess());
+        if (taken) {
+            next.createDbCluster("orders", null, "admin", "secret", false);
+        }
+
+        next.renameDbCluster("billing", "sales");
+
+        String arn = "arn:aws:rds:us-east-1:000000000000:cluster:";
+        verify(rdsService, times(taken ? 0 : 1))
+                .renameTags(any(), eq("us-east-1"), eq(arn + "orders"), eq(arn + "billing"));
+        verify(rdsService).renameTags(any(), eq("us-east-1"), eq(arn + "billing"), eq(arn + "sales"));
+        assertEquals("sales", next.getDbInstance("orders-1").getDbClusterIdentifier());
+        assertNull(next.getDbCluster("sales").getRenamedFrom());
+    }
+
+    /** A service whose records are kept in {@code directory}. */
+    private DocDbService storedIn(Path directory, KilledProcess process) {
+        StorageFactory files = mock(StorageFactory.class);
+        when(files.create(anyString(), anyString(), any())).thenAnswer(inv ->
+                process.store(directory.resolve(inv.<String>getArgument(1)), inv.getArgument(2), DEFAULT_ACCOUNT));
+        return new DocDbService(config, regionResolver, containers, files, rdsService, ec2Service,
+                mock(KmsService.class));
     }
 
     @Test

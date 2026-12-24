@@ -711,8 +711,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     }
 
     /**
-     * Moves a runtime to a new id, as a blue/green switchover does when it renames an instance and
-     * so changes its ARN. The running container, its storage claims, pending cleanup and
+     * Moves a runtime to a new id, as a rename of its instance or cluster, which changes its ARN,
+     * and a blue/green switchover do. The running container, its storage claims, pending cleanup and
      * auto-pause follow the instance, so a later stop or delete under the new ARN still finds
      * them. The container itself is not touched.
      */
@@ -733,7 +733,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             activeContainers.put(newRuntimeId, moved);
         }
         activeStorageOwners.replaceAll((key, owner) -> owner.equals(oldRuntimeId) ? newRuntimeId : owner);
-        for (Set<String> runtimes : List.of(claimedRuntimes, cleanupPending, preCreateCleanupPending)) {
+        for (Set<String> runtimes : List.of(claimedRuntimes, cleanupPending, preCreateCleanupPending,
+                parameterGroupRefusals)) {
             if (runtimes.remove(oldRuntimeId)) {
                 runtimes.add(newRuntimeId);
             }

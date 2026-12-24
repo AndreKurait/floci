@@ -219,6 +219,19 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
         }
     }
 
+    /**
+     * Stores {@code value}, which {@code store} holds under {@code from}, under {@code to} instead, in one write: a
+     * stop of Floci leaves it under one of the two, never under both or neither.
+     */
+    public static <V> void moveInAccount(StorageBackend<String, V> store, String accountId, String from, String to,
+                                         V value) {
+        if (store instanceof AccountAwareStorageBackend<V> aware) {
+            aware.applyAtomicallyForAccount(accountId, Map.of(to, value), Set.of(from));
+        } else {
+            StorageOperations.applyAtomically(store, Map.of(to, value), Set.of(from));
+        }
+    }
+
     @Override
     public void putAll(Map<String, V> entries) {
         putAllForAccount(currentScope(), entries);

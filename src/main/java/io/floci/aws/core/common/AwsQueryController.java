@@ -237,16 +237,21 @@ public class AwsQueryController {
                 case "CreateDBClusterSnapshot" -> "DBClusterSnapshotIdentifier";
                 case "CreateDBCluster", "RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime" ->
                         "DBClusterIdentifier";
+                case "ModifyDBCluster" -> "NewDBClusterIdentifier";
+                case "CreateDBInstance", "CreateDBInstanceReadReplica", "RestoreDBInstanceFromDBSnapshot" ->
+                        "DBInstanceIdentifier";
+                case "RestoreDBInstanceToPointInTime" -> "TargetDBInstanceIdentifier";
+                case "ModifyDBInstance" -> "NewDBInstanceIdentifier";
                 default -> null;
             };
             String identifier = member == null ? null : formParams.getFirst(member);
             if (identifier != null && !identifier.isBlank()) {
+                String existsCode = member.contains("Snapshot") ? "DBClusterSnapshotAlreadyExistsFault"
+                        : member.contains("Cluster") ? "DBClusterAlreadyExistsFault" : "DBInstanceAlreadyExists";
                 String identity = regionResolver.getAccountId() + "/" + region + "/"
-                        + member + "/" + identifier.toLowerCase(Locale.ROOT);
+                        + existsCode + "/" + identifier.toLowerCase(Locale.ROOT);
                 if (!FAMILY_CREATES.add(identity)) {
-                    return xmlErrorResponse("DBClusterSnapshotIdentifier".equals(member)
-                            ? "DBClusterSnapshotAlreadyExistsFault" : "DBClusterAlreadyExistsFault",
-                            "The identifier is already being created.", 400);
+                    return xmlErrorResponse(existsCode, "The identifier is already being created.", 400);
                 }
                 try {
                     return dispatchOwnedIdentifier(service, action, formParams, request, authorization, region);
@@ -403,7 +408,8 @@ public class AwsQueryController {
      * check has to run on every route that reaches them, not only the {@code rds} scope.
      *
      * <p>Only the identifier being created is checked: {@code CreateDBInstance} names its parent
-     * cluster too, and that cluster existing in RDS is the normal case rather than a clash.
+     * cluster too, and that cluster existing in RDS is the normal case rather than a clash. A modify that
+     * renames is checked the same way for the name it gives.
      */
     private void requireFreeIdentifier(String action, MultivaluedMap<String, String> formParams, String region) {
         switch (action) {
@@ -413,6 +419,12 @@ public class AwsQueryController {
                     familyIdentifiers.requireFreeInstance(formParams.getFirst("DBInstanceIdentifier"), region);
             case "RestoreDBInstanceToPointInTime" ->
                     familyIdentifiers.requireFreeInstance(formParams.getFirst("TargetDBInstanceIdentifier"), region);
+            case "ModifyDBCluster" ->
+                    familyIdentifiers.requireClusterRename(formParams.getFirst("DBClusterIdentifier"),
+                            formParams.getFirst("NewDBClusterIdentifier"), region);
+            case "ModifyDBInstance" ->
+                    familyIdentifiers.requireInstanceRename(formParams.getFirst("DBInstanceIdentifier"),
+                            formParams.getFirst("NewDBInstanceIdentifier"), region);
             case "CreateDBClusterSnapshot" -> {
                 String snapshotId = formParams.getFirst("DBClusterSnapshotIdentifier");
                 if (rdsService.hasClusterSnapshot(snapshotId, region)

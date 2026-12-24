@@ -281,6 +281,11 @@ class RdsContainerManagerTest {
         assertNull(manager.getActiveHandle(runtimeId));
         verify(lifecycleManager).stopAndRemoveStrict(eq("refused-container"), any(), anyInt(), eq(true));
 
+        String renamed = "arn:aws:rds:us-east-1:000000000000:db:db2";
+        manager.renameRuntime(runtimeId, renamed, "db2");
+        assertTrue(manager.refusedParameterGroup(renamed));
+        manager.renameRuntime(renamed, runtimeId, "db1");
+
         RdsContainerHandle accepted = manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1",
                 DatabaseEngine.MYSQL, "mysql:8.0.36", "root", "password", "db",
                 Map.of("sql_mode", "STRICT_TRANS_TABLES"));

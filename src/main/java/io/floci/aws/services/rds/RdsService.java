@@ -576,6 +576,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (endpointAddresses != null) {
             endpointAddresses.recoverRelays();
         }
+        finishRenames();
         Map<Integer, String> persistedPortOwners = reservePersistedProxyPorts();
         restoreClusters(persistedPortOwners);
         restoreInstances(persistedPortOwners);
@@ -991,8 +992,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                        Integer requestedPort,
                                        Boolean deletionProtection, boolean acknowledgeCreate, Caller caller) {
         validateInstanceSettings(settings);
-        String provisioningKey = "instance:" + currentAccountId() + ":"
-                + dbResourceKey(effectiveRegion(region), id);
+        String provisioningKey = instanceProvisioningKey(effectiveRegion(region), id);
         if (!provisioningIds.add(provisioningKey)) {
             throw new AwsException("DBInstanceAlreadyExists",
                     "DB instance " + id + " already exists.", 400);
@@ -6213,13 +6213,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (config.services().rds().mock()) {
             return;
         }
-        for (String memberId : cluster.getDbClusterMembers()) {
-            DbInstance member = findInstanceForScope(accountId, effectiveRegion, memberId);
-            if (member != null) {
-                proxyManager.stopProxy(rdsResourceRelayKey(member.getDbInstanceArn(), memberId));
-            }
-        }
-        proxyManager.stopProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), id));
+        stopClusterRelays(cluster, membersOf(cluster));
         if (cluster.getContainerId() != null) {
             try {
                 containerManager.stop(buildClusterHandle(cluster));
@@ -6232,6 +6226,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setContainerId(null);
         cluster.setContainerHost(null);
         cluster.setContainerPort(0);
+    }
+
+    private void stopClusterRelays(DbCluster cluster, List<DbInstance> members) {
+        for (DbInstance member : members) {
+            proxyManager.stopProxy(rdsResourceRelayKey(member.getDbInstanceArn(), member.getDbInstanceIdentifier()));
+        }
+        proxyManager.stopProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), cluster.getDbClusterIdentifier()));
+    }
+
+    /** The stored instances of a cluster. */
+    private List<DbInstance> membersOf(DbCluster cluster) {
+        String accountId = accountIdFromArn(cluster.getDbClusterArn());
+        String region = regionResolver.regionOf(cluster.getDbClusterArn());
+        return cluster.getDbClusterMembers().stream()
+                .map(memberId -> findInstanceForScope(accountId, region, memberId))
+                .filter(Objects::nonNull)
+                .toList();
     }
 
     /**
@@ -6290,19 +6301,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setContainerHost(handle != null ? handle.getHost() : null);
         cluster.setContainerPort(handle != null ? handle.getPort() : 0);
         if (handle != null) {
-            final String accountId = accountIdFromArn(cluster.getDbClusterArn());
-            final String clusterRegion = regionResolver.regionOf(cluster.getDbClusterArn());
-            proxyManager.startProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), id),
-                    cluster.getDbClusterArn(),
-                    cluster.getEngine(), cluster.isIamDatabaseAuthenticationEnabled(), cluster.getProxyPort(),
-                    handle.getHost(), handle.getPort(), cluster.getEndpoint().address(),
-                    cluster.getMasterUsername() != null ? cluster.getMasterUsername() : "root",
-                    cluster.getMasterPassword(), cluster.getDatabaseName(),
-                    (user, pw) -> validateDbClusterPasswordForScope(accountId, clusterRegion, id, user, pw),
-                    proxyBinding(cluster.getEngine(), cluster.getEndpoint().address(), cluster.getEndpoint().port(),
-                            clusterRegion, accountId, cluster.getDbClusterResourceId()));
+            startClusterRelay(cluster);
             applyAutoPause(cluster);
         }
+    }
+
+    /** Starts the auth relay that publishes a cluster's endpoint in front of its running container. */
+    private void startClusterRelay(DbCluster cluster) {
+        String id = cluster.getDbClusterIdentifier();
+        String accountId = accountIdFromArn(cluster.getDbClusterArn());
+        String clusterRegion = regionResolver.regionOf(cluster.getDbClusterArn());
+        proxyManager.startProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), id),
+                cluster.getDbClusterArn(),
+                cluster.getEngine(), cluster.isIamDatabaseAuthenticationEnabled(), cluster.getProxyPort(),
+                cluster.getContainerHost(), cluster.getContainerPort(), cluster.getEndpoint().address(),
+                cluster.getMasterUsername() != null ? cluster.getMasterUsername() : "root",
+                cluster.getMasterPassword(), cluster.getDatabaseName(),
+                (user, pw) -> validateDbClusterPasswordForScope(accountId, clusterRegion, id, user, pw),
+                proxyBinding(cluster.getEngine(), cluster.getEndpoint().address(), cluster.getEndpoint().port(),
+                        clusterRegion, accountId, cluster.getDbClusterResourceId()));
     }
 
     public DbInstance rebootDbInstance(String id) {
@@ -6912,6 +6929,486 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    // ── Renames ───────────────────────────────────────────────────────────────
+
+    /** Refuses a rename of the DB instance {@code id} that cannot be made now. */
+    public void requireRenamableInstance(String id, String region) {
+        DbInstance instance = getDbInstance(id, region);
+        if (instance.getStatus() != null && instance.getStatus() != DbInstanceStatus.AVAILABLE) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + id + " is not in available state.", 400);
+        }
+        requireNoBlueGreenCreate(instance);
+    }
+
+    private void requireNoBlueGreenCreate(DbInstance instance) {
+        if (provisioningIds.contains(blueGreenSourceKey(instance.getDbInstanceArn()))) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + instance.getDbInstanceIdentifier()
+                    + " is the source of a blue/green deployment being created.", 400);
+        }
+    }
+
+    /** Refuses a rename of the DB cluster {@code id} that cannot be made now. */
+    public void requireRenamableCluster(String id, String region) {
+        DbCluster cluster = getDbCluster(id, region);
+        if (cluster.getStatus() != null && cluster.getStatus() != DbInstanceStatus.AVAILABLE) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + id + " is not in available state.", 400);
+        }
+    }
+
+    /**
+     * Gives a DB instance the identifier {@code newId}, kept in lower case, as ModifyDBInstance does with
+     * NewDBInstanceIdentifier. Its ARN and its endpoint in a VPC change with it, and its cluster, its read replicas and
+     * source, its DB proxies, the backups it replicates and its tags follow; its resource ID, its data and its
+     * snapshots stay. It is then rebooted, as on AWS. A rename that fails leaves the instance under the name it had; a
+     * reboot that fails after it leaves it {@code failed} under the new one. The caller checks the name against the
+     * services that share it ({@link RdsFamilyIdentifiers}).
+     */
+    public DbInstance renameDbInstance(String id, String newId, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        String name = newId.toLowerCase(Locale.ROOT);
+        return withInstancePublication(id, effectiveRegion, () -> {
+            DbInstance instance = getDbInstance(id, effectiveRegion);
+            if (name.equals(id)) {
+                return instance;
+            }
+            requireRenamableInstance(id, effectiveRegion);
+            String provisioningKey = instanceProvisioningKey(effectiveRegion, name);
+            if (!provisioningIds.add(provisioningKey)) {
+                throw RdsFamilyIdentifiers.instanceExists();
+            }
+            try {
+                if (hasClusterOrInstance(null, name, effectiveRegion)) {
+                    throw RdsFamilyIdentifiers.instanceExists();
+                }
+                moveInstanceTo(instance, name);
+            } finally {
+                provisioningIds.remove(provisioningKey);
+            }
+            LOG.infov("DB instance {0} renamed to {1}", id, name);
+            try {
+                return doRebootDbInstance(name, effectiveRegion);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "DB instance {0} did not restart after its rename to {1}", id, name);
+                instance.setStatus(DbInstanceStatus.FAILED);
+                putInstance(instance);
+                return instance;
+            }
+        });
+    }
+
+    private synchronized void moveInstanceTo(DbInstance instance, String name) {
+        if (instance.getRenamedFrom() != null) {
+            finishRename(instance);
+        }
+        String oldId = instance.getDbInstanceIdentifier();
+        String oldArn = instance.getDbInstanceArn();
+        String accountId = accountIdFromArn(oldArn);
+        String region = regionResolver.regionOf(oldArn);
+        String newArn = regionResolver.buildArn("rds", region, accountId, RdsResourceType.DB_INSTANCE.resource(name));
+        if (isBlank(instance.getDbClusterIdentifier())) {
+            // Kept before the name goes: a record of an earlier version finds its volume by it alone.
+            String storageResourceId = resolvedInstanceStorageResourceId(instance);
+            String volumeName = resolvedInstanceDockerVolumeName(instance);
+            instance.setContainerStorageResourceId(storageResourceId);
+            instance.setDockerVolumeName(volumeName);
+        }
+        DbCluster cluster = isBlank(instance.getDbClusterIdentifier()) ? null
+                : findClusterForScope(accountId, region, instance.getDbClusterIdentifier());
+        List<TargetingProxy> proxiesInFront = hasBackend(instance.getContainerHost(), instance.getContainerPort())
+                ? relayingProxies(accountId, region, "RDS_INSTANCE", List.of(oldId)) : List.of();
+        Runnable stopRelays = () -> {
+            stopProxyRelays(proxiesInFront);
+            proxyManager.stopProxy(rdsResourceRelayKey(instance.getDbInstanceArn(),
+                    instance.getDbInstanceIdentifier()));
+        };
+        Runnable startRelays = () -> {
+            startInstanceRelay(instance);
+            startProxyRelays(proxiesInFront);
+        };
+        boolean mock = config.services().rds().mock();
+        dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            if (cluster != null) {
+                rollback.onFailure(() -> routeClusterNames(cluster));
+            }
+            if (!mock) {
+                rollback.onFailure(startRelays);
+                stopRelays.run();
+            }
+            containerManager.renameRuntime(oldArn, newArn, name);
+            rollback.onFailure(() -> containerManager.renameRuntime(newArn, oldArn, oldId));
+            rollback.onFailure(() -> {
+                nameInstance(instance, oldId, oldArn);
+                instance.setRenamedFrom(null);
+                moveInstanceRecord(accountId, region, name, instance);
+            });
+            nameInstance(instance, name, newArn);
+            instance.setRenamedFrom(oldId);
+            moveInstanceRecord(accountId, region, oldId, instance);
+            renameReferences(rollback, instance, oldId);
+            if (cluster != null) {
+                routeClusterNames(cluster);
+            }
+            if (!mock) {
+                rollback.onFailure(stopRelays);
+                startRelays.run();
+            }
+            instance.setRenamedFrom(null);
+            putInstance(instance);
+        });
+    }
+
+    /** Lets the records and tags that name a renamed instance by {@code oldId} follow it. */
+    private void renameReferences(RenameRollback rollback, DbInstance instance, String oldId) {
+        String name = instance.getDbInstanceIdentifier();
+        String newArn = instance.getDbInstanceArn();
+        String accountId = accountIdFromArn(newArn);
+        String region = regionResolver.regionOf(newArn);
+        String oldArn = regionResolver.buildArn("rds", region, accountId, RdsResourceType.DB_INSTANCE.resource(oldId));
+        DbCluster cluster = isBlank(instance.getDbClusterIdentifier()) ? null
+                : findClusterForScope(accountId, region, instance.getDbClusterIdentifier());
+        if (cluster != null) {
+            renameMember(rollback, cluster, region, oldId, name);
+        }
+        for (String link : instance.getReadReplicaDbInstanceIdentifiers()) {
+            DbInstance replica = findLinkedInstance(accountId, instance, link);
+            if (replica != null) {
+                rollback.change(replica::setReadReplicaSourceDbInstanceIdentifier,
+                        replica.getReadReplicaSourceDbInstanceIdentifier(), replicationLinkName(replica, instance),
+                        () -> putInstance(replica));
+            }
+        }
+        DbInstance source = instance.hasReadReplicaSource()
+                ? findLinkedInstance(accountId, instance, instance.getReadReplicaSourceDbInstanceIdentifier()) : null;
+        if (source != null) {
+            String oldLink = region.equals(regionResolver.regionOf(source.getDbInstanceArn())) ? oldId : oldArn;
+            rollback.change(source::setReadReplicaDbInstanceIdentifiers,
+                    source.getReadReplicaDbInstanceIdentifiers(),
+                    RenameRollback.replaced(source.getReadReplicaDbInstanceIdentifiers(), oldLink,
+                            replicationLinkName(source, instance)),
+                    () -> putInstance(source));
+        }
+        renameProxyTargets(rollback, accountId, region, "RDS_INSTANCE", oldId, name, newArn);
+        renameReplicatedBackups(rollback, instance, oldId, oldArn);
+        renameTags(rollback, region, oldArn, newArn);
+    }
+
+    /**
+     * Gives a DB cluster the identifier {@code newId}, kept in lower case, as ModifyDBCluster does with
+     * NewDBClusterIdentifier. Its ARN and its endpoints in a VPC change with it, and its instances, its custom
+     * endpoints, its global cluster, its DB proxies and its tags follow; its resource ID, its data, its snapshots and
+     * its instances' endpoints stay. Its database keeps running, as an outage "doesn't occur during this change"
+     * (Aurora user guide). A rename that fails leaves the cluster under the name it had. The caller checks the name
+     * against the services that share it ({@link RdsFamilyIdentifiers}).
+     */
+    public DbCluster renameDbCluster(String id, String newId, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        String name = newId.toLowerCase(Locale.ROOT);
+        return withClusterPublication(id, effectiveRegion, () -> {
+            DbCluster cluster = getDbCluster(id, effectiveRegion);
+            if (name.equals(id)) {
+                return cluster;
+            }
+            requireRenamableCluster(id, effectiveRegion);
+            String provisioningKey = clusterProvisioningKey(effectiveRegion, name);
+            if (!provisioningIds.add(provisioningKey)) {
+                throw RdsFamilyIdentifiers.clusterExists(name);
+            }
+            try {
+                if (hasClusterOrInstance(name, null, effectiveRegion)) {
+                    throw RdsFamilyIdentifiers.clusterExists(name);
+                }
+                moveClusterTo(cluster, name);
+            } finally {
+                provisioningIds.remove(provisioningKey);
+            }
+            LOG.infov("DB cluster {0} renamed to {1}", id, name);
+            return cluster;
+        });
+    }
+
+    private void moveClusterTo(DbCluster cluster, String name) {
+        if (cluster.getRenamedFrom() != null) {
+            finishRename(cluster);
+        }
+        String oldId = cluster.getDbClusterIdentifier();
+        String oldArn = cluster.getDbClusterArn();
+        String accountId = accountIdFromArn(oldArn);
+        String region = regionResolver.regionOf(oldArn);
+        String newArn = regionResolver.buildArn("rds", region, accountId, RdsResourceType.DB_CLUSTER.resource(name));
+        // Kept before the name goes: a record of an earlier version finds its volume by it alone.
+        String storageResourceId = resolvedClusterStorageResourceId(cluster);
+        String volumeName = resolvedClusterDockerVolumeName(cluster);
+        cluster.setContainerStorageResourceId(storageResourceId);
+        cluster.setDockerVolumeName(volumeName);
+
+        List<DbInstance> members = membersOf(cluster);
+        boolean serves = !config.services().rds().mock()
+                && hasBackend(cluster.getContainerHost(), cluster.getContainerPort());
+        List<TargetingProxy> proxiesInFront = new ArrayList<>();
+        if (serves) {
+            proxiesInFront.addAll(relayingProxies(accountId, region, "TRACKED_CLUSTER", List.of(oldId)));
+            proxiesInFront.addAll(relayingProxies(accountId, region, "RDS_INSTANCE", cluster.getDbClusterMembers()));
+        }
+        Runnable stopRelays = () -> {
+            stopProxyRelays(proxiesInFront);
+            stopClusterRelays(cluster, members);
+        };
+        // A member's relay reaches the database by the cluster's ARN.
+        Runnable startRelays = () -> {
+            applyAutoPause(cluster);
+            startClusterRelay(cluster);
+            members.forEach(this::startInstanceRelay);
+            startProxyRelays(proxiesInFront);
+        };
+        dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            rollback.onFailure(() -> routeClusterNames(cluster));
+            if (serves) {
+                rollback.onFailure(startRelays);
+                stopRelays.run();
+            }
+            containerManager.renameRuntime(oldArn, newArn, name);
+            rollback.onFailure(() -> containerManager.renameRuntime(newArn, oldArn, oldId));
+            rollback.onFailure(() -> {
+                nameCluster(cluster, oldId, oldArn);
+                cluster.setRenamedFrom(null);
+                moveClusterRecord(accountId, region, name, cluster);
+            });
+            nameCluster(cluster, name, newArn);
+            cluster.setRenamedFrom(oldId);
+            moveClusterRecord(accountId, region, oldId, cluster);
+            renameReferences(rollback, cluster, oldId);
+            routeClusterNames(cluster);
+            if (serves) {
+                rollback.onFailure(stopRelays);
+                startRelays.run();
+            }
+            cluster.setRenamedFrom(null);
+            putClusterForScope(accountId, region, name, cluster);
+        });
+    }
+
+    /** Lets the records and tags that name a renamed cluster by {@code oldId} follow it. */
+    private void renameReferences(RenameRollback rollback, DbCluster cluster, String oldId) {
+        String name = cluster.getDbClusterIdentifier();
+        String newArn = cluster.getDbClusterArn();
+        String accountId = accountIdFromArn(newArn);
+        String region = regionResolver.regionOf(newArn);
+        String oldArn = regionResolver.buildArn("rds", region, accountId, RdsResourceType.DB_CLUSTER.resource(oldId));
+        for (DbInstance member : membersOf(cluster)) {
+            rollback.change(member::setDbClusterIdentifier, oldId, name, () -> putInstance(member));
+        }
+        for (DbClusterEndpoint endpoint : clusterEndpointsOf(region, oldId)) {
+            rollback.change(endpoint::setDbClusterIdentifier, oldId, name, () -> putClusterEndpoint(region, endpoint));
+        }
+        GlobalCluster global = cluster.getGlobalClusterIdentifier() == null ? null
+                : findGlobalCluster(accountId, cluster.getGlobalClusterIdentifier());
+        if (global != null) {
+            global.findMember(oldArn).ifPresent(member -> rollback.change(member::setDbClusterArn, oldArn, newArn,
+                    () -> putGlobalCluster(accountId, global)));
+        }
+        renameProxyTargets(rollback, accountId, region, "TRACKED_CLUSTER", oldId, name, newArn);
+        renameTags(rollback, region, oldArn, newArn);
+    }
+
+    /** At a start, finishes the renames that a stop of Floci cut short. */
+    private void finishRenames() {
+        for (DbCluster cluster : allClusters()) {
+            if (cluster.getRenamedFrom() != null) {
+                RenameRollback.finishAtStart(cluster.getDbClusterArn(), () -> finishRename(cluster));
+            }
+        }
+        for (DbInstance instance : allInstances()) {
+            if (instance.getRenamedFrom() != null) {
+                RenameRollback.finishAtStart(instance.getDbInstanceArn(), () -> finishRename(instance));
+            }
+        }
+    }
+
+    private void finishRename(DbCluster cluster) {
+        String oldId = cluster.getRenamedFrom();
+        String accountId = accountIdFromArn(cluster.getDbClusterArn());
+        String region = regionResolver.regionOf(cluster.getDbClusterArn());
+        // What names a cluster that has taken the former name since is that cluster's.
+        if (findClusterForScope(accountId, region, oldId) == null) {
+            RenameRollback.finish(rest -> renameReferences(rest, cluster, oldId));
+        }
+        cluster.setRenamedFrom(null);
+        putClusterForScope(accountId, region, cluster.getDbClusterIdentifier(), cluster);
+        LOG.infov("Finished the rename of DB cluster {0} to {1}", oldId, cluster.getDbClusterIdentifier());
+    }
+
+    private void finishRename(DbInstance instance) {
+        String oldId = instance.getRenamedFrom();
+        if (findInstanceForScope(accountIdFromArn(instance.getDbInstanceArn()),
+                regionResolver.regionOf(instance.getDbInstanceArn()), oldId) == null) {
+            RenameRollback.finish(rest -> renameReferences(rest, instance, oldId));
+        }
+        instance.setRenamedFrom(null);
+        putInstance(instance);
+        LOG.infov("Finished the rename of DB instance {0} to {1}", oldId, instance.getDbInstanceIdentifier());
+    }
+
+    private void nameInstance(DbInstance instance, String id, String arn) {
+        instance.setDbInstanceIdentifier(id);
+        instance.setDbInstanceArn(arn);
+        nameVpcEndpoint(instance);
+    }
+
+    /** Gives an instance whose endpoint is in its VPC the endpoint its identifier names. */
+    private void nameVpcEndpoint(DbInstance instance) {
+        if (RdsEndpointAddresses.inVpc(instance)) {
+            instance.setEndpoint(instanceEndpoint(instance, instance.getProxyPort()));
+            if (endpointAddresses != null) {
+                endpointAddresses.remember(instance, accountIdFromArn(instance.getDbInstanceArn()),
+                        regionResolver.regionOf(instance.getDbInstanceArn()));
+            }
+        }
+    }
+
+    private void nameCluster(DbCluster cluster, String id, String arn) {
+        cluster.setDbClusterIdentifier(id);
+        cluster.setDbClusterArn(arn);
+        if (cluster.getEndpoint() != null && clusterInVpc(cluster)) {
+            setClusterEndpoints(cluster, cluster.getProxyPort());
+        }
+    }
+
+    /** Stores the instance under its identifier instead of {@code formerId}. */
+    private void moveInstanceRecord(String accountId, String region, String formerId, DbInstance instance) {
+        synchronized (recordWriteLock) {
+            AccountAwareStorageBackend.moveInAccount(instances, accountId, dbResourceKey(region, formerId),
+                    dbResourceKey(region, instance.getDbInstanceIdentifier()), instance);
+        }
+    }
+
+    /** Stores the cluster under its identifier instead of {@code formerId}. */
+    private void moveClusterRecord(String accountId, String region, String formerId, DbCluster cluster) {
+        synchronized (recordWriteLock) {
+            AccountAwareStorageBackend.moveInAccount(clusters, accountId, dbResourceKey(region, formerId),
+                    dbResourceKey(region, cluster.getDbClusterIdentifier()), cluster);
+        }
+    }
+
+    private void putInstance(DbInstance instance) {
+        putInstanceForScope(accountIdFromArn(instance.getDbInstanceArn()),
+                regionResolver.regionOf(instance.getDbInstanceArn()), instance.getDbInstanceIdentifier(), instance);
+    }
+
+    private void putClusterEndpoint(String region, DbClusterEndpoint endpoint) {
+        clusterEndpoints.put(clusterEndpointKey(region, endpoint.getDbClusterEndpointIdentifier()), endpoint);
+    }
+
+    /** Renames an instance in its cluster's members and writer and in the custom endpoints that name it. */
+    private void renameMember(RenameRollback rollback, DbCluster cluster, String region, String from, String to) {
+        Runnable store = () -> putClusterForScope(accountIdFromArn(cluster.getDbClusterArn()), region,
+                cluster.getDbClusterIdentifier(), cluster);
+        rollback.change(cluster::setDbClusterMembers, cluster.getDbClusterMembers(),
+                RenameRollback.replaced(cluster.getDbClusterMembers(), from, to), store);
+        if (from.equals(cluster.getClusterWriterIdentifier())) {
+            rollback.change(cluster::setClusterWriterIdentifier, from, to, store);
+        }
+        for (DbClusterEndpoint endpoint : clusterEndpointsOf(region, cluster.getDbClusterIdentifier())) {
+            if (endpoint.getStaticMembers().contains(from)) {
+                rollback.change(endpoint::setStaticMembers, endpoint.getStaticMembers(),
+                        RenameRollback.replaced(endpoint.getStaticMembers(), from, to),
+                        () -> putClusterEndpoint(region, endpoint));
+            }
+            if (endpoint.getExcludedMembers().contains(from)) {
+                rollback.change(endpoint::setExcludedMembers, endpoint.getExcludedMembers(),
+                        RenameRollback.replaced(endpoint.getExcludedMembers(), from, to),
+                        () -> putClusterEndpoint(region, endpoint));
+            }
+        }
+    }
+
+    /** The replicas of the instance's automated backups in other Regions hold the instance they were made from. */
+    private void renameReplicatedBackups(RenameRollback rollback, DbInstance instance, String oldId, String oldArn) {
+        String newId = instance.getDbInstanceIdentifier();
+        String newArn = instance.getDbInstanceArn();
+        for (String replicaArn : instance.getAutomatedBackupReplicationArns()) {
+            String region = regionResolver.regionOf(replicaArn);
+            replicatingBackup(instance, region).ifPresent(backup -> {
+                DbInstance copy = backup.getInstance();
+                Runnable store = () -> instanceAutomatedBackups.put(
+                        dbResourceKey(region, instance.getDbiResourceId()), backup);
+                rollback.change(copy::setDbInstanceIdentifier, oldId, newId, store);
+                rollback.change(copy::setDbInstanceArn, oldArn, newArn, store);
+            });
+        }
+    }
+
+    /**
+     * Moves the tags the tagging API gave a cluster or instance of the RDS family to its new ARN; the ones RDS keeps
+     * are on its record.
+     */
+    public void renameTags(RenameRollback rollback, String region, String oldArn, String newArn) {
+        rollback.onFailure(() -> moveTags(region, newArn, oldArn));
+        moveTags(region, oldArn, newArn);
+    }
+
+    /** Removes tags a deleted resource left in the tagging API under {@code arn}, which another is to be renamed to. */
+    public void dropLeftoverTags(String region, String arn) {
+        if (taggingService != null) {
+            taggingService.deleteResources(List.of(arn), region);
+        }
+    }
+
+    private void renameProxyTargets(RenameRollback rollback, String accountId, String region, String type,
+                                    String oldId, String newId, String newArn) {
+        for (DbProxyTargetGroup group : targetGroupsOf(accountId, region, type, List.of(oldId))) {
+            List<DbProxyTarget> renamed = group.getTargets().stream().map(target -> {
+                if (!type.equals(target.getType()) || !oldId.equals(target.getRdsResourceId())) {
+                    return target;
+                }
+                DbProxyTarget moved = new DbProxyTarget(type, newId, newArn, target.getEndpoint(), target.getPort());
+                moved.setTargetHealth(target.getTargetHealth());
+                return moved;
+            }).toList();
+            rollback.change(group::setTargets, group.getTargets(), renamed,
+                    () -> putTargetGroupForAccount(accountId, dbProxyKey(region, group.getDbProxyName()), group));
+        }
+    }
+
+    private List<DbProxyTargetGroup> targetGroupsOf(String accountId, String region, String type, List<String> ids) {
+        return proxyTargetGroups.scan(key -> true).stream()
+                .filter(group -> targetGroupBelongsTo(group, accountId, region))
+                .filter(group -> group.getTargets().stream().anyMatch(target -> type.equals(target.getType())
+                        && ids.contains(target.getRdsResourceId())))
+                .toList();
+    }
+
+    /** A DB proxy and the target group that holds the database it relays to. */
+    private record TargetingProxy(DbProxy proxy, DbProxyTargetGroup targetGroup) {}
+
+    private List<TargetingProxy> relayingProxies(String accountId, String region, String type, List<String> ids) {
+        List<TargetingProxy> found = new ArrayList<>();
+        for (DbProxyTargetGroup group : targetGroupsOf(accountId, region, type, ids)) {
+            findDbProxy(group.getDbProxyName(), region)
+                    .filter(proxy -> relaysToTarget(proxy, group))
+                    .ifPresent(proxy -> found.add(new TargetingProxy(proxy, group)));
+        }
+        return found;
+    }
+
+    private void stopProxyRelays(List<TargetingProxy> targeting) {
+        targeting.forEach(each -> proxyManager.stopProxy(dbProxyRelayKey(each.proxy())));
+    }
+
+    private void startProxyRelays(List<TargetingProxy> targeting) {
+        targeting.forEach(each -> startDbProxyRelay(each.proxy(), each.targetGroup().getTargets().getFirst()));
+    }
+
+    private String instanceProvisioningKey(String region, String id) {
+        return RdsResourceType.DB_INSTANCE.prefix() + currentAccountId() + ":" + dbResourceKey(region, id);
+    }
+
+    private String clusterProvisioningKey(String region, String id) {
+        return RdsResourceType.DB_CLUSTER.prefix() + currentAccountId() + ":" + dbResourceKey(region, id);
+    }
+
     public void deleteDbInstance(String id) {
         deleteDbInstance(id, regionResolver.getDefaultRegion());
     }
@@ -6949,10 +7446,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidDBInstanceState",
                     "DB instance " + id + " is registered with a DB proxy target group.", 400);
         }
-        if (provisioningIds.contains(blueGreenSourceKey(instance.getDbInstanceArn()))) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + id + " is the source of a blue/green deployment being created.", 400);
-        }
+        requireNoBlueGreenCreate(instance);
 
         if (deferDeleteWhileStarting(instance, effectiveRegion, deleteAutomatedBackups)) {
             return;
@@ -7308,8 +7802,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                               boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                               String engineMode, boolean storageEncrypted, Integer requestedPort,
                                               boolean deletionProtection, Map<String, String> tags, Caller caller) {
-        String provisioningKey = RdsResourceType.DB_CLUSTER.prefix() + currentAccountId() + ":"
-                + dbResourceKey(effectiveRegion(region), id);
+        String provisioningKey = clusterProvisioningKey(effectiveRegion(region), id);
         if (!provisioningIds.add(provisioningKey)) {
             throw new AwsException("DBClusterAlreadyExistsFault",
                     "DB cluster " + id + " already exists.", 400);
@@ -11926,15 +12419,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private void restartDbProxyRelayAfterFailure(
             DbProxy proxy, DbProxyTargetGroup targetGroup, RuntimeException failure) {
-        if (config.services().rds().mock()
-                || targetGroup == null || targetGroup.getTargets().isEmpty()
-                || !targetGroupMatchesProxy(targetGroup, proxy)
-                || !"available".equals(proxy.getStatus())
-                || relayIamUnsupported(proxy)) {
-            return;
+        if (relaysToTarget(proxy, targetGroup)) {
+            attemptRollback(failure,
+                    () -> startDbProxyRelay(proxy, targetGroup.getTargets().getFirst()));
         }
-        attemptRollback(failure,
-                () -> startDbProxyRelay(proxy, targetGroup.getTargets().getFirst()));
+    }
+
+    private boolean relaysToTarget(DbProxy proxy, DbProxyTargetGroup targetGroup) {
+        return !config.services().rds().mock()
+                && targetGroup != null && !targetGroup.getTargets().isEmpty()
+                && targetGroupMatchesProxy(targetGroup, proxy)
+                && "available".equals(proxy.getStatus())
+                && !relayIamUnsupported(proxy);
     }
 
     private void persistTargetGroupAfterRelayStop(
@@ -15886,12 +16382,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         green.setTags(new LinkedHashMap<>(blue.getTags()));
         // An endpoint in the VPC is named after its instance, so each takes the name of its new identifier.
         for (DbInstance member : new DbInstance[] {blue, green}) {
-            if (RdsEndpointAddresses.inVpc(member)) {
-                member.setEndpoint(instanceEndpoint(member, member.getProxyPort()));
-                if (endpointAddresses != null) {
-                    endpointAddresses.remember(member, accountId, effectiveRegion);
-                }
-            }
+            nameVpcEndpoint(member);
         }
         putInstanceForScope(accountId, effectiveRegion, oldId, blue);
         putInstanceForScope(accountId, effectiveRegion, blueId, green);

@@ -22,6 +22,8 @@ public class DocDbCluster {
     private boolean iamDatabaseAuthenticationEnabled;
     private String dbClusterArn;
     private String dbClusterResourceId;
+    /** The identifier it had, while what names it by that has yet to follow a rename. */
+    private String renamedFrom;
     private List<String> dbClusterMembers = new ArrayList<>();
     private String dbSubnetGroupName;
     private String dbClusterParameterGroupName;
@@ -84,6 +86,9 @@ public class DocDbCluster {
 
     public String getDbClusterResourceId() { return dbClusterResourceId; }
     public void setDbClusterResourceId(String dbClusterResourceId) { this.dbClusterResourceId = dbClusterResourceId; }
+
+    public String getRenamedFrom() { return renamedFrom; }
+    public void setRenamedFrom(String renamedFrom) { this.renamedFrom = renamedFrom; }
 
     public String getDbSubnetGroupName() { return dbSubnetGroupName; }
     public void setDbSubnetGroupName(String dbSubnetGroupName) { this.dbSubnetGroupName = dbSubnetGroupName; }

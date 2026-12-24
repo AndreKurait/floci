@@ -121,6 +121,40 @@ class RdsStopStartDockerNightlyIntegrationTest {
     }
 
     @Test
+    void aRenamedInstanceKeepsItsDataBesideANewOneUnderItsOldName() throws Exception {
+        String id = "rename-db-" + Long.toString(System.nanoTime(), 36);
+        String renamed = id + "-new";
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            createPostgres(rds, id);
+            try {
+                psql(rdsService.getDbInstance(id).getContainerId(),
+                        "CREATE TABLE marker(v text); INSERT INTO marker VALUES ('before-rename');");
+
+                rds.modifyDBInstance(r -> r.dbInstanceIdentifier(id).newDBInstanceIdentifier(renamed)
+                        .applyImmediately(true));
+                waitForInstance(renamed, "available");
+                createPostgres(rds, id);
+
+                assertTrue(psql(rdsService.getDbInstance(renamed).getContainerId(), "SELECT v FROM marker;")
+                        .contains("before-rename"));
+                assertTrue(psql(rdsService.getDbInstance(id).getContainerId(),
+                        "SELECT count(*) FROM pg_tables WHERE tablename = 'marker';").contains("0"));
+            } finally {
+                for (String instance : new String[] {id, renamed}) {
+                    query("DeleteDBInstance").formParam("DBInstanceIdentifier", instance)
+                            .formParam("SkipFinalSnapshot", "true").when().post("/");
+                }
+            }
+        }
+    }
+
+    private void createPostgres(RdsClient rds, String id) throws Exception {
+        rds.createDBInstance(r -> r.dbInstanceIdentifier(id).engine("postgres").dbInstanceClass("db.t3.micro")
+                .allocatedStorage(5).dbName("appdb").masterUsername("admin").masterUserPassword("password123"));
+        waitForInstance(id, "available");
+    }
+
+    @Test
     void stoppedInstanceKeepsItsDataAndEndpointForTheStart() throws Exception {
         String id = "stop-db-" + Long.toString(System.nanoTime(), 36);
         query("CreateDBInstance")

@@ -2202,6 +2202,18 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
     }
 
+    /** Gives a container another name; it keeps running. One that is gone has no name to change. */
+    public void rename(String containerId, String name) {
+        try {
+            // Docker refuses to give a container the name it has.
+            if (!("/" + name).equals(dockerClient.inspectContainerCmd(containerId).exec().getName())) {
+                dockerClient.renameContainerCmd(containerId).withName(name).exec();
+            }
+        } catch (NotFoundException gone) {
+            LOG.debugv("Container {0} is gone, so it does not take the name {1}", containerId, name);
+        }
+    }
+
     /**
      * Finds an existing container by name.
      *

@@ -12,12 +12,20 @@ import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.testing.KilledProcess;
 import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -36,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -47,12 +56,15 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -96,6 +108,9 @@ class NeptuneRestartTest {
         when(regionResolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(inv ->
                 "arn:aws:" + inv.getArgument(0) + ":" + inv.getArgument(1) + ":" + ACCOUNT + ":"
                         + inv.getArgument(2));
+        when(regionResolver.buildArn(anyString(), anyString(), anyString(), anyString())).thenAnswer(inv ->
+                "arn:aws:" + inv.getArgument(0) + ":" + inv.getArgument(1) + ":" + inv.getArgument(2) + ":"
+                        + inv.getArgument(3));
 
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
@@ -150,6 +165,178 @@ class NeptuneRestartTest {
         assertEquals(cluster.getProxyPort(), restored.getPort());
         assertEquals("available", service.getDbInstance("c-1").getStatus());
         assertEquals(cluster.getProxyPort(), service.getDbInstance("c-1").getPort());
+    }
+
+    @Test
+    void aRenamedClusterKeepsItsContainerAndComesBackOnItsVolumeAndPort() {
+        service.rds = mock(RdsService.class);
+        NeptuneCluster orders = service.createDbCluster("orders", null, false);
+        service.createDbInstance("orders-1", "orders", null, null, false);
+        String container = orders.getContainerId();
+        int port = orders.getProxyPort();
+        clearInvocations(containers, proxies);
+
+        service.renameDbCluster("orders", "Billing");
+        service.renameDbInstance("orders-1", "Billing-1");
+
+        InOrder order = inOrder(containers, proxies);
+        order.verify(proxies).stopProxy(identity("orders"));
+        order.verify(containers).renameCluster(container, identity("orders"), identity("billing"));
+        order.verify(proxies).startProxy(eq(identity("billing")), eq(port), eq("localhost"), eq(40001),
+                eq(NeptuneDbType.GREMLIN), any(), any());
+        verifyNoMoreInteractions(containers, proxies);
+        assertNotEquals(port, service.createDbCluster("orders", null, false).getProxyPort());
+
+        restarted().restorePersistedRuntime().join();
+
+        verify(containers).tryStart("billing", GREMLIN_IMAGE, NeptuneDbType.GREMLIN, ACCOUNT, REGION,
+                orders.getVolumeId());
+        assertEquals(port, service.getDbCluster("billing").getPort());
+        assertEquals("available", service.getDbInstance("billing-1").getStatus());
+    }
+
+    @Test
+    void aRenameThatFailsLeavesTheClusterAndInstanceAsTheyWere() {
+        service.rds = mock(RdsService.class);
+        NeptuneCluster orders = service.createDbCluster("orders", null, false);
+        NeptuneInstance member = service.createDbInstance("orders-1", "orders", null, null, false);
+        String clusterArn = orders.getDbClusterArn();
+        String memberArn = member.getDbInstanceArn();
+        IllegalStateException failure = new IllegalStateException("refused");
+        doThrow(failure).when(proxies).startProxy(eq(identity("billing")), anyInt(), any(), anyInt(), any(), any(),
+                any());
+        doNothing().doThrow(failure).when(service.rds).renameTags(any(), any(), any(), any());
+        clearInvocations(containers, proxies);
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.renameDbCluster("orders", "billing")));
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.renameDbInstance("orders-1", "billing-1")));
+
+        assertSame(orders, service.getDbCluster("orders"));
+        assertSame(member, service.getDbInstance("orders-1"));
+        assertEquals("orders", orders.getDbClusterIdentifier());
+        assertEquals(clusterArn, orders.getDbClusterArn());
+        assertEquals(List.of("orders-1"), orders.getDbClusterMembers());
+        assertEquals("orders-1", member.getDbInstanceIdentifier());
+        assertEquals(memberArn, member.getDbInstanceArn());
+        assertEquals("orders", member.getDbClusterIdentifier());
+        assertFalse(service.hasCluster("billing"));
+        assertFalse(service.hasInstance("billing-1"));
+        InOrder order = inOrder(containers, proxies);
+        order.verify(containers).renameCluster("container-1", identity("billing"), identity("orders"));
+        order.verify(proxies).startProxy(eq(identity("orders")), eq(orders.getProxyPort()), eq("localhost"),
+                eq(40001), eq(NeptuneDbType.GREMLIN), any(), any());
+        assertNull(orders.getRenamedFrom());
+        assertNull(member.getRenamedFrom());
+        assertNotEquals(orders.getProxyPort(), service.createDbCluster("other", null, false).getProxyPort());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"orders, true", "orders-1, false"})
+    void aRenameKilledAfterAnyWriteIsFinishedAtTheNextStart(String id, boolean cluster, @TempDir Path directory) {
+        boolean killed = true;
+        for (int writes = 0; killed; writes++) {
+            Path files = directory.resolve("killed-after-" + writes);
+            KilledProcess process = new KilledProcess();
+            NeptuneService before = storedIn(files, process);
+            NeptuneCluster stored = before.createDbCluster("orders", null, false);
+            before.createDbInstance("orders-1", "orders", null, null, false);
+            String container = stored.getContainerId();
+            process.killAfter(writes);
+            killed = KilledProcess.cutsShort(() -> {
+                if (cluster) {
+                    before.renameDbCluster(id, "renamed");
+                } else {
+                    before.renameDbInstance(id, "renamed");
+                }
+            });
+            clearInvocations(containers, proxies);
+
+            service = storedIn(files, new KilledProcess());
+            service.restorePersistedRuntime().join();
+
+            String now = writes == 0 ? id : "renamed";
+            String orders = cluster ? now : "orders";
+            String member = cluster ? "orders-1" : now;
+            assertEquals(List.of(orders), service.listDbClusters(null).stream()
+                    .map(NeptuneCluster::getDbClusterIdentifier).toList());
+            assertEquals(List.of(member), service.listDbInstances(null).stream()
+                    .map(NeptuneInstance::getDbInstanceIdentifier).toList());
+            assertEquals(List.of(member), service.getDbCluster(orders).getDbClusterMembers());
+            assertEquals(orders, service.getDbInstance(member).getDbClusterIdentifier());
+            assertEquals("available", service.getDbInstance(member).getStatus());
+            assertEquals(stored.getProxyPort(), service.getDbCluster(orders).getPort());
+            assertNull(service.getDbCluster(orders).getRenamedFrom());
+            assertNull(service.getDbInstance(member).getRenamedFrom());
+            InOrder order = inOrder(containers, proxies);
+            order.verify(containers, times(cluster && killed && writes > 0 ? 1 : 0))
+                    .renameCluster(container, identity("orders"), identity("renamed"));
+            order.verify(containers).tryStart(orders, GREMLIN_IMAGE, NeptuneDbType.GREMLIN, ACCOUNT, REGION,
+                    stored.getVolumeId());
+            order.verify(proxies).startProxy(eq(identity(orders)), eq(stored.getProxyPort()), any(), anyInt(), any(),
+                    any(), any());
+        }
+    }
+
+    @Test
+    void aClusterWhoseContainerKeepsTheFormerNameIsNotStartedBesideIt(@TempDir Path directory) {
+        KilledProcess process = new KilledProcess();
+        NeptuneService before = storedIn(directory, process);
+        NeptuneCluster orders = before.createDbCluster("orders", null, false);
+        process.killAfter(1);
+        assertTrue(KilledProcess.cutsShort(() -> before.renameDbCluster("orders", "billing")));
+        clearInvocations(containers);
+        doThrow(new IllegalStateException("refused")).when(containers).renameCluster(any(), any(), any());
+
+        service = storedIn(directory, new KilledProcess());
+        assertThrows(CompletionException.class, () -> service.restorePersistedRuntime().join());
+
+        verify(containers, never()).tryStart(any(), any(), any(), any(), any(), any());
+        assertEquals(orders.getContainerId(), service.getDbCluster("billing").getContainerId());
+        assertNotEquals(orders.getProxyPort(), service.createDbCluster("other", null, false).getProxyPort());
+
+        doNothing().when(containers).renameCluster(any(), any(), any());
+        service = storedIn(directory, new KilledProcess());
+        service.restorePersistedRuntime().join();
+
+        verify(containers).tryStart("billing", GREMLIN_IMAGE, NeptuneDbType.GREMLIN, ACCOUNT, REGION,
+                orders.getVolumeId());
+        assertEquals("available", service.getDbCluster("billing").getStatus());
+        assertEquals(orders.getProxyPort(), service.getDbCluster("billing").getPort());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRenameLeftUnfinishedIsFinishedBeforeTheNextOneUnlessItsNameIsTaken(boolean taken, @TempDir Path directory) {
+        KilledProcess process = new KilledProcess();
+        NeptuneService before = storedIn(directory, process);
+        before.createDbCluster("orders", null, false);
+        before.createDbInstance("orders-1", "orders", null, null, false);
+        process.killAfter(1);
+        assertTrue(KilledProcess.cutsShort(() -> before.renameDbCluster("orders", "billing")));
+        NeptuneService next = storedIn(directory, new KilledProcess());
+        if (taken) {
+            next.createDbCluster("orders", null, false);
+        }
+
+        next.renameDbCluster("billing", "sales");
+
+        String arn = "arn:aws:rds:us-east-1:000000000000:cluster:";
+        verify(next.rds, times(taken ? 0 : 1)).renameTags(any(), eq(REGION), eq(arn + "orders"), eq(arn + "billing"));
+        verify(next.rds).renameTags(any(), eq(REGION), eq(arn + "billing"), eq(arn + "sales"));
+        assertEquals("sales", next.getDbInstance("orders-1").getDbClusterIdentifier());
+        assertNull(next.getDbCluster("sales").getRenamedFrom());
+    }
+
+    /** A service whose records are kept in {@code directory}. */
+    private NeptuneService storedIn(Path directory, KilledProcess process) {
+        StorageFactory files = mock(StorageFactory.class);
+        when(files.create(anyString(), anyString(), any())).thenAnswer(inv ->
+                process.store(directory.resolve(inv.<String>getArgument(1)), inv.getArgument(2), ACCOUNT));
+        NeptuneService stored = new NeptuneService(config, regionResolver, containers, proxies, files);
+        stored.rds = mock(RdsService.class);
+        return stored;
     }
 
     @Test
