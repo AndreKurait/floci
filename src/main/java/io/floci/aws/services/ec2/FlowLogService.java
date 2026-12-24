@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.ec2.model.FlowLog;
@@ -389,13 +391,16 @@ public class FlowLogService {
 
     // ─── Generation ───────────────────────────────────────────────────────────
 
-    private void generateForAll() {
-        for (FlowLog fl : flowLogs.scan(k -> true)) {
+    /** Delivers a file of every flow log, each in the account and Region it is of: the scheduler's thread has none. */
+    void generateForAll() {
+        List<FlowLog> logs = flowLogs instanceof AccountAwareStorageBackend<FlowLog> accounts
+                ? accounts.scanAllAccounts() : flowLogs.scan(k -> true);
+        for (FlowLog fl : logs) {
             if (!"s3".equals(fl.getLogDestinationType()) || fl.getBucketName() == null) {
                 continue;
             }
             try {
-                generateAndDeliver(fl);
+                RequestScopes.runAs(fl.getAccountId(), fl.getRegion(), () -> generateAndDeliver(fl));
             } catch (Exception e) {
                 LOG.warnv("Scheduled flow-log delivery failed for {0}: {1}", fl.getFlowLogId(), e.getMessage());
             }
