@@ -1,9 +1,11 @@
 package io.floci.aws.services.ram;
 
+import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -26,6 +28,7 @@ import static org.hamcrest.Matchers.hasItems;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class RamIntegrationTest {
 
+    private static final OrganizationsFixture ORGANIZATIONS = new OrganizationsFixture();
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/ram/aws4_request";
 
@@ -46,14 +49,16 @@ class RamIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    /** Other classes create or join an organization in the same two accounts. */
+    @AfterAll
+    static void deleteTheOrganizations() {
+        ORGANIZATIONS.cleanup();
+    }
+
     @Test
     @Order(1)
     void createOrganizationBeforeEnablingRamIntegration() {
-        given()
-            .contentType("application/x-amz-json-1.1")
-            .header("Authorization", AUTH_HEADER)
-            .header("X-Amz-Target", "AWSOrganizationsV20161128.CreateOrganization")
-            .body("{\"FeatureSet\":\"ALL\"}")
+        ORGANIZATIONS.request("000000000000", "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
         .when()
             .post("/")
         .then()
@@ -240,7 +245,7 @@ class RamIntegrationTest {
     void organizationAndOuSharesOnlyReachMembers() {
         String owner = "444444444444";
         String organizationId =
-            organizations(owner, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+            ORGANIZATIONS.request(owner, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
             .when()
                 .post("/")
             .then()
