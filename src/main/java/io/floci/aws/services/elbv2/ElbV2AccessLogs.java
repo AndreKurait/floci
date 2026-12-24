@@ -271,23 +271,24 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook, AccountPurgeab
     private boolean permitted(Log log, String key) {
         IamAuthorizedActions.LoadBalancerLogDelivery delivery = IamAuthorizedActions.loadBalancerLogDelivery();
         String objectArn = S3ResourceArns.object(s3Service.bucketPartition(log.bucket()), log.bucket(), key);
-        if (authorizer.authorize(delivery.service(), delivery.action(), objectArn, log.loadBalancerArn(),
+        if (authorizer.decide(delivery.service(), delivery.action(), objectArn, log.loadBalancerArn(),
                 log.accountId(), OWNER_FULL_CONTROL) == Decision.ALLOW) {
             return true;
         }
-        if (log.loadBalancerArn().contains(NETWORK_LOAD_BALANCER) && authorizer.authorize(NETWORK_LOG_DELIVERY,
+        if (log.loadBalancerArn().contains(NETWORK_LOAD_BALANCER) && authorizer.decide(NETWORK_LOG_DELIVERY,
                 delivery.action(), objectArn, Arn.of("logs", log.region(), log.accountId(), "*").toString(),
                 log.accountId(), OWNER_FULL_CONTROL) == Decision.ALLOW) {
             return true;
         }
-        Optional<String> legacyAccount = delivery.legacyAccount(log.region());
-        if (legacyAccount.isEmpty()) {
-            return false;
+        Optional<String> legacyAccount = delivery.legacyAccount(log.region()).map(account -> Arn.global(
+                AwsRegions.partitionFor(log.region()), "iam", account, IamResourceType.ROOT.prefix()).toString());
+        if (legacyAccount.isPresent() && authorizer.authorizeAccount(legacyAccount.get(), delivery.action(), objectArn,
+                log.loadBalancerArn(), log.accountId(), OWNER_FULL_CONTROL) == Decision.ALLOW) {
+            return true;
         }
-        String principal = Arn.global(AwsRegions.partitionFor(log.region()), "iam", legacyAccount.get(), IamResourceType.ROOT.prefix())
-                .toString();
-        return authorizer.authorizeAccount(principal, delivery.action(), objectArn, log.loadBalancerArn(),
-                log.accountId(), OWNER_FULL_CONTROL) == Decision.ALLOW;
+        LOG.infov("IAM enforcement DENY: Elastic Load Balancing action={0} resource={1} source={2}",
+                delivery.action(), objectArn, log.loadBalancerArn());
+        return false;
     }
 
     /** The key of the file of {@code log}'s entries made in the interval ending at {@code endTime} on a node. */

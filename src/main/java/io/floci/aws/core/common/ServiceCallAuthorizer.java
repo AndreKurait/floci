@@ -74,6 +74,20 @@ public class ServiceCallAuthorizer {
      */
     public Decision authorize(String service, String action, String resourceArn, String sourceArn,
                               String sourceAccount, Map<String, List<String>> requestKeys) {
+        Decision decision = decide(service, action, resourceArn, sourceArn, sourceAccount, requestKeys);
+        if (decision == Decision.DENY) {
+            LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}",
+                    ServicePrincipals.of(service), action, resourceArn, sourceArn);
+        }
+        return decision;
+    }
+
+    /**
+     * As {@link #authorize(String, String, String, String, String, Map)}, but logs no refusal: for a call that another
+     * principal may be let in for, so that one refusal alone does not decide it.
+     */
+    public Decision decide(String service, String action, String resourceArn, String sourceArn, String sourceAccount,
+                           Map<String, List<String>> requestKeys) {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
@@ -83,14 +97,9 @@ public class ServiceCallAuthorizer {
                 servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         IamConditionContextResolver.putServiceCallTransport(context);
         context.putAll(requestKeys);
-        Decision decision = putRegionCalled(context, resourceArn, sourceArn)
+        return putRegionCalled(context, resourceArn, sourceArn)
                 ? evaluator.evaluateServicePrincipal(target.documents(), servicePrincipal, action, resourceArn, context)
                 : Decision.DENY;
-        if (decision == Decision.DENY) {
-            LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}",
-                    servicePrincipal, action, resourceArn, sourceArn);
-        }
-        return decision;
     }
 
     /**
@@ -98,7 +107,7 @@ public class ServiceCallAuthorizer {
      * {@code resourceArn}, as Elastic Load Balancing writes access logs as its Region's ELB account where a bucket
      * policy grants that account. The target's resource policy decides alone, as for a service principal: an Allow
      * that names the account, by its root ARN or its ID, allows, since the account belongs to AWS and never to the
-     * resource's owner.
+     * resource's owner. Like {@link #decide}, it logs no refusal.
      */
     public Decision authorizeAccount(String principalArn, String action, String resourceArn, String sourceArn,
                                      String sourceAccount) {
@@ -119,15 +128,10 @@ public class ServiceCallAuthorizer {
         ResourcePolicyDecision resourcePolicy = putRegionCalled(context, resourceArn, sourceArn)
                 ? evaluator.evaluateResourcePolicy(target.documents(), principalArn, action, resourceArn, context)
                 : ResourcePolicyDecision.NEUTRAL;
-        Decision decision = switch (resourcePolicy) {
+        return switch (resourcePolicy) {
             case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT -> Decision.ALLOW;
             case EXPLICIT_DENY, NEUTRAL, MISSING_REQUIRED_ALLOW -> Decision.DENY;
         };
-        if (decision == Decision.DENY) {
-            LOG.infov("IAM enforcement DENY: principal={0} action={1} resource={2} source={3}",
-                    principalArn, action, resourceArn, sourceArn);
-        }
-        return decision;
     }
 
     /** Sets the Region the call is made in ({@link ResourcePolicyProviders#regionCalled}); false when it is not known. */
