@@ -36,6 +36,7 @@ import io.floci.aws.services.lakeformation.model.RegisterResourceRequest;
 import io.floci.aws.services.lakeformation.model.RegisterResourceResponse;
 import io.floci.aws.services.lakeformation.model.RemoveLFTagsFromResourceRequest;
 import io.floci.aws.services.lakeformation.model.RemoveLFTagsFromResourceResponse;
+import io.floci.aws.services.lakeformation.model.Resource;
 import io.floci.aws.services.lakeformation.model.ResourceInfo;
 import io.floci.aws.services.lakeformation.model.RevokePermissionsRequest;
 import io.floci.aws.services.lakeformation.model.RevokePermissionsResponse;
@@ -48,6 +49,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.List;
+import java.util.Optional;
 
 @ApplicationScoped
 public class LakeFormationService {
@@ -79,6 +81,17 @@ public class LakeFormationService {
         return response;
     }
 
+    /** The settings the account's catalog was given, empty while it has the initial ones. */
+    public Optional<DataLakeSettings> storedDataLakeSettings(String region) {
+        return storage.getDataLakeSettings(region, regionResolver.getAccountId());
+    }
+
+    /** Puts back what {@link #storedDataLakeSettings} gave. */
+    public void restoreDataLakeSettings(String region, Optional<DataLakeSettings> held) {
+        held.ifPresentOrElse(settings -> storage.putDataLakeSettings(region, regionResolver.getAccountId(), settings),
+                () -> storage.deleteDataLakeSettings(region, regionResolver.getAccountId()));
+    }
+
     public RegisterResourceResponse registerResource(String region, RegisterResourceRequest request) {
         if (request.getResourceArn() == null) {
             throw new AwsException("InvalidInputException", "ResourceArn is required", 400);
@@ -96,7 +109,33 @@ public class LakeFormationService {
                 Boolean.TRUE.equals(request.getUseServiceLinkedRole()),
                 request.getWithFederation()
         );
+        if (request.getHybridAccessEnabled() != null || request.getExpectedResourceOwnerAccount() != null) {
+            storage.updateResource(region, request.getResourceArn(), request.getRoleArn(),
+                    request.getExpectedResourceOwnerAccount(), request.getHybridAccessEnabled(),
+                    request.getWithFederation());
+        }
         return new RegisterResourceResponse();
+    }
+
+    /**
+     * Gives a registered location the role and settings of {@code changes}, as registering it anew would; those it
+     * leaves out stay. Without a role the location uses the service-linked one.
+     */
+    public void reregisterResource(String region, RegisterResourceRequest changes) {
+        if (!Boolean.TRUE.equals(changes.getUseServiceLinkedRole()) || changes.getRoleArn() != null) {
+            validateRoleArn(changes.getRoleArn());
+        }
+        storage.updateResource(region, changes.getResourceArn(), changes.getRoleArn(),
+                changes.getExpectedResourceOwnerAccount(), changes.getHybridAccessEnabled(),
+                changes.getWithFederation());
+    }
+
+    /** Puts back what {@link #describeResource} gave before {@link #reregisterResource}, with what it did not have. */
+    public void restoreResource(String region, ResourceInfo held) {
+        storage.registerResource(region, held.getResourceArn(), held.getRoleArn(), held.getRoleArn() == null,
+                held.getWithFederation());
+        storage.updateResource(region, held.getResourceArn(), held.getRoleArn(),
+                held.getExpectedResourceOwnerAccount(), held.getHybridAccessEnabled(), held.getWithFederation());
     }
 
     public UpdateResourceResponse updateResource(String region, UpdateResourceRequest request) {
@@ -331,6 +370,11 @@ public class LakeFormationService {
         AddLFTagsToResourceResponse response = new AddLFTagsToResourceResponse();
         response.setFailures(List.of()); // Success for all
         return response;
+    }
+
+    /** The LF-Tags given to the resource itself, a copy. */
+    public List<LFTagPair> resourceLFTags(String region, String catalogId, Resource resource) {
+        return storage.resourceLFTags(region, catalogId != null ? catalogId : regionResolver.getAccountId(), resource);
     }
 
     public RemoveLFTagsFromResourceResponse removeLFTagsFromResource(String region, RemoveLFTagsFromResourceRequest request) {

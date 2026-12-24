@@ -37,6 +37,22 @@ The `lakeformation` service allows you to manage data lake settings, resources, 
 *   `AddLFTagsToResource`
 *   `RemoveLFTagsFromResource`
 
+## CloudFormation
+
+A stack makes `AWS::LakeFormation::DataLakeSettings`, `Resource`, `Tag`, `TagAssociation`, `PrincipalPermissions` and
+`Permissions`. `AWS::LakeFormation::DataCellsFilter` makes nothing.
+
+- [`PrincipalPermissions`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lakeformation-principalpermissions.html)
+  is all that a principal may do with a resource: a delete revokes "all permissions (even manually granted ones)". A
+  `SELECT` on a table, or any grant on columns, fails when the principal has a permission on the resource already.
+- `Permissions` revokes what its stack granted, and leaves what others granted.
+- `DataLakeSettings` changes the settings of the account. `MutationType` is `APPEND` when it is not given, as AWS's page
+  names no default. What the stack added is taken off again when the template drops it or the stack is deleted;
+  `REPLACE` does not bring the earlier settings back. Settings stored without `CreateTableDefaultPermissions` hand new
+  tables to Lake Formation.
+- A location that is registered already, and an LF-Tag that exists, are refused.
+- With IAM enforcement on, the stack's caller needs `iam:PassRole` for the `RoleArn` of a `Resource`.
+
 ## Implementation Details
 Floci currently supports basic CRUD operations for Lake Formation resources, permissions, and tags. This state is persisted and, apart from the Redshift Spectrum enforcement below, not consulted by other data-plane emulators.
 

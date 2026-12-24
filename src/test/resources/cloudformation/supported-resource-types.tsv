@@ -313,6 +313,12 @@ AWS::Kinesis::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Kinesis::Stream	KinesisCfnProvisioner
 AWS::Kinesis::StreamConsumer	KinesisStreamConsumerCfnProvisioner
 AWS::KinesisFirehose::DeliveryStream	FirehoseCfnProvisioner
+AWS::LakeFormation::DataLakeSettings	LakeFormationCfnProvisioner
+AWS::LakeFormation::Permissions	LakeFormationPermissionsCfnProvisioner
+AWS::LakeFormation::PrincipalPermissions	LakeFormationPermissionsCfnProvisioner
+AWS::LakeFormation::Resource	LakeFormationCfnProvisioner
+AWS::LakeFormation::Tag	LakeFormationCfnProvisioner
+AWS::LakeFormation::TagAssociation	LakeFormationCfnProvisioner
 AWS::Lambda::Alias	LambdaVersionAliasCfnProvisioner
 AWS::Lambda::CodeSigningConfig	LambdaCodeSigningConfigCfnProvisioner
 AWS::Lambda::EventInvokeConfig	LambdaEventInvokeConfigCfnProvisioner

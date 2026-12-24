@@ -16,6 +16,7 @@ public interface LakeFormationStorage {
 
     void putDataLakeSettings(String region, String catalogId, DataLakeSettings settings);
     Optional<DataLakeSettings> getDataLakeSettings(String region, String catalogId);
+    void deleteDataLakeSettings(String region, String catalogId);
 
     void registerResource(String region, String resourceArn, String roleArn, boolean useServiceLinkedRole, Boolean withFederation);
     void updateResource(String region, String resourceArn, String roleArn, String expectedResourceOwnerAccount,
@@ -37,5 +38,6 @@ public interface LakeFormationStorage {
     List<LFTagPair> listLFTags(String region, String catalogId, String resourceShareType, Integer maxResults, String nextToken);
 
     void addLFTagsToResource(String region, String catalogId, Resource resource, List<LFTagPair> lfTags);
+    List<LFTagPair> resourceLFTags(String region, String catalogId, Resource resource);
     void removeLFTagsFromResource(String region, String catalogId, Resource resource, List<LFTagPair> lfTags);
 }

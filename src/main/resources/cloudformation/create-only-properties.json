@@ -1441,6 +1441,29 @@
     "IcebergDestinationConfiguration/CatalogConfiguration",
     "SnowflakeDestinationConfiguration/SnowflakeVpcConfiguration"
   ],
+  "AWS::LakeFormation::DataLakeSettings": [],
+  "AWS::LakeFormation::Permissions": [
+    "DataLakePrincipal",
+    "Resource"
+  ],
+  "AWS::LakeFormation::PrincipalPermissions": [
+    "Catalog",
+    "Permissions",
+    "PermissionsWithGrantOption",
+    "Principal",
+    "Resource"
+  ],
+  "AWS::LakeFormation::Resource": [
+    "ResourceArn"
+  ],
+  "AWS::LakeFormation::Tag": [
+    "CatalogId",
+    "TagKey"
+  ],
+  "AWS::LakeFormation::TagAssociation": [
+    "LFTags",
+    "Resource"
+  ],
   "AWS::Lambda::Alias": [
     "Name",
     "FunctionName"

@@ -136,6 +136,9 @@ AWS::IoT::Thing
 AWS::IoT::TopicRule
 AWS::KMS::ReplicaKey
 AWS::Kinesis::StreamConsumer
+AWS::LakeFormation::DataLakeSettings
+AWS::LakeFormation::PrincipalPermissions
+AWS::LakeFormation::TagAssociation
 AWS::Lambda::CodeSigningConfig
 AWS::Lambda::LayerVersion
 AWS::Lambda::LayerVersionPermission

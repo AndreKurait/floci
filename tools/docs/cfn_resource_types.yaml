@@ -86,6 +86,7 @@ order:
   - AWS::GuardDuty
   - AWS::Pipes
   - AWS::Kinesis
+  - AWS::LakeFormation
   - AWS::KinesisFirehose
   - AWS::IoT
   - AWS::CloudFront
@@ -236,6 +237,7 @@ service_labels:
   AWS::APS: Managed Service for Prometheus
   AWS::ElasticBeanstalk: Elastic Beanstalk
   AWS::MemoryDB: MemoryDB
+  AWS::LakeFormation: Lake Formation
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -325,6 +327,12 @@ notes:
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
+  AWS::LakeFormation::DataLakeSettings: '`Ref` returns `<CatalogId>|<UniqueId>`; without `MutationType` it is `APPEND`; an update or a delete takes off the principals that the stack had added, and leaves the default permissions'
+  AWS::LakeFormation::Permissions: '`Ref` returns the generated `Id`; an update or a delete revokes what the stack granted'
+  AWS::LakeFormation::PrincipalPermissions: '`Ref` returns `<PrincipalIdentifier>|<ResourceIdentifier>`; a delete revokes all that the principal may do with the resource, as on AWS; a changed permission keeps the grant in place'
+  AWS::LakeFormation::Resource: '`Ref` returns the ARN of the location; it fails when the location is registered already'
+  AWS::LakeFormation::Tag: '`Ref` returns the tag key; it fails when the LF-Tag exists already'
+  AWS::LakeFormation::TagAssociation: '`Ref` returns `<ResourceIdentifier>|<TagsIdentifier>`; the LF-Tag does not have to exist'
   AWS::Lambda::Function: Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket
   AWS::Lambda::EventSourceMapping: 'SQS, Kinesis, DynamoDB Streams; mappings to Kafka, Amazon MQ and Amazon DocumentDB are kept but not polled'
   AWS::Lambda::Alias: also what SAM's `AutoPublishAlias` expands into

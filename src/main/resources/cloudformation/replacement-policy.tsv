@@ -313,6 +313,12 @@ AWS::Kinesis::ResourcePolicy	engine
 AWS::Kinesis::Stream	own:Only an existing stream is displaced on rename.
 AWS::Kinesis::StreamConsumer	engine
 AWS::KinesisFirehose::DeliveryStream	engine
+AWS::LakeFormation::DataLakeSettings	engine
+AWS::LakeFormation::Permissions	engine
+AWS::LakeFormation::PrincipalPermissions	engine
+AWS::LakeFormation::Resource	engine
+AWS::LakeFormation::Tag	engine
+AWS::LakeFormation::TagAssociation	engine
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine

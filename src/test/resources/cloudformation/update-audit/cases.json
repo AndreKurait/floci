@@ -1472,6 +1472,24 @@
     "a": {"AccessString": "on ~a* +get", "AuthenticationMode": {"Type": "password", "Passwords": ["password-number-one"]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"AccessString": "on ~b* +set", "AuthenticationMode": {"Type": "password", "Passwords": ["password-number-two"]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "LakeFormationPermissions": {
+    "type": "AWS::LakeFormation::Permissions",
+    "fixed": {"DataLakePrincipal": {"DataLakePrincipalIdentifier": "@{RoleAArn}"}, "Resource": {"DatabaseResource": {"CatalogId": "000000000000", "Name": "{S}"}}},
+    "a": {"Permissions": ["ALTER", "DESCRIBE"], "PermissionsWithGrantOption": ["DESCRIBE"]},
+    "b": {"Permissions": ["DESCRIBE", "DROP"], "PermissionsWithGrantOption": ["DROP"]}
+  },
+  "LakeFormationResource": {
+    "type": "AWS::LakeFormation::Resource",
+    "fixed": {"ResourceArn": "arn:aws:s3:::{S}", "UseServiceLinkedRole": false},
+    "a": {"RoleArn": "@{RoleAArn}", "HybridAccessEnabled": true, "WithFederation": false},
+    "b": {"RoleArn": "@{RoleBArn}", "HybridAccessEnabled": false, "WithFederation": true}
+  },
+  "LakeFormationTag": {
+    "type": "AWS::LakeFormation::Tag",
+    "fixed": {"TagKey": "{S}"},
+    "a": {"TagValues": ["kept", "dropped"]},
+    "b": {"TagValues": ["kept", "added"]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

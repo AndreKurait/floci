@@ -272,6 +272,9 @@ public class CloudControlService {
             "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
+            "AWS::LakeFormation::DataLakeSettings", "AWS::LakeFormation::Permissions",
+            "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
+            "AWS::LakeFormation::TagAssociation",
             "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
             "AWS::S3Tables::Namespace");
 
@@ -797,6 +800,11 @@ public class CloudControlService {
             case "AWS::MemoryDB::ParameterGroup" -> "ParameterGroupName";
             case "AWS::MemoryDB::SubnetGroup" -> "SubnetGroupName";
             case "AWS::MemoryDB::User" -> "UserName";
+            case "AWS::LakeFormation::Permissions", "AWS::LakeFormation::Resource" -> "Id";
+            case "AWS::LakeFormation::PrincipalPermissions" -> "PrincipalIdentifier";
+            case "AWS::LakeFormation::TagAssociation" -> "ResourceIdentifier";
+            case "AWS::LakeFormation::Tag" -> "TagKey";
+            case "AWS::LakeFormation::DataLakeSettings" -> "UniqueId";
             default -> "Id";
         };
     }

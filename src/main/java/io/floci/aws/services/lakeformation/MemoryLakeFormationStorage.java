@@ -53,6 +53,11 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
     }
 
     @Override
+    public void deleteDataLakeSettings(String region, String catalogId) {
+        settingsStorage.delete(region + ":" + catalogId);
+    }
+
+    @Override
     public synchronized void registerResource(String region, String resourceArn, String roleArn, boolean useServiceLinkedRole, Boolean withFederation) {
         ResourceInfo info = new ResourceInfo();
         info.setResourceArn(resourceArn);
@@ -310,6 +315,18 @@ public class MemoryLakeFormationStorage implements LakeFormationStorage {
         }
         
         resourceTagsStorage.put(resourceKey, currentTags);
+    }
+
+    @Override
+    public List<LFTagPair> resourceLFTags(String region, String catalogId, Resource resource) {
+        return resourceTagsStorage.get(region + ":" + catalogId + ":" + getResourceKey(catalogId, resource))
+                .orElse(List.of()).stream().map(tag -> {
+                    LFTagPair copy = new LFTagPair();
+                    copy.setCatalogId(tag.getCatalogId());
+                    copy.setTagKey(tag.getTagKey());
+                    copy.setTagValues(tag.getTagValues());
+                    return copy;
+                }).toList();
     }
 
     @Override

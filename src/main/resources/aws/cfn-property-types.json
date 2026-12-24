@@ -121,6 +121,12 @@
     "AWS::IdentityStore::Group": "AWS::IdentityStore::Group",
     "AWS::IdentityStore::GroupMembership": "AWS::IdentityStore::GroupMembership",
     "AWS::IdentityStore::User": "AWS::IdentityStore::User",
+    "AWS::LakeFormation::DataLakeSettings": "AWS::LakeFormation::DataLakeSettings",
+    "AWS::LakeFormation::Permissions": "AWS::LakeFormation::Permissions",
+    "AWS::LakeFormation::PrincipalPermissions": "AWS::LakeFormation::PrincipalPermissions",
+    "AWS::LakeFormation::Resource": "AWS::LakeFormation::Resource",
+    "AWS::LakeFormation::Tag": "AWS::LakeFormation::Tag",
+    "AWS::LakeFormation::TagAssociation": "AWS::LakeFormation::TagAssociation",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
@@ -13024,6 +13030,549 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "AWS::LakeFormation::DataLakeSettings": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "String",
+        "UniqueId": "String",
+        "Admins": "AWS::LakeFormation::DataLakeSettings.Admins",
+        "ReadOnlyAdmins": "AWS::LakeFormation::DataLakeSettings.ReadOnlyAdmins",
+        "AllowExternalDataFiltering": "Boolean",
+        "AllowFullTableExternalDataAccess": "Boolean",
+        "AuthorizedSessionTagValueList": "AWS::LakeFormation::DataLakeSettings.AuthorizedSessionTagValueList",
+        "CreateDatabaseDefaultPermissions": "AWS::LakeFormation::DataLakeSettings.CreateDatabaseDefaultPermissions",
+        "CreateTableDefaultPermissions": "AWS::LakeFormation::DataLakeSettings.CreateTableDefaultPermissions",
+        "ExternalDataFilteringAllowList": "AWS::LakeFormation::DataLakeSettings.ExternalDataFilteringAllowList",
+        "MutationType": "String",
+        "Parameters": "AWS::LakeFormation::DataLakeSettings.Parameters",
+        "TrustedResourceOwners": "AWS::LakeFormation::DataLakeSettings.TrustedResourceOwners"
+      }
+    },
+    "AWS::LakeFormation::DataLakeSettings.Admins": {
+      "type": "list",
+      "member": "AWS::LakeFormation::DataLakeSettings/DataLakePrincipal"
+    },
+    "AWS::LakeFormation::DataLakeSettings.AuthorizedSessionTagValueList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::LakeFormation::DataLakeSettings.CreateDatabaseDefaultPermissions": {
+      "type": "list",
+      "member": "AWS::LakeFormation::DataLakeSettings/PrincipalPermissions"
+    },
+    "AWS::LakeFormation::DataLakeSettings.CreateTableDefaultPermissions": {
+      "type": "list",
+      "member": "AWS::LakeFormation::DataLakeSettings/PrincipalPermissions"
+    },
+    "AWS::LakeFormation::DataLakeSettings.ExternalDataFilteringAllowList": {
+      "type": "list",
+      "member": "AWS::LakeFormation::DataLakeSettings/DataLakePrincipal"
+    },
+    "AWS::LakeFormation::DataLakeSettings.Parameters": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::LakeFormation::DataLakeSettings.ReadOnlyAdmins": {
+      "type": "list",
+      "member": "AWS::LakeFormation::DataLakeSettings/DataLakePrincipal"
+    },
+    "AWS::LakeFormation::DataLakeSettings.TrustedResourceOwners": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::LakeFormation::DataLakeSettings/DataLakePrincipal": {
+      "type": "structure",
+      "members": {
+        "DataLakePrincipalIdentifier": "String"
+      },
+      "required": [
+        "DataLakePrincipalIdentifier"
+      ]
+    },
+    "AWS::LakeFormation::DataLakeSettings/PrincipalPermissions": {
+      "type": "structure",
+      "members": {
+        "Principal": "AWS::LakeFormation::DataLakeSettings/DataLakePrincipal",
+        "Permissions": "AWS::LakeFormation::DataLakeSettings/PrincipalPermissions.Permissions"
+      },
+      "required": [
+        "Principal",
+        "Permissions"
+      ]
+    },
+    "AWS::LakeFormation::DataLakeSettings/PrincipalPermissions.Permissions": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::LakeFormation::Permissions": {
+      "type": "structure",
+      "members": {
+        "Resource": "AWS::LakeFormation::Permissions/Resource",
+        "Permissions": "AWS::LakeFormation::Permissions.Permissions",
+        "Id": "String",
+        "DataLakePrincipal": "AWS::LakeFormation::Permissions/DataLakePrincipal",
+        "PermissionsWithGrantOption": "AWS::LakeFormation::Permissions.PermissionsWithGrantOption"
+      },
+      "required": [
+        "DataLakePrincipal",
+        "Resource"
+      ]
+    },
+    "AWS::LakeFormation::Permissions.Permissions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::LakeFormation::Permissions.PermissionsWithGrantOption": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::LakeFormation::Permissions/ColumnWildcard": {
+      "type": "structure",
+      "members": {
+        "ExcludedColumnNames": "AWS::LakeFormation::Permissions/ColumnWildcard.ExcludedColumnNames"
+      }
+    },
+    "AWS::LakeFormation::Permissions/ColumnWildcard.ExcludedColumnNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::LakeFormation::Permissions/DataLakePrincipal": {
+      "type": "structure",
+      "members": {
+        "DataLakePrincipalIdentifier": "String"
+      }
+    },
+    "AWS::LakeFormation::Permissions/DataLocationResource": {
+      "type": "structure",
+      "members": {
+        "S3Resource": "String",
+        "CatalogId": "String"
+      }
+    },
+    "AWS::LakeFormation::Permissions/DatabaseResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "String",
+        "Name": "String"
+      }
+    },
+    "AWS::LakeFormation::Permissions/Resource": {
+      "type": "structure",
+      "members": {
+        "DatabaseResource": "AWS::LakeFormation::Permissions/DatabaseResource",
+        "DataLocationResource": "AWS::LakeFormation::Permissions/DataLocationResource",
+        "TableWithColumnsResource": "AWS::LakeFormation::Permissions/TableWithColumnsResource",
+        "TableResource": "AWS::LakeFormation::Permissions/TableResource"
+      }
+    },
+    "AWS::LakeFormation::Permissions/TableResource": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "CatalogId": "String",
+        "TableWildcard": "AWS::LakeFormation::Permissions/TableWildcard",
+        "Name": "String"
+      }
+    },
+    "AWS::LakeFormation::Permissions/TableWildcard": {
+      "type": "json"
+    },
+    "AWS::LakeFormation::Permissions/TableWithColumnsResource": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "ColumnNames": "AWS::LakeFormation::Permissions/TableWithColumnsResource.ColumnNames",
+        "CatalogId": "String",
+        "Name": "String",
+        "ColumnWildcard": "AWS::LakeFormation::Permissions/ColumnWildcard"
+      }
+    },
+    "AWS::LakeFormation::Permissions/TableWithColumnsResource.ColumnNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::LakeFormation::PrincipalPermissions": {
+      "type": "structure",
+      "members": {
+        "Catalog": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "Principal": "AWS::LakeFormation::PrincipalPermissions/DataLakePrincipal",
+        "Resource": "AWS::LakeFormation::PrincipalPermissions/Resource",
+        "Permissions": "AWS::LakeFormation::PrincipalPermissions/PermissionList",
+        "PermissionsWithGrantOption": "AWS::LakeFormation::PrincipalPermissions/PermissionList",
+        "PrincipalIdentifier": "String",
+        "ResourceIdentifier": "String"
+      },
+      "required": [
+        "Principal",
+        "Resource",
+        "Permissions",
+        "PermissionsWithGrantOption"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/CatalogIdString": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 255
+    },
+    "AWS::LakeFormation::PrincipalPermissions/CatalogResource": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString"
+      }
+    },
+    "AWS::LakeFormation::PrincipalPermissions/ColumnNames": {
+      "type": "list",
+      "member": "AWS::LakeFormation::PrincipalPermissions/NameString"
+    },
+    "AWS::LakeFormation::PrincipalPermissions/ColumnWildcard": {
+      "type": "structure",
+      "members": {
+        "ExcludedColumnNames": "AWS::LakeFormation::PrincipalPermissions/ColumnNames"
+      }
+    },
+    "AWS::LakeFormation::PrincipalPermissions/DataCellsFilterResource": {
+      "type": "structure",
+      "members": {
+        "TableCatalogId": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "DatabaseName": "AWS::LakeFormation::PrincipalPermissions/NameString",
+        "TableName": "AWS::LakeFormation::PrincipalPermissions/NameString",
+        "Name": "AWS::LakeFormation::PrincipalPermissions/NameString"
+      },
+      "required": [
+        "TableCatalogId",
+        "DatabaseName",
+        "TableName",
+        "Name"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/DataLakePrincipal": {
+      "type": "structure",
+      "members": {
+        "DataLakePrincipalIdentifier": "AWS::LakeFormation::PrincipalPermissions/DataLakePrincipalString"
+      }
+    },
+    "AWS::LakeFormation::PrincipalPermissions/DataLakePrincipalString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::LakeFormation::PrincipalPermissions/DataLocationResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "ResourceArn": "AWS::LakeFormation::PrincipalPermissions/ResourceArnString"
+      },
+      "required": [
+        "CatalogId",
+        "ResourceArn"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/DatabaseResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "Name": "AWS::LakeFormation::PrincipalPermissions/NameString"
+      },
+      "required": [
+        "CatalogId",
+        "Name"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/Expression": {
+      "type": "list",
+      "member": "AWS::LakeFormation::PrincipalPermissions/LFTag",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::LakeFormation::PrincipalPermissions/LFTag": {
+      "type": "structure",
+      "members": {
+        "TagKey": "AWS::LakeFormation::PrincipalPermissions/LFTagKey",
+        "TagValues": "AWS::LakeFormation::PrincipalPermissions/TagValueList"
+      }
+    },
+    "AWS::LakeFormation::PrincipalPermissions/LFTagKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::LakeFormation::PrincipalPermissions/LFTagKeyResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "TagKey": "AWS::LakeFormation::PrincipalPermissions/NameString",
+        "TagValues": "AWS::LakeFormation::PrincipalPermissions/TagValueList"
+      },
+      "required": [
+        "CatalogId",
+        "TagKey",
+        "TagValues"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/LFTagPolicyResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "ResourceType": "AWS::LakeFormation::PrincipalPermissions/ResourceType",
+        "Expression": "AWS::LakeFormation::PrincipalPermissions/Expression"
+      },
+      "required": [
+        "CatalogId",
+        "ResourceType",
+        "Expression"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/LFTagValue": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::LakeFormation::PrincipalPermissions/NameString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::LakeFormation::PrincipalPermissions/Permission": {
+      "type": "string"
+    },
+    "AWS::LakeFormation::PrincipalPermissions/PermissionList": {
+      "type": "list",
+      "member": "AWS::LakeFormation::PrincipalPermissions/Permission"
+    },
+    "AWS::LakeFormation::PrincipalPermissions/Resource": {
+      "type": "structure",
+      "members": {
+        "Catalog": "AWS::LakeFormation::PrincipalPermissions/CatalogResource",
+        "Database": "AWS::LakeFormation::PrincipalPermissions/DatabaseResource",
+        "Table": "AWS::LakeFormation::PrincipalPermissions/TableResource",
+        "TableWithColumns": "AWS::LakeFormation::PrincipalPermissions/TableWithColumnsResource",
+        "DataLocation": "AWS::LakeFormation::PrincipalPermissions/DataLocationResource",
+        "DataCellsFilter": "AWS::LakeFormation::PrincipalPermissions/DataCellsFilterResource",
+        "LFTag": "AWS::LakeFormation::PrincipalPermissions/LFTagKeyResource",
+        "LFTagPolicy": "AWS::LakeFormation::PrincipalPermissions/LFTagPolicyResource"
+      }
+    },
+    "AWS::LakeFormation::PrincipalPermissions/ResourceArnString": {
+      "type": "string"
+    },
+    "AWS::LakeFormation::PrincipalPermissions/ResourceType": {
+      "type": "string"
+    },
+    "AWS::LakeFormation::PrincipalPermissions/TableResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "DatabaseName": "AWS::LakeFormation::PrincipalPermissions/NameString",
+        "Name": "AWS::LakeFormation::PrincipalPermissions/NameString",
+        "TableWildcard": "AWS::LakeFormation::PrincipalPermissions/TableWildcard"
+      },
+      "required": [
+        "CatalogId",
+        "DatabaseName"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/TableWildcard": {
+      "type": "json"
+    },
+    "AWS::LakeFormation::PrincipalPermissions/TableWithColumnsResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::PrincipalPermissions/CatalogIdString",
+        "DatabaseName": "AWS::LakeFormation::PrincipalPermissions/NameString",
+        "Name": "AWS::LakeFormation::PrincipalPermissions/NameString",
+        "ColumnNames": "AWS::LakeFormation::PrincipalPermissions/ColumnNames",
+        "ColumnWildcard": "AWS::LakeFormation::PrincipalPermissions/ColumnWildcard"
+      },
+      "required": [
+        "CatalogId",
+        "DatabaseName",
+        "Name"
+      ]
+    },
+    "AWS::LakeFormation::PrincipalPermissions/TagValueList": {
+      "type": "list",
+      "member": "AWS::LakeFormation::PrincipalPermissions/LFTagValue",
+      "minItems": 1,
+      "maxItems": 50
+    },
+    "AWS::LakeFormation::Resource": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "ResourceArn": "AWS::LakeFormation::Resource.ResourceArn",
+        "WithFederation": "Boolean",
+        "HybridAccessEnabled": "Boolean",
+        "UseServiceLinkedRole": "Boolean",
+        "RoleArn": "AWS::LakeFormation::Resource.RoleArn"
+      },
+      "required": [
+        "ResourceArn",
+        "UseServiceLinkedRole"
+      ]
+    },
+    "AWS::LakeFormation::Resource.ResourceArn": {
+      "type": "string",
+      "pattern": "^arn:[a-z-]+:[a-z0-9-]+:(([a-z]+-)+[0-9])?:([0-9]{12})?:.+$"
+    },
+    "AWS::LakeFormation::Resource.RoleArn": {
+      "type": "string",
+      "pattern": "^arn:[a-z-]+:iam::([0-9]{12})?:.+$"
+    },
+    "AWS::LakeFormation::Tag": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::Tag/CatalogIdString",
+        "TagKey": "AWS::LakeFormation::Tag/LFTagKey",
+        "TagValues": "AWS::LakeFormation::Tag/TagValueList"
+      },
+      "required": [
+        "TagKey",
+        "TagValues"
+      ]
+    },
+    "AWS::LakeFormation::Tag/CatalogIdString": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12
+    },
+    "AWS::LakeFormation::Tag/LFTagKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^([{a-zA-Z}{\\s}{0-9}_.:\\/=+\\-@%]*)$"
+    },
+    "AWS::LakeFormation::Tag/LFTagValue": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^([{a-zA-Z}{\\s}{0-9}_.:\\*\\/=+\\-@%]*)$"
+    },
+    "AWS::LakeFormation::Tag/TagValueList": {
+      "type": "list",
+      "member": "AWS::LakeFormation::Tag/LFTagValue",
+      "minItems": 1,
+      "maxItems": 1000
+    },
+    "AWS::LakeFormation::TagAssociation": {
+      "type": "structure",
+      "members": {
+        "Resource": "AWS::LakeFormation::TagAssociation/Resource",
+        "LFTags": "AWS::LakeFormation::TagAssociation/LFTagsList",
+        "ResourceIdentifier": "String",
+        "TagsIdentifier": "String"
+      },
+      "required": [
+        "Resource",
+        "LFTags"
+      ]
+    },
+    "AWS::LakeFormation::TagAssociation/CatalogIdString": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12
+    },
+    "AWS::LakeFormation::TagAssociation/CatalogResource": {
+      "type": "json"
+    },
+    "AWS::LakeFormation::TagAssociation/ColumnNames": {
+      "type": "list",
+      "member": "AWS::LakeFormation::TagAssociation/NameString"
+    },
+    "AWS::LakeFormation::TagAssociation/DatabaseResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::TagAssociation/CatalogIdString",
+        "Name": "AWS::LakeFormation::TagAssociation/NameString"
+      },
+      "required": [
+        "CatalogId",
+        "Name"
+      ]
+    },
+    "AWS::LakeFormation::TagAssociation/LFTagKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::LakeFormation::TagAssociation/LFTagPair": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::TagAssociation/CatalogIdString",
+        "TagKey": "AWS::LakeFormation::TagAssociation/LFTagKey",
+        "TagValues": "AWS::LakeFormation::TagAssociation/TagValueList"
+      },
+      "required": [
+        "CatalogId",
+        "TagKey",
+        "TagValues"
+      ]
+    },
+    "AWS::LakeFormation::TagAssociation/LFTagValue": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::LakeFormation::TagAssociation/LFTagsList": {
+      "type": "list",
+      "member": "AWS::LakeFormation::TagAssociation/LFTagPair"
+    },
+    "AWS::LakeFormation::TagAssociation/NameString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::LakeFormation::TagAssociation/Resource": {
+      "type": "structure",
+      "members": {
+        "Catalog": "AWS::LakeFormation::TagAssociation/CatalogResource",
+        "Database": "AWS::LakeFormation::TagAssociation/DatabaseResource",
+        "Table": "AWS::LakeFormation::TagAssociation/TableResource",
+        "TableWithColumns": "AWS::LakeFormation::TagAssociation/TableWithColumnsResource"
+      }
+    },
+    "AWS::LakeFormation::TagAssociation/TableResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::TagAssociation/CatalogIdString",
+        "DatabaseName": "AWS::LakeFormation::TagAssociation/NameString",
+        "Name": "AWS::LakeFormation::TagAssociation/NameString",
+        "TableWildcard": "AWS::LakeFormation::TagAssociation/TableWildcard"
+      },
+      "required": [
+        "CatalogId",
+        "DatabaseName"
+      ]
+    },
+    "AWS::LakeFormation::TagAssociation/TableWildcard": {
+      "type": "json"
+    },
+    "AWS::LakeFormation::TagAssociation/TableWithColumnsResource": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "AWS::LakeFormation::TagAssociation/CatalogIdString",
+        "DatabaseName": "AWS::LakeFormation::TagAssociation/NameString",
+        "Name": "AWS::LakeFormation::TagAssociation/NameString",
+        "ColumnNames": "AWS::LakeFormation::TagAssociation/ColumnNames"
+      },
+      "required": [
+        "CatalogId",
+        "DatabaseName",
+        "Name",
+        "ColumnNames"
+      ]
+    },
+    "AWS::LakeFormation::TagAssociation/TagValueList": {
+      "type": "list",
+      "member": "AWS::LakeFormation::TagAssociation/LFTagValue",
+      "minItems": 1,
+      "maxItems": 50
     },
     "AWS::Lambda::Function": {
       "type": "structure",

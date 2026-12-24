@@ -189,6 +189,8 @@ import io.floci.aws.services.cloudformation.provisioners.KinesisCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KinesisStreamConsumerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KmsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KmsReplicaKeyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LakeFormationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LakeFormationPermissionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaAddressingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaAliasDeployment;
 import io.floci.aws.services.cloudformation.provisioners.LambdaCfnProvisioner;
@@ -354,6 +356,7 @@ import io.floci.aws.services.iot.IotDomainConfigurationService;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.lakeformation.LakeFormationService;
 import io.floci.aws.services.lambda.LambdaCodeSigningConfigService;
 import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaLayerService;
@@ -755,6 +758,9 @@ final class CfnProvisionerFixture {
                     mock(S3TablesService.class), mock(CfnResourceAccess.class)));
             discovered.add(new MemoryDbCfnProvisioner(
                     mock(MemoryDbService.class), mock(MemoryDbParameterGroupService.class)));
+            discovered.add(new LakeFormationCfnProvisioner(
+                    mock(LakeFormationService.class), mock(CfnResourceAccess.class)));
+            discovered.add(new LakeFormationPermissionsCfnProvisioner(mock(LakeFormationService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

@@ -41,6 +41,15 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     void release(JsonNode held) {
     }
 
+    /** As {@code delete}, of what {@code owner} made or displaced, for a type that keeps on it what that needs. */
+    void deleteOwned(StackResource owner, String resourceType, String physicalId, String region) {
+        delete(resourceType, physicalId, region);
+    }
+
+    private ReplacementCleanup.Deleter deleter(StackResource owner) {
+        return (resourceType, physicalId, region) -> deleteOwned(owner, resourceType, physicalId, region);
+    }
+
     /** Ends what an earlier update left on the resource; true for a stub, which a stack made before it had the type. */
     boolean begin(StackResource r, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
@@ -215,7 +224,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         SettledValues.forget(resource);
         // First what a replacement took over, which is not deleted after that.
         undo(resource);
-        ReplacementCleanup.rollback(resource, this::delete);
+        ReplacementCleanup.rollback(resource, deleter(resource));
         return true;
     }
 
@@ -235,7 +244,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
      * {@code UpdateReplacePolicy: Snapshot}, answers one that deletes only once the snapshot exists.
      */
     ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
-        return this::delete;
+        return deleter(resource);
     }
 
     @Override
