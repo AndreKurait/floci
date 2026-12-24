@@ -9,13 +9,15 @@ import java.util.regex.Pattern;
 /**
  * Settings of a provisioned cluster that Floci stores and reports without acting on them: encryption, the
  * maintenance window and track, version upgrades, enhanced VPC routing, the Availability Zone and its
- * relocation, and the number of nodes. A null member was not given and leaves the cluster's value as it is. The
- * cluster type is weighed against the number of nodes and kept nowhere, as Redshift does not report it.
+ * relocation, the number of nodes and the engine version. A null member was not given and leaves the cluster's
+ * value as it is. The cluster type is weighed against the number of nodes and kept nowhere, as Redshift does not
+ * report it.
  */
 public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String preferredMaintenanceWindow,
                                       Boolean allowVersionUpgrade, Boolean enhancedVpcRouting,
                                       String availabilityZone, Boolean availabilityZoneRelocation,
-                                      String maintenanceTrackName, String clusterType, Integer numberOfNodes) {
+                                      String maintenanceTrackName, String clusterType, Integer numberOfNodes,
+                                      String clusterVersion) {
 
     private static final String DAY = "(mon|tue|wed|thu|fri|sat|sun)";
     private static final String TIME = "([01][0-9]|2[0-3]):([0-5][0-9])";
@@ -32,6 +34,7 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
         availabilityZone = blankToNull(availabilityZone);
         maintenanceTrackName = blankToNull(maintenanceTrackName);
         clusterType = blankToNull(clusterType);
+        clusterVersion = blankToNull(clusterVersion);
         if (preferredMaintenanceWindow != null) {
             preferredMaintenanceWindow = normalizedWindow(preferredMaintenanceWindow);
         }
@@ -58,7 +61,8 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
     public boolean isEmpty() {
         return encrypted == null && kmsKeyId == null && preferredMaintenanceWindow == null
                 && allowVersionUpgrade == null && enhancedVpcRouting == null && availabilityZone == null
-                && availabilityZoneRelocation == null && maintenanceTrackName == null && numberOfNodes == null;
+                && availabilityZoneRelocation == null && maintenanceTrackName == null && numberOfNodes == null
+                && clusterVersion == null;
     }
 
     /** A node count that is given is at least one. */

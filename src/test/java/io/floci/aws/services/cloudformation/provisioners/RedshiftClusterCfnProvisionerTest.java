@@ -1615,6 +1615,55 @@ class RedshiftClusterCfnProvisionerTest {
     }
 
     @Test
+    void aClusterVersionIsAppliedToTheCreatedCluster() {
+        RedshiftService service = serviceWithCluster();
+        when(service.applyClusterSettings(eq("warehouse"), any())).thenReturn(availableCluster("warehouse"));
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "ClusterVersion":"1.0\"""")), ctx(null));
+
+        ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
+        // Catches: a ClusterVersion the template gives that is dropped on the way to the service.
+        assertEquals("1.0", captor.getValue().clusterVersion());
+    }
+
+    @Test
+    void anUpdateThatChangesTheClusterVersionStoresTheNewVersion() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.applyClusterSettings(eq("warehouse"), any())).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "ClusterVersion":"1.1\"""")), ctx("warehouse"));
+
+        ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
+        // Catches: an update that changes the version while the cluster keeps reporting the old one.
+        assertEquals("1.1", captor.getValue().clusterVersion());
+    }
+
+    @Test
+    void anUpdateThatLeavesOutTheClusterVersionChangesNothing() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        stored.setClusterVersion("1.1");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("")), ctx("warehouse"));
+
+        // Catches: a template without the property moving the cluster to a version the page names no default for.
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
     void anUpdateThatDropsTheMaintenanceTrackMovesAClusterOffCurrentBackToIt() {
         RedshiftService service = service();
         Cluster stored = availableCluster("warehouse");

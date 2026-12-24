@@ -157,8 +157,10 @@ public class Cluster {
     private Boolean availabilityZoneRelocation;
     private String maintenanceTrackName;
     private Integer numberOfNodes;
+    private String clusterVersion;
 
     public static final String DEFAULT_MAINTENANCE_TRACK = "current";
+    public static final String DEFAULT_CLUSTER_VERSION = "1.0";
 
     public Boolean getEncrypted() { return encrypted; }
     public void setEncrypted(Boolean encrypted) { this.encrypted = encrypted; }
@@ -188,6 +190,11 @@ public class Cluster {
         return numberOfNodes == null ? 1 : numberOfNodes;
     }
     public void setNumberOfNodes(Integer numberOfNodes) { this.numberOfNodes = numberOfNodes; }
+    /** A cluster no request gave a version runs version 1.0, the one version Redshift offers. */
+    public String getClusterVersion() {
+        return clusterVersion == null ? DEFAULT_CLUSTER_VERSION : clusterVersion;
+    }
+    public void setClusterVersion(String clusterVersion) { this.clusterVersion = clusterVersion; }
 
     /** Private unless a request made it public, as on AWS. A cluster stored without the setting is private too. */
     private boolean publiclyAccessible = false;

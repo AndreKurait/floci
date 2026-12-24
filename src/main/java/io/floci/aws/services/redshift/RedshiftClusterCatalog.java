@@ -1,5 +1,7 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.services.redshift.model.Cluster;
+
 import java.util.List;
 
 /**
@@ -9,7 +11,7 @@ import java.util.List;
  */
 final class RedshiftClusterCatalog {
 
-    static final String CLUSTER_VERSION = "1.0";
+    static final String CLUSTER_VERSION = Cluster.DEFAULT_CLUSTER_VERSION;
     static final List<String> MAINTENANCE_TRACKS = List.of("current", "trailing");
     static final String SINGLE_NODE = "single-node";
     static final String MULTI_NODE = "multi-node";

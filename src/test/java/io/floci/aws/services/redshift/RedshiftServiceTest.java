@@ -372,7 +372,7 @@ class RedshiftServiceTest {
 
         Cluster stored = service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null,
                 "alias/data", "sun:03:00-sun:03:30", null, Boolean.TRUE, "us-east-1b", Boolean.TRUE, "trailing", null,
-                null));
+                null, null));
 
         // Catches: a setting that was not named overwritten with null, or one that was named left unstored.
         assertEquals("trailing", stored.getMaintenanceTrackName());
@@ -391,7 +391,7 @@ class RedshiftServiceTest {
     void applyClusterSettingsRefusesAPausedClusterAndAnUnknownOne() {
         lifecycleCluster("paused");
         RedshiftClusterSettings settings = new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE, null,
-                null, null, null, null);
+                null, null, null, null, null);
 
         assertEquals("InvalidClusterState", assertThrows(AwsException.class,
                 () -> service.applyClusterSettings("warehouse", settings)).getErrorCode());
@@ -403,13 +403,13 @@ class RedshiftServiceTest {
     void clusterSettingsRefuseAWindowThatIsMalformedOrTooShort() {
         // Catches: a window that AWS would refuse stored and later reported back as the cluster's.
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
-                null, "sun:03:00", null, null, null, null, null, null, null)).getErrorCode());
+                null, "sun:03:00", null, null, null, null, null, null, null, null)).getErrorCode());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
-                null, "sun:03:00-sun:03:20", null, null, null, null, null, null, null)).getErrorCode());
+                null, "sun:03:00-sun:03:20", null, null, null, null, null, null, null, null)).getErrorCode());
         assertEquals("sat:23:45-sun:00:15", new RedshiftClusterSettings(null, null, "Sat:23:45-Sun:00:15", null,
-                null, null, null, null, null, null).preferredMaintenanceWindow());
+                null, null, null, null, null, null, null).preferredMaintenanceWindow());
         assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(
-                Boolean.FALSE, "alias/data", null, null, null, null, null, null, null, null)).getErrorCode());
+                Boolean.FALSE, "alias/data", null, null, null, null, null, null, null, null, null)).getErrorCode());
     }
 
     @Test
@@ -419,16 +419,16 @@ class RedshiftServiceTest {
         // Catches: a cluster no request put on a track described without one, or a track nothing offers accepted.
         assertEquals("current", cluster.getMaintenanceTrackName());
         AwsException refused = assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null, null, null,
-                null, null, null, null, "nosuch", null, null));
+                null, null, null, null, "nosuch", null, null, null));
         assertEquals("InvalidClusterTrack", refused.getErrorCode());
         assertEquals("Invalid cluster track: nosuch.", refused.getMessage());
-        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, " ", null, null).isEmpty());
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, " ", null, null, null).isEmpty());
 
         service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, null, null,
-                null, "trailing", null, null));
+                null, "trailing", null, null, null));
         assertEquals("trailing", cluster.getMaintenanceTrackName());
         service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE,
-                null, null, null, null, null));
+                null, null, null, null, null, null));
         assertEquals("trailing", cluster.getMaintenanceTrackName());
     }
 
@@ -439,15 +439,33 @@ class RedshiftServiceTest {
         // Catches: a cluster no request gave a count described without one, or a stored count not reported back.
         assertEquals(1, cluster.getNumberOfNodes());
         service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, null, null,
-                null, null, "multi-node", 3));
+                null, null, "multi-node", 3, null));
         assertEquals(3, cluster.getNumberOfNodes());
         service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE,
-                null, null, null, null, null));
+                null, null, null, null, null, null));
         assertEquals(3, cluster.getNumberOfNodes());
         service.modifyCluster("warehouse", null, 5, null, null, null);
         assertEquals(5, cluster.getNumberOfNodes());
         service.modifyCluster("warehouse", "ra3.large", null, null, null, null);
         assertEquals(5, cluster.getNumberOfNodes());
+    }
+
+    @Test
+    void aClusterRunsVersionOneUntilAVersionIsStoredAndTheVersionIsKept() {
+        Cluster cluster = lifecycleCluster("available");
+
+        // Catches: a cluster described without the version AWS reports, or a stored version lost by a later setting.
+        assertEquals("1.0", cluster.getClusterVersion());
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, null, null, " ")
+                .isEmpty());
+        RedshiftClusterSettings given = new RedshiftClusterSettings(null, null, null, null, null, null, null, null,
+                null, null, "1.1");
+        assertEquals("1.1", given.clusterVersion());
+        service.applyClusterSettings("warehouse", given);
+        assertEquals("1.1", cluster.getClusterVersion());
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE,
+                null, null, null, null, null, null));
+        assertEquals("1.1", cluster.getClusterVersion());
     }
 
     @Test
@@ -461,13 +479,13 @@ class RedshiftServiceTest {
         assertRefusedAs("Invalid cluster type. Cluster type can be one of multi-node or single-node", "dense", 2);
 
         // Catches: a shape AWS accepts refused, or a type kept as if Redshift reported it.
-        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "single-node", null)
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "single-node", null, null)
                 .isEmpty());
-        assertEquals(1, new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "single-node", 1)
+        assertEquals(1, new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "single-node", 1, null)
                 .numberOfNodes());
-        assertEquals(2, new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "multi-node", 2)
+        assertEquals(2, new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "multi-node", 2, null)
                 .numberOfNodes());
-        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, " ", null).isEmpty());
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, " ", null, null).isEmpty());
     }
 
     @Test
@@ -476,14 +494,14 @@ class RedshiftServiceTest {
 
         // Catches: a count of zero or less stored and reported as the cluster's size.
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
-                null, null, null, null, null, null, null, null, 0)).getErrorCode());
+                null, null, null, null, null, null, null, null, 0, null)).getErrorCode());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> service.modifyCluster("warehouse", null, 0, null, null, null)).getErrorCode());
     }
 
     private static void assertRefusedAs(String message, String clusterType, Integer numberOfNodes) {
         AwsException refused = assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null, null, null,
-                null, null, null, null, null, clusterType, numberOfNodes));
+                null, null, null, null, null, clusterType, numberOfNodes, null));
         assertEquals("InvalidParameterValue", refused.getErrorCode());
         assertEquals(message, refused.getMessage());
     }

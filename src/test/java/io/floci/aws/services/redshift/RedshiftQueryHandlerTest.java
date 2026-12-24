@@ -620,6 +620,66 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
+    void aClusterNoRequestGaveAVersionIsReportedAsVersionOne() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        // Catches: a cluster described without ClusterVersion, which every recorded DescribeClusters answer carries.
+        assertTrue(xml.contains("<ClusterVersion>1.0</ClusterVersion>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void createClusterStoresAndReportsTheVersionTheRequestGives() {
+        MultivaluedMap<String, String> create = new MultivaluedHashMap<>();
+        create.putSingle("ClusterIdentifier", "c1");
+        create.putSingle("NodeType", "dc2.large");
+        create.putSingle("MasterUsername", "admin");
+        create.putSingle("MasterUserPassword", "pw");
+        create.putSingle("ClusterVersion", "1.1");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        Cluster versioned = availableCluster("c1");
+        versioned.setClusterVersion("1.1");
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(versioned);
+
+        String created = (String) handler.handle("CreateCluster", create).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a ClusterVersion the request names that never reaches the service, so the cluster reports 1.0.
+        assertEquals("1.1", settings.getValue().clusterVersion());
+        assertTrue(created.contains("<ClusterVersion>1.1</ClusterVersion>"), created);
+    }
+
+    @Test
+    void modifyClusterStoresAndReportsTheVersionTheRequestGives() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("ClusterVersion", "1.1");
+        when(service.modifyCluster("c1", null, null, null, null, List.of(), null, null, null, null))
+                .thenReturn(availableCluster("c1"));
+        Cluster versioned = availableCluster("c1");
+        versioned.setClusterVersion("1.1");
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(versioned);
+
+        String xml = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a ModifyCluster ClusterVersion that is dropped, so the upgrade the caller asked for never shows.
+        assertEquals("1.1", settings.getValue().clusterVersion());
+        assertTrue(xml.contains("<ClusterVersion>1.1</ClusterVersion>"), xml);
+    }
+
+    @Test
     void createClusterRefusesAShapeAwsRefusesBeforeCreatingAnything() {
         String[][] shapes = {
                 {"single-node", "2", "Number of nodes must be 1 or not be supplied for cluster type single-node."},

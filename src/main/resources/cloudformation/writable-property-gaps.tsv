@@ -268,7 +268,6 @@ AWS::RUM::AppMonitor	ResourcePolicy	accepted and ignored: Floci has no PutResour
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored
 AWS::Redshift::Cluster	Classic	accepted and ignored
 AWS::Redshift::Cluster	ClusterSecurityGroups	accepted and ignored
-AWS::Redshift::Cluster	ClusterVersion	accepted and ignored
 AWS::Redshift::Cluster	DeferMaintenance	accepted and ignored
 AWS::Redshift::Cluster	DeferMaintenanceDuration	accepted and ignored
 AWS::Redshift::Cluster	DeferMaintenanceEndTime	accepted and ignored

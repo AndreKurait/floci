@@ -1673,6 +1673,9 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             if (settings.numberOfNodes() != null) {
                 cluster.setNumberOfNodes(settings.numberOfNodes());
             }
+            if (settings.clusterVersion() != null) {
+                cluster.setClusterVersion(settings.clusterVersion());
+            }
             clusters.put(clusterIdentifier, cluster);
             clusters.flush();
             return cluster;

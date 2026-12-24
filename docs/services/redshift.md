@@ -767,6 +767,7 @@ had, `redshift/` and the cluster identifier or `redshift-serverless/` and the na
 - `Port` is ignored: Floci assigns the dynamic host proxy port returned in `Endpoint.Port`.
 - `DBName` other than `dev` is ignored: the emulated PostgreSQL container database is always `dev`.
 - `NumberOfNodes` is stored when a cluster is created, restored or modified, and `DescribeClusters` reports it (1 when none was given). `ClusterType` is checked against it on create and restore, as Redshift does, and kept nowhere. Every emulated cluster is still backed by a single PostgreSQL container.
+- `ClusterVersion` is stored when a cluster is created or modified, and `DescribeClusters` reports it (`1.0` when none was given). It is not checked against the one version `DescribeClusterVersions` lists, and a modify upgrades nothing: it changes only the version reported.
 - `ManageMasterPassword` creates a Redshift-owned Secrets Manager secret. The secret contains the
   managed username, password, endpoint, port, and database name. `MasterPasswordSecretKmsKeyId`
   selects the KMS key used for the secret metadata and is validated through KMS. Switching managed

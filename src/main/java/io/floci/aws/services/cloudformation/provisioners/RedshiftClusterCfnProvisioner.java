@@ -363,7 +363,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptionalBoolean(props, "AllowVersionUpgrade"),
                 ctx.resolveOptionalBoolean(props, "EnhancedVpcRouting"), ctx.resolveOptional(props, "AvailabilityZone"),
                 relocation, ctx.resolveOptional(props, "MaintenanceTrackName"),
-                ctx.resolveOptional(props, "ClusterType"), numberOfNodes(props, ctx));
+                ctx.resolveOptional(props, "ClusterType"), numberOfNodes(props, ctx),
+                ctx.resolveOptional(props, "ClusterVersion"));
     }
 
     /** The status a cluster reports is the relocation setting, so a template may give either. */
@@ -431,7 +432,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 ? Cluster.DEFAULT_MAINTENANCE_TRACK : given.maintenanceTrackName();
         return new RedshiftClusterSettings(given.encrypted(), given.kmsKeyId(), given.preferredMaintenanceWindow(),
                 allowVersionUpgrade, enhancedVpcRouting, given.availabilityZone(),
-                given.availabilityZoneRelocation(), maintenanceTrackName, given.clusterType(), given.numberOfNodes());
+                given.availabilityZoneRelocation(), maintenanceTrackName, given.clusterType(), given.numberOfNodes(),
+                given.clusterVersion());
     }
 
     /** Adds and removes the roles that differ, when the template lists the cluster's roles. */
