@@ -2,12 +2,14 @@ package io.floci.aws.services.acm;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -58,6 +60,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
@@ -113,6 +116,9 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     /** Whether PutAccountConfiguration has set DaysBeforeExpiry; until then public certificates use 30. */
     private final AtomicBoolean accountExpiryConfigured = new AtomicBoolean(false);
     private final AtomicBoolean securityWarningLogged = new AtomicBoolean(false);
+    /** Issues the pending certificates that a TLS handshake asks for, which must not do it itself; one worker each. */
+    private final Executor settler = ApplicationLoaderThreads.virtual(AcmService.class, "acm-settle");
+    private final Set<String> settling = ConcurrentHashMap.newKeySet();
 
     /**
      * Idempotency token cache using lazy expiration (1-hour TTL).
@@ -368,6 +374,30 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     public Certificate getCertificate(String certificateArn, String region) {
         return getCertificateByArn(certificateArn, region);
+    }
+
+    /**
+     * The certificate as it is stored now if it is issued, for a TLS handshake. That runs on an event loop, whose other
+     * connections would stop with it, so this never enters the monitor: a load balancer holds it while its listeners
+     * start ({@link #supplyWithCertificatesHeld}). A pending certificate whose validation wait has passed is issued by
+     * a worker, for the handshakes that follow.
+     */
+    public Optional<Certificate> issuedCertificateWithoutWaiting(String certificateArn, String region) {
+        String storageKey = regionKey(region, Certificate.idFromArn(certificateArn));
+        Optional<Certificate> stored = store.get(storageKey).filter(found -> certificateArn.equals(found.getArn()));
+        if (stored.filter(this::validationWaitHasPassed).isPresent() && settling.add(certificateArn)) {
+            String account = regionResolver.getAccountId();
+            settler.execute(() -> {
+                try {
+                    RequestScopes.runAs(account, region, () -> getCertificateByArn(certificateArn, region));
+                } catch (RuntimeException failure) {
+                    LOG.warnv("Could not issue certificate {0}: {1}", certificateArn, failure.getMessage());
+                } finally {
+                    settling.remove(certificateArn);
+                }
+            });
+        }
+        return stored.filter(found -> found.getStatus() == CertificateStatus.ISSUED);
     }
 
     // ============ ListCertificates ============
@@ -1073,10 +1103,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         }
         cert = current;
         boolean changed = false;
-        Instant now = clock.instant();
-        if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION && validationWaitSeconds >= 0
-                && cert.getCreatedAt() != null
-                && !now.isBefore(cert.getCreatedAt().plusSeconds(validationWaitSeconds))) {
+        if (validationWaitHasPassed(cert)) {
             issuePending(cert);
             LOG.debugv("Certificate {0} issued after the validation wait", cert.getArn());
             announce(cert, AcmEventPublisher.Action.ISSUANCE);
@@ -1102,6 +1129,12 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             store.put(regionKey(region, cert.extractCertificateId()), cert);
         }
         return cert;
+    }
+
+    private boolean validationWaitHasPassed(Certificate cert) {
+        return cert.getStatus() == CertificateStatus.PENDING_VALIDATION && validationWaitSeconds >= 0
+                && cert.getCreatedAt() != null
+                && !clock.instant().isBefore(cert.getCreatedAt().plusSeconds(validationWaitSeconds));
     }
 
     /** Signs the leaf a pending certificate has not had yet and marks it ISSUED. */

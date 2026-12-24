@@ -23,7 +23,8 @@ public class Certificate {
     private String arn;
     private String domainName;
     private List<String> subjectAlternativeNames;
-    private CertificateStatus status;
+    /** Volatile, since a TLS handshake reads it without AcmService's monitor and ISSUED shows the key set before it. */
+    private volatile CertificateStatus status;
     private CertificateType type;
     private ValidationMethod validationMethod;
     /** The service that manages the certificate, {@code CLOUDFRONT} for one a distribution tenant requested. */

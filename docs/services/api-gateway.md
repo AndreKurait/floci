@@ -545,9 +545,11 @@ partition has no edge-optimized endpoints.
 
 With `FLOCI_TLS_ENABLED=true`, Floci's HTTPS port answers a client that asks for a custom domain in the TLS handshake
 (SNI) with the certificate that the domain names, as the domain's endpoint does on AWS, so the client can verify it. A
-renewed certificate is served from the next connection on. The certificate has to be in the domain's own account, and for
-a `REGIONAL` domain in its Region. A name that Floci's own certificate covers, such as one under `localhost.floci.io` or,
-with `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true`, that of an AWS endpoint, keeps that one.
+renewed certificate is served from the next connection on. While the certificate is `PENDING_VALIDATION`, a client gets
+Floci's own; the first connection after `validation-wait-seconds` has the certificate issued for those that follow. The
+certificate has to be in the domain's own account, and for a `REGIONAL` domain in its Region. A name that Floci's own
+certificate covers, such as one under `localhost.floci.io` or, with `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true`, that of an AWS
+endpoint, keeps that one.
 
 `GetDomainName` returns the `domainNameArn`, the `endpointConfiguration`, its `certificateArn`, the
 `regionalCertificateArn` of a `REGIONAL` domain, and the `tags`. Tags are managed through `TagResource`, `UntagResource` and `GetTags` on

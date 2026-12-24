@@ -380,6 +380,54 @@ class AcmServiceTest {
         }
     }
 
+    /** Issuing takes the monitor and a signature, and a TLS handshake that asks for the certificate waits for neither. */
+    @Test
+    void aHandshakeHasAWorkerIssueThePendingCertificateItAsksFor() throws Exception {
+        ManualClock clock = new ManualClock(Instant.parse("2026-01-01T00:00:00Z"));
+        CountDownLatch issued = new CountDownLatch(1);
+        InMemoryStorage<String, Certificate> store = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, Certificate value) {
+                super.put(key, value);
+                if (value.getStatus() == CertificateStatus.ISSUED) {
+                    issued.countDown();
+                }
+            }
+        };
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.getAccountId()).thenReturn("000000000000");
+        AcmService pending = new AcmService(store, generator, ca, regionResolver, 60, clock);
+        String arn = pending.requestCertificate("pending.example.test", List.of(), ValidationMethod.DNS,
+                null, KeyAlgorithm.EC_prime256v1, null, null, Map.of(), REGION).getArn();
+
+        clock.advance(Duration.ofSeconds(59));
+        assertEquals(Optional.empty(), pending.issuedCertificateWithoutWaiting(arn, REGION));
+        clock.advance(Duration.ofSeconds(1));
+        pending.supplyWithCertificatesHeld(() -> {
+            assertEquals(Optional.empty(), pending.issuedCertificateWithoutWaiting(arn, REGION));
+            assertEquals(Optional.empty(), pending.issuedCertificateWithoutWaiting(arn, REGION));
+            assertEquals(1, issued.getCount(), "the worker waits for the monitor");
+            return null;
+        });
+
+        assertTrue(issued.await(10, TimeUnit.SECONDS));
+        assertChainsToTheCa(pending.issuedCertificateWithoutWaiting(arn, REGION).orElseThrow());
+    }
+
+    @Test
+    void aHandshakeIsGivenNoCertificateThatIsRevokedOrGone() {
+        Certificate certificate = service.requestCertificate("gone.example.test", List.of(), ValidationMethod.DNS,
+                null, KeyAlgorithm.EC_prime256v1, null, new CertificateOptions(null, "ENABLED"), Map.of(), REGION);
+        String arn = certificate.getArn();
+        assertEquals(arn, service.issuedCertificateWithoutWaiting(arn, REGION).orElseThrow().getArn());
+
+        service.revokeCertificate(arn, RevocationReason.KEY_COMPROMISE, REGION);
+        assertEquals(Optional.empty(), service.issuedCertificateWithoutWaiting(arn, REGION));
+        service.deleteCertificate(arn, REGION);
+        assertEquals(Optional.empty(), service.issuedCertificateWithoutWaiting(arn, REGION));
+        assertEquals(Optional.empty(), service.issuedCertificateWithoutWaiting(arn, "eu-west-1"));
+    }
+
     private AcmService newService(int validationWaitSeconds) {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");

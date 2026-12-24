@@ -68,22 +68,10 @@ public class CertificateReferenceResolver {
      * repeat an account-sensitive lookup after the request context has ended.
      */
     public CertificateMaterial publishedMaterial(String ownerArn, String region, String certificateArn) {
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(ownerArn);
-        AwsArnUtils.Arn certificate = AwsArnUtils.parse(certificateArn);
-        if (owner.accountId().isBlank() || !owner.accountId().equals(certificate.accountId())
-                || !owner.partition().equals(certificate.partition())) {
-            throw missingCertificate();
-        }
-        return RequestScopes.callAs(owner.accountId(), region, () -> {
+        AwsArnUtils.Arn certificate = certificateOfOwner(ownerArn, certificateArn);
+        return RequestScopes.callAs(certificate.accountId(), region, () -> {
             if ("iam".equals(certificate.service()) && iamService != null) {
-                return iamService.supplyWithServerCertificatesHeld(() -> {
-                    ServerCertificate stored = iamServerCertificate(certificate, certificateArn)
-                            .orElseGet(() -> iamService.listServerCertificates(null).stream()
-                                    .filter(value -> value.getFormerArns().contains(certificateArn))
-                                    .findFirst().orElseThrow(CertificateReferenceResolver::missingCertificate));
-                    return new CertificateMaterial(certificateArn, stored.getCertificateBody(),
-                            stored.getPrivateKey(), stored.getCertificateChain());
-                });
+                return iamService.supplyWithServerCertificatesHeld(() -> iamMaterial(certificate, certificateArn));
             }
             if ("acm".equals(certificate.service()) && acmService != null && region.equals(certificate.region())) {
                 return acmService.supplyWithCertificatesHeld(() -> {
@@ -92,8 +80,7 @@ public class CertificateReferenceResolver {
                         if (!certificateArn.equals(stored.getArn()) || stored.getStatus() != CertificateStatus.ISSUED) {
                             throw missingCertificate();
                         }
-                        return new CertificateMaterial(certificateArn, stored.getCertificateBody(),
-                                stored.getPrivateKey(), stored.getCertificateChain());
+                        return acmMaterial(stored);
                     } catch (AwsException failure) {
                         if ("ResourceNotFoundException".equals(failure.getErrorCode())) {
                             throw missingCertificate();
@@ -104,6 +91,50 @@ public class CertificateReferenceResolver {
             }
             throw missingCertificate();
         });
+    }
+
+    /**
+     * The material of {@link #publishedMaterial} for a TLS handshake. It runs on an event loop, so this takes what is
+     * stored now and never waits for a service that holds the certificates, as one does while it makes a load
+     * balancer's listeners.
+     */
+    public CertificateMaterial materialWithoutWaiting(String ownerArn, String region, String certificateArn) {
+        AwsArnUtils.Arn certificate = certificateOfOwner(ownerArn, certificateArn);
+        return RequestScopes.callAs(certificate.accountId(), region, () -> {
+            if ("iam".equals(certificate.service()) && iamService != null) {
+                return iamMaterial(certificate, certificateArn);
+            }
+            if ("acm".equals(certificate.service()) && acmService != null && region.equals(certificate.region())) {
+                return acmMaterial(acmService.issuedCertificateWithoutWaiting(certificateArn, region)
+                        .orElseThrow(CertificateReferenceResolver::missingCertificate));
+            }
+            throw missingCertificate();
+        });
+    }
+
+    /** The certificate's ARN, if it is one of the owner's account and partition. */
+    private static AwsArnUtils.Arn certificateOfOwner(String ownerArn, String certificateArn) {
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(ownerArn);
+        AwsArnUtils.Arn certificate = AwsArnUtils.parse(certificateArn);
+        if (owner.accountId().isBlank() || !owner.accountId().equals(certificate.accountId())
+                || !owner.partition().equals(certificate.partition())) {
+            throw missingCertificate();
+        }
+        return certificate;
+    }
+
+    private CertificateMaterial iamMaterial(AwsArnUtils.Arn certificate, String certificateArn) {
+        ServerCertificate stored = iamServerCertificate(certificate, certificateArn)
+                .orElseGet(() -> iamService.listServerCertificates(null).stream()
+                        .filter(value -> value.getFormerArns().contains(certificateArn))
+                        .findFirst().orElseThrow(CertificateReferenceResolver::missingCertificate));
+        return new CertificateMaterial(certificateArn, stored.getCertificateBody(), stored.getPrivateKey(),
+                stored.getCertificateChain());
+    }
+
+    private static CertificateMaterial acmMaterial(Certificate stored) {
+        return new CertificateMaterial(stored.getArn(), stored.getCertificateBody(), stored.getPrivateKey(),
+                stored.getCertificateChain());
     }
 
     private static AwsException missingCertificate() {

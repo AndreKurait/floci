@@ -10,6 +10,9 @@ import java.util.Optional;
  */
 public interface ServerNameCertificates {
 
-    /** The certificate that {@code host}, in lower case, is answered with, or empty for a name without one. */
+    /**
+     * The certificate that {@code host}, in lower case, is answered with, or empty for a name without one. Asked in the
+     * handshake, on an event loop: an answer that waits stops every connection of that loop.
+     */
     Optional<CertificateMaterial> certificateOf(String host);
 }
