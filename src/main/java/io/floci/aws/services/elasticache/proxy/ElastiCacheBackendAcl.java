@@ -114,8 +114,8 @@ public final class ElastiCacheBackendAcl {
      * the backend has not been set up, or for a user nobody has authenticated as yet: the next login
      * installs the current rules.
      */
-    synchronized void reapply(String backendHost, int backendPort, String username,
-                              Supplier<String> accessStringSupplier) throws IOException {
+    public synchronized void reapply(String backendHost, int backendPort, String username,
+                                     Supplier<String> accessStringSupplier) throws IOException {
         if (!initialized) {
             return;
         }

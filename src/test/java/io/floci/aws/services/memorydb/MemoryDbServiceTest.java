@@ -37,6 +37,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -545,20 +546,165 @@ class MemoryDbServiceTest {
         assertEquals("InvalidParameterValueException", ex.jsonType());
     }
 
+    /** MemoryDB's guide: open-access is the only ACL that has the default user, and an ACL may have no users. */
     @Test
-    void createAclRequiresDefaultUser() {
-        User userSpec = new User();
-        userSpec.setName("solo");
-        userSpec.setAuthMode(AuthMode.PASSWORD);
-        userSpec.setPasswords(List.of("p"));
-        userSpec.setAccessString("on ~* +@all");
-        service.createUser(userSpec, "us-east-1");
+    void anAclNeedsNeitherTheDefaultUserNorAnyOther() {
+        createUser("solo", "on ~* +@all");
 
-        Acl aclSpec = new Acl();
-        aclSpec.setName("no-default-acl");
-        aclSpec.setUserNames(List.of("solo")); // missing the required "default" user
-        AwsException ex = assertThrows(AwsException.class, () -> service.createAcl(aclSpec, "us-east-1"));
-        assertEquals("DefaultUserRequired", ex.jsonType());
+        assertEquals(List.of("solo"), createAcl("no-default-acl", "solo").getUserNames());
+        assertEquals(List.of(), createAcl("empty-acl").getUserNames());
+    }
+
+    @Test
+    void aClusterWhoseAclHasNoUsersLetsNobodyIn() {
+        createAcl("empty-acl");
+        createCluster("closed", "empty-acl");
+
+        assertTrue(startedWithAuth());
+        assertFalse(service.authenticate("closed", null, ""));
+        assertFalse(service.authenticate("closed", "default", ""));
+    }
+
+    @Test
+    void updateUserChangesWhatItIsGivenAndRefreshesOpenSessions() {
+        createUser("app", "on ~* +@all");
+        createAcl("app-acl", "app");
+        createCluster("c", "app-acl");
+
+        service.updateUser("app", AuthMode.PASSWORD, List.of("new"), null, "us-east-1");
+
+        assertTrue(service.authenticate("c", "app", "new"));
+        assertFalse(service.authenticate("c", "app", "p"));
+        verify(proxyManager, never()).refreshUser(anyString(), anyString());
+
+        User updated = service.updateUser("app", null, null, "on ~app:* +get", "us-east-1");
+
+        assertEquals("on ~app:* +get", updated.getAccessString());
+        assertTrue(service.authenticate("c", "app", "new"));
+        verify(proxyManager).refreshUser(anyString(), eq("app"));
+    }
+
+    @Test
+    void updateUserRefusesTheDefaultUserAnUnknownOneAndMissingCredentials() {
+        createUser("app", "on ~* +@all");
+
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateUser("default", null, null, "on ~* +@all", "us-east-1")));
+        assertEquals("UserNotFoundFault", jsonType(() ->
+                service.updateUser("gone", null, null, "on ~* +@all", "us-east-1")));
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateUser("app", AuthMode.PASSWORD, List.of(), null, "us-east-1")));
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateUser("app", AuthMode.NO_PASSWORD, null, null, "us-east-1")));
+    }
+
+    @Test
+    void updateAclEndsTheSessionsOfUsersItTakesOff() {
+        createUser("stays", "on ~* +@all");
+        createUser("leaves", "on ~* +@all");
+        createUser("comes", "on ~* +@all");
+        createAcl("team", "stays", "leaves");
+        createCluster("c", "team");
+
+        Acl updated = service.updateAcl("team", List.of("comes"), List.of("leaves"), "us-east-1");
+
+        assertEquals(List.of("stays", "comes"), updated.getUserNames());
+        assertTrue(service.authenticate("c", "comes", "p"));
+        assertFalse(service.authenticate("c", "leaves", "p"));
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("leaves"));
+        assertFalse(ended.test("stays"));
+        assertFalse(ended.test("comes"));
+    }
+
+    @Test
+    void updateAclRefusesOpenAccessUnknownUsersAndOnesItHas() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "app");
+
+        assertEquals("InvalidParameterValueException", jsonType(() ->
+                service.updateAcl("open-access", List.of("app"), List.of(), "us-east-1")));
+        assertEquals("ACLNotFoundFault", jsonType(() ->
+                service.updateAcl("gone", List.of("app"), List.of(), "us-east-1")));
+        assertEquals("UserNotFoundFault", jsonType(() ->
+                service.updateAcl("team", List.of("gone"), List.of(), "us-east-1")));
+        assertEquals("DuplicateUserNameFault", jsonType(() ->
+                service.updateAcl("team", List.of("app"), List.of(), "us-east-1")));
+    }
+
+    @Test
+    void aClusterThatGetsAnAclOfItsOwnRequiresSigningIn() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "app");
+        createCluster("c", "open-access");
+        Cluster changes = new Cluster();
+        changes.setAclName("team");
+
+        Cluster updated = service.updateCluster("c", changes, "us-east-1");
+
+        assertEquals("team", updated.getAclName());
+        assertFalse(service.authenticate("c", null, ""));
+        assertTrue(service.authenticate("c", "app", "p"));
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("default"), "a session that never signed in must not go on");
+        assertTrue(ended.test("app"), "open access took any password for a member's name");
+        changes.setAclName("gone");
+        assertEquals("ACLNotFoundFault", jsonType(() -> service.updateCluster("c", changes, "us-east-1")));
+        assertEquals("team", service.getCluster("c", "us-east-1").getAclName());
+    }
+
+    @Test
+    void settingsPutBackFromOpenAccessEndEverySession() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "app");
+        createCluster("c", "open-access");
+        Cluster held = new Cluster();
+        held.setAclName("team");
+
+        service.restoreSettings("c", held, "us-east-1");
+
+        assertTrue(endedSessions(true).test("app"));
+    }
+
+    private User createUser(String name, String accessString) {
+        User user = new User();
+        user.setName(name);
+        user.setAuthMode(AuthMode.PASSWORD);
+        user.setPasswords(List.of("p"));
+        user.setAccessString(accessString);
+        return service.createUser(user, "us-east-1");
+    }
+
+    private Acl createAcl(String name, String... users) {
+        Acl acl = new Acl();
+        acl.setName(name);
+        acl.setUserNames(List.of(users));
+        return service.createAcl(acl, "us-east-1");
+    }
+
+    private void createCluster(String name, String acl) {
+        Cluster cluster = new Cluster();
+        cluster.setName(name);
+        cluster.setAclName(acl);
+        service.createCluster(cluster, "us-east-1");
+    }
+
+    private boolean startedWithAuth() {
+        ArgumentCaptor<Boolean> authRequired = ArgumentCaptor.forClass(Boolean.class);
+        verify(proxyManager).startProxy(anyString(), authRequired.capture(), anyInt(), anyString(), anyInt(), any());
+        return authRequired.getValue();
+    }
+
+    /** Whose sessions the one ACL change so far ended; it left the cluster requiring sign-in or not. */
+    @SuppressWarnings("unchecked")
+    private Predicate<String> endedSessions(boolean authRequired) {
+        ArgumentCaptor<Predicate<String>> ended = ArgumentCaptor.forClass(Predicate.class);
+        verify(proxyManager).aclChanged(anyString(), eq(authRequired), ended.capture());
+        return ended.getValue();
+    }
+
+    private static String jsonType(Executable call) {
+        return assertThrows(AwsException.class, call).jsonType();
     }
 
     @Test

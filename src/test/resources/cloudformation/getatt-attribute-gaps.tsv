@@ -43,6 +43,8 @@ AWS::Logs::DeliverySource	Status	AWS gives it for selected log types only; Floci
 AWS::Logs::DeliverySource	StatusReason	AWS gives it for selected log types only; Floci keeps none
 AWS::Logs::LogGroup	LogGroupArn	added to AWS's schema next to Arn; not set yet, closable by setting the same ARN Arn already gives
 AWS::MWAA::Environment	CeleryExecutorQueue	Floci runs every task in one container with LocalExecutor, so there is no Celery queue
+AWS::MemoryDB::Cluster	ParameterGroupStatus	DescribeClusters does not return it either
+AWS::MemoryDB::SubnetGroup	SupportedNetworkTypes	DescribeSubnetGroups does not return it either
 AWS::NetworkFirewall::Firewall	TransitGatewayAttachmentId	Floci attaches no firewall to a transit gateway
 AWS::OpenSearchService::Domain	DomainEndpointV2	Floci serves a domain at one address, over IPv4
 AWS::OpenSearchService::Domain	ServiceSoftwareOptions	Floci has no service software releases

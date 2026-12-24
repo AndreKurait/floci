@@ -18,6 +18,7 @@ order:
   - AWS::AmazonMQ
   - AWS::APS
   - AWS::MSK
+  - AWS::MemoryDB
   - AWS::SNS
   - AWS::SES
   - AWS::DynamoDB
@@ -234,6 +235,7 @@ service_labels:
   AWS::DMS: Database Migration Service
   AWS::APS: Managed Service for Prometheus
   AWS::ElasticBeanstalk: Elastic Beanstalk
+  AWS::MemoryDB: MemoryDB
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -275,6 +277,11 @@ notes:
   AWS::AmazonMQ::Broker: '`Ref` returns the ID; the stack waits until the broker is `RUNNING`; only RabbitMQ in one instance; an update leaves the administrator in `Users` and what the template drops'
   AWS::AmazonMQ::Configuration: '`Ref` returns the ID; other `Data` is another revision, and `Description` is kept with it; an update leaves the data that the template drops'
   AWS::MSK::BatchScramSecret: '`Ref` returns the cluster''s ARN; an update leaves the cluster exactly the secrets in `SecretArnList`, and a delete none'
+  AWS::MemoryDB::ACL: '`Ref` returns the name; a user that an update takes off loses its open connections'
+  AWS::MemoryDB::Cluster: '`Ref` returns the name; starts a real Valkey container unless MemoryDB is in mock mode; settings that the template drops stay'
+  AWS::MemoryDB::ParameterGroup: '`Ref` returns the name; a parameter that the template drops keeps its value'
+  AWS::MemoryDB::SubnetGroup: '`Ref` returns the name; `SupportedNetworkTypes` is not returned'
+  AWS::MemoryDB::User: '`Ref` returns the name; an update applies a changed access string to open connections, and a dropped `AccessString` or `AuthenticationMode` stays'
   AWS::MSK::Cluster: 'the stack waits until the cluster is `ACTIVE`; a change of a setting restarts its broker, which keeps its topics; an update leaves what the template drops'
   AWS::MSK::Configuration: 'other `ServerProperties` or another `Description` is another revision'
   AWS::MSK::ServerlessCluster: 'the stack waits until the cluster is `ACTIVE`'

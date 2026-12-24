@@ -143,6 +143,81 @@ class AbstractRedisAuthProxyReauthenticationTest {
     }
 
     @Test
+    void endingAUsersConnectionsLeavesTheOthersOpen() throws Exception {
+        start(true);
+        try (Socket app = client(); Socket appBackend = signIn(app, "app", "app-secret");
+             Socket reader = client(); Socket readerBackend = signIn(reader, "reader", "reader-secret")) {
+            proxy.closeConnections("reader"::equals);
+
+            assertEquals(-1, reader.getInputStream().read());
+            assertEquals(-1, readerBackend.getInputStream().read());
+            assertOpen(app, appBackend);
+        }
+    }
+
+    @Test
+    void aConnectionThatSignedInAgainEndsWithItsNewUserAlone() throws Exception {
+        start(true);
+        try (Socket client = client(); Socket backend = signIn(client, "app", "app-secret")) {
+            send(client, "AUTH", "reader", "reader-secret");
+            received(backend);
+            reply(backend, "+OK\r\n");
+            assertEquals("+OK", line(client));
+
+            proxy.closeConnections("app"::equals);
+            assertOpen(client, backend);
+            proxy.closeConnections("reader"::equals);
+            assertEquals(-1, client.getInputStream().read());
+        }
+    }
+
+    @Test
+    void aRefusedSignInLeavesAConnectionToTheUserItRunsAs() throws Exception {
+        start(true);
+        try (Socket client = client(); Socket backend = signIn(client, "app", "app-secret")) {
+            send(client, "AUTH", "reader", "wrong-secret");
+            received(backend);
+            reply(backend, "-WRONGPASS\r\n");
+            assertEquals("-WRONGPASS", line(client));
+
+            proxy.closeConnections("reader"::equals);
+            assertOpen(client, backend);
+            proxy.closeConnections("app"::equals);
+            assertEquals(-1, client.getInputStream().read());
+        }
+    }
+
+    @Test
+    void aSignInInsideATransactionEndsTheConnectionWithEitherUser() throws Exception {
+        for (String ended : List.of("app", "reader")) {
+            start(true);
+            try (Socket client = client(); Socket backend = signIn(client, "app", "app-secret")) {
+                send(client, "MULTI");
+                send(client, "AUTH", "reader", "reader-secret");
+                received(backend);
+                received(backend);
+
+                proxy.closeConnections(ended::equals);
+                assertEquals(-1, client.getInputStream().read(), ended);
+            }
+            stop();
+        }
+    }
+
+    @Test
+    void endingConnectionsEndsTheOnesStillSigningIn() throws Exception {
+        start(true);
+        try (Socket client = client()) {
+            send(client, "HELLO", "3");
+            line(client);
+
+            proxy.closeConnections("reader"::equals);
+
+            assertEquals(-1, client.getInputStream().read());
+        }
+    }
+
+    @Test
     void anIamConnectionIsClosed12HoursAfterItSignedIn() throws Exception {
         start(true);
         try (Socket client = client(); Socket backend = signIn(client, "iam-user", "token-1")) {

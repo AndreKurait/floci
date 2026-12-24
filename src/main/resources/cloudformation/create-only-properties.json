@@ -1588,6 +1588,32 @@
     "NetworkConfiguration/SubnetIds",
     "EndpointManagement"
   ],
+  "AWS::MemoryDB::ACL": [
+    "ACLName"
+  ],
+  "AWS::MemoryDB::Cluster": [
+    "ClusterName",
+    "DataTiering",
+    "KmsKeyId",
+    "MultiRegionClusterName",
+    "NetworkType",
+    "Port",
+    "SnapshotArns",
+    "SnapshotName",
+    "SubnetGroupName",
+    "TLSEnabled"
+  ],
+  "AWS::MemoryDB::ParameterGroup": [
+    "Description",
+    "Family",
+    "ParameterGroupName"
+  ],
+  "AWS::MemoryDB::SubnetGroup": [
+    "SubnetGroupName"
+  ],
+  "AWS::MemoryDB::User": [
+    "UserName"
+  ],
   "AWS::Neptune::DBCluster": [
     "AvailabilityZones",
     "DBClusterIdentifier",

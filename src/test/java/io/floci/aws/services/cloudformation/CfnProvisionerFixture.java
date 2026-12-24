@@ -208,6 +208,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.MemoryDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MskCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.NeptuneCfnProvisioner;
@@ -360,6 +361,8 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
+import io.floci.aws.services.memorydb.MemoryDbParameterGroupService;
+import io.floci.aws.services.memorydb.MemoryDbService;
 import io.floci.aws.services.msk.MskScramSecretsService;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.mwaa.MwaaKmsKey;
@@ -750,6 +753,8 @@ final class CfnProvisionerFixture {
             discovered.add(new S3TablesTableCfnProvisioner(mock(S3TablesService.class), mock(CfnResourceAccess.class)));
             discovered.add(new S3TablesPolicyCfnProvisioner(
                     mock(S3TablesService.class), mock(CfnResourceAccess.class)));
+            discovered.add(new MemoryDbCfnProvisioner(
+                    mock(MemoryDbService.class), mock(MemoryDbParameterGroupService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

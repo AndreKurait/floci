@@ -10,6 +10,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /**
  * Registry of all active MemoryDB auth proxies. One proxy instance per cluster.
@@ -46,6 +47,22 @@ public class MemoryDbProxyManager implements ShutdownHook {
         } catch (IOException | RuntimeException e) {
             throw new RuntimeException("Failed to start proxy for cluster " + clusterName
                     + " on port " + proxyPort, e);
+        }
+    }
+
+    /** As {@link MemoryDbAuthProxy#aclChanged}, for a cluster that has a proxy. */
+    public void aclChanged(String clusterName, boolean authRequired, Predicate<String> ended) {
+        MemoryDbAuthProxy proxy = proxies.get(clusterName);
+        if (proxy != null) {
+            proxy.aclChanged(authRequired, ended);
+        }
+    }
+
+    /** As {@link MemoryDbAuthProxy#refreshUser}, for a cluster that has a proxy. */
+    public void refreshUser(String clusterName, String username) {
+        MemoryDbAuthProxy proxy = proxies.get(clusterName);
+        if (proxy != null) {
+            proxy.refreshUser(username);
         }
     }
 

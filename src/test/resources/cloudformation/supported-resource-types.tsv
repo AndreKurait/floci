@@ -345,6 +345,11 @@ AWS::MSK::Cluster	MskCfnProvisioner
 AWS::MSK::Configuration	MskCfnProvisioner
 AWS::MSK::ServerlessCluster	MskCfnProvisioner
 AWS::MWAA::Environment	MwaaCfnProvisioner
+AWS::MemoryDB::ACL	MemoryDbCfnProvisioner
+AWS::MemoryDB::Cluster	MemoryDbCfnProvisioner
+AWS::MemoryDB::ParameterGroup	MemoryDbCfnProvisioner
+AWS::MemoryDB::SubnetGroup	MemoryDbCfnProvisioner
+AWS::MemoryDB::User	MemoryDbCfnProvisioner
 AWS::Neptune::DBCluster	NeptuneCfnProvisioner
 AWS::Neptune::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner
 AWS::Neptune::DBInstance	NeptuneCfnProvisioner

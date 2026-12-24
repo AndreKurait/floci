@@ -160,7 +160,6 @@ class MemoryDbIntegrationTest {
             .then()
                 .statusCode(200);
 
-        // An ACL must include the built-in "default" user (DefaultUserRequired otherwise).
         memorydb("CreateACL", "{"
                 + "\"ACLName\":\"" + AUTH_ACL + "\","
                 + "\"UserNames\":[\"default\",\"" + AUTH_USER + "\",\"" + READER_USER + "\"]}")

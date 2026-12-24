@@ -35,6 +35,19 @@ token is closed 12 hours after it signed in unless it sends a new token, and IAM
 refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 [IAM connection lifetime and transactions](elasticache.md#iam-connection-lifetime-and-transactions)).
 
+### Changes to users and ACLs
+
+`UpdateUser`, `UpdateACL` and an `UpdateCluster` that names another ACL apply to a running cluster, as the
+[MemoryDB guide](https://docs.aws.amazon.com/memorydb/latest/devguide/clusters.acls.html) describes:
+
+- "Any open connections belonging to a user removed from an ACL are ended by this command." The same holds for the users
+  who are not in a cluster's new ACL, and for connections that never signed in when an `open-access` cluster gets an
+  ACL of its own.
+- A changed user keeps its open connections. They run with the new access string at once, or are closed when the backend
+  does not take it. A changed password counts from the next sign-in on.
+- An ACL may have no users. A cluster with such an ACL lets nobody in.
+- The `default` user and the `open-access` ACL cannot be changed.
+
 ## Supported Management Actions
 
 <!-- floci:actions:start -->
@@ -42,14 +55,16 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | --- | --- |
 | `CreateCluster` | Start a new MemoryDB (Redis/Valkey) cluster |
 | `DescribeClusters` | List clusters and their connection info |
-| `UpdateCluster` | Update mutable cluster attributes (e.g. description) |
+| `UpdateCluster` | Change a cluster's settings; another ACL applies at once |
 | `DeleteCluster` | Stop and remove a cluster |
-| `CreateUser` | - |
-| `DescribeUsers` | - |
-| `DeleteUser` | - |
-| `CreateACL` | - |
-| `DescribeACLs` | - |
-| `DeleteACL` | - |
+| `CreateUser` | Create a user with passwords or IAM authentication |
+| `DescribeUsers` | List users, the `default` one included |
+| `UpdateUser` | Change a user's access string or how it signs in |
+| `DeleteUser` | Delete a user |
+| `CreateACL` | Create an ACL, with or without users |
+| `DescribeACLs` | List ACLs, `open-access` included |
+| `UpdateACL` | Add users to an ACL and take others off it |
+| `DeleteACL` | Delete an ACL no cluster has |
 | `CreateSubnetGroup` | Create a subnet group from subnets of one VPC |
 | `DescribeSubnetGroups` | List subnet groups, the `default` one included |
 | `UpdateSubnetGroup` | Change a subnet group's description or subnets |
@@ -126,7 +141,8 @@ Documented and recorded values override conflicting compatibility-source values.
 This is a bounded metadata catalog, with some source-derived descriptions and
 minimum engine versions; it is not a complete, independently verified AWS catalog.
 An unavailable stored catalog version fails explicitly instead of changing defaults.
-Parameter groups are not attached to clusters and do not configure running engines.
+A cluster keeps and returns the name of its parameter group, which must exist, but the group does not
+configure the running engine and can be deleted while a cluster names it.
 `maxmemory-clients` is a source-derived local extension. In a November 2026
 `us-east-1` probe, MemoryDB's Redis 7 and Valkey 7 parameter groups rejected that
 parameter as unknown. Its local text domain is not an AWS value-validation claim.
@@ -142,6 +158,16 @@ collection requests on `*`. Create itself uses `*`; a tagged create additionally
 requires `memorydb:TagResource` on the lowercase ARN that will be stored.
 Resource-tag conditions read current scoped tags without creating or migrating
 records. Authorization and the subsequent mutation are separate operations.
+
+## CloudFormation
+
+A stack makes `AWS::MemoryDB::Cluster`, `User`, `ACL`, `SubnetGroup` and `ParameterGroup`. `Ref` is the name of each.
+
+- A setting, user list, password or parameter that a template drops keeps its value.
+- A user's passwords stay in memory while its stack updates it. The stored stack holds only their digests.
+- A cluster's `Port`, `KmsKeyId`, `DataTiering`, `NetworkType`, `IpDiscovery`, `SnapshotArns`, `SnapshotName`,
+  `FinalSnapshotName` and `MultiRegionClusterName` are ignored.
+- `AWS::MemoryDB::MultiRegionCluster` makes nothing.
 
 ## Request bodies
 

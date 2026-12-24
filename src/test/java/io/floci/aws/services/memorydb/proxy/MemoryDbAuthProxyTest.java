@@ -8,9 +8,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -147,6 +152,96 @@ class MemoryDbAuthProxyTest {
         assertFalse(proxy.signsInWithIam("reader"));
     }
 
+    @Test
+    void aChangedAccessStringReachesTheBackendUserOfOpenSessions() throws Exception {
+        Map<String, String> accessStrings = new ConcurrentHashMap<>(Map.of("reader", "on ~app:* -@all +get"));
+        MemoryDbAuthProxy proxy = proxy(true, accessStrings);
+        initialize(proxy, "reader");
+        int before = backend.commands().size();
+
+        accessStrings.put("reader", "on ~other:* -@all +ping");
+        proxy.refreshUser("reader");
+        proxy.refreshUser("nobody-signed-in-as");
+
+        List<List<String>> commands = backend.commands().subList(before, backend.commands().size());
+        assertEquals(2, commands.size(), commands.toString());
+        assertEquals("AUTH", commands.get(0).getFirst());
+        assertEquals(List.of("ACL", "SETUSER", "reader", "reset", "on", "~other:*", "-@all", "+ping"),
+                commands.get(1).subList(0, 8));
+    }
+
+    @Test
+    void sessionsEndWhenTheBackendDoesNotTakeTheirNewAccessString() throws Exception {
+        AtomicBoolean refuses = new AtomicBoolean();
+        try (FakeRespServer refusing = new FakeRespServer(command -> refuses.get() && command.contains("SETUSER")
+                ? "-ERR\r\n" : "+OK\r\n")) {
+            MemoryDbAuthProxy proxy = proxy(refusing.port(), true, Map.of("reader", "on ~app:* -@all +get"));
+            int port = start(proxy);
+            try (Socket client = signIn(port, "reader")) {
+                refuses.set(true);
+                proxy.refreshUser("reader");
+
+                assertEquals(-1, client.getInputStream().read());
+            } finally {
+                proxy.stop();
+            }
+        }
+    }
+
+    @Test
+    void anAclChangeEndsTheSessionsItNamesAndDecidesWhetherNewOnesMustSignIn() throws Exception {
+        MemoryDbAuthProxy proxy = proxy(true, Map.of("reader", "on ~* +@all", "writer", "on ~* +@all"));
+        int port = start(proxy);
+        try (Socket reader = signIn(port, "reader"); Socket writer = signIn(port, "writer")) {
+            proxy.aclChanged(false, "reader"::equals);
+
+            assertEquals(-1, reader.getInputStream().read());
+            send(writer, "PING");
+            assertEquals("+OK", line(writer));
+            assertFalse(proxy.authRequired());
+            proxy.aclChanged(true, user -> false);
+            assertTrue(proxy.authRequired());
+        } finally {
+            proxy.stop();
+        }
+    }
+
+    private static int start(MemoryDbAuthProxy proxy) throws IOException {
+        int port;
+        try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            port = free.getLocalPort();
+        }
+        proxy.start(port);
+        return port;
+    }
+
+    private static Socket signIn(int port, String username) throws IOException {
+        Socket client = new Socket(InetAddress.getLoopbackAddress(), port);
+        client.setSoTimeout(5_000);
+        send(client, "AUTH", username, "secret");
+        assertEquals("+OK", line(client));
+        return client;
+    }
+
+    private static void send(Socket client, String... command) throws IOException {
+        StringBuilder request = new StringBuilder("*" + command.length + "\r\n");
+        for (String argument : command) {
+            request.append(FakeRespServer.bulk(argument));
+        }
+        client.getOutputStream().write(request.toString().getBytes(StandardCharsets.UTF_8));
+        client.getOutputStream().flush();
+    }
+
+    private static String line(Socket client) throws IOException {
+        StringBuilder line = new StringBuilder();
+        int value;
+        while ((value = client.getInputStream().read()) != '\r' && value != -1) {
+            line.append((char) value);
+        }
+        client.getInputStream().read();
+        return line.toString();
+    }
+
     private void initialize(MemoryDbAuthProxy proxy, String username) throws IOException {
         try (Socket socket = new Socket("localhost", backend.port())) {
             proxy.initializeBackend(socket, username);
@@ -154,7 +249,11 @@ class MemoryDbAuthProxyTest {
     }
 
     private MemoryDbAuthProxy proxy(boolean ownAcl, Map<String, String> accessStrings) {
-        return new MemoryDbAuthProxy("cluster", true, "localhost", backend.port(),
+        return proxy(backend.port(), ownAcl, accessStrings);
+    }
+
+    private static MemoryDbAuthProxy proxy(int backendPort, boolean ownAcl, Map<String, String> accessStrings) {
+        return new MemoryDbAuthProxy("cluster", true, "localhost", backendPort,
                 new MemoryDbAuthProxy.AuthValidator() {
                     @Override
                     public boolean authenticate(String username, String secret) {

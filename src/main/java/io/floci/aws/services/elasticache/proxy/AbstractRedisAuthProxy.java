@@ -20,10 +20,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /**
  * Shared TCP auth-proxy skeleton for the Redis (RESP) wire protocol. Intercepts the
@@ -307,6 +309,22 @@ public abstract class AbstractRedisAuthProxy {
         }
     }
 
+    /**
+     * Closes the connections of the users {@code ended} names, and those still signing in, which may have been checked
+     * before whatever ends them. New ones go on being accepted.
+     */
+    protected void closeConnections(Predicate<String> ended) {
+        synchronized (connections) {
+            handshakingClients.forEach(this::closeQuietly);
+            for (Connection connection : connections) {
+                if (connection.users.stream().anyMatch(ended)) {
+                    closeQuietly(connection.client);
+                    closeQuietly(connection.backend);
+                }
+            }
+        }
+    }
+
     private void acceptLoop(ServerSocket serverSocket) {
         while (running) {
             try {
@@ -508,7 +526,7 @@ public abstract class AbstractRedisAuthProxy {
     private void bridgeCommand(Socket client, InputStream input, String[] command, String username,
                                boolean signedIn) throws IOException {
         Socket backend = new Socket(backendHost, backendPort);
-        Connection connection = new Connection(client, backend, signedIn && signsInWithIam(username));
+        Connection connection = new Connection(client, backend, username, signedIn && signsInWithIam(username));
         try {
             synchronized (connections) {
                 if (!running) {
@@ -668,6 +686,8 @@ public abstract class AbstractRedisAuthProxy {
     private final class Connection {
         private final Socket client;
         private final Socket backend;
+        /** Whom the connection runs as; while it signs in again, and after it did in a transaction, one of these. */
+        private final Set<String> users = new CopyOnWriteArraySet<>();
         private final ReentrantLock lock = new ReentrantLock();
         private final Condition changed = lock.newCondition();
         private boolean relayFinished;
@@ -675,9 +695,10 @@ public abstract class AbstractRedisAuthProxy {
         private boolean iam;
         private long signedInAt;
 
-        private Connection(Socket client, Socket backend, boolean iam) {
+        private Connection(Socket client, Socket backend, String username, boolean iam) {
             this.client = client;
             this.backend = backend;
+            this.users.add(userOrDefault(username));
             this.iam = iam;
             this.signedInAt = nanoTime.getAsLong();
         }
@@ -807,12 +828,19 @@ public abstract class AbstractRedisAuthProxy {
                 // cannot be queued, which also aborts the transaction, and the refusal keeps its place.
                 return List.of("MULTI");
             }
+            String user = userOrDefault(username);
+            // Before the check, so that closeConnections finds the user a connection is about to run as.
+            boolean switches = connection.users.add(user);
             List<String> credentials = authenticate(username, signIn.password(), sourceAddress(connection.client))
                     ? switchTo(username) : null;
             if (credentials == null) {
+                if (switches) {
+                    connection.users.remove(user);
+                }
                 return signIn.relayed(refusedCredentials());
             }
             if (!transaction) {
+                connection.users.retainAll(Set.of(user));
                 connection.signedIn(iam);
             }
             return signIn.relayed(credentials);

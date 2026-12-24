@@ -8,6 +8,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.Socket;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -17,10 +18,11 @@ import java.util.function.Supplier;
  * the shared AUTH-handling and relay logic, reused here because MemoryDB speaks the same
  * Redis wire protocol as ElastiCache.
  *
- * <p>Whether authentication is required at all is decided up front from the cluster's
- * ACL: a cluster bound to {@code open-access} (or any ACL whose users require no
- * password) is created with {@code requireAuth = false}, in which case a client need not
- * sign in, and an {@code open-access} cluster is a straight relay.
+ * <p>Whether authentication is required at all is decided from the cluster's ACL when the
+ * proxy starts and when the ACL changes ({@link #aclChanged}): a cluster bound to
+ * {@code open-access} (or an ACL whose users all require no password) has
+ * {@code requireAuth = false}, in which case a client need not sign in, and an
+ * {@code open-access} cluster is a straight relay.
  *
  * <p>A cluster bound to an ACL of its own runs each connection as a private backend ACL user
  * that carries the signed-in user's access string, as an ElastiCache cache with user groups does,
@@ -32,7 +34,7 @@ public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
     /** The access string of an open-access cluster's sessions, before the restricted commands come off it. */
     private static final String ALL_PERMISSIONS = "on ~* &* +@all";
 
-    private final boolean requireAuth;
+    private volatile boolean requireAuth;
     private final AuthValidator authValidator;
     private final ElastiCacheBackendAcl backendAcl = new ElastiCacheBackendAcl();
 
@@ -42,6 +44,29 @@ public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
         super(LOG, "MemoryDB", "memorydb", clusterName, backendHost, backendPort);
         this.requireAuth = authRequired;
         this.authValidator = authValidator;
+    }
+
+    /**
+     * Follows the cluster's ACL once a change to it, or to which one it is, is stored: a new connection is checked
+     * against it, and the open ones of the users {@code ended} names are closed.
+     */
+    public void aclChanged(boolean authRequired, Predicate<String> ended) {
+        requireAuth = authRequired;
+        closeConnections(ended);
+    }
+
+    /**
+     * Has the open sessions of {@code username} run with its access string of now. They are closed when the backend
+     * does not take it, so none goes on with rights the user has lost.
+     */
+    public void refreshUser(String username) {
+        try {
+            backendAcl.reapply(backendHost(), backendPort(), username, accessString(username));
+        } catch (IOException e) {
+            LOG.warnv(e, "Could not apply the new access string of user {0} to its open sessions: closing them",
+                    username);
+            closeConnections(username::equals);
+        }
     }
 
     @Override

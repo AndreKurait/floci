@@ -80,9 +80,11 @@ public class MemoryDbHandler {
                 case "DeleteCluster" -> () -> handleDeleteCluster(request, region);
                 case "CreateUser" -> () -> handleCreateUser(request, region);
                 case "DescribeUsers" -> () -> handleDescribeUsers(request, region);
+                case "UpdateUser" -> () -> handleUpdateUser(request, region);
                 case "DeleteUser" -> () -> handleDeleteUser(request, region);
                 case "CreateACL" -> () -> handleCreateAcl(request, region);
                 case "DescribeACLs" -> () -> handleDescribeAcls(request, region);
+                case "UpdateACL" -> () -> handleUpdateAcl(request, region);
                 case "DeleteACL" -> () -> handleDeleteAcl(request, region);
                 case "CreateSubnetGroup" -> () -> handleCreateSubnetGroup(request, region);
                 case "DescribeSubnetGroups" -> () -> handleDescribeSubnetGroups(request, region);
@@ -115,16 +117,12 @@ public class MemoryDbHandler {
     }
 
     private Response handleCreateCluster(JsonNode request, String region) {
-        Cluster spec = new Cluster();
+        Cluster spec = clusterSettings(request);
         spec.setName(text(request, "ClusterName"));
-        spec.setDescription(text(request, "Description"));
-        spec.setNodeType(text(request, "NodeType"));
-        if (request.hasNonNull("NumShards")) {
-            spec.setNumberOfShards(JsonNodes.asInt(request.get("NumShards"), 0));
-        }
-        spec.setEngine(text(request, "Engine"));
-        spec.setEngineVersion(text(request, "EngineVersion"));
-        spec.setAclName(text(request, "ACLName"));
+        spec.setNumberOfShards(JsonNodes.asInt(request.path("NumShards"), 0));
+        spec.setNumberOfReplicasPerShard(number(request, "NumReplicasPerShard"));
+        spec.setAutoMinorVersionUpgrade(request.hasNonNull("AutoMinorVersionUpgrade")
+                ? JsonBooleanCoercion.checked(request.path("AutoMinorVersionUpgrade")) : null);
         spec.setSubnetGroupName(text(request, "SubnetGroupName"));
         spec.setTlsEnabled(JsonBooleanCoercion.checked(request.path("TLSEnabled")));
         spec.setTags(parseTags(request.path("Tags")));
@@ -132,6 +130,29 @@ public class MemoryDbHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Cluster", clusterNode(created));
         return Response.ok(response).build();
+    }
+
+    /** The settings that CreateCluster and UpdateCluster take under the same names. */
+    private Cluster clusterSettings(JsonNode request) {
+        Cluster settings = new Cluster();
+        settings.setDescription(text(request, "Description"));
+        settings.setNodeType(text(request, "NodeType"));
+        settings.setEngine(text(request, "Engine"));
+        settings.setEngineVersion(text(request, "EngineVersion"));
+        settings.setAclName(text(request, "ACLName"));
+        settings.setParameterGroupName(text(request, "ParameterGroupName"));
+        settings.setSecurityGroupIds(request.hasNonNull("SecurityGroupIds")
+                ? parseStringList(request.path("SecurityGroupIds")) : null);
+        settings.setMaintenanceWindow(text(request, "MaintenanceWindow"));
+        settings.setSnapshotWindow(text(request, "SnapshotWindow"));
+        settings.setSnapshotRetentionLimit(number(request, "SnapshotRetentionLimit"));
+        settings.setSnsTopicArn(text(request, "SnsTopicArn"));
+        settings.setSnsTopicStatus(text(request, "SnsTopicStatus"));
+        return settings;
+    }
+
+    private static Integer number(JsonNode request, String field) {
+        return request.hasNonNull(field) ? JsonNodes.asInt(request.get(field), 0) : null;
     }
 
     private record Paging(int limit, String nextToken) { }
@@ -173,7 +194,10 @@ public class MemoryDbHandler {
     }
 
     private Response handleUpdateCluster(JsonNode request, String region) {
-        Cluster updated = service.updateCluster(text(request, "ClusterName"), text(request, "Description"), region);
+        Cluster changes = clusterSettings(request);
+        changes.setNumberOfShards(JsonNodes.asInt(request.path("ShardConfiguration").path("ShardCount"), 0));
+        changes.setNumberOfReplicasPerShard(number(request.path("ReplicaConfiguration"), "ReplicaCount"));
+        Cluster updated = service.updateCluster(text(request, "ClusterName"), changes, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Cluster", clusterNode(updated));
         return Response.ok(response).build();
@@ -214,6 +238,19 @@ public class MemoryDbHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleUpdateUser(JsonNode request, String region) {
+        JsonNode authNode = request.path("AuthenticationMode");
+        AuthMode authMode = parseAuthMode(authNode);
+        if (authMode == null && authNode.hasNonNull("Passwords")) {
+            authMode = AuthMode.PASSWORD;
+        }
+        User updated = service.updateUser(text(request, "UserName"), authMode,
+                parsePasswords(authNode.path("Passwords")), text(request, "AccessString"), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("User", userNode(updated));
+        return Response.ok(response).build();
+    }
+
     private Response handleDeleteUser(JsonNode request, String region) {
         User deleted = service.deleteUser(text(request, "UserName"), region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -243,6 +280,14 @@ public class MemoryDbHandler {
             arr.add(aclNode(acl));
         }
         putNextToken(response, page);
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateAcl(JsonNode request, String region) {
+        Acl updated = service.updateAcl(text(request, "ACLName"), parseStringList(request.path("UserNamesToAdd")),
+                parseStringList(request.path("UserNamesToRemove")), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("ACL", aclNode(updated));
         return Response.ok(response).build();
     }
 
@@ -324,6 +369,22 @@ public class MemoryDbHandler {
             node.put("SubnetGroupName", cluster.getSubnetGroupName());
         }
         node.put("TLSEnabled", cluster.isTlsEnabled());
+        putText(node, "ParameterGroupName", cluster.getParameterGroupName());
+        putText(node, "MaintenanceWindow", cluster.getMaintenanceWindow());
+        putText(node, "SnapshotWindow", cluster.getSnapshotWindow());
+        putText(node, "SnsTopicArn", cluster.getSnsTopicArn());
+        putText(node, "SnsTopicStatus", cluster.getSnsTopicStatus());
+        if (cluster.getSnapshotRetentionLimit() != null) {
+            node.put("SnapshotRetentionLimit", cluster.getSnapshotRetentionLimit());
+        }
+        if (cluster.getAutoMinorVersionUpgrade() != null) {
+            node.put("AutoMinorVersionUpgrade", cluster.getAutoMinorVersionUpgrade());
+        }
+        if (cluster.getSecurityGroupIds() != null) {
+            ArrayNode groups = node.putArray("SecurityGroups");
+            cluster.getSecurityGroupIds().forEach(id ->
+                    groups.addObject().put("SecurityGroupId", id).put("Status", "active"));
+        }
         node.put("ARN", cluster.getArn());
         if (cluster.getClusterEndpoint() != null) {
             ObjectNode endpoint = node.putObject("ClusterEndpoint");
@@ -331,6 +392,12 @@ public class MemoryDbHandler {
             endpoint.put("Port", cluster.getClusterEndpoint().port());
         }
         return node;
+    }
+
+    private static void putText(ObjectNode node, String name, String value) {
+        if (value != null) {
+            node.put(name, value);
+        }
     }
 
     private ObjectNode userNode(User user) {

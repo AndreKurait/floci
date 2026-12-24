@@ -1447,6 +1447,31 @@
     "a": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:root"}, "Action": "s3tables:GetTableData", "Resource": "*"}]}},
     "b": {"ResourcePolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:root"}, "Action": "s3tables:PutTableData", "Resource": "*"}]}}
   },
+  "MemoryDbAcl": {
+    "type": "AWS::MemoryDB::ACL",
+    "extra": {"U1": {"Type": "AWS::MemoryDB::User", "Properties": {"UserName": "{S}-1", "AccessString": "on ~* +@all", "AuthenticationMode": {"Type": "iam"}}}, "U2": {"Type": "AWS::MemoryDB::User", "Properties": {"UserName": "{S}-2", "AccessString": "on ~* +@all", "AuthenticationMode": {"Type": "iam"}}}, "U3": {"Type": "AWS::MemoryDB::User", "Properties": {"UserName": "{S}-3", "AccessString": "on ~* +@all", "AuthenticationMode": {"Type": "iam"}}}},
+    "fixed": {"ACLName": "{S}"},
+    "a": {"UserNames": [{"Ref": "U1"}, {"Ref": "U2"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"UserNames": [{"Ref": "U2"}, {"Ref": "U3"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "MemoryDbParameterGroup": {
+    "type": "AWS::MemoryDB::ParameterGroup",
+    "fixed": {"ParameterGroupName": "{S}", "Family": "memorydb_valkey7"},
+    "a": {"Parameters": {"maxmemory-policy": "allkeys-lru", "activedefrag": "no"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Parameters": {"maxmemory-policy": "volatile-lru", "activedefrag": "yes"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "MemoryDbSubnetGroup": {
+    "type": "AWS::MemoryDB::SubnetGroup",
+    "fixed": {"SubnetGroupName": "{S}"},
+    "a": {"Description": "one", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "two", "SubnetIds": ["@{SubnetA}", "@{SubnetC}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "MemoryDbUser": {
+    "type": "AWS::MemoryDB::User",
+    "fixed": {"UserName": "{S}"},
+    "a": {"AccessString": "on ~a* +get", "AuthenticationMode": {"Type": "password", "Passwords": ["password-number-one"]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"AccessString": "on ~b* +set", "AuthenticationMode": {"Type": "password", "Passwords": ["password-number-two"]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

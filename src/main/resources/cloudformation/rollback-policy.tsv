@@ -345,6 +345,11 @@ AWS::MSK::Cluster	own
 AWS::MSK::Configuration	own
 AWS::MSK::ServerlessCluster	own
 AWS::MWAA::Environment	own
+AWS::MemoryDB::ACL	own
+AWS::MemoryDB::Cluster	own
+AWS::MemoryDB::ParameterGroup	own
+AWS::MemoryDB::SubnetGroup	own
+AWS::MemoryDB::User	own
 AWS::Neptune::DBCluster	own
 AWS::Neptune::DBClusterParameterGroup	own
 AWS::Neptune::DBInstance	own

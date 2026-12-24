@@ -345,6 +345,11 @@ AWS::MSK::Cluster	engine
 AWS::MSK::Configuration	engine
 AWS::MSK::ServerlessCluster	engine
 AWS::MWAA::Environment	engine
+AWS::MemoryDB::ACL	engine
+AWS::MemoryDB::Cluster	engine
+AWS::MemoryDB::ParameterGroup	engine
+AWS::MemoryDB::SubnetGroup	engine
+AWS::MemoryDB::User	engine
 AWS::Neptune::DBCluster	engine
 AWS::Neptune::DBClusterParameterGroup	engine
 AWS::Neptune::DBInstance	engine

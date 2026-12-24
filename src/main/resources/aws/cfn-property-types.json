@@ -129,6 +129,11 @@
     "AWS::MSK::Configuration": "AWS::MSK::Configuration",
     "AWS::MSK::ServerlessCluster": "AWS::MSK::ServerlessCluster",
     "AWS::MWAA::Environment": "AWS::MWAA::Environment",
+    "AWS::MemoryDB::ACL": "AWS::MemoryDB::ACL",
+    "AWS::MemoryDB::Cluster": "AWS::MemoryDB::Cluster",
+    "AWS::MemoryDB::ParameterGroup": "AWS::MemoryDB::ParameterGroup",
+    "AWS::MemoryDB::SubnetGroup": "AWS::MemoryDB::SubnetGroup",
+    "AWS::MemoryDB::User": "AWS::MemoryDB::User",
     "AWS::Neptune::DBCluster": "AWS::Neptune::DBCluster",
     "AWS::Neptune::DBClusterParameterGroup": "AWS::Neptune::DBClusterParameterGroup",
     "AWS::Neptune::DBInstance": "AWS::Neptune::DBInstance",
@@ -14174,6 +14179,323 @@
     },
     "AWS::MWAA::Environment/WorkerReplacementStrategy": {
       "type": "string"
+    },
+    "AWS::MemoryDB::ACL": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "ACLName": "AWS::MemoryDB::ACL.ACLName",
+        "UserNames": "AWS::MemoryDB::ACL.UserNames",
+        "Arn": "String",
+        "Tags": "AWS::MemoryDB::ACL.Tags"
+      },
+      "required": [
+        "ACLName"
+      ]
+    },
+    "AWS::MemoryDB::ACL.ACLName": {
+      "type": "string",
+      "pattern": "[a-z][a-z0-9\\\\-]*"
+    },
+    "AWS::MemoryDB::ACL.Tags": {
+      "type": "list",
+      "member": "AWS::MemoryDB::ACL/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::ACL.UserNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::ACL/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::MemoryDB::ACL/Tag.Key",
+        "Value": "AWS::MemoryDB::ACL/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::MemoryDB::ACL/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
+    },
+    "AWS::MemoryDB::ACL/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
+    },
+    "AWS::MemoryDB::Cluster": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "AWS::MemoryDB::Cluster.ClusterName",
+        "Description": "String",
+        "MultiRegionClusterName": "String",
+        "Status": "String",
+        "NodeType": "String",
+        "NumShards": "Integer",
+        "NumReplicasPerShard": "Integer",
+        "SubnetGroupName": "String",
+        "SecurityGroupIds": "AWS::MemoryDB::Cluster.SecurityGroupIds",
+        "MaintenanceWindow": "String",
+        "ParameterGroupName": "String",
+        "ParameterGroupStatus": "String",
+        "Port": "Integer",
+        "SnapshotRetentionLimit": "Integer",
+        "SnapshotWindow": "String",
+        "ACLName": "AWS::MemoryDB::Cluster.ACLName",
+        "SnsTopicArn": "String",
+        "SnsTopicStatus": "String",
+        "TLSEnabled": "Boolean",
+        "DataTiering": "AWS::MemoryDB::Cluster/DataTieringStatus",
+        "NetworkType": "AWS::MemoryDB::Cluster/SupportedNetworkTypes",
+        "IpDiscovery": "AWS::MemoryDB::Cluster/SupportedIpDiscoveryTypes",
+        "KmsKeyId": "String",
+        "SnapshotArns": "AWS::MemoryDB::Cluster.SnapshotArns",
+        "SnapshotName": "String",
+        "FinalSnapshotName": "String",
+        "ARN": "String",
+        "Engine": "String",
+        "EngineVersion": "String",
+        "ClusterEndpoint": "AWS::MemoryDB::Cluster/Endpoint",
+        "AutoMinorVersionUpgrade": "Boolean",
+        "Tags": "AWS::MemoryDB::Cluster.Tags"
+      },
+      "required": [
+        "ClusterName",
+        "NodeType",
+        "ACLName"
+      ]
+    },
+    "AWS::MemoryDB::Cluster.ACLName": {
+      "type": "string",
+      "pattern": "[a-zA-Z][a-zA-Z0-9\\-]*"
+    },
+    "AWS::MemoryDB::Cluster.ClusterName": {
+      "type": "string",
+      "pattern": "[a-z][a-z0-9\\-]*"
+    },
+    "AWS::MemoryDB::Cluster.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::MemoryDB::Cluster.SnapshotArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::MemoryDB::Cluster.Tags": {
+      "type": "list",
+      "member": "AWS::MemoryDB::Cluster/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::Cluster/DataTieringStatus": {
+      "type": "string"
+    },
+    "AWS::MemoryDB::Cluster/Endpoint": {
+      "type": "structure",
+      "members": {
+        "Address": "String",
+        "Port": "Integer"
+      }
+    },
+    "AWS::MemoryDB::Cluster/SupportedIpDiscoveryTypes": {
+      "type": "string"
+    },
+    "AWS::MemoryDB::Cluster/SupportedNetworkTypes": {
+      "type": "string"
+    },
+    "AWS::MemoryDB::Cluster/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::MemoryDB::Cluster/Tag.Key",
+        "Value": "AWS::MemoryDB::Cluster/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::MemoryDB::Cluster/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)(?!memorydb:)[a-zA-Z0-9 _\\.\\/=+:\\-@]{1,128}$"
+    },
+    "AWS::MemoryDB::Cluster/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!aws:)(?!memorydb:)[a-zA-Z0-9 _\\.\\/=+:\\-@]{1,256}$"
+    },
+    "AWS::MemoryDB::ParameterGroup": {
+      "type": "structure",
+      "members": {
+        "ParameterGroupName": "String",
+        "Family": "String",
+        "Description": "String",
+        "Tags": "AWS::MemoryDB::ParameterGroup.Tags",
+        "Parameters": "Json",
+        "ARN": "String"
+      },
+      "required": [
+        "ParameterGroupName",
+        "Family"
+      ]
+    },
+    "AWS::MemoryDB::ParameterGroup.Tags": {
+      "type": "list",
+      "member": "AWS::MemoryDB::ParameterGroup/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::ParameterGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::MemoryDB::ParameterGroup/Tag.Key",
+        "Value": "AWS::MemoryDB::ParameterGroup/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::MemoryDB::ParameterGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)(?!memorydb:)[a-zA-Z0-9 _\\.\\/=+:\\-@]{1,128}$"
+    },
+    "AWS::MemoryDB::ParameterGroup/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!aws:)(?!memorydb:)[a-zA-Z0-9 _\\.\\/=+:\\-@]{1,256}$"
+    },
+    "AWS::MemoryDB::SubnetGroup": {
+      "type": "structure",
+      "members": {
+        "SubnetGroupName": "AWS::MemoryDB::SubnetGroup.SubnetGroupName",
+        "Description": "String",
+        "SubnetIds": "AWS::MemoryDB::SubnetGroup.SubnetIds",
+        "Tags": "AWS::MemoryDB::SubnetGroup.Tags",
+        "ARN": "String",
+        "SupportedNetworkTypes": "AWS::MemoryDB::SubnetGroup.SupportedNetworkTypes"
+      },
+      "required": [
+        "SubnetGroupName",
+        "SubnetIds"
+      ]
+    },
+    "AWS::MemoryDB::SubnetGroup.SubnetGroupName": {
+      "type": "string",
+      "pattern": "[a-z][a-z0-9\\-]*"
+    },
+    "AWS::MemoryDB::SubnetGroup.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::SubnetGroup.SupportedNetworkTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::SubnetGroup.Tags": {
+      "type": "list",
+      "member": "AWS::MemoryDB::SubnetGroup/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::SubnetGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::MemoryDB::SubnetGroup/Tag.Key",
+        "Value": "AWS::MemoryDB::SubnetGroup/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::MemoryDB::SubnetGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)(?!memorydb:)[a-zA-Z0-9 _\\.\\/=+:\\-@]{1,128}$"
+    },
+    "AWS::MemoryDB::SubnetGroup/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!aws:)(?!memorydb:)[a-zA-Z0-9 _\\.\\/=+:\\-@]{1,256}$"
+    },
+    "AWS::MemoryDB::User": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "UserName": "AWS::MemoryDB::User.UserName",
+        "AccessString": "String",
+        "AuthenticationMode": "AWS::MemoryDB::User.AuthenticationMode",
+        "Arn": "String",
+        "Tags": "AWS::MemoryDB::User.Tags"
+      },
+      "required": [
+        "UserName"
+      ]
+    },
+    "AWS::MemoryDB::User.AuthenticationMode": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Passwords": "AWS::MemoryDB::User.AuthenticationMode.Passwords"
+      }
+    },
+    "AWS::MemoryDB::User.AuthenticationMode.Passwords": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::User.Tags": {
+      "type": "list",
+      "member": "AWS::MemoryDB::User/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::MemoryDB::User.UserName": {
+      "type": "string",
+      "pattern": "[a-z][a-z0-9\\\\-]*"
+    },
+    "AWS::MemoryDB::User/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::MemoryDB::User/Tag.Key",
+        "Value": "AWS::MemoryDB::User/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::MemoryDB::User/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
+    },
+    "AWS::MemoryDB::User/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
     },
     "AWS::Neptune::DBCluster": {
       "type": "structure",

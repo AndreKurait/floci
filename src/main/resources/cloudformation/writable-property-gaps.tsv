@@ -174,6 +174,16 @@ AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native
 AWS::Logs::SubscriptionFilter	RoleArn	explicitly rejected; native subscription filters do not support this property
 AWS::MSK::Cluster	ZookeeperAccess	accepted and ignored: the brokers Floci runs have no ZooKeeper
 AWS::MSK::Configuration	LatestRevision	accepted and ignored: AWS makes its members read-only
+AWS::MemoryDB::Cluster	ClusterEndpoint	read-only members only: the address and port of the proxy
+AWS::MemoryDB::Cluster	DataTiering	ignored
+AWS::MemoryDB::Cluster	FinalSnapshotName	ignored: Floci takes no MemoryDB snapshots
+AWS::MemoryDB::Cluster	IpDiscovery	ignored
+AWS::MemoryDB::Cluster	KmsKeyId	ignored
+AWS::MemoryDB::Cluster	MultiRegionClusterName	ignored: Floci has no multi-Region clusters
+AWS::MemoryDB::Cluster	NetworkType	ignored
+AWS::MemoryDB::Cluster	Port	ignored: the endpoint has the port of the proxy
+AWS::MemoryDB::Cluster	SnapshotArns	ignored: Floci takes no MemoryDB snapshots
+AWS::MemoryDB::Cluster	SnapshotName	ignored: Floci takes no MemoryDB snapshots
 AWS::Neptune::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::Neptune::DBCluster	GlobalClusterIdentifier	accepted and ignored: Floci has no Neptune global clusters
 AWS::Neptune::DBCluster	NetworkType	accepted and ignored

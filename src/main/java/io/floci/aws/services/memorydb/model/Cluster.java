@@ -5,6 +5,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -30,6 +31,16 @@ public class Cluster {
     private int proxyPort;
     private String volumeId;
     private Map<String, String> tags = new LinkedHashMap<>();
+    // Settings the cluster is given and reports, null for those it was not given.
+    private Integer numberOfReplicasPerShard;
+    private Boolean autoMinorVersionUpgrade;
+    private String parameterGroupName;
+    private List<String> securityGroupIds;
+    private String maintenanceWindow;
+    private String snapshotWindow;
+    private Integer snapshotRetentionLimit;
+    private String snsTopicArn;
+    private String snsTopicStatus;
 
     // Transient fields — not persisted, restored on container restart
     private transient String containerId;
@@ -93,6 +104,33 @@ public class Cluster {
     public void setTags(Map<String, String> tags) {
         this.tags = tags != null ? tags : new LinkedHashMap<>();
     }
+
+    public Integer getNumberOfReplicasPerShard() { return numberOfReplicasPerShard; }
+    public void setNumberOfReplicasPerShard(Integer replicas) { this.numberOfReplicasPerShard = replicas; }
+
+    public Boolean getAutoMinorVersionUpgrade() { return autoMinorVersionUpgrade; }
+    public void setAutoMinorVersionUpgrade(Boolean upgrade) { this.autoMinorVersionUpgrade = upgrade; }
+
+    public String getParameterGroupName() { return parameterGroupName; }
+    public void setParameterGroupName(String parameterGroupName) { this.parameterGroupName = parameterGroupName; }
+
+    public List<String> getSecurityGroupIds() { return securityGroupIds; }
+    public void setSecurityGroupIds(List<String> securityGroupIds) { this.securityGroupIds = securityGroupIds; }
+
+    public String getMaintenanceWindow() { return maintenanceWindow; }
+    public void setMaintenanceWindow(String maintenanceWindow) { this.maintenanceWindow = maintenanceWindow; }
+
+    public String getSnapshotWindow() { return snapshotWindow; }
+    public void setSnapshotWindow(String snapshotWindow) { this.snapshotWindow = snapshotWindow; }
+
+    public Integer getSnapshotRetentionLimit() { return snapshotRetentionLimit; }
+    public void setSnapshotRetentionLimit(Integer days) { this.snapshotRetentionLimit = days; }
+
+    public String getSnsTopicArn() { return snsTopicArn; }
+    public void setSnsTopicArn(String snsTopicArn) { this.snsTopicArn = snsTopicArn; }
+
+    public String getSnsTopicStatus() { return snsTopicStatus; }
+    public void setSnsTopicStatus(String snsTopicStatus) { this.snsTopicStatus = snsTopicStatus; }
 
     public String getContainerId() { return containerId; }
     public void setContainerId(String containerId) { this.containerId = containerId; }

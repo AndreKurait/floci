@@ -792,6 +792,11 @@ public class CloudControlService {
             case "AWS::ElasticBeanstalk::ConfigurationTemplate" -> "TemplateName";
             case "AWS::S3Tables::Table", "AWS::S3Tables::TablePolicy" -> "TableARN";
             case "AWS::S3Tables::TableBucketPolicy" -> "TableBucketARN";
+            case "AWS::MemoryDB::ACL" -> "ACLName";
+            case "AWS::MemoryDB::Cluster" -> "ClusterName";
+            case "AWS::MemoryDB::ParameterGroup" -> "ParameterGroupName";
+            case "AWS::MemoryDB::SubnetGroup" -> "SubnetGroupName";
+            case "AWS::MemoryDB::User" -> "UserName";
             default -> "Id";
         };
     }
