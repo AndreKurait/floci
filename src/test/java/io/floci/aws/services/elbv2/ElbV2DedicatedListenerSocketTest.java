@@ -823,7 +823,10 @@ class ElbV2DedicatedListenerSocketTest {
         String answer = through(RELAY, plane.dedicatedPort(selected.getListenerArn(), taken -> false),
                 preface("10.0.1.9") + "GET / HTTP/2.0\r\nHost: x\r\n\r\n");
 
-        assertEquals("505", answer.split(" ")[1], answer);
+        // Either refusal: our handler's 505, or Vert.x's own 501 for a request line it does not take, as it answers
+        // when the PROXY preface comes first. Nothing is forwarded in both cases.
+        String status = answer.split(" ")[1];
+        assertTrue(status.equals("505") || status.equals("501"), answer);
         assertFalse(answer.contains("in range"), answer);
     }
 
