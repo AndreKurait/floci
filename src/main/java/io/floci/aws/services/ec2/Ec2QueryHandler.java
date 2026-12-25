@@ -636,6 +636,8 @@ public class Ec2QueryHandler {
                 case "AttachNetworkInterface" -> handleAttachNetworkInterface(params, region);
                 case "DetachNetworkInterface" -> handleDetachNetworkInterface(params, region);
                 case "ModifyNetworkInterfaceAttribute" -> handleModifyNetworkInterfaceAttribute(params, region);
+                case "AssignPrivateIpAddresses" -> handleAssignPrivateIpAddresses(params, region);
+                case "UnassignPrivateIpAddresses" -> handleUnassignPrivateIpAddresses(params, region);
                 case "AssignIpv6Addresses" -> handleAssignIpv6Addresses(params, region);
                 case "UnassignIpv6Addresses" -> handleUnassignIpv6Addresses(params, region);
                 case "CreateNetworkInterfacePermission" -> handleCreateNetworkInterfacePermission(params, region);
@@ -6756,6 +6758,29 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
+    /** The items of an instance's interface for its secondary private addresses, which only its record has. */
+    private static String secondaryAddressesXml(NetworkInterface stored) {
+        XmlBuilder xml = new XmlBuilder();
+        for (NetworkInterfacePrivateIpAddress ip : stored == null ? List.<NetworkInterfacePrivateIpAddress>of()
+                : stored.getPrivateIpAddresses()) {
+            if (ip.isPrimary()) {
+                continue;
+            }
+            xml.start("item")
+                    .elem("privateIpAddress", ip.getPrivateIpAddress())
+                    .elem("privateDnsName", ip.getPrivateDnsName())
+                    .elem("primary", "false");
+            if (ip.getAssociation() != null) {
+                xml.start("association")
+                        .elem("publicIp", ip.getAssociation().getPublicIp())
+                        .elem("ipOwnerId", ip.getAssociation().getIpOwnerId())
+                        .end("association");
+            }
+            xml.end("item");
+        }
+        return xml.build();
+    }
+
     /** An interface's {@code ipv6AddressesSet}, left out when it holds no IPv6 address. */
     private static String ipv6AddressesSetXml(List<String> addresses) {
         if (addresses == null || addresses.isEmpty()) {
@@ -6875,6 +6900,31 @@ public class Ec2QueryHandler {
         checkDryRun(p, "AttachmentId");
         service.detachNetworkInterface(region, attachmentId, force);
         return booleanResponse("DetachNetworkInterface");
+    }
+
+    private Response handleAssignPrivateIpAddresses(MultivaluedMap<String, String> p, String region) {
+        String networkInterfaceId = requireNetworkInterfaceId(p);
+        refuseUnappliedMembers(p, "AssignPrivateIpAddresses", List.of("Ipv4Prefix", "Ipv4PrefixCount"));
+        List<String> assigned = service.assignPrivateIpAddresses(region, networkInterfaceId,
+                getList(p, "PrivateIpAddress"), parseOptionalInt(p.getFirst("SecondaryPrivateIpAddressCount")),
+                Boolean.parseBoolean(p.getFirst("AllowReassignment")));
+        XmlBuilder xml = new XmlBuilder()
+                .start("AssignPrivateIpAddressesResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("networkInterfaceId", networkInterfaceId)
+                .start("assignedPrivateIpAddressesSet");
+        for (String address : assigned) {
+            xml.start("item").elem("privateIpAddress", address).end("item");
+        }
+        return xmlResponse(xml.end("assignedPrivateIpAddressesSet").elem("return", "true")
+                .end("AssignPrivateIpAddressesResponse").build());
+    }
+
+    private Response handleUnassignPrivateIpAddresses(MultivaluedMap<String, String> p, String region) {
+        String networkInterfaceId = requireNetworkInterfaceId(p);
+        refuseUnappliedMembers(p, "UnassignPrivateIpAddresses", List.of("Ipv4Prefix"));
+        service.unassignPrivateIpAddresses(region, networkInterfaceId, getList(p, "PrivateIpAddress"));
+        return booleanResponse("UnassignPrivateIpAddresses");
     }
 
     private Response handleAssignIpv6Addresses(MultivaluedMap<String, String> p, String region) {
@@ -7090,7 +7140,7 @@ public class Ec2QueryHandler {
             }
             xml.end("groupSet");
             // The provider derives associate_public_ip_address from the presence of this element.
-            // AWS repeats it on the primary private address, the only one this set renders.
+            // AWS repeats it on the primary private address.
             NetworkInterfaceAssociation association = service.instanceInterfaceAssociation(inst, eni, elasticAddresses);
             String associationXml = association == null ? "" : new XmlBuilder().start("association")
                     .elem("publicIp", association.getPublicIp())
@@ -7119,6 +7169,7 @@ public class Ec2QueryHandler {
                     .elem("primary", "true")
                     .raw(associationXml)
                     .end("item")
+                    .raw(secondaryAddressesXml(standalone))
                     .end("privateIpAddressesSet")
                     .raw(ipv6AddressesSetXml(eni.getIpv6Addresses()))
                     .raw(ipv4PrefixSetXml(eni.getIpv4Prefixes()))

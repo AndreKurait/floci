@@ -51,7 +51,11 @@ class Ec2NetworkInterfaceResourceArnTest {
     }
 
     @Test
-    void ipv6AddressAssignmentNamesTheInterface() {
+    void addressAssignmentNamesTheInterface() {
+        for (String operation : List.of("AssignPrivateIpAddresses", "UnassignPrivateIpAddresses")) {
+            assertResources(List.of(PREFIX + "network-interface/eni-11111111"),
+                    resources(operation, "NetworkInterfaceId=eni-11111111&PrivateIpAddress.1=10.0.0.9"), operation);
+        }
         assertResources(List.of(PREFIX + "network-interface/eni-11111111"),
                 resources("AssignIpv6Addresses", "NetworkInterfaceId=eni-11111111&Ipv6AddressCount=1"));
         assertResources(List.of(PREFIX + "network-interface/eni-11111111"),

@@ -153,7 +153,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         });
     }
 
-    /** Floci has no AssignPrivateIpAddresses, so an update that needs it says so instead of leaving the addresses. */
+    /** An update that needs other private addresses says so instead of leaving them. */
     private static void requireSamePrivateAddresses(JsonNode props, NetworkInterface held, ProvisionContext ctx) {
         PrivateAddresses named = privateAddresses(props, ctx);
         Integer count = ctx.resolveOptionalInt(props, "SecondaryPrivateIpAddressCount");

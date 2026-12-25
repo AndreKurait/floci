@@ -30321,11 +30321,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     if (extra.equals(primaryIp)) {
                         continue;
                     }
-                    NetworkInterfacePrivateIpAddress secondary = new NetworkInterfacePrivateIpAddress();
-                    secondary.setPrivateIpAddress(extra);
-                    secondary.setPrivateDnsName(AwsRegions.ec2PrivateIpDnsName(extra, region));
-                    secondary.setPrimary(false);
-                    ipList.add(secondary);
+                    ipList.add(secondaryAddress(extra, region));
                 }
                 ni.setPrivateIpAddresses(ipList);
 
@@ -30389,6 +30385,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return ni;
     }
 
+    /**
+     * The record of its own that an interface launched with {@code host} gets once it needs one, with the instance's
+     * Elastic IP on its primary address; the caller stores it.
+     */
+    private NetworkInterface recordOfLaunched(String region, Instance host, InstanceNetworkInterface eni) {
+        NetworkInterface made = synthesizeImplicitNetworkInterface(host, eni, region, callerAccountId());
+        addressForInstance(host.getInstanceId()).filter(address -> eni.getDeviceIndex() == 0)
+                .ifPresent(address -> made.getPrivateIpAddresses().getFirst()
+                        .setAssociation(networkInterfaceAssociation(address, eni.getOwnerId())));
+        return made;
+    }
+
     /** Sets DeleteOnTermination on the launched instance's network interfaces for an explicit request param. */
     public void setNetworkInterfaceDeleteOnTermination(String region, String instanceId, boolean value) {
         Instance inst = instances.get(key(region, instanceId)).orElse(null);
@@ -30407,7 +30415,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Implicit (auto-created) interface: when false, create a standalone record so the
             // interface is returned to "available" on termination instead of deleted.
             if (!value) {
-                NetworkInterface standalone = synthesizeImplicitNetworkInterface(inst, eni, region, callerAccountId());
+                NetworkInterface standalone = recordOfLaunched(region, inst, eni);
                 standalone.getAttachment().setDeleteOnTermination(false);
                 standalone.setStatus("in-use");
                 networkInterfaces.put(key(region, eni.getNetworkInterfaceId()), standalone);
@@ -30636,10 +30644,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The IPv6 addresses an interface may hold: as many as the private IPv4 addresses its instance type allows, as
-     * the AssignIpv6Addresses reference says, or for an interface no instance holds, the most any type allows.
+     * The private IPv4 addresses an interface may hold by its instance type, and the IPv6 addresses, which the
+     * AssignIpv6Addresses reference allows as many of; for an interface no instance holds, the most any type allows.
      */
-    private int maxIpv6AddressesPerInterface(String instanceType) {
+    private int maxAddressesPerInterface(String instanceType) {
         return Optional.ofNullable(instanceType).flatMap(instanceTypeCatalog::find)
                 .map(type -> type.ipv4AddressesPerInterface)
                 .orElseGet(() -> instanceTypeCatalog.instanceTypes().stream()
@@ -30942,7 +30950,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 List<String> held = holder.addresses();
                 long adding = named ? requested.stream().map(address -> canonicalIpv6Literal(address).orElse(address))
                         .filter(address -> !held.contains(address)).distinct().count() : count;
-                requireWithinIpv6Limit(held.size() + adding, maxIpv6AddressesPerInterface(holder.instanceType()),
+                requireWithinIpv6Limit(held.size() + adding, maxAddressesPerInterface(holder.instanceType()),
                         "network interface " + networkInterfaceId);
                 List<String> added = named
                         ? claimRequestedIpv6(region, subnet, requested, held).stream()
@@ -31004,6 +31012,183 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * AssignPrivateIpAddresses: gives the interface the named secondary addresses, or {@code count} free ones of its
+     * subnet, all or none, and returns those it did not have. A named address that is another interface's secondary one
+     * is taken from it, with its Elastic IP, only with {@code allowReassignment}.
+     */
+    public List<String> assignPrivateIpAddresses(String region, String networkInterfaceId, List<String> requested,
+                                                 Integer count, boolean allowReassignment) {
+        boolean named = !nullToEmpty(requested).isEmpty();
+        if (!named && count == null) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter PrivateIpAddress or"
+                    + " SecondaryPrivateIpAddressCount", 400);
+        }
+        if (named && count != null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Specify either PrivateIpAddress or SecondaryPrivateIpAddressCount, not both", 400);
+        }
+        if (count != null && count < 0) {
+            throw new AwsException("InvalidParameterValue", "SecondaryPrivateIpAddressCount must not be negative", 400);
+        }
+        ensureDefaultResources(region);
+        refuseClusterNodeInterfaceChange(region, networkInterfaceId);
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (privateIpAllocationLock) {
+                requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
+                NetworkInterface ni = interfaceRecord(region, networkInterfaceId);
+                Subnet subnet = requireSubnet(region, ni.getSubnetId());
+                Set<String> held = new HashSet<>(privateAddresses(ni, false));
+                List<String> wanted = nullToEmpty(requested).stream()
+                        .map(address -> validateRequestedPrivateIp(address, subnet, null, 1))
+                        .filter(address -> !held.contains(address)).distinct().toList();
+                requireWithinIpv4Limit(region, ni, held.size() + (long) (named ? wanted.size() : count));
+                Map<String, NetworkInterface> holders = named
+                        ? requireAssignable(region, ni, wanted, allowReassignment) : Map.of();
+                List<Address> moving = elasticIpsOn(region, holders);
+                if (!moving.isEmpty() && ni.getAttachment() != null && ni.getAttachment().getDeviceIndex() != 0) {
+                    throw new AwsException("Unsupported",
+                            "Elastic IP association to a non-primary attached interface is not supported.", 400);
+                }
+                List<String> added = named ? wanted : assignFreePrivateIps(region, ni.getSubnetId(), count);
+                holders.forEach((address, holder) -> removeSecondaryAddresses(region, holder, Set.of(address)));
+                added.forEach(address -> ni.getPrivateIpAddresses().add(secondaryAddress(address, region)));
+                if (!added.isEmpty()) {
+                    networkInterfaces.put(key(region, networkInterfaceId), ni);
+                }
+                for (Address elasticIp : moving) {
+                    elasticIp.setNetworkInterfaceId(networkInterfaceId);
+                    elasticIp.setInstanceId(ni.getAttachment() == null ? null : ni.getAttachment().getInstanceId());
+                    updateStoredAddressAssociation(elasticIp);
+                    addresses.put(key(region, elasticIp.getAllocationId()), elasticIp);
+                }
+                return added;
+            }
+        }
+    }
+
+    /**
+     * UnassignPrivateIpAddresses: takes the named secondary addresses from the interface, all or none, and
+     * disassociates their Elastic IPs, as the EC2 User Guide says.
+     */
+    public void unassignPrivateIpAddresses(String region, String networkInterfaceId, List<String> requested) {
+        if (nullToEmpty(requested).isEmpty()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter PrivateIpAddress", 400);
+        }
+        Set<String> leaving = requested.stream().map(address -> canonicalIpv4(address).orElseThrow(() ->
+                new AwsException("InvalidParameterValue", "Invalid IPv4 address: " + address, 400)))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        ensureDefaultResources(region);
+        refuseClusterNodeInterfaceChange(region, networkInterfaceId);
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (privateIpAllocationLock) {
+                requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
+                NetworkInterface ni = interfaceRecord(region, networkInterfaceId);
+                if (!new HashSet<>(privateAddresses(ni, true)).containsAll(leaving)) {
+                    throw new AwsException("InvalidParameterValue", "Some of the specified addresses are not assigned"
+                            + " to interface " + networkInterfaceId, 400);
+                }
+                Map<String, NetworkInterface> holder = leaving.stream()
+                        .collect(Collectors.toMap(Function.identity(), address -> ni));
+                elasticIpsOn(region, holder).forEach(elasticIp ->
+                        disassociateAddress(region, elasticIp.getAssociationId()));
+                // Read again: each Elastic IP that left has written the record.
+                removeSecondaryAddresses(region, interfaceRecord(region, networkInterfaceId), leaving);
+                releasePrivateIps(region, ni.getSubnetId(), leaving);
+            }
+        }
+    }
+
+    /** The record of an interface, made for one that was launched with its instance and has none yet. */
+    private NetworkInterface interfaceRecord(String region, String networkInterfaceId) {
+        NetworkInterface stored = networkInterfaces.get(key(region, networkInterfaceId)).orElse(null);
+        if (stored != null) {
+            return releaseIfHostIsGone(region, stored);
+        }
+        Instance host = interfaceHost(region, networkInterfaceId).orElseThrow(() ->
+                new AwsException("InvalidNetworkInterfaceID.NotFound",
+                        "The network interface ID '" + networkInterfaceId + "' does not exist", 400));
+        return recordOfLaunched(region, host, instanceCopy(host, networkInterfaceId));
+    }
+
+    /** The private IPv4 addresses of an interface in canonical form, or only its secondary ones. */
+    private static List<String> privateAddresses(NetworkInterface ni, boolean secondaryOnly) {
+        return ni.getPrivateIpAddresses().stream().filter(ip -> !secondaryOnly || !ip.isPrimary())
+                .map(NetworkInterfacePrivateIpAddress::getPrivateIpAddress).filter(Objects::nonNull)
+                .map(address -> canonicalIpv4(address).orElse(address)).toList();
+    }
+
+    private void requireWithinIpv4Limit(String region, NetworkInterface ni, long total) {
+        String type = interfaceHost(region, ni.getNetworkInterfaceId()).map(Instance::getInstanceType).orElse(null);
+        if (total > maxAddressesPerInterface(type)) {
+            throw new AwsException("PrivateIpAddressLimitExceeded",
+                    "Number of private addresses will exceed limit.", 400);
+        }
+    }
+
+    /**
+     * Refuses an address of {@code wanted} that something else in the subnet has, but for another interface's secondary
+     * one with {@code allowReassignment}. Returns the interfaces those are taken from, by address.
+     */
+    private Map<String, NetworkInterface> requireAssignable(String region, NetworkInterface ni, List<String> wanted,
+                                                            boolean allowReassignment) {
+        Set<String> taken = privateIpsTaken(region, ni.getSubnetId());
+        List<String> occupied = wanted.stream().filter(taken::contains).toList();
+        if (occupied.isEmpty()) {
+            return Map.of();
+        }
+        List<NetworkInterface> others = !allowReassignment ? List.of()
+                : networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
+                        .filter(other -> ni.getSubnetId().equals(other.getSubnetId())).toList();
+        Map<String, NetworkInterface> holders = new LinkedHashMap<>();
+        for (String address : occupied) {
+            NetworkInterface holder = others.stream().filter(other -> privateAddresses(other, true).contains(address))
+                    .findFirst().orElseThrow(() -> new AwsException("InvalidParameterValue",
+                            "Some of " + occupied + " address is assigned but move is not allowed.", 400));
+            refuseClusterNodeInterfaceChange(region, holder.getNetworkInterfaceId());
+            requireNoServiceNetworkInterfaceCleanup(region, holder.getNetworkInterfaceId());
+            holders.put(address, holder);
+        }
+        return holders;
+    }
+
+    /** {@code count} free addresses of the subnet, or none when it has fewer. */
+    private List<String> assignFreePrivateIps(String region, String subnetId, int count) {
+        List<String> free = new ArrayList<>();
+        try {
+            for (int i = 0; i < count; i++) {
+                free.add(assignPrivateIp(region, subnetId, free));
+            }
+            return free;
+        } catch (AwsException e) {
+            releasePrivateIps(region, subnetId, free);
+            throw e;
+        }
+    }
+
+    /** The associated Elastic IPs on the addresses {@code holders} names, each on its interface. */
+    private List<Address> elasticIpsOn(String region, Map<String, NetworkInterface> holders) {
+        return holders.isEmpty() ? List.of() : addresses.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(elasticIp -> elasticIp.getAssociationId() != null && elasticIp.getPrivateIpAddress() != null)
+                .filter(elasticIp -> {
+                    NetworkInterface holder = holders.get(elasticIp.getPrivateIpAddress());
+                    return holder != null && holder.getNetworkInterfaceId().equals(elasticIp.getNetworkInterfaceId());
+                }).toList();
+    }
+
+    private void removeSecondaryAddresses(String region, NetworkInterface ni, Set<String> leaving) {
+        ni.getPrivateIpAddresses().removeIf(ip -> !ip.isPrimary() && ip.getPrivateIpAddress() != null
+                && leaving.contains(canonicalIpv4(ip.getPrivateIpAddress()).orElse(ip.getPrivateIpAddress())));
+        networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
+    }
+
+    private static NetworkInterfacePrivateIpAddress secondaryAddress(String address, String region) {
+        NetworkInterfacePrivateIpAddress secondary = new NetworkInterfacePrivateIpAddress();
+        secondary.setPrivateIpAddress(address);
+        secondary.setPrivateDnsName(AwsRegions.ec2PrivateIpDnsName(address, region));
+        return secondary;
+    }
+
+    /**
      * IPv6 changes to one interface take this lock through their firewall update, so two of them reach the firewall
      * in the order they were stored.
      */
@@ -31043,7 +31228,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         boolean named = requested != null && !requested.isEmpty();
         requireIpv6Source(named, count);
         int wanted = named ? requested.size() : count != null ? count : subnet.isAssignIpv6AddressOnCreation() ? 1 : 0;
-        requireWithinIpv6Limit(wanted, maxIpv6AddressesPerInterface(null), "the new network interface");
+        requireWithinIpv6Limit(wanted, maxAddressesPerInterface(null), "the new network interface");
         if (named) {
             return claimRequestedIpv6(region, subnet, requested, List.of());
         }

@@ -408,9 +408,12 @@ class Ec2MockPublicAddressIntegrationTest {
                         equalTo(secondaryIp));
         assertEquals(primaryIp, publicIp(owner, instance));
         assertAssociation(owner, instance, primaryIp, owner);
-        // The secondary address's Elastic IP is not the instance's, at either level.
-        String instanceXml = describe(owner, instance).extract().asString();
-        assertFalse(instanceXml.contains(secondaryIp), instanceXml);
+        // The secondary address's Elastic IP is only on that address, not the interface's or the instance's.
+        ValidatableResponse described = describe(owner, instance);
+        described.body(INSTANCE + "networkInterfaceSet.item.privateIpAddressesSet.item"
+                + ".find { it.privateIpAddress == '10.90.1.11' }.association.publicIp", equalTo(secondaryIp));
+        String instanceXml = described.extract().asString();
+        assertEquals(instanceXml.indexOf(secondaryIp), instanceXml.lastIndexOf(secondaryIp), instanceXml);
 
         // A new address for the primary private address displaces only the address already there.
         ValidatableResponse replacement = allocateAddress(owner);
@@ -679,8 +682,8 @@ class Ec2MockPublicAddressIntegrationTest {
         String onPrimary = INSTANCE + "networkInterfaceSet.item.privateIpAddressesSet.item"
                 + ".find { it.primary == 'true' }.association";
         List<Object> items = xml.getList(onInterface);
-        List<Object> primaryItems = xml.getList(INSTANCE
-                + "networkInterfaceSet.item.privateIpAddressesSet.item.association");
+        List<Object> primaryItems = xml.getList(INSTANCE + "networkInterfaceSet.item.privateIpAddressesSet.item"
+                + ".findAll { it.primary == 'true' }.association");
         if (publicIp == null) {
             assertEquals(0, items.size(), "unexpected association " + items);
             assertEquals(0, primaryItems.size(), "unexpected private address association " + primaryItems);
