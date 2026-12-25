@@ -15480,6 +15480,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeSubnets(region, subnetIds, List.of(), true);
     }
 
+    /**
+     * The VPC of each of {@code subnetIds} that {@link #describeSubnetsForNewResources} lists for the caller, by
+     * subnet id: its own subnets and those another account shares with it. For a read that must not change anything,
+     * such as IAM's look at a request's VpcConfig: it creates no default resources and counts no addresses. An id that
+     * is neither the caller's own nor shared with it, or whose share has ended, has no entry, and so has a default
+     * subnet of the caller's that is not stored yet, as such a read does not store it.
+     */
+    public Map<String, String> vpcIdsOfSubnetsForNewResources(String region, List<String> subnetIds) {
+        Map<String, String> vpcIds = new LinkedHashMap<>();
+        if (subnetIds.isEmpty()) {
+            return vpcIds;
+        }
+        for (Subnet subnet : AccountAwareStorageBackend.readAllInAccount(subnets, callerAccountId(),
+                storeKey -> storeKey.startsWith(region + "::"))) {
+            if (region.equals(subnet.getRegion()) && subnetIds.contains(subnet.getSubnetId())) {
+                vpcIds.put(subnet.getSubnetId(), subnet.getVpcId());
+            }
+        }
+        for (Subnet subnet : sharedSubnets(region)) {
+            if (subnetIds.contains(subnet.getSubnetId())) {
+                vpcIds.putIfAbsent(subnet.getSubnetId(), subnet.getVpcId());
+            }
+        }
+        return vpcIds;
+    }
+
     private List<Subnet> describeSubnets(String region, List<String> subnetIds,
                                          List<Map.Entry<String, List<String>>> filters, boolean withShared) {
         ensureDefaultResources(region);
