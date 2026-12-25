@@ -1770,7 +1770,7 @@ class IamUserCfnProvisionerTest {
         realIam.createGroup("ops", "/");
         owner.provision(r, appUser(OLD_PASSWORD), ctx());
         owner.provision(r, appUser("\"Groups\": [\"ops\"]" + (after.isEmpty() ? "" : ", " + after)),
-                updateCtxFrom("app-user", "{" + OLD_PASSWORD + "}"));
+                updateCtxFrom("app-user", appUser(OLD_PASSWORD).toString()));
         return r;
     }
 
