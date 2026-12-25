@@ -21,6 +21,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** The rollback of an update makes the opposite requests, so it needs the right to those and not to the update's. */
 @QuarkusTest
@@ -309,6 +310,35 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 resource("AWS::Backup::BackupVault", vault), resource("AWS::Backup::BackupVault", vault
                         + ", \"Notifications\": {\"SNSTopicArn\": \"arn:aws:sns:us-east-1:" + account
                         + ":jobs\", \"BackupVaultEvents\": [\"BACKUP_JOB_COMPLETED\"]}"));
+    }
+
+    /** The policy says who may use the domain, and stays until someone continues the rollback who may change it. */
+    @Test
+    void theAccessPolicyThatADomainGotIsTakenAwayOnlyByWhoMay() {
+        String type = "AWS::OpenSearchService::Domain";
+        String name = "\"DomainName\": \"undo-" + suffix + "\"";
+        String with = resource(type, name + """
+                , "Tags": [{"Key": "team", "Value": "red"}], "AccessPolicies": {"Version": "2012-10-17", "Statement": [
+                  {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "es:ESHttpGet", "Resource": "*"}]}""");
+        deploy("CreateStack", root, resource(type, name), "CREATE_COMPLETE");
+        assertNull(accessPolicy());
+
+        String untag = "es:RemoveTags";
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), with, untag);
+        assertThat(accessPolicy(), containsString("es:ESHttpGet"));
+        String update = "es:UpdateDomainConfig";
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        assertThat(accessPolicy(), containsString("es:ESHttpGet"));
+
+        continueRollback(caller(ALL, statement("Deny", "es:AddTags", "*")), "UPDATE_ROLLBACK_COMPLETE");
+        assertNull(accessPolicy());
+        deleteStack(root);
+    }
+
+    private String accessPolicy() {
+        return given().header("Authorization", auth(account, "es")).get("/2021-01-01/opensearch/domain/undo-" + suffix)
+                .then().statusCode(200).extract().path("DomainStatus.AccessPolicies");
     }
 
     private void assertUndoneOnlyByWhoMay(String give, String take, String without, String with) {

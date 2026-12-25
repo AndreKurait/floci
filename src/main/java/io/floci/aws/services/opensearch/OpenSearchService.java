@@ -664,6 +664,33 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         });
     }
 
+    /**
+     * Gives the domain back the settings it had, for a CloudFormation rollback. A null is one that it did not have, as
+     * an access policy, and the domain then has none again. No request can ask for that, as UpdateDomainConfig keeps
+     * what it is not given.
+     */
+    public Domain restoreDomainConfig(String domainName, String engineVersion, ClusterConfig clusterConfig,
+                                      EbsOptions ebsOptions, String accessPolicies, DomainOptions options,
+                                      String region) {
+        return underStoredDomainLock(describeDomain(domainName, region), stored -> {
+            stored.setEngineVersion(engineVersion);
+            stored.setClusterConfig(clusterConfig);
+            stored.setEbsOptions(ebsOptions);
+            stored.setAccessPolicies(accessPolicies);
+            stored.setVpcOptions(options.vpcOptions());
+            stored.setAdvancedSecurityOptions(options.advancedSecurityOptions());
+            stored.setEncryptionAtRestOptions(options.encryptionAtRestOptions());
+            stored.setNodeToNodeEncryptionOptions(options.nodeToNodeEncryptionOptions());
+            stored.setDomainEndpointOptions(options.domainEndpointOptions());
+            stored.setAdvancedOptions(options.advancedOptions());
+            stored.setIpAddressType(options.ipAddressType());
+            stored.setOffPeakWindowOptions(options.offPeakWindowOptions());
+            stored.setSoftwareUpdateOptions(options.softwareUpdateOptions());
+            putDomain(stored);
+            return stored;
+        });
+    }
+
     /** Copies only the fields the request supplied (non-null) onto {@code existing}. */
     private static void applyClusterConfig(ClusterConfig existing, ClusterConfig supplied) {
         if (supplied == null) {

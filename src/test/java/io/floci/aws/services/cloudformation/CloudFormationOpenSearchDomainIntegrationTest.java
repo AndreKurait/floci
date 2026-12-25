@@ -10,6 +10,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** {@code AWS::OpenSearchService::Domain} through a stack, against the domains the OpenSearch Service API answers for. */
@@ -62,6 +63,37 @@ class CloudFormationOpenSearchDomainIntegrationTest {
         cloudFormation("DeleteStack", stack).post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack);
         openSearch().get("/2021-01-01/opensearch/domain/cfn-domain").then().statusCode(409);
+    }
+
+    /** The policy, too, that the update gave the domain, which had none. */
+    @Test
+    void aFailedUpdateLeavesTheDomainAsItWas() {
+        String stack = "opensearch-domain-undone";
+        String template = """
+                {"Resources": {"Search": {"Type": "AWS::OpenSearchService::Domain", "Properties": {
+                   "DomainName": "cfn-undone", "EngineVersion": "OpenSearch_2.17"%s}}%s}}
+                """;
+        send("CreateStack", stack, template.formatted("", ""));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        String before = domainStatus("cfn-undone");
+        assertThat(before, not(containsString("AccessPolicies")));
+
+        send("UpdateStack", stack, template.formatted("""
+                , "ClusterConfig": {"InstanceType": "r7g.large.search", "InstanceCount": 2},
+                  "AccessPolicies": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                    "Principal": {"AWS": "*"}, "Action": "es:ESHttpGet", "Resource": "*"}]},
+                  "AdvancedOptions": {"rest.action.multi.allow_explicit_index": "false"},
+                  "EncryptionAtRestOptions": {"Enabled": true}, "NodeToNodeEncryptionOptions": {"Enabled": true},
+                  "DomainEndpointOptions": {"EnforceHTTPS": true}""", CfnStackWaits.failingResourceAfter("Search")));
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        assertEquals(before, domainStatus("cfn-undone"));
+        cloudFormation("DeleteStack", stack).post("/").then().statusCode(200);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    private static String domainStatus(String name) {
+        return openSearch().get("/2021-01-01/opensearch/domain/" + name).then().statusCode(200).extract().asString();
     }
 
     private static void send(String action, String stack, String template) {

@@ -240,15 +240,15 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back what the snapshot holds. A setting the domain did not have stays as the update left it, as
-     * UpdateDomainConfig leaves out what it does not name. The engine version goes back too: Floci stores it, and the
-     * domain's node keeps the engine it started with.
+     * Puts back what the snapshot holds, and takes away what the domain did not have, as an access policy that the
+     * update gave it. The engine version goes back too: Floci stores it, and the domain's node keeps the engine it
+     * started with.
      */
     private void restore(StackResource r, JsonNode snapshot) {
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String name = JsonNodes.asText(snapshot.path("name"));
         String region = AwsArnUtils.parse(arn).region();
-        openSearchService.updateDomainConfig(name, JsonNodes.asText(snapshot.path("engineVersion")),
+        openSearchService.restoreDomainConfig(name, snapshot.path("engineVersion").stringValue(null),
                 MAPPER.convertValue(snapshot.path("clusterConfig"), ClusterConfig.class),
                 MAPPER.convertValue(snapshot.path("ebsOptions"), EbsOptions.class),
                 snapshot.path("accessPolicies").stringValue(null),

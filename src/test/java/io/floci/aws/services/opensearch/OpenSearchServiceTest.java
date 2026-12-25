@@ -12,6 +12,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
+import io.floci.aws.services.opensearch.model.EbsOptions;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.SideBySideStops;
@@ -126,6 +127,33 @@ class OpenSearchServiceTest {
                 new OpenSearchService.DomainOptions(null, withoutMaster, null, null, null), US_EAST_1);
         assertEquals("master", service.describeDomain("secured", US_EAST_1).getSecurityPluginMasterUser(),
                 "an update that leaves MasterUserOptions out keeps the plugin's master user");
+    }
+
+    /** A setting the domain did not have goes, which an UpdateDomainConfig that leaves it out does not do. */
+    @Test
+    void aRestoredDomainHasNoSettingThatItDidNotHave() {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        OpenSearchService.DomainOptions none = new OpenSearchService.DomainOptions(null, null, null, null, null);
+        service.createDomain("undone", "OpenSearch_2.19", null, null, null, null, none, US_EAST_1);
+        AdvancedSecurityOptions fineGrained = new AdvancedSecurityOptions();
+        fineGrained.setEnabled(true);
+        ClusterConfig three = new ClusterConfig();
+        three.setInstanceCount(3);
+        service.updateDomainConfig("undone", null, three, null, policy, new OpenSearchService.DomainOptions(null,
+                fineGrained, null, null, null, Map.of("override_main_response_version", "true"), null, null, null),
+                US_EAST_1);
+        service.updateDomainConfig("undone", null, null, null, null, none, US_EAST_1);
+        assertEquals(policy, service.describeDomain("undone", US_EAST_1).getAccessPolicies());
+
+        service.restoreDomainConfig("undone", "OpenSearch_2.17", new ClusterConfig(), new EbsOptions(), null, none,
+                US_EAST_1);
+
+        Domain restored = service.describeDomain("undone", US_EAST_1);
+        assertEquals("OpenSearch_2.17", restored.getEngineVersion());
+        assertNull(restored.getAccessPolicies());
+        assertNull(restored.getAdvancedSecurityOptions());
+        assertEquals(Map.of(), restored.getAdvancedOptions());
+        assertEquals(new ClusterConfig().getInstanceCount(), restored.getClusterConfig().getInstanceCount());
     }
 
     @Test

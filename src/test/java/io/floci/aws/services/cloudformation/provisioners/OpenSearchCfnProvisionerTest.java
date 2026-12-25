@@ -238,11 +238,60 @@ class OpenSearchCfnProvisionerTest {
 
         assertEquals("Too many tags", failure.getMessage());
         ArgumentCaptor<ClusterConfig> cluster = ArgumentCaptor.forClass(ClusterConfig.class);
-        verify(openSearch, times(2)).updateDomainConfig(eq("logs"), any(), cluster.capture(), any(), any(), any(), eq(REGION));
+        verify(openSearch).restoreDomainConfig(eq("logs"), eq("OpenSearch_2.17"), cluster.capture(), any(),
+                eq("{\"Version\":\"2012-10-17\"}"), any(), eq(REGION));
         assertEquals(3, cluster.getValue().getInstanceCount());
         verify(openSearch).removeTags(ARN, List.of("stage"));
         verify(openSearch).addTags(ARN, Map.of("team", "data", "cost", "7"));
         assertFalse(r.getAttributes().containsKey(OpenSearchCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    /** The domain had no access policy, so it has none again, by ContinueUpdateRollback where the first undo fails. */
+    @Test
+    void aPolicyThatAFailedUpdateGaveADomainIsTakenAway() {
+        live(domainWithoutAPolicy());
+        when(openSearch.endpointHost(any())).thenReturn("host");
+        doThrow(new AwsException("ValidationException", "Too many tags", 400)).doNothing()
+                .when(openSearch).addTags(any(), any());
+        when(openSearch.restoreDomainConfig(any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("InternalException", "busy", 500)).thenReturn(domainWithoutAPolicy());
+        ObjectNode prior = template();
+        prior.remove("AccessPolicies");
+        ObjectNode changed = template();
+        changed.putArray("Tags").addObject().put("Key", "stage").put("Value", "new");
+        StackResource attempted = provisioned();
+
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, changed, ctx("logs", prior)));
+
+        assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        StackResource previous = provisioned();
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        assertTrue(provisioner.rollbackUpdate(previous));
+        verify(openSearch, times(2)).restoreDomainConfig(eq("logs"), eq("OpenSearch_2.17"), any(), any(), isNull(),
+                any(), eq(REGION));
+        assertFalse(previous.getAttributes().containsKey(OpenSearchCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aPolicyItsCallerMayNotTakeAwayIsLeftToTheStack() {
+        live(domainWithoutAPolicy());
+        when(openSearch.endpointHost(any())).thenReturn("host");
+        doThrow(new AwsException("ValidationException", "Too many tags", 400)).doNothing()
+                .when(openSearch).addTags(any(), any());
+        ObjectNode prior = template();
+        prior.remove("AccessPolicies");
+        ObjectNode changed = template();
+        changed.putArray("Tags").addObject().put("Key", "stage").put("Value", "new");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, provisioned(), changed, ctx("logs", prior),
+                calls -> verify(openSearch, calls).restoreDomainConfig(eq("logs"), any(), any(), any(), isNull(),
+                        any(), eq(REGION)));
+    }
+
+    private static Domain domainWithoutAPolicy() {
+        Domain domain = domain(false);
+        domain.setAccessPolicies(null);
+        return domain;
     }
 
     @Test
