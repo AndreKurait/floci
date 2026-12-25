@@ -73,6 +73,9 @@ final class BatchJobDefinitionSettings {
             if (quantity == Long.MIN_VALUE) {
                 throw client("consumableResourceList quantity is required.");
             }
+            if (quantity < 0) {
+                throw client("consumableResourceList quantity must not be negative.");
+            }
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("consumableResource", resource);
             entry.put("quantity", quantity);
@@ -81,6 +84,12 @@ final class BatchJobDefinitionSettings {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("consumableResourceList", resources);
         return out;
+    }
+
+    /** The resources that {@link #consumableResourceProperties} read, none of null. */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> consumableResources(Map<String, Object> properties) {
+        return properties == null ? List.of() : (List<Map<String, Object>>) properties.get("consumableResourceList");
     }
 
     /** The {@code schedulingPriority} of a request, or null when it has none. */

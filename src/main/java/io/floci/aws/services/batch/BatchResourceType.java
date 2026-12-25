@@ -8,7 +8,8 @@ public enum BatchResourceType implements ArnResourcePrefix {
     JOB_QUEUE("job-queue/"),
     JOB_DEFINITION("job-definition/"),
     JOB("job/"),
-    SCHEDULING_POLICY("scheduling-policy/");
+    SCHEDULING_POLICY("scheduling-policy/"),
+    CONSUMABLE_RESOURCE("consumable-resource/");
 
     private final String prefix;
 

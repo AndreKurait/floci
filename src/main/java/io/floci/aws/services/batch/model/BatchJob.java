@@ -47,6 +47,26 @@ public class BatchJob {
     private Integer arraySize;
     private BatchNodeProperties nodeProperties;
     private List<BatchNodeExecution> nodeExecutions = new ArrayList<>();
+    private Map<String, Object> consumableResourceProperties;
+    private Map<String, Long> takenResources;
+
+    /** The consumable resources the job needs, as the request or else the job definition names them. */
+    public Map<String, Object> getConsumableResourceProperties() {
+        return consumableResourceProperties;
+    }
+
+    public void setConsumableResourceProperties(Map<String, Object> consumableResourceProperties) {
+        this.consumableResourceProperties = consumableResourceProperties;
+    }
+
+    /** How much of each consumable resource, by its ARN, the job uses from its start to its end, or null. */
+    public Map<String, Long> getTakenResources() {
+        return takenResources;
+    }
+
+    public void setTakenResources(Map<String, Long> takenResources) {
+        this.takenResources = takenResources;
+    }
 
     /** The job definition's execution role as the job was submitted, the Fargate image-pull identity. */
     public String getExecutionRoleArn() {

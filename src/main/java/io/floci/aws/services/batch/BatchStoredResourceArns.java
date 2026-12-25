@@ -10,8 +10,8 @@ import java.util.Optional;
 
 /**
  * What IAM asks Batch of the resources a request names: the job definition revision a reference names, by name, name
- * and revision or ARN ({@code find}), and the tags Batch holds on a compute environment, a job queue, a job
- * definition revision or a job, which an {@code aws:ResourceTag} condition reads.
+ * and revision or ARN ({@code find}), and the tags Batch holds on a compute environment, a job queue, a consumable
+ * resource, a job definition revision or a job, which an {@code aws:ResourceTag} condition reads.
  */
 @ApplicationScoped
 public class BatchStoredResourceArns implements StoredResourceArns {

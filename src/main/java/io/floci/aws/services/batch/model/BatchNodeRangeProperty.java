@@ -4,12 +4,15 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.Map;
+
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_EMPTY)
 public class BatchNodeRangeProperty {
     private String targetNodes;
     private BatchContainerProperties container;
+    private Map<String, Object> consumableResourceProperties;
 
     public String getTargetNodes() {
         return targetNodes;
@@ -25,5 +28,13 @@ public class BatchNodeRangeProperty {
 
     public void setContainer(BatchContainerProperties container) {
         this.container = container;
+    }
+
+    public Map<String, Object> getConsumableResourceProperties() {
+        return consumableResourceProperties;
+    }
+
+    public void setConsumableResourceProperties(Map<String, Object> consumableResourceProperties) {
+        this.consumableResourceProperties = consumableResourceProperties;
     }
 }

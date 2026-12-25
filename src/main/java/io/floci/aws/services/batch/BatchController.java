@@ -137,6 +137,50 @@ public class BatchController {
     }
 
     @POST
+    @Path("/v1/createconsumableresource")
+    public Response createConsumableResource(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.createConsumableResource(request)).build());
+    }
+
+    @POST
+    @Path("/v1/describeconsumableresource")
+    public Response describeConsumableResource(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.describeConsumableResource(request)).build());
+    }
+
+    @POST
+    @Path("/v1/updateconsumableresource")
+    public Response updateConsumableResource(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.updateConsumableResource(request)).build());
+    }
+
+    @POST
+    @Path("/v1/deleteconsumableresource")
+    public Response deleteConsumableResource(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) -> {
+            service.deleteConsumableResource(request);
+            return Response.ok().build();
+        });
+    }
+
+    @POST
+    @Path("/v1/listconsumableresources")
+    public Response listConsumableResources(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.listConsumableResources(request)).build());
+    }
+
+    @POST
+    @Path("/v1/listjobsbyconsumableresource")
+    public Response listJobsByConsumableResource(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.listJobsByConsumableResource(request)).build());
+    }
+
+    @POST
     @Path("/v1/registerjobdefinition")
     public Response registerJobDefinition(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->

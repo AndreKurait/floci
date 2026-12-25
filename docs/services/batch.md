@@ -22,6 +22,12 @@ Floci Batch implements the AWS Batch control plane for local integration tests. 
 | `ListSchedulingPolicies` | `POST /v1/listschedulingpolicies` | List scheduling policy ARNs with pagination |
 | `UpdateSchedulingPolicy` | `POST /v1/updateschedulingpolicy` | Replace the fair-share or quota-share settings of a policy; the policy type cannot change |
 | `DeleteSchedulingPolicy` | `POST /v1/deleteschedulingpolicy` | Delete a policy that no job queue uses; deleting a missing one is a no-op |
+| `CreateConsumableResource` | `POST /v1/createconsumableresource` | Create a resource that jobs wait for, with its total quantity |
+| `DescribeConsumableResource` | `POST /v1/describeconsumableresource` | Return a consumable resource with its total, used and available quantity |
+| `UpdateConsumableResource` | `POST /v1/updateconsumableresource` | Set, raise or lower the total quantity of a consumable resource |
+| `DeleteConsumableResource` | `POST /v1/deleteconsumableresource` | Delete a consumable resource, also while jobs use it |
+| `ListConsumableResources` | `POST /v1/listconsumableresources` | List consumable resources, filtered by `CONSUMABLE_RESOURCE_NAME`, with pagination |
+| `ListJobsByConsumableResource` | `POST /v1/listjobsbyconsumableresource` | List the jobs that need a consumable resource, filtered by `JOB_STATUS` and `JOB_NAME`, with pagination |
 | `RegisterJobDefinition` | `POST /v1/registerjobdefinition` | Register a revisioned `container` or `multinode` job definition |
 | `DeregisterJobDefinition` | `POST /v1/deregisterjobdefinition` | Mark a job definition revision inactive |
 | `DescribeJobDefinitions` | `POST /v1/describejobdefinitions` | List job definitions by name, ARN, revision, and status |
@@ -30,7 +36,7 @@ Floci Batch implements the AWS Batch control plane for local integration tests. 
 | `TerminateJob` | `POST /v1/terminatejob` | Terminate a nonterminal job and stop its running container or nodes |
 | `DescribeJobs` | `POST /v1/describejobs` | Describe jobs by job ID |
 | `ListJobs` | `POST /v1/listjobs` | List jobs by queue, status, AWS `filters`, and pagination |
-| `ListTagsForResource` | `GET /v1/tags/{resourceArn}` | List the tags of a compute environment, job queue, scheduling policy, job definition, or job |
+| `ListTagsForResource` | `GET /v1/tags/{resourceArn}` | List the tags of a compute environment, job queue, scheduling policy, consumable resource, job definition, or job |
 | `TagResource` | `POST /v1/tags/{resourceArn}` | Add or overwrite tags on a resource; tags the request omits are kept |
 | `UntagResource` | `DELETE /v1/tags/{resourceArn}?tagKeys=...` | Remove the named tag keys from a resource |
 
@@ -45,7 +51,7 @@ their defaults. A quota-share policy takes the `FIFO` idle-resource assignment s
 `schedulingPolicyArn` keeps it and `DescribeJobQueues` returns it. A queue created without one stays FIFO and cannot
 be given one later, a quota-share policy is refused for a job queue, as AWS keeps those to SageMaker Training job
 queues, and a policy a job queue uses cannot be deleted. Floci does not schedule jobs by fair share or quota share,
-account for usage or allocate capacity. `AWS::Batch::SchedulingPolicy` provisioning is not implemented.
+account for usage or allocate capacity.
 
 Names are case-sensitive ASCII letters, digits, hyphens, and underscores, from 1 to 128 characters. Update, Delete,
 Describe, and the tag operations take scheduling-policy ARNs; an ARN of another account or Region names no policy.
@@ -61,6 +67,32 @@ Describe and List require wildcard resource permission. Tagged creation addition
 policies, and permissions boundaries use the same resolved caller. Only `CreateSchedulingPolicy`
 is included in Batch's partial tag-on-create metadata; other Batch create operations remain outside
 that metadata coverage. Strict raw tag parsing is limited to scheduling-policy ARNs.
+
+## Consumable resources
+
+A job that needs a consumable resource stays `RUNNABLE` until as much of it as the job needs is available, of every
+resource it needs, as in AWS's
+[resource-aware scheduling](https://docs.aws.amazon.com/batch/latest/userguide/resource-aware-scheduling.html). Jobs
+name what they need in the job definition's `consumableResourceProperties` or in SubmitJob's
+`consumableResourcePropertiesOverride`, and a node range of a multi-node job in its own. AWS says that resources "are
+locked once the job moves to `STARTING` and are then unlocked when the job moves to `SUCCEEDED` or `FAILED`". A
+`REPLENISHABLE` resource, the default, is available again then; a job uses up a `NON_REPLENISHABLE` one, whose total
+falls by that much. An update takes `SET`, `ADD` or `REMOVE`; one that repeats another's `clientToken` within eight
+hours changes nothing. A total set below what jobs use is reached as they end, a resource that is deleted and made
+again counts what jobs still use of it, and a job whose resource does not exist waits for it.
+
+AWS's pages leave these open, and Floci does this:
+
+- The request's list replaces the whole list of the job definition.
+- A job gets nothing of a resource that an earlier job of its queue still waits for. Jobs of different queues compete
+  in the order in which they were submitted.
+- Each child of an array job needs the quantity for itself, and so does each node of a node range. What the job
+  definition of a multi-node job names outside its node ranges is needed once.
+- An attempt that is retried keeps what it holds.
+- `REMOVE` stops at a total of 0.
+- A job that was running when Floci stopped keeps what it holds until `TerminateJob` ends it.
+
+A job queue's `jobStateTimeLimitActions` do not end a job that waits.
 
 ## Image pulls under IAM enforcement
 
@@ -113,6 +145,7 @@ Supported `SubmitJob` fields:
 - `nodeOverrides.numNodes`, `nodeOverrides.nodePropertyOverrides` (multi-node parallel jobs)
 - `timeout.attemptDurationSeconds`
 - `retryStrategy.attempts`
+- `consumableResourcePropertiesOverride`
 - `tags`
 
 `containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables. `dependsOn` (job dependencies) is not supported.
@@ -211,6 +244,8 @@ IAM roles, VPC fields, Fargate declarations, log configuration, storage, and res
 ## Limitations
 
 - IAM coverage added here is limited to the five scheduling-policy operations and their tag routes; other Batch operations retain their existing coverage.
+- A `SubmitJob` request is checked on the consumable resources it names itself, not on those of its job definition,
+  which `RegisterJobDefinition` was checked on.
 - A job's `jobRoleArn` is not vended: with IAM enforcement on, a job's container gets no AWS credentials from Floci
   (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 - Security groups are not enforced, and only `docker` mode places jobs on their VPC's network.

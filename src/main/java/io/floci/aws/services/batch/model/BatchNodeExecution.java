@@ -6,6 +6,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 // The resolved, per-node execution spec and runtime result for one node of a multi-node job.
 @RegisterForReflection
@@ -20,6 +21,7 @@ public class BatchNodeExecution {
     private List<BatchKeyValue> resolvedEnvironment = new ArrayList<>();
     private List<BatchResourceRequirement> resourceRequirements = new ArrayList<>();
     private BatchAttemptContainer container;
+    private Map<String, Object> consumableResourceProperties;
 
     public int getNodeIndex() {
         return nodeIndex;
@@ -83,5 +85,13 @@ public class BatchNodeExecution {
 
     public void setContainer(BatchAttemptContainer container) {
         this.container = container;
+    }
+
+    public Map<String, Object> getConsumableResourceProperties() {
+        return consumableResourceProperties;
+    }
+
+    public void setConsumableResourceProperties(Map<String, Object> consumableResourceProperties) {
+        this.consumableResourceProperties = consumableResourceProperties;
     }
 }
