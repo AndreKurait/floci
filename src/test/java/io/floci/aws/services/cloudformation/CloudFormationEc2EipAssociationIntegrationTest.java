@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Address;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -73,6 +74,46 @@ class CloudFormationEc2EipAssociationIntegrationTest {
 
         assertTrue(ec2.describeAddresses().addresses().stream()
                 .noneMatch(candidate -> allocationId.equals(candidate.allocationId())));
+    }
+
+    @Test
+    void anotherAddressTakesTheInstanceAndARollbackGivesItBack() {
+        String free = ec2.allocateAddress(request -> request.domain("vpc")).publicIp();
+        ec2.releaseAddress(request -> request.allocationId(ec2.describeAddresses(asked -> asked.publicIps(free))
+                .addresses().getFirst().allocationId()));
+        stackLive = true;
+        Stack created = CfnStackWaits.createStack(cfn, stackName, addressed("", ""), "CREATE_COMPLETE");
+        String first = CfnStackWaits.output(created, "AllocationId");
+        String server = CfnStackWaits.output(created, "ServerId");
+        assertEquals(server, address(first).instanceId());
+
+        String named = "\"Address\": \"" + free + "\", ";
+        CfnStackWaits.updateStack(cfn, stackName, addressed(named, CfnStackWaits.failingResourceAfter("Address")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(first), addressesOn(server));
+
+        Stack replaced = CfnStackWaits.updateStack(cfn, stackName, addressed(named, ""), "UPDATE_COMPLETE");
+        String second = CfnStackWaits.output(replaced, "AllocationId");
+        assertEquals(free, address(second).publicIp());
+        assertEquals(List.of(second), addressesOn(server));
+        assertTrue(ec2.describeAddresses().addresses().stream()
+                .noneMatch(candidate -> first.equals(candidate.allocationId())), "the first address is released");
+    }
+
+    private List<String> addressesOn(String instance) {
+        return ec2.describeAddresses(request -> request.filters(filter -> filter.name("instance-id")
+                .values(instance))).addresses().stream().map(Address::allocationId).toList();
+    }
+
+    private static String addressed(String address, String more) {
+        return """
+                {"Resources": {
+                    "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                        "ImageId": "ami-12345678", "InstanceType": "t3.micro"}},
+                    "Address": {"Type": "AWS::EC2::EIP", "Properties": {%s"InstanceId": {"Ref": "Server"}}}%s},
+                 "Outputs": {
+                    "AllocationId": {"Value": {"Fn::GetAtt": ["Address", "AllocationId"]}},
+                    "ServerId": {"Value": {"Ref": "Server"}}}}""".formatted(address, more);
     }
 
     @Test

@@ -4,10 +4,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.AsnAssociation;
 import io.floci.aws.services.ec2.model.Ipam;
 import io.floci.aws.services.ec2.model.IpamPool;
@@ -20,6 +22,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ram.RamService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -269,6 +272,9 @@ public class Ec2IpamService {
 
     /** {@code IpamPoolAllocationResourceType} of the block of a subnet. */
     private static final String SUBNET = Ec2ResourceType.SUBNET.typeName();
+
+    /** "Any Elastic IP addresses allocated from the IPAM pool have a Resource Type of eip". */
+    private static final String EIP = "eip";
 
     /**
      * Rejects a value outside a modelled enum. An absent value is left to the caller's default:
@@ -730,14 +736,16 @@ public class Ec2IpamService {
         pool.setAllocationDefaultNetmaskLength(before.getAllocationDefaultNetmaskLength());
         pool.setAllocationResourceTags(new ArrayList<>(before.getAllocationResourceTags()));
         List<String> occupied = occupiedSpace(pool);
-        pool.getProvisionedCidrs().removeIf(now -> cidrs.contains(now.getCidr())
+        List<IpamPoolCidr> kept = new ArrayList<>(pool.getProvisionedCidrs());
+        kept.removeIf(now -> cidrs.contains(now.getCidr())
                 && provisioned(before, now.getCidr()).isEmpty()
                 && occupied.stream().noneMatch(used -> IpamCidrs.overlaps(used, now.getCidr())));
+        pool.setProvisionedCidrs(kept);
         for (String cidr : cidrs) {
             Optional<IpamPoolCidr> had = provisioned(before, cidr);
             if (had.isPresent() && provisioned(pool, cidr).isEmpty()) {
                 requireProvisionable(region, pool, cidr);
-                pool.getProvisionedCidrs().add(had.get());
+                addProvisioned(pool, had.get());
             }
         }
         savePool(ownedPool);
@@ -916,8 +924,8 @@ public class Ec2IpamService {
 
     /**
      * Provisions a CIDR onto a pool, honouring {@code ClientToken}: a replay returns the CIDR the
-     * first call provisioned instead of adding a duplicate entry. A pool with a source pool, and an IPv6
-     * pool of Amazon's addresses, can ask for a {@code netmaskLength} instead of a CIDR.
+     * first call provisioned instead of adding a duplicate entry. A pool with a source pool, and a pool of
+     * Amazon's addresses, can ask for a {@code netmaskLength} instead of a CIDR.
      */
     public synchronized IpamPoolCidr provisionIpamPoolCidr(String region, String ipamPoolId, String cidr,
                                               Integer netmaskLength, String clientToken) {
@@ -928,14 +936,44 @@ public class Ec2IpamService {
         if (replay.isPresent()) {
             return replay.get();
         }
+        // No address of a block of Amazon's IPv4 addresses is given out between its choice and its place in the pool.
+        return isAmazonOwnedIpv4(pool)
+                ? ec2.withPublicAddressesHeld(() -> provision(region, ownedPool, cidr, netmaskLength, clientToken))
+                : provision(region, ownedPool, cidr, netmaskLength, clientToken);
+    }
+
+    private IpamPoolCidr provision(String region, OwnedPool ownedPool, String cidr, Integer netmaskLength,
+                                   String clientToken) {
+        IpamPool pool = ownedPool.pool();
         String chosen = cidr == null || cidr.isBlank() ? freeBlockFor(region, pool, netmaskLength) : cidr;
         requireProvisionable(region, pool, chosen);
         IpamPoolCidr poolCidr = new IpamPoolCidr(chosen, "provisioned");
         poolCidr.setIpamPoolCidrId("ipam-pool-cidr-" + randomHex(17));
         poolCidr.setClientToken(clientToken != null && !clientToken.isBlank() ? clientToken : null);
-        pool.getProvisionedCidrs().add(poolCidr);
+        addProvisioned(pool, poolCidr);
         savePool(ownedPool);
         return poolCidr;
+    }
+
+    /** In a new list, as {@link #publicIpv4Blocks} reads the one there is without this service's lock. */
+    private static void addProvisioned(IpamPool pool, IpamPoolCidr cidr) {
+        List<IpamPoolCidr> cidrs = new ArrayList<>(pool.getProvisionedCidrs());
+        cidrs.add(cidr);
+        pool.setProvisionedCidrs(cidrs);
+    }
+
+    private static boolean isAmazonOwnedIpv4(IpamPool pool) {
+        return pool.getSourceIpamPoolId() == null && IpamCidrs.IPV4.equals(pool.getAddressFamily())
+                && "amazon".equals(pool.getPublicIpSource());
+    }
+
+    /**
+     * The blocks of every account's pools of public IPv4 addresses, whose addresses only the pool gives out. Not
+     * synchronized: {@link Ec2Service} asks with its allocation lock held, which this service takes after its own.
+     */
+    List<String> publicIpv4Blocks() {
+        return allPools().stream().filter(pool -> IpamCidrs.IPV4.equals(pool.getAddressFamily()) && !isPrivate(pool))
+                .flatMap(pool -> pool.getProvisionedCidrs().stream()).map(IpamPoolCidr::getCidr).toList();
     }
 
     private String freeBlockFor(String region, IpamPool pool, Integer netmaskLength) {
@@ -944,8 +982,9 @@ public class Ec2IpamService {
         }
         IpamCidrs.requireNetmaskLength(netmaskLength, pool.getAddressFamily());
         if (pool.getSourceIpamPoolId() == null) {
-            if (IpamCidrs.IPV6.equals(pool.getAddressFamily()) && "amazon".equals(pool.getPublicIpSource())) {
-                return amazonOwnedBlock(pool, netmaskLength);
+            if ("amazon".equals(pool.getPublicIpSource())) {
+                return isAmazonOwnedIpv4(pool) ? amazonOwnedIpv4Block(pool, netmaskLength)
+                        : amazonOwnedBlock(pool, netmaskLength);
             }
             throw new AwsException("InvalidParameterValue",
                     "A pool without a source pool needs a Cidr, not a NetmaskLength.", 400);
@@ -985,6 +1024,36 @@ public class Ec2IpamService {
                     "No Amazon-provided IPv6 CIDR of /" + netmaskLength + " is available.", 400);
         }
         return block;
+    }
+
+    /**
+     * A block "between /28 (16 IP addresses) and /30 (4 IP addresses)" of the range Floci's other Elastic IPs are of,
+     * none of whose addresses is in use: https://docs.aws.amazon.com/vpc/latest/ipam/tutorials-eip-pool.html
+     */
+    private String amazonOwnedIpv4Block(IpamPool pool, int netmaskLength) {
+        if (netmaskLength < 28 || netmaskLength > 30) {
+            throw new AwsException("InvalidParameterValue",
+                    "The netmask length of an Amazon-provided IPv4 CIDR is between /28 and /30.", 400);
+        }
+        if (pool.getLocale() == null) {
+            throw new AwsException("InvalidParameterValue",
+                    "An Amazon-provided IPv4 CIDR can only be provisioned to a pool with a locale.", 400);
+        }
+        List<String> held = hosts(ec2.keptPublicAddresses());
+        allPools().stream().flatMap(other -> other.getProvisionedCidrs().stream()).map(IpamPoolCidr::getCidr)
+                .forEach(held::add);
+        String block = IpamCidrs.firstFreeBlock(List.of("203.0.113.0/24"), held, netmaskLength);
+        if (block == null) {
+            throw new AwsException("InsufficientCidrBlocks",
+                    "No Amazon-provided IPv4 CIDR of /" + netmaskLength + " is available.", 400);
+        }
+        return block;
+    }
+
+    /** The IPv4 ones of {@code addresses} as blocks. */
+    private static List<String> hosts(Set<String> addresses) {
+        return addresses.stream().filter(VpcRoutes::isValidIpv4Address).map(address -> address + "/32")
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     private void requireProvisionable(String region, IpamPool pool, String cidr) {
@@ -1053,7 +1122,8 @@ public class Ec2IpamService {
         if (!occupiedSpace(pool).isEmpty()) {
             throw inUse("CIDR " + cidr + " can't be deprovisioned while pool " + ipamPoolId + " has allocations.");
         }
-        pool.getProvisionedCidrs().remove(poolCidr);
+        pool.setProvisionedCidrs(new ArrayList<>(pool.getProvisionedCidrs().stream()
+                .filter(held -> held != poolCidr).toList()));
         savePool(ownedPool);
         poolCidr.setState("deprovisioned");
         return poolCidr;
@@ -1119,7 +1189,8 @@ public class Ec2IpamService {
     }
 
     /**
-     * The allocations of a pool without those of VPCs and subnets that are gone or no longer have the block: AWS "will
+     * The allocations of a pool without those of released addresses, and of VPCs and subnets that are gone or no
+     * longer have the block: AWS "will
      * automatically release the allocation on your behalf" once the VPC is deleted
      * (https://docs.aws.amazon.com/vpc/latest/ipam/release-alloc-ipam.html), after some time; here it is free at once.
      */
@@ -1133,6 +1204,9 @@ public class Ec2IpamService {
         String id = allocation.getResourceId();
         if (VPC.equals(allocation.getResourceType())) {
             return ec2.vpcHasCidrBlock(owner, region, id, allocation.getCidr());
+        }
+        if (EIP.equals(allocation.getResourceType())) {
+            return ec2.hasAddress(owner, region, id);
         }
         return !SUBNET.equals(allocation.getResourceType())
                 || ec2.subnetHasCidrBlock(owner, region, id, allocation.getCidr());
@@ -1223,6 +1297,36 @@ public class Ec2IpamService {
         return giveSubnetBlock(region, subnetId, ipv6, cidr -> ec2.replaceSubnetCidrBlock(region, subnetId, cidr));
     }
 
+    /**
+     * Allocates an Elastic IP address out of an IPv4 pool of public addresses: {@code address}, or the pool's first
+     * free one. {@code tags} are those the address is to have; the caller of this gives them to it.
+     */
+    public synchronized Address allocateAddress(String region, String ipamPoolId, String address,
+                                                String networkBorderGroup, List<Tag> tags) {
+        OwnedPool ownedPool = usablePool(region, ipamPoolId, IpamCidrs.IPV4, tags);
+        IpamPool pool = ownedPool.pool();
+        if (isPrivate(pool)) {
+            throw new AwsException("InvalidParameterValue", "Pool " + ipamPoolId + " is not in a public scope.", 400);
+        }
+        String wanted = ChosenResourceId.orElse("", () -> address == null || address.isBlank() ? null : address);
+        if (wanted != null) {
+            Ec2Service.requireAddressForm(wanted);
+        }
+        List<String> occupied = occupiedSpace(pool);
+        Address made = ec2.allocateFrom(region, ipamPoolId, networkBorderGroup, () -> {
+            occupied.addAll(hosts(wanted == null ? ec2.keptPublicAddresses() : ec2.publicAddressesInUse()));
+            String block = freeBlock(pool, occupied, 32, wanted == null ? null : wanted + "/32");
+            String chosen = block.substring(0, block.indexOf('/'));
+            if (!Ec2Service.mayBeElasticIp(chosen)) {
+                throw new AwsException("InvalidParameterValue", "Address " + chosen + " of pool " + ipamPoolId
+                        + " cannot be an Elastic IP address.", 400);
+            }
+            return chosen;
+        });
+        recordBlock(new PoolBlock(ownedPool, made.getPublicIp() + "/32"), EIP, region, made.getAllocationId());
+        return made;
+    }
+
     private VpcIpv6CidrBlockAssociation giveSubnetBlock(String region, String subnetId, WantedBlock ipv6,
                                                         Function<String, VpcIpv6CidrBlockAssociation> give) {
         Subnet subnet = ec2.requireSubnet(region, subnetId);
@@ -1259,10 +1363,14 @@ public class Ec2IpamService {
                 CidrCanonicalizer.canonicalOrSelf(cidr), region);
         association.setIpv6Pool("IPAM Managed");
         IpamPool pool = block.pool().pool();
-        boolean privateSpace = scopeOfPool(pool).map(of -> "private".equals(of.scope().getScopeType())).orElse(true);
+        boolean privateSpace = isPrivate(pool);
         association.setIpSource(privateSpace ? "none" : publicIpSource(pool));
         association.setIpv6AddressAttribute(privateSpace ? "private" : "public");
         return association;
+    }
+
+    private boolean isPrivate(IpamPool pool) {
+        return scopeOfPool(pool).map(of -> "private".equals(of.scope().getScopeType())).orElse(true);
     }
 
     /** Where the addresses of a pool in the public scope are from, which the pool at the top of its hierarchy says. */
@@ -1343,9 +1451,12 @@ public class Ec2IpamService {
      * "the smallest size": https://docs.aws.amazon.com/vpc/latest/ipam/create-top-ipam.html
      */
     private String freeBlock(IpamPool pool, Integer netmaskLength, String cidr) {
+        return freeBlock(pool, occupiedSpace(pool), netmaskLength, cidr);
+    }
+
+    private String freeBlock(IpamPool pool, List<String> occupied, Integer netmaskLength, String cidr) {
         String id = pool.getIpamPoolId();
         List<String> provisioned = pool.getProvisionedCidrs().stream().map(IpamPoolCidr::getCidr).toList();
-        List<String> occupied = occupiedSpace(pool);
         if (cidr != null && !cidr.isBlank()) {
             IpamCidrs.require(cidr, pool.getAddressFamily());
             requireAllowedLength(pool, IpamCidrs.netmaskLength(cidr));
@@ -1401,11 +1512,11 @@ public class Ec2IpamService {
             throw new AwsException("InvalidIpamPoolAllocationId.NotFound",
                     "Allocation " + identifier + " not found in pool " + ipamPoolId + ".", 400);
         }
-        if (released.stream().anyMatch(allocation -> VPC.equals(allocation.getResourceType())
-                || SUBNET.equals(allocation.getResourceType()))) {
+        if (released.stream().anyMatch(allocation -> allocation.getResourceId() != null)) {
             // "You can only use this action to release manual allocations."
-            throw new AwsException("InvalidParameterValue", "The allocation of a VPC or subnet is released by "
-                    + "deleting it or disassociating the CIDR block, not by ReleaseIpamPoolAllocation.", 400);
+            throw new AwsException("InvalidParameterValue", "The allocation of a VPC, subnet or Elastic IP address "
+                    + "is released by deleting or releasing it or disassociating the CIDR block, not by "
+                    + "ReleaseIpamPoolAllocation.", 400);
         }
         List<IpamPoolAllocation> kept = new ArrayList<>(pool.getAllocations());
         kept.removeAll(released);

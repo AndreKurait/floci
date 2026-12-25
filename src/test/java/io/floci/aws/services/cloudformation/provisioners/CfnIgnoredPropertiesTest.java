@@ -122,12 +122,12 @@ class CfnIgnoredPropertiesTest {
         assertEquals("CREATE_COMPLETE", resource.getStatus());
         assertNull(resource.getStatusReason());
 
-        properties.put("IpamPoolId", "pool");
+        properties.put("TransferAddress", "203.0.113.7");
         resource = dispatcher(new Recording(null, EIP), config(true)).provision("Address", EIP, properties, engine,
                 "us-east-1", "000000000000", "my-stack");
 
-        assertEquals("Floci does not apply this property of AWS::EC2::EIP: IpamPoolId. It was accepted and has "
-                + "no effect.", resource.getStatusReason());
+        assertEquals("Floci does not apply this property of AWS::EC2::EIP: TransferAddress. It was accepted and "
+                + "has no effect.", resource.getStatusReason());
     }
 
     @Test

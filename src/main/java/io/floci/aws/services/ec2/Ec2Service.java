@@ -474,6 +474,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // EBS volumes of guest VMs; null on the hand-built constructors, which then attach none to a guest VM.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2GuestVmVolumes> guestVmVolumesInstances;
+    // The blocks of its pools of Amazon's IPv4 addresses are kept for them; null on the hand-built constructors.
+    @Inject
+    jakarta.enterprise.inject.Instance<Ec2IpamService> ipamServices;
     // The placement groups an instance may name; null on the hand-built constructors, which then admit any name.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2PlacementGroupService> placementGroupServices;
@@ -9984,19 +9987,47 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * @return the address, or null once all 254 are taken
      */
     private String documentationPublicAddress() {
-        Set<String> taken = publicAddressesInUse();
-        taken.addAll(addressesNamedForStacks());
+        Set<String> taken = keptPublicAddresses();
+        List<String> poolBlocks = publicPoolBlocks();
         for (int i = 0; i < 254; i++) {
             documentationHost = documentationHost % 254 + 1;
             String candidate = DOCUMENTATION_PREFIX + documentationHost;
-            if (!taken.contains(candidate)) {
+            if (!taken.contains(candidate) && !isOfOneOf(poolBlocks, candidate)) {
                 return candidate;
             }
         }
         return null;
     }
 
-    private Set<String> publicAddressesInUse() {
+    private List<String> publicPoolBlocks() {
+        return ipamServices == null || !ipamServices.isResolvable() ? List.of()
+                : ipamServices.get().publicIpv4Blocks();
+    }
+
+    private static boolean isOfOneOf(List<String> blocks, String address) {
+        return blocks.stream().anyMatch(block -> IpamCidrs.contains(block, address + "/32"));
+    }
+
+    /** The public addresses in use and those kept for Elastic IPs of stacks. Callers hold the allocation lock. */
+    Set<String> keptPublicAddresses() {
+        Set<String> kept = publicAddressesInUse();
+        kept.addAll(addressesNamedForStacks());
+        return kept;
+    }
+
+    /** Runs {@code call} while no public address is given out. */
+    <T> T withPublicAddressesHeld(Supplier<T> call) {
+        synchronized (privateIpAllocationLock) {
+            return call.get();
+        }
+    }
+
+    /** Whether {@code accountId} still has the Elastic IP {@code allocationId}. */
+    boolean hasAddress(String accountId, String region, String allocationId) {
+        return AccountAwareStorageBackend.getInAccount(addresses, accountId, key(region, allocationId)).isPresent();
+    }
+
+    Set<String> publicAddressesInUse() {
         Set<String> taken = new HashSet<>();
         for (Instance other : instances instanceof AccountAwareStorageBackend<Instance> aware
                 ? aware.scanAllAccounts() : instances.scan(k -> true)) {
@@ -26544,19 +26575,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15",
             "198.51.100.0/24", "224.0.0.0/3");
 
+    /** Whether {@code address} is in a range that has Elastic IPs. */
+    static boolean mayBeElasticIp(String address) {
+        return VpcRoutes.isValidIpv4Address(address)
+                && NO_ELASTIC_IPS.stream().noneMatch(range -> Ipv4Cidrs.overlaps(address + "/32", range));
+    }
+
     /** The address that the caller chose ({@link ChosenResourceId}), or null. Callers hold the allocation lock. */
     private String chosenPublicAddress() {
         String address = ChosenResourceId.orElse("", () -> null);
         if (address == null) {
             return null;
         }
-        if (!VpcRoutes.isValidIpv4Address(address)
-                || NO_ELASTIC_IPS.stream().anyMatch(range -> Ipv4Cidrs.overlaps(address + "/32", range))) {
+        if (!mayBeElasticIp(address)) {
             throw new AwsException("InvalidParameterValue", "The id '" + address + "' is not one of an Elastic IP",
                     400);
         }
         if (publicAddressesInUse().contains(address)) {
             throw new AwsException("InvalidParameterValue", "The id '" + address + "' is already in use", 400);
+        }
+        if (isOfOneOf(publicPoolBlocks(), address)) {
+            throw new AwsException("InvalidParameterValue", "The id '" + address + "' is one of an IPAM pool", 400);
         }
         return address;
     }
@@ -26568,17 +26607,62 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * fails rather than repeat one.
      */
     public Address allocateAddress(String region, String publicIpv4Pool, String networkBorderGroup) {
+        return allocateAddress(region, publicIpv4Pool, networkBorderGroup, null);
+    }
+
+    /**
+     * As {@link #allocateAddress(String, String, String)}, or with {@code address}, "The Elastic IP address to
+     * recover": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AllocateAddress.html. Floci cannot know
+     * which addresses an account had on AWS, so it gives any public one that nothing here has. One of an IPAM pool
+     * takes a request that names the pool.
+     */
+    public Address allocateAddress(String region, String publicIpv4Pool, String networkBorderGroup, String address) {
+        if (isSet(address)) {
+            requireAddressForm(address);
+        }
+        return allocateFrom(region, publicIpv4Pool, networkBorderGroup, () -> {
+            String chosen = chosenPublicAddress();
+            if (chosen != null) {
+                return chosen;
+            }
+            if (!isSet(address)) {
+                return documentationPublicAddress();
+            }
+            if (!mayBeElasticIp(address) || publicAddressesInUse().contains(address)
+                    || isOfOneOf(publicPoolBlocks(), address)) {
+                throw new AwsException("InvalidAddress.NotFound", "Address '" + address + "' not found.", 400);
+            }
+            return address;
+        });
+    }
+
+    /** Refuses what isn't "in the form xx.xx.xx.xx". */
+    static void requireAddressForm(String address) {
+        if (!VpcRoutes.isValidIpv4Address(address)) {
+            throw new AwsException("InvalidAddress.Malformed", "Invalid IPv4 address: " + address, 400);
+        }
+    }
+
+    /** An address is of one pool; no AWS page says which one a request with both gets it from. */
+    public static void requireOneAddressPool(String publicIpv4Pool, String ipamPoolId) {
+        if (isSet(publicIpv4Pool) && isSet(ipamPoolId)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Specify either PublicIpv4Pool or IpamPoolId, but not both.", 400);
+        }
+    }
+
+    /** Allocates the address that {@code choice} gives with the allocation lock held, null when there is none. */
+    Address allocateFrom(String region, String publicIpv4Pool, String networkBorderGroup, Supplier<String> choice) {
         ensureDefaultResources(region);
         String allocId = "eipalloc-" + randomHex(17);
         Address addr = new Address();
         addr.setAllocationId(allocId);
         addr.setRegion(region);
-        // shortcut: pool and border group are metadata until real pool allocation is modeled.
+        // shortcut: a BYOIP pool and the border group are metadata only.
         addr.setPublicIpv4Pool(publicIpv4Pool);
         addr.setNetworkBorderGroup(networkBorderGroup);
         synchronized (privateIpAllocationLock) {
-            String chosen = chosenPublicAddress();
-            String publicIp = chosen != null ? chosen : documentationPublicAddress();
+            String publicIp = choice.get();
             if (publicIp == null) {
                 throw new AwsException("AddressLimitExceeded",
                         "The maximum number of addresses has been reached.", 400);
@@ -26739,7 +26823,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Re-points an associated EIP at an address that actually answers.
      *
-     * <p>{@link #allocateAddress} can only hand out an address from 203.0.113.0/24, because at
+     * <p>{@link #allocateAddress} can only hand out an address that nothing answers on, because at
      * allocation time there is no instance to be reachable at. Real AWS then keeps that address
      * fixed and makes the network route it; Floci cannot, so an EIP left at its allocated value
      * routes nowhere — and it is precisely the value Terraform surfaces as

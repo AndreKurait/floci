@@ -180,7 +180,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * A replacement is undone through the cleanup record: the displaced entity was never touched.
+     * A replacement is undone through the cleanup record: the displaced entity was never touched,
+     * but for an Elastic IP whose instance the replacement took, which goes back from its snapshot.
      * A reused entity that an update changed in place (tags, a subnet's MapPublicIpOnLaunch, a
      * route's target, a prefix list's name, capacity or entries) is put back from the snapshot
      * taken before the change; the snapshot is removed only after the restore succeeds, so a
@@ -192,7 +193,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
+        if (ReplacementCleanup.rollback(resource, this::delete) && !EIP.equals(resource.getResourceType())) {
             resource.getAttributes().remove(IN_PLACE_PRIOR_ATTR);
             return true;
         }
@@ -1105,46 +1106,64 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * An Elastic IP. {@code NetworkBorderGroup} is create-only, so the engine replaces the address
-     * when it changes. {@code PublicIpv4Pool} is read when the address is allocated; an update
-     * keeps the allocated address, as it does for a dropped pool. {@code InstanceId} is associated
-     * after the address exists; an update that names another instance moves the association, and
-     * one that drops the property leaves the association as it is. Only the keys the stack wrote
-     * are removed from the tags.
+     * An Elastic IP. What names the address, its IPAM pool or its border group is create-only, so
+     * another address replaces this one when that changes. {@code PublicIpv4Pool} is read when the
+     * address is allocated; an update keeps the allocated address, as it does for a dropped pool.
+     * {@code InstanceId} is associated after the address exists; an update that names another
+     * instance moves the association, and one that drops the property leaves the association as it
+     * is. Only the keys the stack wrote are removed from the tags.
      */
     private void provisionEip(StackResource r, JsonNode props, ProvisionContext ctx) {
-        // Nothing about an EIP that Floci emulates is mutable or create-only in a way a template can
-        // change, so an address that is still allocated is simply kept.
-        Address existing = ctx.isUpdate() ? findAddress(r.getAttributes().get("AllocationId"), ctx.priorPhysicalId(), ctx.region()) : null;
-        String publicIpv4Pool = nonBlank(ctx.resolveOptional(props, "PublicIpv4Pool"));
-        String networkBorderGroup = nonBlank(ctx.resolveOptional(props, "NetworkBorderGroup"));
+        Address held = !ctx.isUpdate() ? null
+                : findAddress(r.getAttributes().get("AllocationId"), ctx.priorPhysicalId(), ctx.region());
+        Address existing = ctx.changes(EIP, props).requiresReplacement() ? null : held;
         String instanceId = nonBlank(ctx.resolveOptional(props, "InstanceId"));
         if (existing == null) {
             ctx.requireCreate(r, props);
+            r.getAttributes().remove(EIP_ASSOCIATED_ATTR);
         }
-        Address addr = existing != null ? existing
-                : publicIpv4Pool == null && networkBorderGroup == null ? ec2Service.allocateAddress(ctx.region())
-                : ec2Service.allocateAddress(ctx.region(), publicIpv4Pool, networkBorderGroup);
+        Address addr = existing != null ? existing : allocateEip(props, ctx);
         // Ref on AWS::EC2::EIP returns the public IP; AllocationId is exposed via Fn::GetAtt.
         r.setPhysicalId(addr.getPublicIp());
         r.getAttributes().put("AllocationId", addr.getAllocationId());
         r.getAttributes().put("PublicIp", addr.getPublicIp());
         CfnRollback.guarded(r, ctx, existing == null,
-                () -> releaseAddress(ctx.region(), addr.getAllocationId(), r.getAttributes().containsKey(EIP_ASSOCIATED_ATTR)),
-                () -> undoInPlace(r), () -> {
+                () -> {
+                    releaseAddress(ctx.region(), addr.getAllocationId(),
+                            r.getAttributes().containsKey(EIP_ASSOCIATED_ATTR));
+                    undoInPlace(r);
+                }, () -> undoInPlace(r), () -> {
                     applyTags(r, existing != null, addr.getAllocationId(), props, ctx);
                     if (existing == null || !ctx.leaves(EIP, props, "InstanceId")) {
-                        associateWithInstance(r, existing != null, addr, instanceId, ctx);
+                        associateWithInstance(r, held, addr, instanceId, ctx);
                     }
                 });
     }
 
+    private Address allocateEip(JsonNode props, ProvisionContext ctx) {
+        String publicIpv4Pool = nonBlank(ctx.resolveOptional(props, "PublicIpv4Pool"));
+        String networkBorderGroup = nonBlank(ctx.resolveOptional(props, "NetworkBorderGroup"));
+        String ipamPoolId = nonBlank(ctx.resolveOptional(props, "IpamPoolId"));
+        String address = nonBlank(ctx.resolveOptional(props, "Address"));
+        Ec2Service.requireOneAddressPool(publicIpv4Pool, ipamPoolId);
+        if (ipamPoolId != null) {
+            return ipams.allocateAddress(ctx.region(), ipamPoolId, address, networkBorderGroup,
+                    Ec2Tags.validatedTags(ctx.resolveTags(props, "Tags")));
+        }
+        if (address != null) {
+            return ec2Service.allocateAddress(ctx.region(), publicIpv4Pool, networkBorderGroup, address);
+        }
+        return publicIpv4Pool == null && networkBorderGroup == null ? ec2Service.allocateAddress(ctx.region())
+                : ec2Service.allocateAddress(ctx.region(), publicIpv4Pool, networkBorderGroup);
+    }
+
     /**
      * Associates the address with the declared instance. Nothing changes when the property is absent
-     * or the address already sits on that instance. On a reused address the association it had is
-     * recorded first, so a rollback puts it back.
+     * or the address already sits on that instance. The association the {@code held} address of the
+     * resource had is recorded first, so a rollback puts it back: a reused address loses it to the
+     * declared instance, a replaced one to the address that takes its place on the same instance.
      */
-    private void associateWithInstance(StackResource r, boolean reused, Address addr, String instanceId,
+    private void associateWithInstance(StackResource r, Address held, Address addr, String instanceId,
                                        ProvisionContext ctx) {
         if (instanceId == null) {
             return;
@@ -1153,14 +1172,20 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         if (instanceId.equals(addr.getInstanceId())) {
             return;
         }
-        if (reused && ctx.isUpdate()) {
-            ObjectNode prior = inPlacePrior(r, addr.getAllocationId(), ctx);
+        boolean reused = held != null && Objects.equals(held.getAllocationId(), addr.getAllocationId());
+        boolean displaced = held != null && !reused && instanceId.equals(held.getInstanceId());
+        if (reused || displaced) {
+            ObjectNode prior = inPlacePrior(r, held.getAllocationId(), ctx);
             if (!prior.has("eipAssociation")) {
                 ObjectNode before = prior.putObject("eipAssociation");
-                before.put("instanceId", addr.getInstanceId());
-                before.put("privateIpAddress", addr.getPrivateIpAddress());
+                before.put("instanceId", held.getInstanceId());
+                before.put("privateIpAddress", held.getPrivateIpAddress());
                 writeInPlacePrior(r, prior);
             }
+        }
+        if (displaced) {
+            ctx.undoneBy(r, "ec2:AssociateAddress", MAPPER.createObjectNode()
+                    .put("AllocationId", held.getAllocationId()).put("InstanceId", instanceId));
         }
         ec2Service.associateAddress(ctx.region(), addr.getAllocationId(), instanceId);
     }

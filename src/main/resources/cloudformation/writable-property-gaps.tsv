@@ -66,9 +66,7 @@ AWS::EC2::ClientVpnEndpoint	TransitGatewayConfiguration	an endpoint in Floci bel
 AWS::EC2::ClientVpnTargetNetworkAssociation	AvailabilityZone	an endpoint in Floci belongs to a VPC, whose association names a subnet
 AWS::EC2::ClientVpnTargetNetworkAssociation	AvailabilityZoneId	an endpoint in Floci belongs to a VPC, whose association names a subnet
 AWS::EC2::EC2Fleet	ReservedCapacityOptions	interruptible reserved capacity is not modeled
-AWS::EC2::EIP	Address	accepted and ignored
 AWS::EC2::EIP	Domain	accepted and ignored
-AWS::EC2::EIP	IpamPoolId	accepted and ignored
 AWS::EC2::EIP	TransferAddress	accepted and ignored
 AWS::EC2::IPAM	DefaultResourceDiscoveryOrganizationalUnitExclusions	Floci has no resource discoveries
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored

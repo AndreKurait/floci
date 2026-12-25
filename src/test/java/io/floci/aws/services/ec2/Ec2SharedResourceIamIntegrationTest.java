@@ -68,6 +68,22 @@ class Ec2SharedResourceIamIntegrationTest {
                 consumer.allocateIpamPoolCidr(request -> request.ipamPoolId(id).netmaskLength(24));
             }
         },
+        IPAM_POOL_OF_ELASTIC_IPS(Ec2ResourceType.IPAM_POOL) {
+            @Override
+            String create(Ec2Client owner) {
+                String scope = owner.createIpam(request -> request.operatingRegions(region -> region
+                        .regionName("us-east-1"))).ipam().publicDefaultScopeId();
+                IpamPool pool = owner.createIpamPool(request -> request.ipamScopeId(scope).locale("us-east-1")
+                        .addressFamily("ipv4").awsService("ec2")).ipamPool();
+                owner.provisionIpamPoolCidr(request -> request.ipamPoolId(pool.ipamPoolId()).cidr("130.137.247.0/24"));
+                return pool.ipamPoolId();
+            }
+
+            @Override
+            void use(Ec2Client consumer, String id) {
+                consumer.allocateAddress(request -> request.ipamPoolId(id));
+            }
+        },
         TRANSIT_GATEWAY(Ec2ResourceType.TRANSIT_GATEWAY) {
             @Override
             String create(Ec2Client owner) {
@@ -117,7 +133,8 @@ class Ec2SharedResourceIamIntegrationTest {
 
         String arn(String account, String id) {
             // The ARN of an IPAM pool names no Region.
-            return this == IPAM_POOL ? AwsArnUtils.Arn.global("aws", "ec2", account, type.prefix() + id).toString()
+            return type == Ec2ResourceType.IPAM_POOL
+                    ? AwsArnUtils.Arn.global("aws", "ec2", account, type.prefix() + id).toString()
                     : AwsArnUtils.Arn.of("ec2", "us-east-1", account, type.prefix() + id).toString();
         }
 

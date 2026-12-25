@@ -1062,6 +1062,26 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
+    void eipAddressIsTheOneAllocated() {
+        when(ec2.allocateAddress(REGION, null, null, PUBLIC_IP)).thenReturn(address(null, null, null));
+
+        StackResource r = resource("AWS::EC2::EIP", "Eip");
+        provisioner.provision(r, mapper.createObjectNode().put("Address", PUBLIC_IP), ctx());
+
+        assertEquals(PUBLIC_IP, r.getPhysicalId());
+        verify(ec2, never()).allocateAddress(REGION);
+    }
+
+    @Test
+    void eipOfTwoPoolsIsRefused() {
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::EC2::EIP", "Eip"), mapper.createObjectNode()
+                        .put("PublicIpv4Pool", "ipv4pool-ec2-0123456789abcdef0")
+                        .put("IpamPoolId", "ipam-pool-0123456789abcdef0"), ctx())).getErrorCode());
+        verify(ec2, never()).allocateAddress(any(), any(), any());
+    }
+
+    @Test
     void eipInstanceIdAssociatesTheAddressAndTheReleaseFirstDropsThatAssociation() {
         when(ec2.allocateAddress(REGION)).thenReturn(address(null, null, null));
         StackResource r = resource("AWS::EC2::EIP", "Eip");

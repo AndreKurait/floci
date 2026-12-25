@@ -6287,7 +6287,14 @@ public class Ec2QueryHandler {
     private Response handleAllocateAddress(MultivaluedMap<String, String> p, String region) {
         List<Tag> resourceTags = parseTagsForResource(p, "elastic-ip");
         checkDryRun(p);
-        Address addr = service.allocateAddress(region, p.getFirst("PublicIpv4Pool"), p.getFirst("NetworkBorderGroup"));
+        String ipamPoolId = p.getFirst("IpamPoolId");
+        String publicIpv4Pool = p.getFirst("PublicIpv4Pool");
+        String networkBorderGroup = p.getFirst("NetworkBorderGroup");
+        Ec2Service.requireOneAddressPool(publicIpv4Pool, ipamPoolId);
+        Address addr = isSet(ipamPoolId)
+                ? ipamService.allocateAddress(region, ipamPoolId, p.getFirst("Address"), networkBorderGroup,
+                resourceTags)
+                : service.allocateAddress(region, publicIpv4Pool, networkBorderGroup, p.getFirst("Address"));
         applyResourceTags(resourceTags, region, addr.getAllocationId());
         XmlBuilder xml = new XmlBuilder()
                 .start("AllocateAddressResponse", AwsNamespaces.EC2)
