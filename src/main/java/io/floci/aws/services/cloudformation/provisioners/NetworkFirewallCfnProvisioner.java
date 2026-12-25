@@ -13,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Provisions Network Firewall's firewalls, their logging configuration, and the policies and rule groups they use.
@@ -21,6 +22,10 @@ import java.util.Set;
 @ApplicationScoped
 public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
 
+    /** The properties of a firewall that an update can change. */
+    private static final List<String> SETTINGS = List.of("AvailabilityZoneChangeProtection",
+            "AvailabilityZoneMappings", "DeleteProtection", "Description", "EnabledAnalysisTypes",
+            "FirewallPolicyArn", "FirewallPolicyChangeProtection", "SubnetChangeProtection", "SubnetMappings");
     private static final String FIREWALL = "AWS::NetworkFirewall::Firewall";
     private static final String LOGGING = "AWS::NetworkFirewall::LoggingConfiguration";
     private static final String POLICY = "AWS::NetworkFirewall::FirewallPolicy";
@@ -65,7 +70,7 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = LOGGING.equals(type) ? Map.of() : ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case FIREWALL -> firewall(r, values, tags, creates, ctx);
+            case FIREWALL -> firewall(r, values, tags, creates, left(r, props, creates, ctx), ctx);
             case LOGGING -> logging(r, values, creates, ctx);
             case POLICY -> policy(r, values, tags, creates, ctx);
             case RULES -> ruleGroup(r, values, tags, creates, ctx);
@@ -75,7 +80,7 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private void firewall(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                          ProvisionContext ctx) {
+                          Predicate<String> left, ProvisionContext ctx) {
         String region = ctx.region();
         ObjectNode request = take(values, "FirewallName", "FirewallPolicyArn", "VpcId", "SubnetMappings",
                 "TransitGatewayId", "AvailabilityZoneMappings", "Description", "EnabledAnalysisTypes",
@@ -86,7 +91,7 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
             r.setPhysicalId(text(made.path("Firewall"), "FirewallArn"));
         } else {
             change(r, r.getPhysicalId(), tags, ctx,
-                    () -> update(r.getPhysicalId(), request, region, ctx.accountId()));
+                    () -> update(r.getPhysicalId(), request, left, region, ctx.accountId()));
         }
         JsonNode firewall = firewalls.describeFirewall(r.getPhysicalId(), null, region, ctx.accountId());
         r.getAttributes().put("FirewallArn", r.getPhysicalId());
@@ -101,8 +106,10 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
      * Writes what the template says. A protection that it takes away goes first and one that it adds comes last, so
      * the change of the policy, the subnets or the zones passes; one that stays refuses it.
      */
-    private void update(String arn, JsonNode wanted, String region, String account) {
+    private void update(String arn, ObjectNode wanted, Predicate<String> left, String region, String account) {
         JsonNode firewall = held(FIREWALL, arn, region);
+        // Each of these has an action of its own, so what the update does not change is what the firewall has.
+        SETTINGS.stream().filter(left).forEach(setting -> keep(wanted, setting, firewall));
         if (wanted.hasNonNull("TransitGatewayId")
                 && !text(wanted, "TransitGatewayId").equals(text(firewall, "TransitGatewayId"))) {
             throw new AwsException("ValidationError", "Updates are not supported for property TransitGatewayId of "
@@ -114,8 +121,10 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
         }
         attach(arn, firewall, wanted, "SubnetMappings", "SubnetId", region);
         attach(arn, firewall, wanted, "AvailabilityZoneMappings", "AvailabilityZone", region);
-        firewalls.updateFirewall("UpdateFirewallDescription", of(arn, wanted, "Description"), region, account);
-        if (wanted.hasNonNull("EnabledAnalysisTypes")) {
+        if (!left.test("Description")) {
+            firewalls.updateFirewall("UpdateFirewallDescription", of(arn, wanted, "Description"), region, account);
+        }
+        if (wanted.hasNonNull("EnabledAnalysisTypes") && !left.test("EnabledAnalysisTypes")) {
             firewalls.updateFirewall("UpdateFirewallAnalysisSettings", of(arn, wanted, "EnabledAnalysisTypes"),
                     region, account);
         }

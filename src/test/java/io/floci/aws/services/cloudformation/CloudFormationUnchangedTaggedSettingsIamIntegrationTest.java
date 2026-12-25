@@ -227,7 +227,21 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     }
 
     static Stream<Kept> networks() {
+        String firewall = "NetworkFirewall_20201112.";
         return Stream.of(
+                kept("AWS::NetworkFirewall::Firewall", """
+                        'FirewallName':'{name}','VpcId':'vpc-1','SubnetMappings':[{'SubnetId':'subnet-1'}],
+                        'FirewallPolicyArn':'arn:aws:network-firewall:us-east-1:{account}:firewall-policy/{name}',
+                        'DeleteProtection':true,'Description':'first'""" + LIST)
+                        .before(json("network-firewall", firewall + "CreateFirewallPolicy", """
+                                {'FirewallPolicyName':'{name}','FirewallPolicy':{'StatelessDefaultActions':['aws:pass'],
+                                'StatelessFragmentDefaultActions':['aws:pass']}}"""))
+                        .tags("network-firewall:TagResource")
+                        .change(json("network-firewall", firewall + "UpdateFirewallDeleteProtection",
+                                "{'FirewallName':'{name}','DeleteProtection':false}"))
+                        .read(json("network-firewall", firewall + "DescribeFirewall", "{'FirewallName':'{name}'}"),
+                                "\"DeleteProtection\":false")
+                        .then("'first'", "'second'", "network-firewall:UpdateFirewallDescription"),
                 kept("AWS::GlobalAccelerator::Accelerator", "'Name':'{name}','Enabled':true" + LIST)
                         .tags("globalaccelerator:TagResource")
                         .change(json("globalaccelerator", "GlobalAccelerator_V20180706.UpdateAccelerator",
