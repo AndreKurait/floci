@@ -451,9 +451,14 @@ such as an inline policy or tag that had no room under the IAM quota.
 
 What the update added comes off first, a rewritten inline policy too. Then the boundary returns, then
 the tags, then the groups and policies, each only if the step before worked: an old policy or group
-returns only to a user that has its old boundary and tags again. The path and the console password do
-not wait for these. A console password that the update replaced or deleted is not stored, so it cannot
-return, and the stack then ends in `UPDATE_ROLLBACK_FAILED`.
+returns only to a user that has its old boundary and tags again. The path does not wait for these.
+
+Last comes the console password that the update replaced or deleted: the rollback writes the previous
+template's `LoginProfile`, a dynamic reference resolved again, through the same calls as an update, so
+the account's password policy applies. It fails with `UPDATE_ROLLBACK_FAILED`, with the rest restored,
+when that policy refuses the password, when the password was changed again after the update, or when
+the update had replaced one that the user chose itself, which no template has. A `LoginProfile` that
+only the failed update declared is deleted.
 
 ## Supported Actions
 

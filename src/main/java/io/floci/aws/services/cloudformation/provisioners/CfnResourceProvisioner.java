@@ -281,6 +281,22 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Whether undoing the update of {@code resource} takes a value that its record may not hold, as a password, so
+     * that it has to come from the previous template.
+     */
+    default boolean undoTakesPreviousProperties(StackResource resource) {
+        return false;
+    }
+
+    /**
+     * {@link #rollbackUpdate(StackResource)} where {@link #undoTakesPreviousProperties} says so, with the properties
+     * the previous template gives the resource, for {@code ctx} to resolve.
+     */
+    default boolean rollbackUpdate(StackResource resource, JsonNode previousProperties, ProvisionContext ctx) {
+        return rollbackUpdate(resource);
+    }
+
+    /**
      * Puts back what the create of {@code resource} found and changed, as that create is rolled back. False, the
      * default, when the create found nothing there, so the resource is deleted.
      */

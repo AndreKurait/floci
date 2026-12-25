@@ -5130,7 +5130,7 @@ public class CloudFormationService implements ResourceProvider {
                         JsonNode left = previous.left().path(logicalId);
                         String notUndone = null;
                         try {
-                            if (!left.isMissingNode() && finishUndo(stack, resource, region)) {
+                            if (!left.isMissingNode() && finishUndo(stack, resource, region, ownRollback)) {
                                 left = objectMapper.missingNode();
                             }
                         } catch (RuntimeException e) {
@@ -6929,7 +6929,7 @@ public class CloudFormationService implements ResourceProvider {
         boolean restoredByPreviousProperties = false;
         if (resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR) == null
                 && !rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
-                && !rollbackUpdate(stack, resource, region)) {
+                && !rollbackUpdate(stack, resource, region, deployment)) {
             restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region);
             if (!restoredByPreviousProperties) {
                 return false;
@@ -6953,8 +6953,8 @@ public class CloudFormationService implements ResourceProvider {
      *
      * @return false where it recorded nothing, so that the next update takes away what its properties gave
      */
-    private boolean finishUndo(Stack stack, StackResource resource, String region) {
-        if (!rollbackUpdate(stack, resource, region)) {
+    private boolean finishUndo(Stack stack, StackResource resource, String region, RollbackDeployment deployment) {
+        if (!rollbackUpdate(stack, resource, region, deployment)) {
             return false;
         }
         synchronized (stack) {
@@ -6966,9 +6966,16 @@ public class CloudFormationService implements ResourceProvider {
         return true;
     }
 
-    private boolean rollbackUpdate(Stack stack, StackResource resource, String region) {
+    private boolean rollbackUpdate(Stack stack, StackResource resource, String region, RollbackDeployment deployment) {
         Consumer<StackEvent> progress = event -> addEvent(stack, resource.getLogicalId(), event.getPhysicalResourceId(),
                 resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason());
+        if (deployment != null && dispatcher.undoTakesPreviousProperties(resource)) {
+            PreviousDeployment prior = deployment.previous();
+            return dispatcher.rollbackUpdate(resource, progress,
+                    prior.engine().omitNoValue(prior.resources().path(resource.getLogicalId()).path("Properties")),
+                    new ProvisionContext(prior.engine(), region, ownerAccount(stack), stack.getStackName(),
+                            resource.getPhysicalId()));
+        }
         List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
         return peers.isEmpty() ? dispatcher.rollbackUpdate(resource, region, progress)
                 : dispatcher.rollbackUpdate(resource, region, progress, peers);

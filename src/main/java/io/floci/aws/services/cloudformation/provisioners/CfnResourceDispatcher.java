@@ -34,6 +34,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1045,6 +1046,25 @@ public class CfnResourceDispatcher {
     /** As above, with the {@link #claimingPeers} of the resource. */
     public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress,
                                   Collection<StackResource> peers) {
+        return undoUpdate(resource, region, progress, owner -> peers == null
+                ? owner.rollbackUpdate(resource, progress) : owner.rollbackUpdate(resource, progress, peers));
+    }
+
+    /** Whether the undo needs {@code previousProperties} of the method below. */
+    public boolean undoTakesPreviousProperties(StackResource resource) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> owner.undoTakesPreviousProperties(resource)).isPresent();
+    }
+
+    /** As above, with what the previous template gives the resource, for {@code ctx} to resolve. */
+    public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress, JsonNode previousProperties,
+                                  ProvisionContext ctx) {
+        return undoUpdate(resource, ctx.region(), progress,
+                owner -> owner.rollbackUpdate(resource, previousProperties, ctx));
+    }
+
+    private boolean undoUpdate(StackResource resource, String region, Consumer<StackEvent> progress,
+                               Predicate<CfnResourceProvisioner> undo) {
         CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElse(null);
         if (owner == null) {
             return false;
@@ -1061,8 +1081,7 @@ public class CfnResourceDispatcher {
         }
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
-        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> peers == null
-                ? owner.rollbackUpdate(resource, progress) : owner.rollbackUpdate(resource, progress, peers));
+        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> undo.test(owner));
         if (rolledBack && CfnHandlerWork.owesUndo(resource) && Objects.equals(physicalId, resource.getPhysicalId())
                 && attributes.equals(SettledValues.without(resource))) {
             // An undo ends the record it was done from. Where there was none, the failed update is still in place.
