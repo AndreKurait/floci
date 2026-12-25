@@ -16319,6 +16319,17 @@
               }
             }
           ]
+        },
+        "LifecyclePolicies": {
+          "create": [
+            {
+              "action": "elasticfilesystem:PutLifecycleConfiguration",
+              "call": "elasticfilesystem:PutLifecycleConfiguration",
+              "members": {
+                "FileSystemId": "FileSystemId"
+              }
+            }
+          ]
         }
       },
       "creating": {
@@ -23423,6 +23434,28 @@
           "StreamEncryption"
         ]
       },
+      "granting": {
+        "DesiredShardLevelMetrics": {
+          "create": [
+            {
+              "action": "kinesis:EnableEnhancedMonitoring",
+              "call": "kinesis:EnableEnhancedMonitoring"
+            }
+          ]
+        },
+        "RetentionPeriodHours": {
+          "create": [
+            {
+              "action": "kinesis:IncreaseStreamRetentionPeriod",
+              "call": "kinesis:IncreaseStreamRetentionPeriod",
+              "members": {
+                "StreamName": "Name"
+              },
+              "unless": "24"
+            }
+          ]
+        }
+      },
       "creating": {
         "StreamEncryption": [
           {
@@ -24205,6 +24238,31 @@
         "lambda:DeleteFunctionCodeSigningConfig": [
           "CodeSigningConfigArn"
         ]
+      },
+      "granting": {
+        "ReservedConcurrentExecutions": {
+          "create": [
+            {
+              "action": "lambda:PutFunctionConcurrency",
+              "call": "lambda:PutFunctionConcurrency",
+              "members": {
+                "FunctionName": "FunctionName"
+              }
+            }
+          ]
+        },
+        "RecursiveLoop": {
+          "create": [
+            {
+              "action": "lambda:PutFunctionRecursionConfig",
+              "call": "lambda:PutFunctionRecursionConfig",
+              "members": {
+                "FunctionName": "FunctionName"
+              },
+              "unless": "Terminate"
+            }
+          ]
+        }
       },
       "creating": {
         "FunctionScalingConfig": [

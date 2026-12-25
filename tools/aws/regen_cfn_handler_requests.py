@@ -1061,6 +1061,18 @@ PAGES = {
     ("AWS::DynamoDB::Table", UPDATE): reference("dynamodb", by(
         "dynamodb:UpdateContributorInsights", "ContributorInsightsSpecification") | {
             "KinesisStreamSpecification": KINESIS_COPIES}, **STREAM_POLICY) | IN_STREAM,
+    # "configure reserved concurrency for an AWS Lambda function", "update the recursion configuration of an AWS Lambda
+    # function". "By default, Lambda sets your function's configuration to Terminate."
+    ("AWS::Lambda::Function", CREATE): reference(
+        "lambda", ReservedConcurrentExecutions=("lambda:PutFunctionConcurrency",),
+        RecursiveLoop=("lambda:PutFunctionRecursionConfig",)) | {"unless": {"RecursiveLoop": "Terminate"}},
+    # "enable lifecycle management by creating a new LifecycleConfiguration object".
+    ("AWS::EFS::FileSystem", CREATE): reference(
+        "elasticfilesystem", LifecyclePolicies=("elasticfilesystem:PutLifecycleConfiguration",)),
+    # "The default value is 24."
+    ("AWS::Kinesis::Stream", CREATE): reference(
+        "kinesis", RetentionPeriodHours=("kinesis:IncreaseStreamRetentionPeriod",),
+        DesiredShardLevelMetrics=("kinesis:EnableEnhancedMonitoring",)) | {"unless": {"RetentionPeriodHours": "24"}},
     # "increase the stream's retention period", "decrease [it]", "enable enhanced Kinesis data stream monitoring for
     # shard-level metrics", "disables enhanced monitoring".
     ("AWS::Kinesis::Stream", UPDATE): reference("kinesis", {

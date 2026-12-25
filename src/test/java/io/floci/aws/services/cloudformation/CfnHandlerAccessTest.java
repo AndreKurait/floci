@@ -1121,6 +1121,15 @@ class CfnHandlerAccessTest {
                 | "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "OFF", "EnabledMfas": []
             Cognito::UserPool | cognito-idp:SetUserPoolMfaConfig \
                 | "WebAuthnRelyingPartyID": "example.com" | "UserPoolName": "a"
+            Lambda::Function | lambda:PutFunctionConcurrency | "ReservedConcurrentExecutions": 0 | "MemorySize": 128
+            Lambda::Function | lambda:PutFunctionRecursionConfig \
+                | "RecursiveLoop": "Allow" | "RecursiveLoop": "Terminate"
+            Kinesis::Stream | kinesis:IncreaseStreamRetentionPeriod \
+                | "RetentionPeriodHours": 48 | "RetentionPeriodHours": 24
+            Kinesis::Stream | kinesis:EnableEnhancedMonitoring \
+                | "DesiredShardLevelMetrics": ["ALL"] | "DesiredShardLevelMetrics": []
+            EFS::FileSystem | elasticfilesystem:PutLifecycleConfiguration \
+                | "LifecyclePolicies": [{"TransitionToIA": "AFTER_30_DAYS"}] | "LifecyclePolicies": []
             """)
     void aCreateNeedsTheActionThatGivesWhatItsRequestTakesNoMemberFor(String type, String action, String property,
                                                                       String without) {
