@@ -144,8 +144,8 @@ class DocumentedRouteMembersTest {
 
     /**
      * A create names what it creates in its body, a namespace as {@code namespace} and a table as {@code name}, which
-     * Glue's Iceberg routes read there, a name of another JSON type as text and a JSON null as {@code null}, as the
-     * handler reads it and creates it; a Glue member a caller adds to the Iceberg body names nothing.
+     * Glue's Iceberg routes read there, a name of another JSON type as text, as the handler reads it and creates it; a
+     * JSON null, which the handler refuses, and a Glue member a caller adds to the Iceberg body name nothing.
      */
     @Test
     void aGlueIcebergCreateIsCheckedOnWhatItsBodyNames() {
@@ -155,9 +155,8 @@ class DocumentedRouteMembersTest {
                 "{\"name\": \"events\", \"Name\": \"decoy\", \"schema\": {\"type\": \"struct\", \"fields\": []}}"));
         assertEquals(Set.of(GLUE_CATALOG, DATABASE, GLUE_TABLE.replace("events", "2024")),
                 glueResources("POST", NAMESPACES + "/analytics/tables", "{\"name\": 2024}"));
-        assertEquals(Set.of(GLUE_CATALOG, DATABASE.replace("analytics", "null")),
-                glueResources("POST", NAMESPACES, "{\"namespace\": [null]}"));
-        assertEquals(Set.of(GLUE_CATALOG, DATABASE, GLUE_TABLE.replace("events", "null")),
+        assertEquals(Set.of(GLUE_CATALOG), glueResources("POST", NAMESPACES, "{\"namespace\": [null]}"));
+        assertEquals(Set.of(GLUE_CATALOG),
                 glueResources("POST", NAMESPACES + "/analytics/tables", "{\"name\": null}"));
     }
 

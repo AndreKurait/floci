@@ -2104,14 +2104,13 @@ class RequestResourcesTest {
 
     /**
      * A member is read as its handler reads it: a list only from a list, so a single name for one gives none, as
-     * ECR's handler then lists every repository, a number, boolean or null as its text, and a structure as none.
+     * ECR's handler then lists every repository, a number or boolean as its text, and a null or a structure as none.
      */
     @Test
     void aMemberIsReadAsItsHandlerReadsIt() {
         assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/*"),
                 of("ecr:DescribeRepositories", json("{\"repositoryNames\":\"allowed\"}")));
-        assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/123",
-                "arn:aws:ecr:us-east-1:000000000000:repository/null"),
+        assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/123"),
                 of("ecr:DescribeRepositories", json("{\"repositoryNames\":[123,{\"a\":1},null]}")));
         assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/7"),
                 of("ecr:DeleteRepository", json("{\"repositoryName\":7}")));
