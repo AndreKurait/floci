@@ -3,10 +3,12 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerAttribute;
@@ -33,6 +35,16 @@ class CloudFormationElbV2AttributeRollbackIntegrationTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-elbv2-attrs");
+    /** A load balancer the test leaves with deletion protection on, which would fail the delete of its stack. */
+    private String protectedArn;
+
+    @AfterEach
+    void removeDeletionProtection() {
+        if (protectedArn != null) {
+            elb().modifyLoadBalancerAttributes(request -> request.loadBalancerArn(protectedArn)
+                    .attributes(attribute -> attribute.key("deletion_protection.enabled").value("false")));
+        }
+    }
 
     @Test
     void declaredAttributesAreAppliedAndFollowAnUpdate() {
@@ -54,6 +66,7 @@ class CloudFormationElbV2AttributeRollbackIntegrationTest {
     void anAttributeTheUpdateStopsListingKeepsItsValue() {
         Stack created = stack.create(template("true", "45"));
         String lbArn = output(created, "LbArn");
+        protectedArn = lbArn;
         String tgArn = output(created, "TgArn");
 
         stack.update(templateWithoutAttributes(), "UPDATE_COMPLETE");
@@ -62,10 +75,26 @@ class CloudFormationElbV2AttributeRollbackIntegrationTest {
         assertEquals("45", targetGroupAttributes(tgArn).get("deregistration_delay.timeout_seconds"));
     }
 
+    /** The stack deletes once the protection is off, which the cleanup after each test shows. */
+    @Test
+    void aStackIsNotDeletedWhileItsLoadBalancerHasDeletionProtectionOn() {
+        protectedArn = output(stack.create(template("true", "45")), "LbArn");
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+
+        cloudFormation.deleteStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "DELETE_FAILED");
+
+        StackResource loadBalancer = cloudFormation.describeStackResources(
+                request -> request.stackName(stack.name()).logicalResourceId("Lb")).stackResources().getFirst();
+        assertEquals("DELETE_FAILED", loadBalancer.resourceStatusAsString());
+        assertEquals("true", loadBalancerAttributes(protectedArn).get("deletion_protection.enabled"));
+    }
+
     @Test
     void aFailedUpdatePutsTheAttributesBack() {
         Stack created = stack.create(template("true", "45"));
         String lbArn = output(created, "LbArn");
+        protectedArn = lbArn;
         String tgArn = output(created, "TgArn");
 
         stack.update(template("false", "90", true), "UPDATE_ROLLBACK_COMPLETE");
@@ -116,7 +145,10 @@ class CloudFormationElbV2AttributeRollbackIntegrationTest {
                     "CREATE_COMPLETE");
             assertEquals("true", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
         } finally {
+            protectedArn = lbArn;
+            removeDeletionProtection();
             CfnStackWaits.deleteStack(otherName);
+            protectedArn = null;
         }
     }
 

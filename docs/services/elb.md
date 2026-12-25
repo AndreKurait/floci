@@ -83,7 +83,7 @@ the resolver does not synthesize an IPv6 address.
 |--------|-------------|
 | CreateLoadBalancer | Creates an ALB or NLB with persisted attributes and tags. It answers `provisioning`, as AWS does. The load balancer is `active` right after, or once its nodes run in its VPC. |
 | DescribeLoadBalancers | Lists or returns stored load balancers. |
-| DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. |
+| DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. Refused while [deletion protection](#deletion-protection) is on. |
 | ModifyLoadBalancerAttributes | Updates persisted load balancer attributes. |
 | DescribeLoadBalancerAttributes | Returns attributes stored for a load balancer. |
 | DescribeCapacityReservation | Returns the stored capacity reservation fields for a load balancer. |
@@ -588,6 +588,15 @@ No allowed/denied traffic checks are claimed for these unimplemented controls.
 Use host firewalls, Docker network isolation, and published-port restrictions to
 control access to the emulator. Test AWS security-group and PrivateLink enforcement
 against AWS when that behavior is part of the application contract.
+
+### Deletion protection
+
+While the attribute `deletion_protection.enabled` of a load balancer is `true`,
+[it can't be deleted](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html#deletion-protection).
+`DeleteLoadBalancer` answers `OperationNotPermitted` and the load balancer keeps its listeners. The delete
+of a stack that has it ends in `DELETE_FAILED`, as on AWS. Turn the attribute off with
+`ModifyLoadBalancerAttributes` first; `false` is its default. EKS Auto Mode deletes a load balancer it
+made for a Service or an Ingress all the same.
 
 ### Dualstack load balancers
 

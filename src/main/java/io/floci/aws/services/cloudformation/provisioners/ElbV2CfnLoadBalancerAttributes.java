@@ -50,7 +50,7 @@ final class ElbV2CfnLoadBalancerAttributes {
     }
 
     void apply(StackResource resource, Map<String, String> desired, ProvisionContext ctx,
-               boolean created, Runnable restoreSubnets) {
+               boolean created, Runnable restoreEarlier) {
         String arn = resource.getPhysicalId();
         if (desired.isEmpty() || (!created && !ctx.reusesPriorEntity(arn))) {
             return;
@@ -65,7 +65,7 @@ final class ElbV2CfnLoadBalancerAttributes {
                         failure = exception;
                     }
                     try {
-                        restoreSubnets.run();
+                        restoreEarlier.run();
                     } catch (RuntimeException exception) {
                         if (failure == null) {
                             failure = exception;

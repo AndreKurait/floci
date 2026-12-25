@@ -105,6 +105,17 @@ class CloudFormationElbV2SourceNatIntegrationTest {
                 () -> elb.describeLoadBalancers(request -> request.names(balancerName)));
     }
 
+    // Catches: a load balancer whose create fails after its deletion protection is on, so that it can't be removed.
+    @Test
+    void aRefusedSettingLeavesNoLoadBalancerThatDeclaresDeletionProtection() {
+        CfnStackWaits.createStack(cfn, stackName, template("ipv4", "on", false).replace("\"Type\":\"network\",", """
+                "Type":"network",
+                "LoadBalancerAttributes":[{"Key":"deletion_protection.enabled","Value":"true"}],"""),
+                "ROLLBACK_COMPLETE");
+        assertThrows(LoadBalancerNotFoundException.class,
+                () -> elb.describeLoadBalancers(request -> request.names(balancerName)));
+    }
+
     private void assertHas(String arn, String ipAddressType, String prefix) {
         LoadBalancer balancer = describe(arn);
         assertEquals(ipAddressType, balancer.ipAddressTypeAsString());

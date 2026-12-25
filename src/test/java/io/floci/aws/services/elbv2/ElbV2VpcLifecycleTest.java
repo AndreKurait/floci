@@ -234,6 +234,20 @@ class ElbV2VpcLifecycleTest {
     }
 
     @Test
+    void aRefusedDeletionReleasesNoNetworkInterface() {
+        LoadBalancer balancer = create();
+        String arn = balancer.getLoadBalancerArn();
+        balancer.getBackendNetworkInterfaceIds().add("eni-owned");
+        service.modifyLoadBalancerAttributes(REGION, arn, Map.of("deletion_protection.enabled", "true"));
+
+        assertThrows(AwsException.class, () -> service.startLoadBalancerDeletion(REGION, arn));
+        assertThrows(AwsException.class, () -> service.deleteLoadBalancer(REGION, arn));
+
+        verify(networks, never()).release(any(), any());
+        assertSame(balancer, service.getLoadBalancer(REGION, arn));
+    }
+
+    @Test
     void whatCouldNotBeReleasedIsReleasedInTheNextAttempt() {
         LoadBalancer balancer = create();
         balancer.getBackendNetworkInterfaceIds().add("eni-owned");

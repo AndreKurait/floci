@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
 final class EksAutoModeElb {
 
     static final String CLUSTER_TAG = "eks:eks-cluster-name";
+    private static final String DELETION_PROTECTION = "deletion_protection.enabled";
     /** A target group's name ends with what it serves, a port number, and the hash. */
     private static final Pattern PORT_SUFFIX = Pattern.compile("-(\\d{1,5})-[0-9a-f]{10}$");
 
@@ -99,10 +100,18 @@ final class EksAutoModeElb {
         }
     }
 
-    /** Deletes {@code lb} with its listeners, and every target group made for its object, attached or not. */
+    /**
+     * Deletes {@code lb} with its listeners, and every target group made for its object, attached or not. Deletion
+     * protection was then turned on by someone else, and the Load Balancer Controller
+     * <a href="https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/">
+     * deletes such a load balancer all the same</a>.
+     */
     void delete(Cluster cluster, String region, String stackTag, String kind, String stack, LoadBalancer lb) {
         elb.describeListeners(region, lb.getLoadBalancerArn(), null)
                 .forEach(listener -> elb.deleteListener(region, listener.getListenerArn()));
+        if ("true".equals(lb.getAttributes().get(DELETION_PROTECTION))) {
+            elb.modifyLoadBalancerAttributes(region, lb.getLoadBalancerArn(), Map.of(DELETION_PROTECTION, "false"));
+        }
         elb.deleteLoadBalancer(region, lb.getLoadBalancerArn());
         targetGroupsOf(cluster, region, stackTag, kind, stack).values()
                 .forEach(group -> elb.deleteTargetGroup(region, group.getTargetGroupArn()));

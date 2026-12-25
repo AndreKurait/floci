@@ -117,6 +117,7 @@ class ElbV2Test {
         } catch (Exception ignored) {}
         try {
             if (lbArn != null) {
+                setDeletionProtection("false");
                 elb.deleteLoadBalancer(DeleteLoadBalancerRequest.builder().loadBalancerArn(lbArn).build());
             }
         } catch (Exception ignored) {}
@@ -212,13 +213,7 @@ class ElbV2Test {
     @Order(5)
     @DisplayName("ModifyLoadBalancerAttributes - set deletion_protection.enabled")
     void modifyLoadBalancerAttributes() {
-        elb.modifyLoadBalancerAttributes(ModifyLoadBalancerAttributesRequest.builder()
-                .loadBalancerArn(lbArn)
-                .attributes(LoadBalancerAttribute.builder()
-                        .key("deletion_protection.enabled")
-                        .value("true")
-                        .build())
-                .build());
+        setDeletionProtection("true");
 
         DescribeLoadBalancerAttributesResponse resp = elb.describeLoadBalancerAttributes(
                 DescribeLoadBalancerAttributesRequest.builder().loadBalancerArn(lbArn).build());
@@ -226,6 +221,16 @@ class ElbV2Test {
         boolean found = resp.attributes().stream()
                 .anyMatch(a -> "deletion_protection.enabled".equals(a.key()) && "true".equals(a.value()));
         assertThat(found).isTrue();
+    }
+
+    private static void setDeletionProtection(String value) {
+        elb.modifyLoadBalancerAttributes(ModifyLoadBalancerAttributesRequest.builder()
+                .loadBalancerArn(lbArn)
+                .attributes(LoadBalancerAttribute.builder()
+                        .key("deletion_protection.enabled")
+                        .value(value)
+                        .build())
+                .build());
     }
 
     @Test
@@ -761,8 +766,12 @@ class ElbV2Test {
 
     @Test
     @Order(62)
-    @DisplayName("DeleteLoadBalancer - removes the load balancer")
+    @DisplayName("DeleteLoadBalancer - removes the load balancer once its deletion protection is off")
     void deleteLoadBalancer() {
+        assertThatThrownBy(() -> elb.deleteLoadBalancer(request -> request.loadBalancerArn(lbArn)))
+                .isInstanceOf(OperationNotPermittedException.class);
+        setDeletionProtection("false");
+
         elb.deleteLoadBalancer(DeleteLoadBalancerRequest.builder().loadBalancerArn(lbArn).build());
         lbArn = null;
 

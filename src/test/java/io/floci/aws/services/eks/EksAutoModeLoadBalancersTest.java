@@ -26,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -47,6 +48,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -566,6 +568,28 @@ class EksAutoModeLoadBalancersTest {
 
         verify(elb).deleteLoadBalancer(REGION, lb.getLoadBalancerArn());
         verify(clusterManager, never()).execInContainerForResult(any(), any(), anyInt());
+    }
+
+    // Catches: a gone Service, or a deleted cluster, held up by the deletion protection someone turned on.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLoadBalancerWithDeletionProtectionOnIsDeletedAllTheSame(boolean clusterDeleted) {
+        Cluster cluster = cluster("prod");
+        servicesAre(cluster, "{\"items\": []}");
+        holdElb();
+        LoadBalancer lb = ownLoadBalancer(cluster, "shop/web");
+        lb.getAttributes().put("deletion_protection.enabled", "true");
+
+        if (clusterDeleted) {
+            loadBalancers.clusterDeleted(cluster, REGION);
+        } else {
+            loadBalancers.reconcile(cluster, REGION);
+        }
+
+        InOrder order = inOrder(elb);
+        order.verify(elb).modifyLoadBalancerAttributes(REGION, lb.getLoadBalancerArn(),
+                Map.of("deletion_protection.enabled", "false"));
+        order.verify(elb).deleteLoadBalancer(REGION, lb.getLoadBalancerArn());
     }
 
     @Test

@@ -169,7 +169,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * Each delete tolerates only the not-found code ElbV2Service defines for that type, so an
      * entity already gone is delete-complete, while the service's refusals (ResourceInUse on a
      * target group a listener still forwards to, OperationNotPermitted on a listener's default
-     * rule) keep failing the stack delete.
+     * rule or a load balancer with deletion protection on) keep failing the stack delete.
      */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
@@ -552,9 +552,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         recordUses(r, USED_SUBNET_ATTR_PREFIX, subnetIds(lb));
         recordUses(r, USED_ADDRESS_ATTR_PREFIX, elasticIps(lb));
         recordSecurityGroups(r, securityGroupIds(lb));
-        loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> restorePriorNetwork(r));
-        loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> {
-            loadBalancerAttributes.restore(r);
+        loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> restorePriorNetwork(r));
+        // The attributes come last: with deletion protection on, a failed create could not be undone.
+        loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> {
+            loadBalancerSourceNat.restore(r);
             restorePriorNetwork(r);
         });
         reconcileTags(r, tags, ctx);

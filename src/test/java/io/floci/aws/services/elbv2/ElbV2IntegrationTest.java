@@ -1428,6 +1428,34 @@ class ElbV2IntegrationTest {
                 .body("DeleteTargetGroupResponse.ResponseMetadata.RequestId", not(isEmptyOrNullString()));
     }
 
+    /** {@link #modifyLoadBalancerAttributes} turned the protection on. */
+    @Test
+    @Order(62)
+    void deleteLoadBalancerIsRefusedWhileDeletionProtectionIsOn() {
+        given()
+                .formParam("Action", "DeleteLoadBalancer")
+                .formParam("LoadBalancerArn", lbArn)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("OperationNotPermitted"))
+                .body("ErrorResponse.Error.Message", equalTo("Load balancer '" + lbArn
+                        + "' cannot be deleted because deletion protection is enabled"));
+
+        given()
+                .formParam("Action", "ModifyLoadBalancerAttributes")
+                .formParam("LoadBalancerArn", lbArn)
+                .formParam("Attributes.member.1.Key", "deletion_protection.enabled")
+                .formParam("Attributes.member.1.Value", "false")
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+    }
+
     @Test
     @Order(73)
     void deleteLoadBalancerCascades() {

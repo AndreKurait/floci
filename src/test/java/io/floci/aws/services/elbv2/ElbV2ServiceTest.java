@@ -347,6 +347,52 @@ class ElbV2ServiceTest {
         assertEquals("true", lb.getAttributes().get("access_logs.s3.enabled"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLoadBalancerWithDeletionProtectionOnKeepsItsListenersUntilItIsOff(boolean requested) {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "protected", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of("team", "web"));
+        String arn = lb.getLoadBalancerArn();
+        Listener listener = service.createListener(REGION, arn, "HTTP", 8080, null, List.of(), List.of(), List.of(),
+                Map.of());
+        service.modifyLoadBalancerAttributes(REGION, arn, Map.of("deletion_protection.enabled", "true"));
+        Runnable deletion = () -> {
+            if (requested) {
+                service.startLoadBalancerDeletion(REGION, arn);
+            } else {
+                service.deleteLoadBalancer(REGION, arn);
+            }
+        };
+
+        AwsException refusal = assertThrows(AwsException.class, deletion::run);
+
+        assertEquals("OperationNotPermitted", refusal.getErrorCode());
+        assertEquals("Load balancer '" + arn + "' cannot be deleted because deletion protection is enabled",
+                refusal.getMessage());
+        assertEquals(400, refusal.getHttpStatus());
+        assertEquals(List.of(lb), service.describeLoadBalancers(REGION, List.of(arn), null, null, null));
+        assertEquals(List.of(listener), service.describeListeners(REGION, arn, List.of()));
+        assertEquals(Map.of("team", "web"), service.describeTags(List.of(arn)).get(arn));
+
+        service.modifyLoadBalancerAttributes(REGION, arn, Map.of("deletion_protection.enabled", "false"));
+        deletion.run();
+
+        assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
+    }
+
+    // Catches: a value that isn't read as on and leaves a load balancer unprotected without saying so.
+    @Test
+    void deletionProtectionTakesTrueOrFalseOnly() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "protected", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+
+        AwsException refusal = assertThrows(AwsException.class, () -> service.modifyLoadBalancerAttributes(REGION,
+                lb.getLoadBalancerArn(), Map.of("deletion_protection.enabled", "True")));
+
+        assertEquals("ValidationError", refusal.getErrorCode());
+        assertFalse(lb.getAttributes().containsKey("deletion_protection.enabled"));
+    }
+
     private static EmulatorConfig albZoneConfig(EmulatorConfig.AlbZoneRule global,
                                                 Map<String, EmulatorConfig.AlbZoneRule> overrides) {
         EmulatorConfig settings = mock(EmulatorConfig.class);

@@ -23,6 +23,7 @@ final class ElbV2DefaultAttributes {
 
     /** Target group protocols that belong to an Application Load Balancer. */
     private static final Set<String> APPLICATION_PROTOCOLS = Set.of("HTTP", "HTTPS");
+    static final String DELETION_PROTECTION = "deletion_protection.enabled";
     static final String PRESERVE_CLIENT_IP = "preserve_client_ip.enabled";
     /** Network Load Balancer target-group protocols that carry {@link #PRESERVE_CLIENT_IP}. */
     private static final Set<String> CLIENT_IP_PROTOCOLS = Set.of("TCP", "TLS", "UDP", "TCP_UDP");
@@ -35,7 +36,7 @@ final class ElbV2DefaultAttributes {
         // Supported by every type: deletion protection and cross-zone load balancing, and nothing
         // else. Cross-zone is on for an ALB and off for the others, which is the one default that
         // differs by type rather than the key simply not existing.
-        defaults.put("deletion_protection.enabled", "false");
+        defaults.put(DELETION_PROTECTION, "false");
         defaults.put("load_balancing.cross_zone.enabled", "application".equals(type) ? "true" : "false");
 
         // Access logs are an Application and Network Load Balancer attribute. A Gateway Load

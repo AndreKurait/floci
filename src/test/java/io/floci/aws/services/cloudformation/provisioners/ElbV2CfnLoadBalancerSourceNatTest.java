@@ -184,6 +184,25 @@ class ElbV2CfnLoadBalancerSourceNatTest {
     }
 
     @Test
+    void theProvisionerPutsTheValueBackWhenTheAttributesAfterItAreRefused() throws Exception {
+        ElbV2CfnProvisioner provisioner = provisionerFindingTheBalancer();
+        live.set("off");
+        AwsException refusal = new AwsException("ValidationError", "refused", 400);
+        doAnswer(call -> {
+            assertEquals("on", live.get());
+            throw refusal;
+        }).when(service).modifyLoadBalancerAttributes(eq(REGION), eq(ARN), anyMap());
+        JsonNode props = mapper.readTree("""
+                {"EnablePrefixForIpv6SourceNat":"on","IpAddressType":"dualstack",
+                 "LoadBalancerAttributes":[{"Key":"deletion_protection.enabled","Value":"true"}]}
+                """);
+        assertSame(refusal, assertThrows(AwsException.class,
+                () -> provisioner.provision(resource, props, context(true))));
+        assertEquals("off", live.get());
+        assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
+    }
+
+    @Test
     void failedUpdateTrackingCarriesTheSnapshotForRetry() {
         resource.getAttributes().put(SNAPSHOT, "{\"previous\":\"off\"}");
         resource.setStatus("UPDATE_FAILED");

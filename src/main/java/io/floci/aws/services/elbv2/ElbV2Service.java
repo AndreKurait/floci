@@ -1044,7 +1044,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return result;
     }
 
-    /** Deletes the load balancer with its listeners and its network interfaces. When that fails, it stays for another attempt. */
+    /**
+     * Deletes the load balancer with its listeners and its network interfaces. When that fails, it stays for another
+     * attempt. One with deletion protection on is refused and stays as it is.
+     */
     public void deleteLoadBalancer(String region, String arn) {
         removeLoadBalancer(region, arn, lb -> {
             if (vpcNetworks != null) {
@@ -1123,6 +1126,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (regionLbs.get(arn) != lb) {
                 return;
             }
+            if ("true".equals(lb.getAttributes().get(ElbV2DefaultAttributes.DELETION_PROTECTION))) {
+                throw new AwsException("OperationNotPermitted",
+                        "Load balancer '" + arn + "' cannot be deleted because deletion protection is enabled", 400);
+            }
             network.accept(lb);
             if (!regionLbs.remove(arn, lb)) {
                 return;
@@ -1198,6 +1205,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE, ElbV2ForwardedHeaders.XFF_MODES);
         requireBooleanAttribute(newAttrs, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE);
         requireBooleanAttribute(newAttrs, ElbV2AccessLogs.ENABLED_ATTRIBUTE);
+        requireBooleanAttribute(newAttrs, ElbV2DefaultAttributes.DELETION_PROTECTION);
         requireDeliverableAccessLogs(region, lb, newAttrs);
         lb.getAttributes().putAll(newAttrs);
         persistRegion(loadBalancers, region);
