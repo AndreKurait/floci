@@ -4471,6 +4471,8 @@ Control Tower's `EnableBaseline` makes an enabled baseline, `enabledbaseline/*`.
 Network Firewall's `CreateRuleGroup` is checked on the rule group its `Type` and `RuleGroupName` give,
 `stateful-rulegroup/<RuleGroupName>`, and on the one its `SourceMetadata` names, and its tags on the first
 alone.
+The tags of RDS's `StartDBInstanceAutomatedBackupsReplication` are checked on the replicated backup,
+`auto-backup:*`, not on the DB instance.
 Where an AWS managed policy grants the tagging
 action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
 Prometheus's `CreateWorkspace` on `/workspaces`, as the policy

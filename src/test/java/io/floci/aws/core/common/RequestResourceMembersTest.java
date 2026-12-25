@@ -1479,6 +1479,11 @@ class RequestResourceMembersTest {
         assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + formats
                 + ",\"operations\":{\"a:CopyOp\":{\"types\":[\"thing\"],\"resources\":[]," + makes + "}}}")
                 .makes().get("a:CopyOp").getFirst().types());
+        // So does an operation whose request names none of it (RDS's StartDBInstanceAutomatedBackupsReplication).
+        assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + formats
+                + ",\"operations\":{\"a:Op\":{\"types\":[\"thing\"],\"resources\":[],"
+                + "\"makes\":[{\"type\":\"thing\",\"fill\":{}}]}}}")
+                .makes().get("a:Op").getFirst().types());
         // A variable of it may be the name in an ARN of another type, or that type's default (ECS's RunTask).
         Resource held = parseUnchecked("{\"namespaces\":{\"a\":[]}," + kinds.replace("${ThingName}",
                 "${KindName}/${ThingId}") + ",\"operations\":{\"a:Op\":{\"types\":[],"
@@ -1487,7 +1492,8 @@ class RequestResourceMembersTest {
         assertEquals(List.of(Map.of("Kind", "kind"), Map.of("Kind", "kind")), List.of(held.arnOf(), held.defaults()));
         for (String bad : List.of("\"types\":[\"thing\"],\"resources\":[]," + makes, "\"types\":[],\"resources\":[],"
                 + "\"makes\":[{\"type\":\"thing\",\"fill\":{},\"made\":true}]", "\"types\":[],\"resources\":[],"
-                + "\"makes\":[{\"types\":[\"thing\"],\"arn\":\"ThingArn\"}]")) {
+                + "\"makes\":[{\"types\":[\"thing\"],\"arn\":\"ThingArn\"}]", "\"types\":[\"thing\"],\"resources\":[{"
+                + "\"type\":\"thing\",\"fill\":{}}],\"makes\":[{\"type\":\"thing\",\"fill\":{}}]")) {
             assertThrows(IllegalStateException.class, () -> parse("{\"namespaces\":{\"a\":[]}," + formats
                     + ",\"operations\":{\"a:Op\":{" + bad + "}}}"), bad);
         }

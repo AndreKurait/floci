@@ -1260,6 +1260,8 @@ class RequestResourcesTest {
             network-firewall:CreateRuleGroup | TagResource | {'RuleGroupName':'g','Type':'STATELESS',\
             'SourceMetadata':{'SourceArn':'arn:aws:network-firewall:us-east-1:111122223333:stateful-rulegroup/s'}} |\
             stateless-rulegroup/g
+            rds:StartDBInstanceAutomatedBackupsReplication | AddTagsToResource |\
+            {'SourceDBInstanceArn':'arn:aws:rds:us-west-2:000000000000:db:d'} | auto-backup:*
             """)
     void aCreateIsTaggedOnWhatItMakes(String operation, String tagging, String body, String made) throws Exception {
         String namespace = operation.substring(0, operation.indexOf(':') + 1);

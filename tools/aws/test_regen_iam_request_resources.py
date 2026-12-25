@@ -8793,6 +8793,25 @@ def test_a_create_whose_request_says_which_type_it_makes_makes_that_one():
     assert rows(sorted(formats), found=told) == told
 
 
+def test_an_operation_answering_a_structure_named_after_a_types_id_makes_that_type():
+    # RDS's StartDBInstanceAutomatedBackupsReplication names the DB instance whose backups it replicates and answers the
+    # `DBInstanceAutomatedBackup` it makes, the `auto-backup` whose ARN ends in that one's id.
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    formats = {"auto-backup": arn + "auto-backup:${DbInstanceAutomatedBackupId}", "db": arn + "db:${DbInstanceName}"}
+    name = "StartDBInstanceAutomatedBackupsReplication"
+    source = {"types": ["auto-backup", "db"], "arn": "SourceDBInstanceArn"}
+
+    def made(rows: list[dict], answered: str = "DBInstanceAutomatedBackup", **request: str) -> list[dict]:
+        model = created_model(name, {"SourceDBInstanceArn": "String", **request}, name + "Result",
+                              {answered: "RepositoryAssociation"})
+        return r.made_and_answered_by_its_id(f"svc:{name}", rows, formats, {"svc": model})
+
+    assert made([source], Tags="Tags") == [{"type": "auto-backup", "fill": {}}]
+    assert made([source]) == []
+    assert made([source], answered="DBInstance", Tags="Tags") == []
+    assert made([source, {"type": "auto-backup", "fill": {}}], Tags="Tags") == []
+
+
 def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
     # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
     # on a bulk-operation, and answers the ARN of the one it starts.

@@ -6222,6 +6222,32 @@ def made_as_the_target(operation: str, resources: list[dict], models: dict[str, 
     return found if len(found) == 1 else []
 
 
+def made_and_answered_by_its_id(operation: str, resources: list[dict], formats: dict[str, str],
+                                models: dict[str, dict]) -> list[dict]:
+    """The resource an operation whose request carries tags makes, where it is named after none and its response
+    answers, in a member its request carries none of, a structure named after the one id one type's ARN holds, and no
+    member of the request names a resource of that type alone: RDS's `StartDBInstanceAutomatedBackupsReplication`
+    answers the `DBInstanceAutomatedBackup` it makes of the DB instance its `SourceDBInstanceArn` names, an
+    `auto-backup:${DbInstanceAutomatedBackupId}`."""
+    name = operation.split(":", 1)[1]
+    if not CREATING_RE.match(name) or not any(stem(member) == "tag" for member in member_shapes(models, name)):
+        return []
+    minted = minted_by_the_create(models, name)
+    answered = {stem(member) for model in models.values() if "output" in model["operations"].get(name, {})
+                for member, ref in model["shapes"][model["operations"][name]["output"]["shape"]]
+                .get("members", {}).items()
+                if member in minted and model["shapes"][ref["shape"]]["type"] == "structure"}
+    subject = stem(CREATING_RE.sub("", name))
+    found = []
+    for kind, format_ in formats.items():
+        ids = set(VARIABLE_RE.findall(format_)) - KNOWN_VARIABLES
+        if len(ids) == 1 and kind_of(next(iter(ids))) == "id" and stem(next(iter(ids))) in answered \
+                and subject.startswith(stem(next(iter(ids)))) and in_its_account([kind], formats) == [kind] \
+                and not any(_kinds(resource) == [kind] for resource in resources):
+            found.append({"type": kind, "fill": {}})
+    return found if len(found) == 1 else []
+
+
 def minted_by_the_create(models: dict[str, dict] | None, operation: str) -> set[str]:
     """The top-level members a create's response answers that its request carries none of, across its clients: the
     ids its service mints (`ImportHostKey` answers a `HostKeyId`, its request carrying the key's `HostKeyBody`)."""
@@ -7047,6 +7073,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     makes = makes or (made_and_answered_alone(operation, types, formats, models) if not creates else [])
     makes = makes or (made_and_named(operation, types, formats, models) if not creates else [])
     makes = makes or made_as_the_target(operation, resources, models)
+    makes = makes or (made_and_answered_by_its_id(operation, resources, formats, models)
+                      if not any(resource.get("made") for resource in resources) and not creates else [])
     # A resource its documentation says it is authorized on too is named among them, made (`changed_entity_resources`).
     also_made = {resource["type"] for resource in resources if resource.get("made") and resource.get("type") not in types}
     makes = [made for made in makes or [] if made["type"] not in also_made]
@@ -14234,9 +14262,11 @@ def validate(document: dict) -> list[str]:
         for made in entry.get("makes", []) if isinstance(entry.get("makes", []), list) else [None]:
             if not isinstance(made, dict) \
                     or not {"type", "fill"} <= set(made) <= {"type", "fill", "arnOf", "defaults", "apis"} \
-                    or made.get("type") in types and not operation.split(":", 1)[1].startswith("Copy"):
-                problems.append(f"{operation} makes {made!r}, which is no type's variables of a copy or of a create "
-                                "acting on none or on other types alone")
+                    or made.get("type") in types and not operation.split(":", 1)[1].startswith("Copy") \
+                    and (made["fill"] or any(isinstance(row, dict) and _kinds(row) == [made["type"]]
+                                             for row in entry["resources"] or [])):
+                problems.append(f"{operation} makes {made!r}, which is no type's variables of a copy, of a create "
+                                "acting on none or on other types alone, or of one naming none of them")
             else:
                 problems += _apis_problems(operation, made) if "apis" in made else []
                 made = {key: value for key, value in made.items() if key != "apis"}
