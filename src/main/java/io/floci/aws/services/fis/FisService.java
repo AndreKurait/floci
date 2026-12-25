@@ -193,14 +193,14 @@ public class FisService implements TagHandler, StoredResourceArns {
                     "The target account configuration quota has been exceeded.", 402);
         }
         String roleArn = requireArn(input, "roleArn");
-        if (input.has("description")) {
+        if (input.hasNonNull("description")) {
             validateOptionalDescription(input, "description", true);
         }
 
         ObjectNode configuration = mapper.createObjectNode();
         configuration.put("accountId", accountId);
         configuration.put("roleArn", roleArn);
-        if (input.has("description")) {
+        if (input.hasNonNull("description")) {
             configuration.put("description", JsonNodes.asText(input.path("description")));
         }
         putTargetAccountConfiguration(
@@ -561,7 +561,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         requireTemplate(region, experimentTemplateId);
         ObjectNode configuration = requireTargetAccountConfiguration(region, experimentTemplateId, accountId);
         boolean changed = false;
-        if (input.has("description")) {
+        if (input.hasNonNull("description")) {
             validateOptionalDescription(input, "description", true);
             configuration.put("description", JsonNodes.asText(input.path("description")));
             changed = true;

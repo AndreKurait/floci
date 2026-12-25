@@ -2669,7 +2669,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         boolean present = actual != null && !actual.isMissingNode() && !actual.isNull();
         String stringValue = present && actual.isString() ? JsonNodes.asText(actual) : null;
         if (rule.has("prefix")) {
-            return stringValue != null && stringValue.startsWith(JsonNodes.asText(rule.get("prefix")));
+            return stringValue != null && stringValue.startsWith(JsonNodes.documentText(rule.get("prefix")));
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), stringValue);
@@ -2908,7 +2908,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             return shouldExist ? actualValue != null : actualValue == null;
         }
         if (rule.has("prefix") && actualValue != null) {
-            return actualValue.startsWith(JsonNodes.asText(rule.get("prefix")));
+            return actualValue.startsWith(JsonNodes.documentText(rule.get("prefix")));
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), actualValue);
@@ -3172,12 +3172,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private boolean containsValue(JsonNode node, String value) {
         if (node.isArray()) {
             for (JsonNode element : node) {
-                if (JsonNodes.asText(element).equals(value)) return true;
+                if (JsonNodes.documentText(element).equals(value)) return true;
             }
             return false;
         }
         LOG.warnv("FilterPolicy 'anything-but' expected an array but got a scalar; treating as single-value list");
-        return JsonNodes.asText(node).equals(value);
+        return JsonNodes.documentText(node).equals(value);
     }
 
     /**

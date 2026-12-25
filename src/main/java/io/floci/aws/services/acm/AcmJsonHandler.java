@@ -267,7 +267,7 @@ public class AcmJsonHandler {
             for (JsonNode tagNode : tagsNode) {
                 Map<String, String> spec = new HashMap<>();
                 spec.put("Key", JsonNodes.asText(tagNode.path("Key")));
-                if (tagNode.has("Value")) {
+                if (tagNode.hasNonNull("Value")) {
                     spec.put("Value", JsonNodes.asText(tagNode.path("Value")));
                 }
                 tagSpecs.add(spec);

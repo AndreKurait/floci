@@ -3040,7 +3040,7 @@ public class IamPolicyEvaluator {
             list.add(JsonNodes.asText(node));
         } else if (node.isArray()) {
             for (JsonNode item : node) {
-                list.add(JsonNodes.asText(item));
+                list.add(JsonNodes.documentText(item));
             }
         }
         return list;

@@ -105,7 +105,7 @@ final class RdsDataSqlParameters {
             throw new AwsException("BadRequestException",
                     "arrayValue is not supported for parameter :" + name
                             + " by this local RDS Data API implementation.", 400);
-        } else if (value.has("stringValue")) {
+        } else if (value.hasNonNull("stringValue")) {
             bindString(statement, index, name, JsonNodes.asText(value.get("stringValue")), typeHint);
         } else {
             throw new AwsException("BadRequestException",

@@ -2024,7 +2024,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             JsonNode rp = JacksonConfig.jsonMapper().readTree(rawPolicy);
             parsed = new RedrivePolicy(rawPolicy,
                     rp.has("maxReceiveCount") ? JsonNodes.asInt(rp.get("maxReceiveCount"), 0) : -1,
-                    rp.has("deadLetterTargetArn") ? JsonNodes.asText(rp.get("deadLetterTargetArn")) : null
+                    rp.hasNonNull("deadLetterTargetArn") ? JsonNodes.asText(rp.get("deadLetterTargetArn")) : null
             );
         } catch (Exception e) {
             LOG.warnv("Failed to parse RedrivePolicy for queue {0}", queue.getQueueUrl());

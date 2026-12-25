@@ -192,10 +192,10 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         String token = RedshiftDataIdempotencyStore.clientToken(request);
         int waitSeconds = waitSeconds(request);
         RedshiftDataSessions.validate(request);
-        boolean retained = request.has("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0;
+        boolean retained = request.hasNonNull("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0;
         RedshiftDataSessions.Scope owner = retained ? sessionScope(region, principal)
                 : new RedshiftDataSessions.Scope(store.accountId(), region, null);
-        if (token != null && request.has("SessionId")) {
+        if (token != null && request.hasNonNull("SessionId")) {
             RedshiftDataIdempotencyStore.Scope retryScope = new RedshiftDataIdempotencyStore.Scope(
                     owner.accountId(), region, batch ? "BatchExecuteStatement" : "ExecuteStatement", token);
             Admission replay = executor.admitting(() -> {
@@ -480,7 +480,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
 
     private ResolvedTarget resolveTarget(JsonNode request, String region, RedshiftDataSessions.Scope owner,
                                          String principal, Caller caller) {
-        if (request.has("SessionId")) {
+        if (request.hasNonNull("SessionId")) {
             RedshiftDataSessions.Session session = sessions.find(owner, JsonNodes.asText(request.get("SessionId")));
             return new ResolvedTarget(session.target(request), session.parameters());
         }

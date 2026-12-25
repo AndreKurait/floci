@@ -1014,7 +1014,7 @@ public class WebSocketHandler {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
-                        String responseBody = JsonNodes.asText(responseJson.get("body"));
+                        String responseBody = JsonNodes.documentText(responseJson.get("body"));
                         safeWriteTextMessage(ws, responseBody, finalConnectionId);
                     } else {
                         // If no "body" field, send the entire body as-is

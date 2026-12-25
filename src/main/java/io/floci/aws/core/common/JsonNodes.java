@@ -10,11 +10,15 @@ import java.math.BigDecimal;
  *
  * <p>Jackson 3 throws where Jackson 2 coerced: {@code asString()} on an object or array,
  * {@code stringValue()} on a value that is not a string, and {@code intValue()}, {@code longValue()},
- * {@code doubleValue()}, {@code decimalValue()} and {@code booleanValue()} on a value of another type. It also coerces a JSON
- * {@code null} to {@code ""} where Jackson 2's {@code asText()} gave {@code "null"}. Request parsing and
+ * {@code doubleValue()}, {@code decimalValue()} and {@code booleanValue()} on a value of another type. Request parsing and
  * the document engines (Step Functions, CloudFormation, EventBridge, API Gateway mapping templates) were
  * written against the Jackson 2 results, so a client sending the wrong type gets the same answer as
  * before instead of an internal error.
+ *
+ * <p>A JSON {@code null} is where the two readers of text part. In a request it is a member left out: AWS's
+ * protocols have a server drop it (Smithy's protocol tests, "Null structure values are dropped"), so
+ * {@link #asText(JsonNode)} reads it as it reads a missing one. In a document that a customer writes, such as an
+ * event, a state's input or a function's answer, null is a value, and {@link #documentText(JsonNode)} gives its text.
  */
 public final class JsonNodes {
 
@@ -22,10 +26,18 @@ public final class JsonNodes {
     }
 
     /**
-     * Jackson 2's {@code asText()}: a scalar's text, {@code "null"} for a JSON null, {@code ""} for a
-     * missing node, an object or an array.
+     * A request member's text: a scalar's text, {@code ""} for a JSON null as for a missing node, and for an object
+     * or an array.
      */
     public static String asText(JsonNode node) {
+        return asText(node, "");
+    }
+
+    /**
+     * Jackson 2's {@code asText()}, for a value inside a document: a scalar's text, {@code "null"} for a JSON null,
+     * {@code ""} for a missing node, an object or an array.
+     */
+    public static String documentText(JsonNode node) {
         if (node.isNull()) {
             return "null";
         }
@@ -38,13 +50,13 @@ public final class JsonNodes {
 
     /**
      * Jackson 2's {@code asText(String)}: {@code defaultValue} for a JSON null or a missing node,
-     * {@link #asText(JsonNode)} otherwise.
+     * the value's text otherwise.
      */
     public static String asText(JsonNode node, String defaultValue) {
         if (node.isNull() || node.isMissingNode()) {
             return defaultValue;
         }
-        return asText(node);
+        return documentText(node);
     }
 
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */

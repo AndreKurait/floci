@@ -52,7 +52,7 @@ public class RouteSelectionEvaluator {
             }
 
             // For non-string values (number, boolean, object, array), convert to string
-            return JsonNodes.asText(fieldNode);
+            return JsonNodes.documentText(fieldNode);
         } catch (Exception e) {
             LOG.debugv("Failed to parse message body as JSON: {0}", e.getMessage());
             return null;

@@ -2131,10 +2131,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (element.has("wildcard")) {
                 JsonNode wildcard = element.get("wildcard");
                 return value != null && wildcard.isString()
-                        && StarWildcard.matchesEscaped(JsonNodes.asText(wildcard), value);
+                        && StarWildcard.matchesEscaped(JsonNodes.documentText(wildcard), value);
             }
             if (element.has("equals-ignore-case")) {
-                return value != null && value.equalsIgnoreCase(JsonNodes.asText(element.get("equals-ignore-case")));
+                return value != null && value.equalsIgnoreCase(JsonNodes.documentText(element.get("equals-ignore-case")));
             }
             if (element.has("numeric")) {
                 JsonNode comparisons = element.get("numeric");
@@ -2192,13 +2192,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static boolean matchesAnyOperand(JsonNode operands, String value, BiPredicate<String, String> matcher) {
         if (operands.isArray()) {
             for (JsonNode operand : operands) {
-                if (matcher.test(JsonNodes.asText(operand), value)) {
+                if (matcher.test(JsonNodes.documentText(operand), value)) {
                     return true;
                 }
             }
             return false;
         }
-        return matcher.test(JsonNodes.asText(operands), value);
+        return matcher.test(JsonNodes.documentText(operands), value);
     }
 
     /** An envelope field's value as the delivered event carries it. */
