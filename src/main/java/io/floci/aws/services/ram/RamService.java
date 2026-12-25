@@ -486,6 +486,26 @@ public class RamService implements StoredResourceArns {
                 && isMemberOfSameOrganization(AwsArnUtils.parse(resourceArn).accountId(), accountId);
     }
 
+    /**
+     * The ARNs of the Region's resources that {@link #isResourceSharedWithinOrganization} answers for, which only an
+     * ACTIVE share can hold. A caller that has to test many resources asks the shares once, and a Region with no
+     * ACTIVE share answers at once, whatever number of resources is tested.
+     */
+    public Set<String> resourceArnsSharedWithinOrganization(String accountId, String region) {
+        Set<String> arns = new LinkedHashSet<>();
+        for (ResourceShare share : sharesIn(region)) {
+            if (!"ACTIVE".equals(share.getStatus())) {
+                continue;
+            }
+            for (String resourceArn : share.getResourceArns()) {
+                if (!arns.contains(resourceArn) && isResourceSharedWithinOrganization(resourceArn, accountId, region)) {
+                    arns.add(resourceArn);
+                }
+            }
+        }
+        return arns;
+    }
+
     public synchronized ResourceShare deleteResourceShare(String resourceShareArn, String callerAccountId,
                                                           String region) {
         return putForOwner(

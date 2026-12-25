@@ -75,9 +75,8 @@ class Ec2RamSharedSubnetTest {
 
         ramService = mock(RamService.class);
         // AWS shares a subnet of the default VPC with nobody, so the share of one is only a mistaken record.
-        for (String id : List.of(SHARED, IN_DEFAULT_VPC)) {
-            when(ramService.isResourceSharedWithinOrganization(arn(id), PARTICIPANT, REGION)).thenReturn(true);
-        }
+        when(ramService.resourceArnsSharedWithinOrganization(PARTICIPANT, REGION))
+                .thenReturn(Set.of(arn(SHARED), arn(IN_DEFAULT_VPC)));
         service = Ec2ServiceFixtures.mockModeService(storage, contexts, ramService);
     }
 
@@ -130,11 +129,27 @@ class Ec2RamSharedSubnetTest {
     @Test
     void aSubnetOfAnotherRegionIsNotSeen() {
         assertEquals(Set.of(), ids(service.describeSubnetsWithShared("us-west-2", List.of(SHARED), List.of())));
+        verify(ramService).resourceArnsSharedWithinOrganization(PARTICIPANT, "us-west-2");
+    }
+
+    @Test
+    void aListingAsksRamOnceHoweverManySubnetsOtherAccountsHold() {
+        service.describeSubnetsWithShared(REGION, List.of(), List.of());
+
+        verify(ramService).resourceArnsSharedWithinOrganization(PARTICIPANT, REGION);
         verify(ramService, never()).isResourceSharedWithinOrganization(anyString(), anyString(), anyString());
     }
 
     @Test
-    void theOwnerReadsItsSubnetsWithoutConsultingRam() {
+    void aRegionWithNoActiveShareListsNoSharedSubnetAndLooksAtNone() {
+        when(ramService.resourceArnsSharedWithinOrganization(PARTICIPANT, REGION)).thenReturn(Set.of());
+
+        assertEquals(Set.of(), ids(service.describeSubnetsWithShared(REGION, List.of(SHARED), List.of())));
+        assertEquals(List.of(), service.describeVpcsWithShared(REGION, List.of(VPC), List.of()));
+    }
+
+    @Test
+    void theOwnerReadsItsSubnetsAsItsOwn() {
         context.setAccountId(OWNER);
 
         Set<String> listed = ids(service.describeSubnetsWithShared(REGION, List.of(), List.of()));
@@ -143,7 +158,6 @@ class Ec2RamSharedSubnetTest {
                 .map(Subnet::getOwnerId).toList());
         assertEquals(List.of("Name=owners-secret"),
                 tags(service.describeSubnetsWithShared(REGION, List.of(SHARED), List.of()).getFirst().getTags()));
-        verify(ramService, never()).isResourceSharedWithinOrganization(anyString(), anyString(), anyString());
     }
 
     @Test

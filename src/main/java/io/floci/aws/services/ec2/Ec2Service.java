@@ -29835,6 +29835,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return List.of();
         }
         String caller = callerAccountId();
+        Set<String> sharedArns = ramService.resourceArnsSharedWithinOrganization(caller, region);
+        if (sharedArns.isEmpty()) {
+            return List.of();
+        }
         List<Subnet> shared = new ArrayList<>();
         for (AccountAwareStorageBackend.AccountEntry<Subnet> entry : entriesOnceInEveryAccount(subnets,
                 defaultAccountId, storeKey -> storeKey.startsWith(region + "::"))) {
@@ -29848,7 +29852,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     Ec2ResourceType.SUBNET.prefix() + subnet.getSubnetId()).toString();
             if (AccountAwareStorageBackend.readInAccount(vpcs, owner, key(region, subnet.getVpcId()))
                     .filter(vpc -> !vpc.isDefault()).isPresent()
-                    && ramService.isResourceSharedWithinOrganization(arn, caller, region)) {
+                    && sharedArns.contains(arn)) {
                 shared.add(participantView(subnet, owner, arn));
             }
         }

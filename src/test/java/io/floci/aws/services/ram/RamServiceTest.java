@@ -213,6 +213,31 @@ class RamServiceTest {
         assertFalse(service.isResourceSharedWithinOrganization(TGW_ARN, "555555555555", "us-east-1"));
     }
 
+    // Catches: the list of what is shared within the organization, which EC2 asks once per Region, that differs from
+    // the answer for one resource, or holds a resource of a share that was removed or of another Region.
+    @Test
+    void theResourcesSharedWithinTheOrganizationAreListedAsTheOneLookupAnswersThem() {
+        String noOrganization = "444444444444";
+        elsewhere.putAll(Map.of(OUTSIDER, "o-other1", noOrganization, ""));
+        ResourceShare share = service.createResourceShare("subnets", List.of(ACCEPTER, OUTSIDER, noOrganization),
+                List.of(TGW_ARN), true, "us-east-1", OWNER);
+        for (String account : List.of(ACCEPTER, OUTSIDER, noOrganization)) {
+            ResourceShareInvitation invitation = service.getResourceShareInvitations(account,
+                    List.of(share.getResourceShareArn()), List.of(), "us-east-1").getFirst();
+            service.acceptResourceShareInvitation(invitation.resourceShareInvitationArn(), account, "us-east-1");
+        }
+
+        assertEquals(Set.of(TGW_ARN), service.resourceArnsSharedWithinOrganization(ACCEPTER, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(OUTSIDER, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(noOrganization, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization("555555555555", "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(OWNER, "us-east-1"));
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(ACCEPTER, "eu-west-1"));
+
+        service.deleteResourceShare(share.getResourceShareArn(), OWNER, "us-east-1");
+        assertEquals(Set.of(), service.resourceArnsSharedWithinOrganization(ACCEPTER, "us-east-1"));
+    }
+
     // Catches: a share for the owner's organization only that takes a principal outside it, or an update that turns
     // it into one, or renames it, while it holds one.
     @ParameterizedTest
