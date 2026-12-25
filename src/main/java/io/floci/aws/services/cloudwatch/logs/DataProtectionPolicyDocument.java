@@ -4,6 +4,7 @@ import com.google.re2j.PatternSyntaxException;
 import io.floci.aws.core.common.AwsArnUtils;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -61,12 +62,19 @@ record DataProtectionPolicyDocument(Set<String> identifiers, List<SensitiveDataP
         try {
             policy = MAPPER.readTree(document);
         } catch (JacksonException e) {
-            throw ParseJsonTransformer.invalid("policyDocument is not valid JSON.");
+            throw ParseJsonTransformer.invalid("Invalid policy JSON: " + e.getOriginalMessage() + placeOf(e));
         }
         if (policy == null || !policy.isObject()) {
             throw ParseJsonTransformer.invalid("policyDocument must be a JSON object.");
         }
         return policy;
+    }
+
+    /** Where the document stops being JSON, in the words CloudWatch Logs has for it; none for a limit it exceeds. */
+    private static String placeOf(JacksonException failure) {
+        TokenStreamLocation at = failure.getLocation();
+        return at == null ? "" : "\n at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); "
+                + "line: " + at.getLineNr() + ", column: " + at.getColumnNr() + "]";
     }
 
     private static DataProtectionPolicyDocument of(JsonNode policy) {

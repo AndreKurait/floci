@@ -6,20 +6,22 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.Statistic;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.CloudWatchLogsException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.DataProtectionStatus;
 import software.amazon.awssdk.services.cloudwatchlogs.model.GetDataProtectionPolicyResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.GetQueryResultsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InheritedProperty;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.LogGroup;
+import software.amazon.awssdk.services.cloudwatchlogs.model.LogGroupClass;
 import software.amazon.awssdk.services.cloudwatchlogs.model.OutputLogEvent;
 import software.amazon.awssdk.services.cloudwatchlogs.model.PolicyType;
 import software.amazon.awssdk.services.cloudwatchlogs.model.PutDataProtectionPolicyResponse;
-import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.Scope;
 
 import java.time.Instant;
@@ -147,13 +149,57 @@ class CloudWatchLogsDataProtectionIntegrationTest {
                 .logGroupIdentifier(group).policyDocument("{}")));
         assertThrows(InvalidParameterException.class, () -> logs.putAccountPolicy(request -> request.policyName("p")
                 .policyType(PolicyType.DATA_PROTECTION_POLICY).policyDocument("{}").scope(Scope.ALL)));
-        assertThrows(ResourceNotFoundException.class, () -> logs.putDataProtectionPolicy(request -> request
-                .logGroupIdentifier(group + "-other").policyDocument(EMAIL)));
-        assertThrows(ResourceNotFoundException.class, () -> logs.getDataProtectionPolicy(request -> request
-                .logGroupIdentifier(group + "-other")));
-        assertThrows(ResourceNotFoundException.class, () -> logs.deleteDataProtectionPolicy(request -> request
-                .logGroupIdentifier(group + "-other")));
         assertNull(describe().dataProtectionStatus());
+        String other = group + "-other";
+        String missing = "Log group '" + other + "' for owner '" + ACCOUNT + "' cannot be found";
+        assertRefused("ResourceNotFoundException", missing, () -> logs.putDataProtectionPolicy(request -> request
+                .logGroupIdentifier(other).policyDocument(EMAIL)));
+        assertRefused("ResourceNotFoundException", missing, () -> logs.getDataProtectionPolicy(request -> request
+                .logGroupIdentifier(other)));
+        assertRefused("ResourceNotFoundException", missing, () -> logs.deleteDataProtectionPolicy(request -> request
+                .logGroupIdentifier(other)));
+    }
+
+    @Test
+    void anIdentifierThatIsNoneIsRefusedAsOnAws() {
+        String arn = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group;
+        assertRefused("ValidationException", "1 validation error detected: Value at 'logGroupIdentifier' failed to "
+                        + "satisfy constraint: Member must satisfy regular expression pattern: [\\w#+=/:,.@-]*",
+                () -> logs.deleteDataProtectionPolicy(request -> request.logGroupIdentifier(group + "!")));
+        assertRefused("InvalidParameterException",
+                "Invalid LogGroup or LogStream, both must have length less than or equal to 512.",
+                () -> logs.deleteDataProtectionPolicy(request -> request.logGroupIdentifier("x".repeat(513))));
+        assertRefused("ValidationException", "Could not parse value as a valid ARN.",
+                () -> logs.deleteDataProtectionPolicy(request -> request
+                        .logGroupIdentifier(arn + "x".repeat(2049 - arn.length()))));
+    }
+
+    @Test
+    void aDeliveryGroupHasNoPolicyAndAnInfrequentAccessOneMay() {
+        String delivery = group + "-delivery";
+        String infrequent = group + "-infrequent";
+        logs.createLogGroup(request -> request.logGroupName(delivery).logGroupClass(LogGroupClass.DELIVERY));
+        logs.createLogGroup(request -> request.logGroupName(infrequent)
+                .logGroupClass(LogGroupClass.INFREQUENT_ACCESS));
+        try {
+            String refusal = "This operation is only supported on the Standard log class.";
+            assertRefused("ValidationException", refusal, () -> logs.putDataProtectionPolicy(request -> request
+                    .logGroupIdentifier(delivery).policyDocument(EMAIL)));
+            assertRefused("ValidationException", refusal, () -> logs.getDataProtectionPolicy(request -> request
+                    .logGroupIdentifier(delivery)));
+            logs.putDataProtectionPolicy(request -> request.logGroupIdentifier(infrequent).policyDocument(EMAIL));
+            assertEquals(EMAIL, logs.getDataProtectionPolicy(request -> request.logGroupIdentifier(infrequent))
+                    .policyDocument());
+        } finally {
+            logs.deleteLogGroup(request -> request.logGroupName(delivery));
+            logs.deleteLogGroup(request -> request.logGroupName(infrequent));
+        }
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        CloudWatchLogsException refused = assertThrows(CloudWatchLogsException.class, call);
+        assertEquals(code, refused.awsErrorDetails().errorCode());
+        assertEquals(message, refused.awsErrorDetails().errorMessage());
     }
 
     private void put(String message) {

@@ -560,11 +560,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
                     identifier);
         }
         synchronized (metricFilterStore) {
-            String name = transformerGroupName(identifier, region);
-            LogGroup group = requireNamedLogGroup(region, name);
+            LogGroup group = dataProtectionGroup(identifier, region);
             group.setDataProtectionPolicy(document);
             group.setDataProtectionPolicyUpdated(clock.getAsLong());
-            groupStore.put(groupKey(region, name), group);
+            groupStore.put(groupKey(region, group.getLogGroupName()), group);
             return new DataProtectionPolicy(document, group.getDataProtectionPolicyUpdated());
         }
     }
@@ -572,7 +571,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     /** The group's own data protection policy, null when it has none. */
     public DataProtectionPolicy getDataProtectionPolicy(String identifier, String region) {
         synchronized (metricFilterStore) {
-            LogGroup group = requireNamedLogGroup(region, transformerGroupName(identifier, region));
+            LogGroup group = dataProtectionGroup(identifier, region);
             return group.getDataProtectionPolicy() == null ? null : new DataProtectionPolicy(
                     group.getDataProtectionPolicy(), group.getDataProtectionPolicyUpdated());
         }
@@ -581,14 +580,27 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     /** Removes the group's own data protection policy; what was masked under it stays masked. */
     public void deleteDataProtectionPolicy(String identifier, String region) {
         synchronized (metricFilterStore) {
-            String name = transformerGroupName(identifier, region);
-            LogGroup group = requireNamedLogGroup(region, name);
+            LogGroup group = dataProtectionGroup(identifier, region);
             if (group.getDataProtectionPolicy() != null) {
                 group.setDataProtectionPolicy(null);
                 group.setDataProtectionPolicyUpdated(clock.getAsLong());
-                groupStore.put(groupKey(region, name), group);
+                groupStore.put(groupKey(region, group.getLogGroupName()), group);
             }
         }
+    }
+
+    /** The group a data protection request names. AWS says Standard only, but takes its Essentials class as well. */
+    private LogGroup dataProtectionGroup(String identifier, String region) {
+        String name = transformerGroupName(identifier, region);
+        LogGroup group = groupStore.get(groupKey(region, name))
+                .filter(stored -> name.equals(stored.getLogGroupName()))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Log group '" + name
+                        + "' for owner '" + regionResolver.getAccountId() + "' cannot be found", 400));
+        if ("DELIVERY".equals(group.getLogGroupClass())) {
+            throw new AwsException("ValidationException",
+                    "This operation is only supported on the Standard log class.", 400);
+        }
+        return group;
     }
 
     /** Whether an account policy protects the data of every log group of the calling account in {@code region}. */

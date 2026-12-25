@@ -63,6 +63,14 @@ class DataProtectionPolicyDocumentTest {
         assertEquals(Set.of("EmailAddress"), DataProtectionPolicyDocument.stored(other).identifiers());
     }
 
+    @Test
+    void aDocumentThatIsNoJsonIsRefusedWithWhatIsWrong() {
+        assertRefused("{\"Name\": not valid json here}", """
+                Invalid policy JSON: Unrecognized token 'not': was expecting (JSON String, Number, Array, Object or \
+                token 'null', 'true' or 'false')
+                 at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 10]""");
+    }
+
     private static void assertRefused(String document, String message) {
         AwsException refused = assertThrows(AwsException.class, () -> DataProtectionPolicyDocument.requested(document));
         assertEquals("InvalidParameterException", refused.getErrorCode());
