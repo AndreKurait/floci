@@ -429,6 +429,23 @@ class CostExplorerIntegrationTest {
     }
 
     @Test
+    void groupsAndDimensionsNameTheTagAndTheAccountTheCostsAreOf() {
+        String account = "555566668163";
+        String authorization = AUTH_HEADER.replace("AKID", account);
+        String january = "{\"TimePeriod\":{\"Start\":\"2026-01-01\",\"End\":\"2026-02-01\"},";
+        given().contentType(CONTENT_TYPE).header("Authorization", authorization)
+                .header("X-Amz-Target", "AWSInsightsIndexService.GetDimensionValues")
+                .body(january + "\"Dimension\":\"LINKED_ACCOUNT\"}")
+                .post("/").then().statusCode(200).body("DimensionValues.Value", contains(account));
+        given().contentType(CONTENT_TYPE).header("Authorization", authorization)
+                .header("X-Amz-Target", "AWSInsightsIndexService.GetCostAndUsage")
+                .body(january + "\"Granularity\":\"MONTHLY\",\"Metrics\":[\"UnblendedCost\"],"
+                        + "\"GroupBy\":[{\"Type\":\"TAG\",\"Key\":\"Environment\"}]}")
+                .post("/").then().statusCode(200)
+                .body("ResultsByTime[0].Groups.Keys.flatten()", contains("Environment$"));
+    }
+
+    @Test
     void getCostCategories_returnsEmpty() {
         given()
             .contentType(CONTENT_TYPE)

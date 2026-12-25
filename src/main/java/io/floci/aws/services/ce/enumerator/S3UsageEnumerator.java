@@ -59,7 +59,7 @@ public class S3UsageEnumerator implements ResourceUsageEnumerator {
         // GetDimensionValues SERVICE even when no buckets are present.
         out.add(new UsageLine(periodStart, periodEnd, SERVICE_CODE, region,
                 STANDARD_STORAGE_USAGE_TYPE, "StandardStorage",
-                UsageLine.RECORD_TYPE_USAGE, "000000000000", null, new HashMap<>(),
+                UsageLine.RECORD_TYPE_USAGE, regionResolver.getAccountId(), null, new HashMap<>(),
                 0.0, "GB-Mo"));
         for (Bucket bucket : buckets) {
             String bucketRegion = bucket.getRegion();
@@ -80,7 +80,7 @@ public class S3UsageEnumerator implements ResourceUsageEnumerator {
                     SERVICE_CODE, region,
                     STANDARD_STORAGE_USAGE_TYPE, "StandardStorage",
                     UsageLine.RECORD_TYPE_USAGE,
-                    "000000000000",
+                    regionResolver.getAccountId(),
                     AwsArnUtils.Arn.global(AwsRegions.partitionFor(bucketRegion), "s3", "",
                             bucket.getName()).toString(),
                     tags,

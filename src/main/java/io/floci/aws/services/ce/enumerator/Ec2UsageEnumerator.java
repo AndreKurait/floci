@@ -1,5 +1,6 @@
 package io.floci.aws.services.ce.enumerator;
 
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResourceUsageEnumerator;
 import io.floci.aws.core.common.UsageLine;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -26,9 +27,11 @@ public class Ec2UsageEnumerator implements ResourceUsageEnumerator {
     static final String SERVICE_CODE = "AmazonEC2";
 
     private final Ec2Service ec2;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public Ec2UsageEnumerator(Ec2Service ec2) {
+    public Ec2UsageEnumerator(Ec2Service ec2, RegionResolver regionResolver) {
+        this.regionResolver = regionResolver;
         this.ec2 = ec2;
     }
 
@@ -48,7 +51,8 @@ public class Ec2UsageEnumerator implements ResourceUsageEnumerator {
         // GetDimensionValues SERVICE even when no instances are running.
         out.add(catalogLine(periodStart, periodEnd, region));
         for (Reservation reservation : reservations) {
-            String accountId = reservation.getOwnerId() != null ? reservation.getOwnerId() : "000000000000";
+            String accountId = reservation.getOwnerId() != null ? reservation.getOwnerId()
+                    : regionResolver.getAccountId();
             for (Instance instance : reservation.getInstances()) {
                 // AWS only bills BoxUsage hours for instances in the running state.
                 // pending / stopping / stopped / shutting-down / terminated incur no
@@ -79,10 +83,10 @@ public class Ec2UsageEnumerator implements ResourceUsageEnumerator {
         return out.build();
     }
 
-    private static UsageLine catalogLine(Instant start, Instant end, String region) {
+    private UsageLine catalogLine(Instant start, Instant end, String region) {
         return new UsageLine(start, end, SERVICE_CODE, region,
                 "BoxUsage", "RunInstances",
-                UsageLine.RECORD_TYPE_USAGE, "000000000000", null, Map.of(),
+                UsageLine.RECORD_TYPE_USAGE, regionResolver.getAccountId(), null, Map.of(),
                 0.0, "Hrs");
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ce.enumerator;
 
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResourceUsageEnumerator;
 import io.floci.aws.core.common.UsageLine;
 import io.floci.aws.services.lambda.LambdaService;
@@ -27,9 +28,11 @@ public class LambdaUsageEnumerator implements ResourceUsageEnumerator {
     static final String SERVICE_CODE = "AWSLambda";
 
     private final LambdaService lambdaService;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public LambdaUsageEnumerator(LambdaService lambdaService) {
+    public LambdaUsageEnumerator(LambdaService lambdaService, RegionResolver regionResolver) {
+        this.regionResolver = regionResolver;
         this.lambdaService = lambdaService;
     }
 
@@ -46,11 +49,11 @@ public class LambdaUsageEnumerator implements ResourceUsageEnumerator {
                 SERVICE_CODE, region,
                 "AWS-Lambda-Requests", "Invoke",
                 UsageLine.RECORD_TYPE_USAGE,
-                "000000000000", null, new HashMap<>(),
+                regionResolver.getAccountId(), null, new HashMap<>(),
                 0.0, "Requests"));
         for (LambdaFunction fn : functions) {
             Map<String, String> tags = fn.getTags() == null ? new HashMap<>() : new HashMap<>(fn.getTags());
-            String accountId = fn.getAccountId() != null ? fn.getAccountId() : "000000000000";
+            String accountId = fn.getAccountId() != null ? fn.getAccountId() : regionResolver.getAccountId();
             out.add(new UsageLine(
                     periodStart, periodEnd,
                     SERVICE_CODE, region,

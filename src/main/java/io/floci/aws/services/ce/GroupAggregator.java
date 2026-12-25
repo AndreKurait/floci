@@ -100,13 +100,18 @@ final class GroupAggregator {
                     String v = FilterExpressionEvaluator.dimensionValue(gb.key(), line);
                     yield v == null ? "" : v;
                 }
-                case "TAG" -> line.tags() == null ? "" : line.tags().getOrDefault(gb.key(), "");
+                case "TAG" -> named(gb, line.tags() == null ? null : line.tags().get(gb.key()));
                 case "COST_CATEGORY" -> "";
                 default -> throw new AwsException("ValidationException",
                         "Unsupported GroupBy.Type: " + gb.type(), 400);
             });
         }
         return out;
+    }
+
+    /** A tag's group as AWS names it, {@code Environment$Prod}, or {@code Environment$} for no value. */
+    private static String named(GroupBy groupBy, String value) {
+        return groupBy.key() + "$" + (value == null ? "" : value);
     }
 
     static List<GroupBy> parseGroupBy(JsonNode node) {

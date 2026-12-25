@@ -1,8 +1,10 @@
 package io.floci.aws.services.ce.enumerator;
 
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResourceUsageEnumerator;
 import io.floci.aws.core.common.UsageLine;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -61,17 +63,25 @@ public class UnpricedServicesEnumerator implements ResourceUsageEnumerator {
             "AmazonTextract",
             "AmazonBedrock");
 
+    private final RegionResolver regionResolver;
+
+    @Inject
+    public UnpricedServicesEnumerator(RegionResolver regionResolver) {
+        this.regionResolver = regionResolver;
+    }
+
     @Override
     public Stream<UsageLine> enumerate(Instant periodStart, Instant periodEnd, String region) {
         if (Duration.between(periodStart, periodEnd).toSeconds() <= 0) {
             return Stream.empty();
         }
+        String account = regionResolver.getAccountId();
         return SERVICE_CODES.stream().map(code -> new UsageLine(
                 periodStart, periodEnd,
                 code, region,
                 "Unknown", "Unknown",
                 UsageLine.RECORD_TYPE_USAGE,
-                "000000000000",
+                account,
                 null,
                 Map.of(),
                 0.0,
