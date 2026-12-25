@@ -220,7 +220,7 @@ public class Ec2QueryHandler {
                 ISO_FMT::format);
     }
 
-    /** For tests, whose fleets this handler keeps in memory and nobody is refused. */
+    /** For tests that end no fleet's instances: the fleets are kept in memory, and nothing decides who may end them. */
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,

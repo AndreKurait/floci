@@ -54,7 +54,7 @@ class Ec2FleetHandler {
     private final RegionResolver regions;
     private final Function<Instant, String> time;
 
-    /** @param access decides whether a caller may end a fleet's instances; null only in this package's tests */
+    /** @param access decides whether a caller may end a fleet's instances */
     Ec2FleetHandler(Ec2FleetService fleets, Ec2Service ec2, ForwardedRequestAuthorizer access, RegionResolver regions,
                     Function<Instant, String> time) {
         this.fleets = fleets;
@@ -233,7 +233,7 @@ class Ec2FleetHandler {
     }
 
     private void requireMayEnd(String region, List<String> instanceIds, Supplier<Caller> caller) {
-        if (access == null || instanceIds.isEmpty()) {
+        if (instanceIds.isEmpty()) {
             return;
         }
         MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
