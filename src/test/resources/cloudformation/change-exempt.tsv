@@ -55,7 +55,6 @@ AWS::Cognito::UserPoolResourceServer	update not yet on the engine's changes (#66
 AWS::Cognito::UserPoolUser	update not yet on the engine's changes (#6606)
 AWS::Config::ConfigRule	update not yet on the engine's changes (#6606)
 AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
-AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
 AWS::EC2::DHCPOptions	compares native DHCP configuration; reconciles tags and records replacement cleanup locally
 AWS::EC2::FlowLog	compares every create-only property with the stored flow log
 AWS::EC2::GatewayRouteTableAssociation	compares the gateway and the route table that the association links

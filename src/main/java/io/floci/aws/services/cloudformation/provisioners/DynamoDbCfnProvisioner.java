@@ -94,6 +94,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final String REPLICA_REGION_ATTR = "__FlociDynamoDbReplicaRegion";
     private static final String REPLICA_SKIP_DELETION_ATTR = "__FlociDynamoDbReplicaSkipDeletion";
     private static final int TABLE_NAME_MAX_LENGTH = 255;
+    private static final String ATTRIBUTE_DEFINITIONS = "AttributeDefinitions";
     private static final String GLOBAL_SECONDARY_INDEXES = "GlobalSecondaryIndexes";
     private static final String KINESIS_STREAM_SPECIFICATION = "KinesisStreamSpecification";
     private static final String RESOURCE_POLICY = "ResourcePolicy";
@@ -154,7 +155,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
-            case "AWS::DynamoDB::Table" -> provisionTable(r, props, ctx, null);
+            case "AWS::DynamoDB::Table" -> provisionTable(r, props, ctx, null, replaces(TABLE, props, ctx));
             case "AWS::DynamoDB::GlobalTable" -> provisionGlobalTable(r, props, ctx);
             case "Custom::DynamoDBReplica" -> provisionReplica(r, props, ctx);
             default -> throw new IllegalStateException(
@@ -248,7 +249,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /** Provisions the replica in the stack's Region as the table it is, with the settings the template gives it. */
     private void provisionGlobalTable(StackResource r, JsonNode props, ProvisionContext ctx) {
-        TableDefinition current = ctx.isUpdate() && ctx.priorPhysicalId() != null
+        boolean replaces = replaces(GLOBAL_TABLE, props, ctx);
+        if (!replaces && changedKeys(props, ctx).contains(ATTRIBUTE_DEFINITIONS)) {
+            throw new AwsException("ValidationError",
+                    "Changing the type of an attribute is not supported for " + GLOBAL_TABLE + ".", 400);
+        }
+        // Another table starts with the capacity the template gives it, not with the one the former scaled to.
+        TableDefinition current = !replaces && ctx.isUpdate() && ctx.priorPhysicalId() != null
                 ? describeOrNull(new Scope(ctx.accountId(), ctx.region()), ctx.priorPhysicalId()) : null;
         JsonNode replica = localReplica(props, ctx.region(), ctx.engine());
         JsonNode prior = ctx.priorProperties();
@@ -260,7 +267,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         DynamoDbCfnGlobalTable.scaling(prior, priorReplica, ctx.priorEngine()));
         JsonNode before = DynamoDbCfnGlobalTable.asTable(prior, priorReplica, ctx.priorEngine(), current);
         JsonNode now = DynamoDbCfnGlobalTable.asTable(props, replica, ctx.engine(), current);
-        provisionTable(r, now, ctx.as(TABLE, before, now), scaled);
+        provisionTable(r, now, ctx.as(TABLE, before, now), scaled, replaces);
     }
 
     private TableDefinition describeOrNull(Scope scope, String tableName) {
@@ -274,9 +281,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** @param scaled the capacities a global table's template scales, or null where none can be */
+    /**
+     * @param scaled   the capacities a global table's template scales, or null where none can be
+     * @param replaces what {@link #replaces} says of the resource's own type
+     */
     private void provisionTable(StackResource r, JsonNode props, ProvisionContext ctx,
-                                DynamoDbCfnCapacityScaling.Declared scaled) {
+                                DynamoDbCfnCapacityScaling.Declared scaled, boolean replaces) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
         if (ctx.isUpdate()) {
@@ -294,17 +304,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         types.finish();
         boolean protectionManaged = protection != null || ctx.previouslyDeclared("DeletionProtectionEnabled");
         boolean desiredProtection = protection != null && protection.booleanValue();
-        // The engine's change decides whether the update replaces the table: TableName and
-        // ImportSourceSpecification are create-only in the registry. So does a change of the keys, the local
-        // secondary indexes or an attribute's type, which DynamoDB cannot make to a table. A named table
-        // cannot be replaced under the same name.
-        boolean changesKeys = ctx.isUpdate() && ctx.priorPhysicalId() != null && changesKeys(props, ctx);
-        if (changesKeys && GLOBAL_TABLE.equals(r.getResourceType())) {
-            throw new AwsException("ValidationError", "Changing the keys, the local secondary indexes or the type of an "
-                    + "attribute requires resource replacement, which is not supported for " + GLOBAL_TABLE + ".", 400);
-        }
-        boolean replaces = TABLE.equals(r.getResourceType()) && ctx.isUpdate() && ctx.priorPhysicalId() != null
-                && (changesKeys || ctx.changes(TABLE, props).requiresReplacement());
         String explicitName = ctx.resolveOptional(props, "TableName");
         // Without a replacement, an update without a TableName keeps the name generated on create
         // rather than minting another: a fresh name here created a second table on every
@@ -312,6 +311,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         String tableName = replaces && (explicitName == null || explicitName.isBlank())
                 ? ctx.generatePhysicalName(r.getLogicalId(), TABLE_NAME_MAX_LENGTH, false)
                 : ctx.stablePhysicalName(explicitName, r.getLogicalId(), TABLE_NAME_MAX_LENGTH, false);
+        // A named table cannot be replaced under the same name.
         if (replaces && ctx.reusesPriorEntity(tableName)) {
             throw CfnExceptions.customNamedReplacement(tableName);
         }
@@ -749,16 +749,39 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
                                                                JsonNode properties) {
         Map<String, CfnReplacement> replacements = new HashMap<>();
-        if (TABLE.equals(resourceType)) {
-            changedKeys(priorProperties, UnaryOperator.identity(), properties, UnaryOperator.identity())
+        if (TABLE.equals(resourceType) || GLOBAL_TABLE.equals(resourceType)) {
+            changedKeys(priorProperties, UnaryOperator.identity(), properties, UnaryOperator.identity()).stream()
+                    .filter(property -> replacesFor(resourceType, property))
                     .forEach(property -> replacements.put(property, CfnReplacement.ALWAYS));
         }
         return replacements;
     }
 
-    private static boolean changesKeys(JsonNode props, ProvisionContext ctx) {
-        return ctx.priorProperties() != null && !changedKeys(ctx.priorProperties(), ctx.priorEngine()::resolveNode,
-                props, ctx.engine()::resolveNode).isEmpty();
+    /**
+     * Whether the update makes another table. The engine's change decides: TableName and an ordinary table's
+     * ImportSourceSpecification are create-only in the registry. So does a change of the keys or the local secondary
+     * indexes, which DynamoDB cannot make to a table.
+     */
+    private static boolean replaces(String resourceType, JsonNode props, ProvisionContext ctx) {
+        return ctx.isUpdate() && ctx.priorPhysicalId() != null
+                && (changedKeys(props, ctx).stream().anyMatch(property -> replacesFor(resourceType, property))
+                || ctx.changes(resourceType, props).requiresReplacement());
+    }
+
+    /**
+     * Whether a change of {@code property} that DynamoDB cannot make replaces the table. The registry's conditional
+     * create-only properties of a global table are KeySchema and LocalSecondaryIndexes, and
+     * "the resource will be replaced if it cannot be updated"
+     * (https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html), but not
+     * AttributeDefinitions.
+     */
+    private static boolean replacesFor(String resourceType, String property) {
+        return TABLE.equals(resourceType) || !ATTRIBUTE_DEFINITIONS.equals(property);
+    }
+
+    private static Set<String> changedKeys(JsonNode props, ProvisionContext ctx) {
+        return ctx.priorProperties() == null || ctx.priorPhysicalId() == null ? Set.of()
+                : changedKeys(ctx.priorProperties(), ctx.priorEngine()::resolveNode, props, ctx.engine()::resolveNode);
     }
 
     /**
@@ -776,10 +799,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 .equals(members(props, "LocalSecondaryIndexes", "IndexName", resolve))) {
             changed.add("LocalSecondaryIndexes");
         }
-        Map<JsonNode, JsonNode> types = members(props, "AttributeDefinitions", "AttributeName", resolve);
-        members(prior, "AttributeDefinitions", "AttributeName", resolvePrior).forEach((name, type) -> {
+        Map<JsonNode, JsonNode> types = members(props, ATTRIBUTE_DEFINITIONS, "AttributeName", resolve);
+        members(prior, ATTRIBUTE_DEFINITIONS, "AttributeName", resolvePrior).forEach((name, type) -> {
             if (!type.equals(types.getOrDefault(name, type))) {
-                changed.add("AttributeDefinitions");
+                changed.add(ATTRIBUTE_DEFINITIONS);
             }
         });
         return changed;

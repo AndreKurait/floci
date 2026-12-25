@@ -197,7 +197,7 @@ AWS::DocDB::DBCluster	engine
 AWS::DocDB::DBClusterParameterGroup	engine
 AWS::DocDB::DBInstance	engine
 AWS::DocDB::DBSubnetGroup	engine
-AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag.
+AWS::DynamoDB::GlobalTable	own:The create-only change decides replacement.
 AWS::DynamoDB::Table	own:The create-only change decides replacement.
 AWS::EC2::CapacityReservation	engine
 AWS::EC2::ClientVpnAuthorizationRule	engine
