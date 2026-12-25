@@ -2601,7 +2601,12 @@ Floci runs none of the pre-deployment validation AWS CloudFormation runs before 
 anything, such as the resource existence check (`AWS::EarlyValidation::ResourceExistenceCheck`,
 reported as `NAME_CONFLICT_VALIDATION`). Floci behaves as AWS does with `DisableValidation` set:
 each resource handler meets the conflict itself. Most handlers then refuse, as an
-`AWS::SSM::Parameter` whose name exists does, but after the resources before it were created. An
+`AWS::SSM::Parameter` whose name exists does, but after the resources before it were created. A
+bucket, table, topic, load balancer or other named resource that exists outside the stack is
+left as it is, by a create and by an update that gives a resource its name, since a create handler
+[must not adopt the existing resource](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/contract-tests.html).
+To bring it into a stack, use a resource import. Floci still takes over an ECS cluster of the same name, and
+a queue that has the attributes of the template. An
 `AWS::Lambda::ResourcePolicy` that an operation adds over a target that already has a policy
 overwrites it. AWS's default validation refuses that operation, and fails a change set at creation,
 when it can resolve `ResourceArn` before provisioning: a literal, a parameter or `Fn::Sub`. With
