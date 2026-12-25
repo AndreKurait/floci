@@ -481,9 +481,7 @@ class StackSetCfnIntegrationTest {
                         Mockito.any());
         try {
             ((ObjectNode) resources.path("Set").path("Properties")).put("Description", "attempted");
-            ObjectNode broken = obstacle.deepCopy();
-            broken.set("DependsOn", mapper.createArrayNode().add("Set").add("Obstacle"));
-            resources.set("Broken", broken);
+            resources.set("Broken", failingAfterTheStackSet(obstacle));
             cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack,
                     auth(MANAGEMENT, "cloudformation")).status());
@@ -520,9 +518,7 @@ class StackSetCfnIntegrationTest {
         properties.set("Tags", mapper.createArrayNode().add(mapper.createObjectNode()
                 .put("Key", "attempted").put("Value", "value")));
         properties.set("Capabilities", mapper.createArrayNode().add("CAPABILITY_NAMED_IAM"));
-        ObjectNode broken = obstacle.deepCopy();
-        broken.set("DependsOn", mapper.createArrayNode().add("Set").add("Obstacle"));
-        resources.set("Broken", broken);
+        resources.set("Broken", failingAfterTheStackSet(obstacle));
         cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack,
                 auth(MANAGEMENT, "cloudformation")).status());
@@ -636,9 +632,7 @@ class StackSetCfnIntegrationTest {
 
         properties.put("ExecutionRoleName", "AttemptedExecutor");
         properties.put("AdministrationRoleARN", "arn:aws:iam::" + MANAGEMENT + ":role/AttemptedAdministrator");
-        ObjectNode broken = obstacle.deepCopy();
-        broken.set("DependsOn", mapper.createArrayNode().add("Set").add("Obstacle"));
-        resources.set("Broken", broken);
+        resources.set("Broken", failingAfterTheStackSet(obstacle));
         cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack,
                 auth(MANAGEMENT, "cloudformation")).status());
@@ -740,10 +734,7 @@ class StackSetCfnIntegrationTest {
                     .add("invalid-account"));
             properties.set("StackInstancesGroup", mapper.createArrayNode().add(group).add(badGroup));
         } else {
-            ObjectNode broken = parameter.deepCopy();
-            ((ObjectNode) broken.path("Properties")).put("Value", "original");
-            broken.set("DependsOn", mapper.createArrayNode().add("Set").add("Obstacle"));
-            resources.set("Broken", broken);
+            resources.set("Broken", failingAfterTheStackSet(parameter));
         }
         cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack,
@@ -758,6 +749,18 @@ class StackSetCfnIntegrationTest {
         cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(200)
                 .body(containsString("<Description>original</Description>"));
         CfnStackWaits.deleteStack(stack, auth(MANAGEMENT, "cloudformation"));
+    }
+
+    /**
+     * A second parameter of the name the stack's own parameter has. Its name is read from that parameter,
+     * so that it is refused when it is created, after the stack set, and not when the template is validated.
+     */
+    private static ObjectNode failingAfterTheStackSet(ObjectNode obstacle) {
+        ObjectNode broken = obstacle.deepCopy();
+        broken.withObject("Properties").set("Name", JacksonConfig.jsonMapper().createObjectNode()
+                .put("Ref", "Obstacle"));
+        broken.putArray("DependsOn").add("Set");
+        return broken;
     }
 
     private static void assertParameter(String account, String name, String value) {
@@ -782,9 +785,7 @@ class StackSetCfnIntegrationTest {
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
         String original = output(stack, "Id");
         ((ObjectNode) resources.path("Set").path("Properties")).put("StackSetName", newName);
-        ObjectNode broken = parameter.deepCopy();
-        broken.set("DependsOn", mapper.createArrayNode().add("Set").add("Obstacle"));
-        resources.set("Broken", broken);
+        resources.set("Broken", failingAfterTheStackSet(parameter));
         cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", auth(MANAGEMENT, "cloudformation"));
         assertEquals(original, output(stack, "Id"));
