@@ -41,6 +41,8 @@ import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.StreamResetException;
@@ -141,6 +143,7 @@ class ElbV2DedicatedListenerSocketTest {
     private static final String QUOTAS_HOST = "quotas.example.test";
     private static final String CUT_HOST = "cut.example.test";
     private static final String VERIFY_HOST = "verify.example.test";
+    private static final String GRPC_HOST = "grpc.example.test";
     private static final String TRUST_ARN = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":truststore/verify/1";
 
     private Vertx vertx;
@@ -669,6 +672,46 @@ class ElbV2DedicatedListenerSocketTest {
             asNone.close();
             asForeign.close();
         }
+    }
+
+    /** A gRPC call on a listener's own socket: the target's status comes back in the trailers of the HTTP/2 answer. */
+    @Test
+    void aGrpcTargetsStatusComesBackInItsTrailersOnAListenersOwnSocket() throws Exception {
+        HttpServer target = vertx.createHttpServer().requestHandler(request -> {
+            request.response().putHeader("content-type", "application/grpc").setChunked(true).write("frame");
+            request.response().putTrailer("grpc-status", "0");
+            request.response().end();
+        }).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        CertificateGenerator.GeneratedCertificate pair = certificate(GRPC_HOST);
+        Listener a = listener("grpc", "HTTPS");
+        a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/grpc");
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(a.getDefaultCertificate())))
+                .thenReturn(material("grpc", pair));
+        TargetGroup group = targetGroup("grpc", target.actualPort());
+        group.setProtocol("HTTP");
+        group.setProtocolVersion("GRPC");
+        publishRuntime(plane, a, REGION, null, List.of(forward(a, group)));
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+        HttpClient client = http2Client(null);
+        try {
+            assertEquals("200 header=null trailer=0 body=frame",
+                    awaitFuture(grpcCall(client, port, GRPC_HOST, "/pkg.Service/Call")));
+        } finally {
+            client.close();
+            awaitFuture(target.close());
+        }
+    }
+
+    /** A gRPC call: a POST with "te: trailers", answered with its status and body. */
+    private static Future<String> grpcCall(HttpClient client, int port, String host, String path) {
+        return client.request(requestTo(port, host, path).setMethod(HttpMethod.POST))
+                .compose(request -> {
+                    request.putHeader("content-type", "application/grpc");
+                    request.putHeader("te", "trailers");
+                    return request.send(Buffer.buffer("frame")).compose(response -> response.body().map(body ->
+                            response.statusCode() + " header=" + response.getHeader("grpc-status")
+                                    + " trailer=" + response.trailers().get("grpc-status") + " body=" + body));
+                });
     }
 
     @Test

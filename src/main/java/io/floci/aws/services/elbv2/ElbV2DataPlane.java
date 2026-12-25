@@ -3652,9 +3652,13 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .onSuccess(clientReq -> {
                     req.headers().forEach(entry -> {
                         String name = entry.getKey().toLowerCase(Locale.ROOT);
+                        // RFC 9113 lets an HTTP/2 request carry "te: trailers", which gRPC clients send. Any other TE is not
+                        // forwarded.
+                        boolean trailersAccepted = http2 && "te".equals(name)
+                                && "trailers".equalsIgnoreCase(entry.getValue().trim());
                         // HTTP/2 carries the Host in the authority. A Host field next to it must agree with it, or the
                         // target resets the stream as malformed.
-                        if (!HOP_BY_HOP_HEADERS.contains(name) && !(http2 && "host".equals(name))) {
+                        if ((trailersAccepted || !HOP_BY_HOP_HEADERS.contains(name)) && !(http2 && "host".equals(name))) {
                             clientReq.headers().add(entry.getKey(), entry.getValue());
                         }
                     });
@@ -3690,7 +3694,15 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                         if (resp.getHeader("Content-Length") == null) {
                             req.response().setChunked(true);
                         }
-                        resp.pipeTo(req.response());
+                        // The trailers follow the body and carry gRPC's status, so the answer ends after them, and only for
+                        // an HTTP/2 client: an HTTP/1.1 client keeps the answer without trailers, as before.
+                        boolean trailed = req.version() == HttpVersion.HTTP_2;
+                        resp.pipe().endOnComplete(false).to(req.response()).onSuccess(ignored -> {
+                            if (trailed && !resp.trailers().isEmpty()) {
+                                req.response().trailers().addAll(resp.trailers());
+                            }
+                            req.response().end();
+                        });
                         resp.exceptionHandler(error -> {
                             if (req.response().headWritten()) {
                                 // The response never ends, so its entry is recorded as it is cut.

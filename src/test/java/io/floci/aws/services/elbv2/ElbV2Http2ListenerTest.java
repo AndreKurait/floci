@@ -23,10 +23,12 @@ import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpVersion;
@@ -319,6 +321,39 @@ class ElbV2Http2ListenerTest {
         }));
         assertTrue(restarting.join(Duration.ofSeconds(10)));
         assertEquals(HttpVersion.HTTP_2, get(request("/").send()).version());
+    }
+
+    /** A gRPC call, which the load balancer passes on as the HTTP/2 request it is: "te: trailers" and a POST. */
+    @Test
+    void aGrpcTargetsStatusComesBackInItsTrailers() throws Exception {
+        HttpServer target = vertx.createHttpServer().requestHandler(request -> {
+            if (request.path().equals("/only")) {
+                request.response().putHeader("grpc-status", "12").end();
+            } else {
+                request.response().putHeader("content-type", "application/grpc").setChunked(true).write("frame");
+                request.response().putTrailer("grpc-status", "0");
+                request.response().end();
+            }
+        }).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "GRPC"))));
+        plane.awaitPort(listener.getPort());
+
+        assertEquals("200 header=null trailer=0 body=frame", get(grpcCall("/pkg.Service/Call")));
+        assertEquals("200 header=12 trailer=null body=", get(grpcCall("/only")));
+        get(target.close());
+    }
+
+    private Future<String> grpcCall(String path) {
+        return client.request(new RequestOptions().setMethod(HttpMethod.POST).setHost(HOST)
+                        .setPort(listener.getPort()).setURI(path)
+                        .setServer(SocketAddress.inetSocketAddress(listener.getPort(), "127.0.0.1")))
+                .compose(request -> {
+                    request.putHeader("content-type", "application/grpc");
+                    request.putHeader("te", "trailers");
+                    return request.send(Buffer.buffer("frame")).compose(response -> response.body().map(body ->
+                            response.statusCode() + " header=" + response.getHeader("grpc-status")
+                                    + " trailer=" + response.trailers().get("grpc-status") + " body=" + body));
+                });
     }
 
     private HttpClientRequest request(String path) throws Exception {
