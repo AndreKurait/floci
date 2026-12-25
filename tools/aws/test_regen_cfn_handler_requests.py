@@ -1329,6 +1329,14 @@ def test_what_only_moves_an_address_neither_makes_nor_releases_one():
         "InstanceId": ["ec2:AssociateAddress"]}
 
 
+def test_an_attachment_is_changed_by_the_action_that_modifies_its_interface():
+    needs = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::EC2::NetworkInterfaceAttachment"]["needs"]
+
+    assert {work: [need["action"] for need in each] for work, each in needs.items()} == {
+        "create": ["ec2:AttachNetworkInterface"], "update": ["ec2:ModifyNetworkInterfaceAttribute"],
+        "delete": ["ec2:DetachNetworkInterface"]}
+
+
 def test_only_a_key_and_a_deletion_with_the_instance_are_on_where_their_template_does_not_say():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 

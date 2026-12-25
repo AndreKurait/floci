@@ -740,7 +740,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   Region a DB instance's backups are copied to, the `AbacStatus` of a bucket, the approval team of a backup vault, the
   webhook of a CodeBuild project, the disabled controls of Security Hub, the method settings of an API stage, and the
   like. An `AWS::EC2::NetworkInterfaceAttachment` needs `ec2:ModifyNetworkInterfaceAttribute` unless its
-  `DeleteOnTermination` is `false`, since it is on where the template leaves it out.
+  `DeleteOnTermination` is `false`, since it is on where the template leaves it out. An update that keeps the attachment
+  needs that action too, as another interface, instance or device
+  [replaces it](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-networkinterfaceattachment.html).
 - The rules of an `AWS::EC2::SecurityGroup` need `ec2:AuthorizeSecurityGroupIngress` besides, since
   [`CreateSecurityGroup`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html) takes
   none. Egress rules other than the one every new group has need `ec2:AuthorizeSecurityGroupEgress`, and

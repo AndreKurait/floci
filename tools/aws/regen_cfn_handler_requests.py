@@ -917,6 +917,11 @@ PAGES = {
         "page": TEMPLATE.format("ec2-networkinterfaceattachment"),
         "own": {"DeleteOnTermination": ("ec2:ModifyNetworkInterfaceAttribute",)},
         "unless": {"DeleteOnTermination": "false"}, "missing": {"DeleteOnTermination": True}},
+    # "Modifies the specified network interface attribute.", its "Attachment" among them; the schema also lists the actions
+    # that attach and detach one, which a change of any other property needs, as it replaces the attachment.
+    ("AWS::EC2::NetworkInterfaceAttachment", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html",
+        "needs": "ec2:ModifyNetworkInterfaceAttribute"},
     # "NetworkAclId": "The ID of the new network ACL to associate with the subnet", which for a delete is the default
     # one and not that of the template.
     ("AWS::EC2::SubnetNetworkAclAssociation", DELETE): {

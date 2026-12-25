@@ -639,6 +639,29 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    /** Only another interface, instance or device is attached anew, so attaching one is no change of its settings. */
+    @Test
+    void anAttachmentIsChangedOnlyByWhoMayModifyItsInterface() {
+        String zone = subnet(ec2.createVpc(request -> request.cidrBlock("10.9.0.0/16")).vpc().vpcId(), "10.9.1.0/24",
+                "us-east-1a");
+        String server = ec2.runInstances(request -> request.imageId("ami-12345678").instanceType("t3.micro")
+                .minCount(1).maxCount(1).subnetId(zone)).instances().getFirst().instanceId();
+        ec2.waiter().waitUntilInstanceRunning(request -> request.instanceIds(server));
+        String face = ec2.createNetworkInterface(request -> request.subnetId(zone)).networkInterface()
+                .networkInterfaceId();
+        String template = resource("AWS::EC2::NetworkInterfaceAttachment", "\"DeviceIndex\":\"1\",\"InstanceId\":\""
+                + server + "\",\"NetworkInterfaceId\":\"" + face + "\",\"DeleteOnTermination\":%s");
+        String modify = "ec2:ModifyNetworkInterfaceAttribute";
+        deploy("CreateStack", root, template.formatted(false), "CREATE_COMPLETE");
+
+        assertUpdateRefused(template.formatted(true), modify,
+                allow("ec2:AttachNetworkInterface", "ec2:DetachNetworkInterface"));
+        assertUpdateRefused(template.formatted(true), modify, allow("ec2:*"),
+                statement("Deny", modify, arn("network-interface/" + face)));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(modify)), template.formatted(true), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
     /** What a VPC, or a subnet or interface in one, needs to be made. */
     private String inNetwork(String type) {
         if ("VPC".equals(type)) {

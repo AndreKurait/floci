@@ -13471,21 +13471,6 @@
             "members": {
               "NetworkInterfaceId": "NetworkInterfaceId"
             }
-          },
-          {
-            "action": "ec2:AttachNetworkInterface",
-            "call": "ec2:AttachNetworkInterface",
-            "members": {
-              "InstanceId": "InstanceId",
-              "NetworkInterfaceId": "NetworkInterfaceId"
-            }
-          },
-          {
-            "action": "ec2:DetachNetworkInterface",
-            "call": "ec2:DetachNetworkInterface",
-            "members": {
-              "AttachmentId": "AttachmentId"
-            }
           }
         ],
         "delete": [
