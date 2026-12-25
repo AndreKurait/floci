@@ -330,7 +330,16 @@ INSTANCE_ATTRIBUTES = {
     # value."
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html",
     "members": {"Groups[]": "SecurityGroupIds"},
-    "own": {name: ("ec2:ModifyInstanceAttribute",) for name in ("SecurityGroupIds", "SourceDestCheck", "UserData")}}
+    "own": {name: ("ec2:ModifyInstanceAttribute",) for name in ("SecurityGroupIds", "SourceDestCheck", "UserData")},
+    # "Changes the instance's kernel to the specified value.", "Changes the instance's RAM disk to the specified value.";
+    # ModifyInstanceMetadataOptions and ModifyPrivateDnsNameOptions take what the instance has in a structure as members
+    # of their own.
+    "reads": {"Kernel.Value": "KernelId", "Ramdisk.Value": "RamdiskId",
+              **{name: f"MetadataOptions/{name}" for name in (
+                  "HttpEndpoint", "HttpProtocolIpv6", "HttpPutResponseHopLimit", "HttpTokens", "InstanceMetadataTags")},
+              **{name: f"PrivateDnsNameOptions/{name}" for name in (
+                  "EnableResourceNameDnsAAAARecord", "EnableResourceNameDnsARecord")},
+              "PrivateDnsHostnameType": "PrivateDnsNameOptions/HostnameType"}}
 INTERFACE_ATTRIBUTES = {
     # "Groups": "Changes the security groups for the network interface."
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html",
@@ -341,7 +350,10 @@ SUBNET_ATTRIBUTES = {
     # specified subnet should be assigned a public IPv4 address." CreateSubnet has no such member.
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html",
     "own": {"MapPublicIpOnLaunch": ("ec2:ModifySubnetAttribute",)}, "unless": {"MapPublicIpOnLaunch": "false"},
-    "reads": {"MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"}}
+    # The type of hostname and the records for it that the subnet's PrivateDnsNameOptionsOnLaunch has.
+    "reads": {**{f"{name}OnLaunch.Value": f"PrivateDnsNameOptionsOnLaunch/{name}" for name in (
+                  "EnableResourceNameDnsAAAARecord", "EnableResourceNameDnsARecord")},
+              "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"}}
 ORGANIZATION_POLICY = "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/" \
                       "aws-resource-organizations-policy.html"
 TRANSIT_GATEWAY_ATTACHMENT = {
@@ -1073,7 +1085,8 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
         given = by_name.get(name.lower())
         if given is None or member in named:
             continue
-        if not steps:
+        if not steps or steps == ["Value"] and held(given, steps) is None:
+            # EC2 takes the new value of an attribute in a structure of its own: `DisableApiTermination.Value`.
             found[member + LISTED * listed] = given
         elif (place := held(given, steps)) is not None:
             if "*" in steps:

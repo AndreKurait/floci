@@ -525,6 +525,33 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    /** A policy on the value an attribute gets holds for the one that an update of a stack gives it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Instance | ModifyInstanceMetadataOptions | HttpTokens | required | optional | "MetadataOptions":{"HttpTokens":"%s"}
+            Instance | ModifyInstanceAttribute | DisableApiTermination | true | false | "DisableApiTermination":%s
+            VPC | ModifyVpcAttribute | EnableDnsSupport | true | false | "EnableDnsSupport":%s
+            Subnet | ModifySubnetAttribute | PrivateDnsHostnameTypeOnLaunch | ip-name | resource-name | "PrivateDnsNameOptionsOnLaunch":{"HostnameType":"%s"}
+            """)
+    void anAttributeGetsOnlyAValueItsCallerMayGiveIt(String type, String action, String attribute, String from,
+                                                     String to, String property) {
+        String made = switch (type) {
+            case "Instance" -> "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\",";
+            case "VPC" -> "\"CidrBlock\":\"10.8.0.0/16\",";
+            default -> "\"CidrBlock\":\"10.9.1.0/24\",\"VpcId\":\"" + ec2.createVpc(request ->
+                    request.cidrBlock("10.9.0.0/16")).vpc().vpcId() + "\",";
+        };
+        String template = resource("AWS::EC2::" + type, made + property);
+        String modify = "ec2:" + action;
+        deploy("CreateStack", root, template.formatted(from), "CREATE_COMPLETE");
+
+        assertUpdateRefused(template.formatted(to), modify, allow("ec2:*"),
+                tagged("Deny", modify, "ec2:Attribute/" + attribute, to));
+        deploy("UpdateStack", deployer(allow("ec2:*"), tagged("Deny", modify, "ec2:Attribute/" + attribute, from)),
+                template.formatted(to), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
     /** What makes one has no member for the source/destination check, so a request of its own turns it off. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', textBlock = """

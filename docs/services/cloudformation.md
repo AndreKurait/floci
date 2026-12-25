@@ -790,7 +790,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   `backup:ChangeableForDays`, on a create and on an update that changes it.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function
   URL with its `AuthType`, an ECS service with its `EnableExecuteCommand` and `TaskDefinition`, a load balancer with its
-  `Subnets` and `SecurityGroups`, and a Lambda function with those of its `VpcConfig` and its `Layers`. Where one action
+  `Subnets` and `SecurityGroups`, a Lambda function with those of its `VpcConfig` and its `Layers`, and an EC2 instance,
+  subnet, network interface, volume or VPC with each attribute, so `ec2:Attribute/HttpTokens` holds for the
+  `MetadataOptions` of an instance. Where one action
   adds entries of a list and another takes them away, as of the `Principals` of a resource share, each is checked with
   the entries it adds or takes away. What an update leaves as it is refuses nothing, but for the `VpcConfig` and `Layers`
   of a function that gets another of either. The rollback of an update is checked with the values it puts back, but for

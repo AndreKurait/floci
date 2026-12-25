@@ -220,6 +220,26 @@ def test_an_update_gives_the_member_associating_its_resource_with_another_and_an
         {"FunctionName": "FunctionName"}, {"FunctionName": "FunctionName"}, None]
 
 
+@pytest.mark.parametrize("resource_type, call, member, given", [
+    ("AWS::EC2::Instance", "ec2:ModifyInstanceAttribute", "DisableApiTermination.Value", "DisableApiTermination"),
+    ("AWS::EC2::Instance", "ec2:ModifyInstanceAttribute", "Kernel.Value", "KernelId"),
+    ("AWS::EC2::Instance", "ec2:ModifyInstanceMetadataOptions", "HttpTokens", "MetadataOptions/HttpTokens"),
+    ("AWS::EC2::Subnet", "ec2:ModifySubnetAttribute", "EnableResourceNameDnsARecordOnLaunch.Value",
+     "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord"),
+    ("AWS::EC2::VPC", "ec2:ModifyVpcAttribute", "EnableDnsSupport.Value", "EnableDnsSupport")])
+def test_an_update_gives_the_new_value_of_each_attribute_it_changes(resource_type, call, member, given):
+    needed = json.loads(r.OUTPUT.read_text())["types"][resource_type]["needs"]["update"]
+    assert next(need for need in needed if need["call"] == call)["changed"][member] == given
+
+
+def test_a_member_named_value_is_the_property_unless_its_structure_has_one():
+    keys = {"test:Size": ["Size.Value"], "test:Limit": ["Limit.Value"]}
+    held = r.holding({"AWS::T::Thing": {"members": {"Limit": "Limit"}}, "Limit": {"members": {"Value": "String"}}},
+                     "AWS::T::Thing")
+    assert r.conditions(keys, (), ["Size", "Limit"], None, held) == {
+        "Limit.Value": "Limit/Value", "Size.Value": "Size"}
+
+
 def test_only_an_update_has_members_it_gives_where_their_property_changes():
     keys = {f"test:{verb}Thing": {"test:Size": ["Size"]} for verb in ("Create", "Update", "Delete")}
     needed, _ = needs({"create": ["test:CreateThing"], "update": ["test:UpdateThing"], "delete": ["test:DeleteThing"]},

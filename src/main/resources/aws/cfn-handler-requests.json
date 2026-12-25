@@ -11983,6 +11983,11 @@
             "call": "ec2:ModifyPrivateDnsNameOptions",
             "members": {
               "InstanceId": "InstanceId"
+            },
+            "changed": {
+              "EnableResourceNameDnsAAAARecord": "PrivateDnsNameOptions/EnableResourceNameDnsAAAARecord",
+              "EnableResourceNameDnsARecord": "PrivateDnsNameOptions/EnableResourceNameDnsARecord",
+              "PrivateDnsHostnameType": "PrivateDnsNameOptions/HostnameType"
             }
           },
           {
@@ -12010,6 +12015,15 @@
             "members": {
               "InstanceId": "InstanceId",
               "Groups[]": "SecurityGroupIds"
+            },
+            "changed": {
+              "DisableApiTermination.Value": "DisableApiTermination",
+              "EbsOptimized.Value": "EbsOptimized",
+              "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+              "InstanceType.Value": "InstanceType",
+              "Kernel.Value": "KernelId",
+              "Ramdisk.Value": "RamdiskId",
+              "SourceDestCheck.Value": "SourceDestCheck"
             }
           },
           {
@@ -12031,6 +12045,13 @@
             "call": "ec2:ModifyInstanceMetadataOptions",
             "members": {
               "InstanceId": "InstanceId"
+            },
+            "changed": {
+              "HttpEndpoint": "MetadataOptions/HttpEndpoint",
+              "HttpProtocolIpv6": "MetadataOptions/HttpProtocolIpv6",
+              "HttpPutResponseHopLimit": "MetadataOptions/HttpPutResponseHopLimit",
+              "HttpTokens": "MetadataOptions/HttpTokens",
+              "InstanceMetadataTags": "MetadataOptions/InstanceMetadataTags"
             }
           },
           {
@@ -12177,6 +12198,15 @@
               "members": {
                 "InstanceId": "InstanceId",
                 "Groups[]": "SecurityGroupIds"
+              },
+              "changed": {
+                "DisableApiTermination.Value": "DisableApiTermination",
+                "EbsOptimized.Value": "EbsOptimized",
+                "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+                "InstanceType.Value": "InstanceType",
+                "Kernel.Value": "KernelId",
+                "Ramdisk.Value": "RamdiskId",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ],
@@ -12187,6 +12217,15 @@
               "members": {
                 "InstanceId": "InstanceId",
                 "Groups[]": "SecurityGroupIds"
+              },
+              "changed": {
+                "DisableApiTermination.Value": "DisableApiTermination",
+                "EbsOptimized.Value": "EbsOptimized",
+                "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+                "InstanceType.Value": "InstanceType",
+                "Kernel.Value": "KernelId",
+                "Ramdisk.Value": "RamdiskId",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ]
@@ -12199,6 +12238,15 @@
               "members": {
                 "InstanceId": "InstanceId",
                 "Groups[]": "SecurityGroupIds"
+              },
+              "changed": {
+                "DisableApiTermination.Value": "DisableApiTermination",
+                "EbsOptimized.Value": "EbsOptimized",
+                "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+                "InstanceType.Value": "InstanceType",
+                "Kernel.Value": "KernelId",
+                "Ramdisk.Value": "RamdiskId",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ],
@@ -12209,6 +12257,15 @@
               "members": {
                 "InstanceId": "InstanceId",
                 "Groups[]": "SecurityGroupIds"
+              },
+              "changed": {
+                "DisableApiTermination.Value": "DisableApiTermination",
+                "EbsOptimized.Value": "EbsOptimized",
+                "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+                "InstanceType.Value": "InstanceType",
+                "Kernel.Value": "KernelId",
+                "Ramdisk.Value": "RamdiskId",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ]
@@ -12221,6 +12278,15 @@
               "members": {
                 "InstanceId": "InstanceId",
                 "Groups[]": "SecurityGroupIds"
+              },
+              "changed": {
+                "DisableApiTermination.Value": "DisableApiTermination",
+                "EbsOptimized.Value": "EbsOptimized",
+                "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+                "InstanceType.Value": "InstanceType",
+                "Kernel.Value": "KernelId",
+                "Ramdisk.Value": "RamdiskId",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ],
@@ -12231,6 +12297,15 @@
               "members": {
                 "InstanceId": "InstanceId",
                 "Groups[]": "SecurityGroupIds"
+              },
+              "changed": {
+                "DisableApiTermination.Value": "DisableApiTermination",
+                "EbsOptimized.Value": "EbsOptimized",
+                "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+                "InstanceType.Value": "InstanceType",
+                "Kernel.Value": "KernelId",
+                "Ramdisk.Value": "RamdiskId",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ]
@@ -12641,7 +12716,9 @@
               "NetworkInterfaceId": "Id"
             },
             "changed": {
-              "EnablePrimaryIpv6": "EnablePrimaryIpv6"
+              "Description.Value": "Description",
+              "EnablePrimaryIpv6": "EnablePrimaryIpv6",
+              "SourceDestCheck.Value": "SourceDestCheck"
             }
           },
           {
@@ -12758,7 +12835,9 @@
                 "NetworkInterfaceId": "Id"
               },
               "changed": {
-                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
+                "Description.Value": "Description",
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ],
@@ -12772,7 +12851,9 @@
                 "NetworkInterfaceId": "Id"
               },
               "changed": {
-                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
+                "Description.Value": "Description",
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ]
@@ -12788,7 +12869,9 @@
                 "NetworkInterfaceId": "Id"
               },
               "changed": {
-                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
+                "Description.Value": "Description",
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ],
@@ -12802,7 +12885,9 @@
                 "NetworkInterfaceId": "Id"
               },
               "changed": {
-                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
+                "Description.Value": "Description",
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6",
+                "SourceDestCheck.Value": "SourceDestCheck"
               }
             }
           ]
@@ -13383,8 +13468,13 @@
               "SubnetId": "SubnetId"
             },
             "changed": {
+              "AssignIpv6AddressOnCreation.Value": "AssignIpv6AddressOnCreation",
+              "EnableDns64.Value": "EnableDns64",
               "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
-              "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
+              "EnableResourceNameDnsAAAARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsAAAARecord",
+              "EnableResourceNameDnsARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord",
+              "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch",
+              "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"
             }
           },
           {
@@ -13454,8 +13544,13 @@
                 "SubnetId": "SubnetId"
               },
               "conditions": {
+                "AssignIpv6AddressOnCreation.Value": "AssignIpv6AddressOnCreation",
+                "EnableDns64.Value": "EnableDns64",
                 "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
-                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
+                "EnableResourceNameDnsAAAARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsAAAARecord",
+                "EnableResourceNameDnsARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord",
+                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch",
+                "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"
               },
               "unless": "false"
             }
@@ -13468,8 +13563,13 @@
                 "SubnetId": "SubnetId"
               },
               "changed": {
+                "AssignIpv6AddressOnCreation.Value": "AssignIpv6AddressOnCreation",
+                "EnableDns64.Value": "EnableDns64",
                 "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
-                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
+                "EnableResourceNameDnsAAAARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsAAAARecord",
+                "EnableResourceNameDnsARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord",
+                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch",
+                "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"
               },
               "unless": "false"
             }
@@ -13482,8 +13582,13 @@
                 "SubnetId": "SubnetId"
               },
               "changed": {
+                "AssignIpv6AddressOnCreation.Value": "AssignIpv6AddressOnCreation",
+                "EnableDns64.Value": "EnableDns64",
                 "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
-                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
+                "EnableResourceNameDnsAAAARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsAAAARecord",
+                "EnableResourceNameDnsARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord",
+                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch",
+                "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"
               },
               "unless": "false"
             }
@@ -14040,6 +14145,10 @@
             "call": "ec2:ModifyVpcAttribute",
             "members": {
               "VpcId": "VpcId"
+            },
+            "changed": {
+              "EnableDnsHostnames.Value": "EnableDnsHostnames",
+              "EnableDnsSupport.Value": "EnableDnsSupport"
             }
           },
           {
@@ -14795,6 +14904,9 @@
             "call": "ec2:ModifyVolumeAttribute",
             "members": {
               "VolumeId": "VolumeId"
+            },
+            "changed": {
+              "AutoEnableIO.Value": "AutoEnableIO"
             }
           }
         ],
