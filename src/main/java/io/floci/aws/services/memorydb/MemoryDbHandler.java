@@ -252,9 +252,12 @@ public class MemoryDbHandler {
     }
 
     private Response handleDeleteUser(JsonNode request, String region) {
-        User deleted = service.deleteUser(text(request, "UserName"), region);
+        String name = text(request, "UserName");
+        // AWS's own example of the answer still names the ACLs the user was in.
+        List<String> aclNames = service.aclNamesForUser(name, region);
+        User deleted = service.deleteUser(name, region);
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("User", userNode(deleted));
+        response.set("User", userNode(deleted, aclNames));
         return Response.ok(response).build();
     }
 
@@ -401,6 +404,10 @@ public class MemoryDbHandler {
     }
 
     private ObjectNode userNode(User user) {
+        return userNode(user, service.aclNamesForUser(user.getName(), user.getRegion()));
+    }
+
+    private ObjectNode userNode(User user, List<String> aclNamesOfUser) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("Name", user.getName());
         node.put("Status", user.getStatus());
@@ -416,7 +423,7 @@ public class MemoryDbHandler {
             authentication.put("PasswordCount", user.getPasswords() != null ? user.getPasswords().size() : 0);
         }
         ArrayNode aclNames = node.putArray("ACLNames");
-        service.aclNamesForUser(user.getName(), user.getRegion()).forEach(aclNames::add);
+        aclNamesOfUser.forEach(aclNames::add);
         if (user.getArn() != null) {
             node.put("ARN", user.getArn());
         }

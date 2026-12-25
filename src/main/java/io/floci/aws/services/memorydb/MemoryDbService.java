@@ -817,21 +817,37 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         return deleteUser(name, currentRegion());
     }
 
+    /** Takes the user off every ACL first, so its open connections to their clusters end, as on AWS. */
     public User deleteUser(String name, String region) {
         if (DEFAULT_USER.equals(name)) {
             throw new AwsException("InvalidParameterValueException",
                     "The default user cannot be deleted.", 400);
         }
-        User user = resourceGet(users, name, region).orElseThrow(() ->
-                new AwsException("UserNotFoundFault", "User not found.", 400));
-        users.delete(key(region, name));
-        LOG.infov("MemoryDB user {0} deleted", name);
-        return user;
+        return gate.call(regionResolver.getAccountId(), () -> {
+            User user;
+            List<String> aclNames;
+            synchronized (this) {
+                user = resourceGet(users, name, region).orElseThrow(() ->
+                        new AwsException("UserNotFoundFault", "User not found.", 400));
+                aclNames = aclNamesForUser(name, region);
+                for (String aclName : aclNames) {
+                    resourceGet(acls, aclName, region).ifPresent(acl -> {
+                        List<String> members = new ArrayList<>(acl.getUserNames());
+                        members.remove(name);
+                        putMembers(acl, members, region);
+                    });
+                }
+                users.delete(key(region, name));
+            }
+            aclNames.forEach(aclName -> clustersFollowAcl(aclName, region));
+            LOG.infov("MemoryDB user {0} deleted", name);
+            return user;
+        });
     }
 
     // ──────────────────────────── ACLs ────────────────────────────
 
-    public Acl createAcl(Acl spec, String region) {
+    public synchronized Acl createAcl(Acl spec, String region) {
         String name = spec.getName();
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "ACLName is required.", 400);
@@ -879,7 +895,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
             throw new AwsException("InvalidParameterValueException", "The open-access ACL cannot be modified.", 400);
         }
         return gate.call(regionResolver.getAccountId(), () -> {
-            Acl updated = new Acl();
+            Acl updated;
             synchronized (this) {
                 Acl acl = resourceGet(acls, name, region).orElseThrow(() ->
                         new AwsException("ACLNotFoundFault", "ACL not found.", 400));
@@ -887,25 +903,37 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
                 members.removeAll(remove);
                 members.addAll(add);
                 requireDistinctUsers(members, region);
-                updated.setName(acl.getName());
-                updated.setAccountId(acl.getAccountId());
-                updated.setRegion(acl.getRegion());
-                updated.setStatus(acl.getStatus());
-                updated.setUserNames(members);
-                updated.setMinimumEngineVersion(acl.getMinimumEngineVersion());
-                updated.setArn(acl.getArn());
-                updated.setCreatedAt(acl.getCreatedAt());
-                updated.setTags(acl.getTags());
-                acls.put(key(region, name), updated);
+                updated = putMembers(acl, members, region);
             }
-            for (String clusterName : clustersUsingAcl(name, region)) {
-                Cluster cluster = getCluster(clusterName, region);
-                synchronized (clusterLocks.lockFor(cluster.getAccountId() + "/" + key(region, clusterName))) {
-                    followAcl(cluster, false);
-                }
-            }
+            clustersFollowAcl(name, region);
             return updated;
         });
+    }
+
+    /** Stores {@code acl} with {@code members} for its users. The caller holds this service's lock. */
+    private Acl putMembers(Acl acl, List<String> members, String region) {
+        Acl updated = new Acl();
+        updated.setName(acl.getName());
+        updated.setAccountId(acl.getAccountId());
+        updated.setRegion(acl.getRegion());
+        updated.setStatus(acl.getStatus());
+        updated.setUserNames(members);
+        updated.setMinimumEngineVersion(acl.getMinimumEngineVersion());
+        updated.setArn(acl.getArn());
+        updated.setCreatedAt(acl.getCreatedAt());
+        updated.setTags(acl.getTags());
+        acls.put(key(region, acl.getName()), updated);
+        return updated;
+    }
+
+    /** {@link #followAcl} for each cluster that has the ACL. */
+    private void clustersFollowAcl(String aclName, String region) {
+        for (String clusterName : clustersUsingAcl(aclName, region)) {
+            Cluster cluster = getCluster(clusterName, region);
+            synchronized (clusterLocks.lockFor(cluster.getAccountId() + "/" + key(region, clusterName))) {
+                followAcl(cluster, false);
+            }
+        }
     }
 
     public Collection<Acl> describeAcls(String filterName, String region) {

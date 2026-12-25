@@ -150,6 +150,22 @@ class MemoryDbHandlerTest {
         assertEquals(Map.of("team", "red"), acl.getValue().getTags());
     }
 
+    /** As in AWS's example of the answer, whose deleted user still has its ACL. */
+    @Test
+    void deleteUserAnswersWithTheAclsTheUserWasIn() throws Exception {
+        List<String> acls = new ArrayList<>(List.of("team"));
+        when(service.aclNamesForUser(any(), any())).thenAnswer(inv -> List.copyOf(acls));
+        when(service.deleteUser("a", "us-east-1")).thenAnswer(inv -> {
+            acls.clear();
+            return user("a");
+        });
+
+        JsonNode answer = body(handler.handle("DeleteUser",
+                objectMapper.readTree("{\"UserName\":\"a\"}"), "us-east-1"));
+
+        assertEquals("[\"team\"]", answer.path("User").path("ACLNames").toString());
+    }
+
     @Test
     void unknownOperationReturns400() throws Exception {
         JsonNode request = objectMapper.readTree("{}");

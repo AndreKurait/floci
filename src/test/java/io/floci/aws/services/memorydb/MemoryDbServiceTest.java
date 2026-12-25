@@ -637,6 +637,43 @@ class MemoryDbServiceTest {
         assertFalse(ended.test("comes"));
     }
 
+    /** DeleteUser: "The user will be removed from all ACLs and in turn removed from all clusters." */
+    @Test
+    void aDeletedUserIsInNoAclAnyMore() {
+        createUser("stays", "on ~* +@all");
+        createUser("leaves", "on ~* +@all");
+        createAcl("team", "stays", "leaves");
+        createAcl("alone", "leaves");
+        createCluster("c", "team");
+
+        service.deleteUser("leaves", "us-east-1");
+
+        assertEquals(List.of("stays"), service.describeAcls("team", "us-east-1").iterator().next().getUserNames());
+        assertEquals(List.of(), service.describeAcls("alone", "us-east-1").iterator().next().getUserNames());
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("leaves"));
+        assertFalse(ended.test("stays"));
+
+        createUser("leaves", "on ~* +@all");
+
+        assertFalse(service.authenticate("c", "leaves", "p"), "a new user of the name is in no ACL");
+        assertEquals(List.of("stays", "leaves"),
+                service.updateAcl("team", List.of("leaves"), List.of(), "us-east-1").getUserNames());
+    }
+
+    @Test
+    void aClusterWhoseAclADeletedUserLeavesWithTheDefaultUserStillRequiresSigningIn() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "default", "app");
+        createCluster("c", "team");
+
+        service.deleteUser("app", "us-east-1");
+
+        Predicate<String> ended = endedSessions(true);
+        assertTrue(ended.test("app"));
+        assertTrue(ended.test("default"));
+    }
+
     @Test
     void updateAclRefusesOpenAccessUnknownUsersAndOnesItHas() {
         createUser("app", "on ~* +@all");

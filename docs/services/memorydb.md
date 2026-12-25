@@ -37,7 +37,7 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 
 ### Changes to users and ACLs
 
-`UpdateUser`, `UpdateACL` and an `UpdateCluster` that names another ACL apply to a running cluster, as the
+`UpdateUser`, `DeleteUser`, `UpdateACL` and an `UpdateCluster` that names another ACL apply to a running cluster, as the
 [MemoryDB guide](https://docs.aws.amazon.com/memorydb/latest/devguide/clusters.acls.html) describes:
 
 - "Any open connections belonging to a user removed from an ACL are ended by this command." The same holds for the users
@@ -45,6 +45,8 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
   ACL of its own.
 - A changed user keeps its open connections. They run with the new access string at once, or are closed when the backend
   does not take it. A changed password counts from the next sign-in on.
+- A deleted user is taken off every ACL that names it, so its open connections end too. A new user of the same name is in
+  no ACL.
 - An ACL may have no users. A cluster with such an ACL lets nobody in.
 - The `default` user and the `open-access` ACL cannot be changed.
 
