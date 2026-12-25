@@ -1,5 +1,6 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.appconfig.AppConfigDataService.ConfigurationData;
 import jakarta.inject.Inject;
@@ -44,8 +45,7 @@ public class AppConfigDataController {
     @POST
     @Path("/configurationsessions")
     public Response startConfigurationSession(String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         // The application, environment and profile IAM resolved, by ID from here on.
         String token = service.startConfigurationSession(request, targets);
         return Response.status(201).entity(Map.of("InitialConfigurationToken", token)).build();

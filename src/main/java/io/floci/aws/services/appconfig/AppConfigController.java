@@ -1,6 +1,7 @@
 package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -69,8 +70,7 @@ public class AppConfigController {
     @POST
     @Path("/applications")
     public Response createApplication(String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         Application app = service.createApplication(request);
         return Response.status(201).entity(resourceResponse(app)).build();
     }
@@ -86,8 +86,7 @@ public class AppConfigController {
     @Path("/applications/{id}")
     public Response updateApplication(@PathParam("id") String id, String body) throws IOException {
         requireApplicationIdLength(id);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         return Response.ok(resourceResponse(service.updateApplicationPinned(id, request, targets))).build();
     }
 
@@ -115,8 +114,7 @@ public class AppConfigController {
     @Path("/applications/{appId}/environments")
     public Response createEnvironment(@PathParam("appId") String appId, String body) throws IOException {
         requireApplicationIdLength(appId);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         Environment env = service.createEnvironmentPinned(appId, request, targets);
         return Response.status(201).entity(resourceResponse(env)).build();
     }
@@ -166,8 +164,7 @@ public class AppConfigController {
     @Path("/applications/{appId}/configurationprofiles")
     public Response createConfigurationProfile(@PathParam("appId") String appId, String body) throws IOException {
         requireApplicationIdLength(appId);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         ConfigurationProfile profile = service.createConfigurationProfilePinned(appId, request, targets);
         return Response.status(201).entity(resourceResponse(profile)).build();
     }
@@ -191,8 +188,7 @@ public class AppConfigController {
                                                 @PathParam("profileId") String profileId,
                                                 String body) throws IOException {
         requireProfileIdLengths(appId, profileId);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         return Response.ok(resourceResponse(namingProfile(appId, profileId,
                 () -> service.updateConfigurationProfilePinned(appId, profileId, request, targets)))).build();
     }
@@ -324,8 +320,7 @@ public class AppConfigController {
     @POST
     @Path("/deploymentstrategies")
     public Response createDeploymentStrategy(String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
         return Response.status(201).entity(resourceResponse(strategy)).build();
     }
@@ -372,8 +367,7 @@ public class AppConfigController {
     @Path("/applications/{appId}/environments/{envId}/deployments")
     public Response startDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId, String body) throws IOException {
         requireEnvironmentIdLengths(appId, envId);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         Deployment deployment;
         if (request.get("ConfigurationProfileId") instanceof String profileIdentifier) {
             // The environment and the profile in the body, as IAM resolved them.

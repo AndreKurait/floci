@@ -27,6 +27,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An update that gives a list or a structure as null leaves it as it is, as one without the member does: AWS takes a
@@ -189,7 +190,22 @@ class NullSettingIntegrationTest {
                 List.of("graphqlApi.name", "graphqlApi.authenticationType", "graphqlApi.xrayEnabled",
                         "graphqlApi.ownerContact", "graphqlApi.queryDepthLimit", "graphqlApi.introspectionConfig",
                         "graphqlApi.tags"),
-                new Call("DELETE /v1/apis/%2$s", null));
+                new Call("DELETE /v1/apis/%2$s", null)),
+        APPLICATION("appconfig", List.of(
+                new Call("POST /applications", "{'Name':'%1$s','Description':'kept'}", "Id")),
+                new Call("PATCH /applications/%2$s", "{'Name':null,'Description':null}"),
+                new Call("GET /applications/%2$s", null),
+                List.of("Name", "Description"),
+                new Call("DELETE /applications/%2$s", null)),
+        CONFIGURATION_PROFILE("appconfig", List.of(
+                new Call("POST /applications", "{'Name':'%1$s'}", "Id"),
+                new Call("POST /applications/%2$s/configurationprofiles", "{'Name':'%1$s','LocationUri':'hosted',"
+                        + "'Description':'kept','Validators':[{'Type':'JSON_SCHEMA','Content':'{}'}]}", "Id")),
+                new Call("PATCH /applications/%2$s/configurationprofiles/%3$s",
+                        "{'Name':null,'Description':null,'Validators':null}"),
+                new Call("GET /applications/%2$s/configurationprofiles/%3$s", null),
+                List.of("Name", "Description", "Validators"),
+                new Call("DELETE /applications/%2$s/configurationprofiles/%3$s", null));
 
         private final String service;
         private final List<Call> create;
@@ -302,6 +318,33 @@ class NullSettingIntegrationTest {
         }
     }
 
+    /** A document that a request holds or is, and the null in it. */
+    enum Document {
+        HOSTED_CONFIGURATION("appconfig", List.of(
+                new Call("POST /applications", "{'Name':'%1$s'}", "Id"),
+                new Call("POST /applications/%2$s/configurationprofiles", "{'Name':'%1$s','LocationUri':'hosted'}",
+                        "Id"),
+                new Call("POST /applications/%2$s/configurationprofiles/%3$s/hostedconfigurationversions",
+                        "{'limit':null}")),
+                new Call("GET /applications/%2$s/configurationprofiles/%3$s/hostedconfigurationversions/1", null),
+                "{'limit':null}",
+                new Call("DELETE /applications/%2$s/configurationprofiles/%3$s/hostedconfigurationversions/1", null));
+
+        private final String service;
+        private final List<Call> create;
+        private final Call show;
+        private final String kept;
+        private final Call delete;
+
+        Document(String service, List<Call> create, Call show, String kept, Call delete) {
+            this.service = service;
+            this.create = create;
+            this.show = show;
+            this.kept = kept;
+            this.delete = delete;
+        }
+    }
+
     private static final Set<String> JSON_1_0 = Set.of("states", "monitoring", "verifiedpermissions");
 
     @RegisterExtension
@@ -346,6 +389,19 @@ class NullSettingIntegrationTest {
             answer = send(request.service, request.show, named).statusCode(200);
         }
         return String.valueOf(answer.extract().<Object>path(request.shown)).replace(named.getFirst(), "NAME");
+    }
+
+    /** The nulls of a document are values of its own, which its reader sees. */
+    @ParameterizedTest
+    @EnumSource
+    void aNullInADocumentStays(Document document) {
+        List<String> named = new ArrayList<>(List.of(EnforcementFixtures.uniqueName("document")));
+        document.create.forEach(made -> create(document.service, made, named));
+        cleanup.register(() -> send(document.service, document.delete, named));
+
+        String shown = send(document.service, document.show, named).statusCode(200).extract().asString();
+
+        assertTrue(shown.replaceAll("[\\\\\\s]", "").contains(document.kept.replace('\'', '"')), shown);
     }
 
     /** UpdateUserPoolClient gives a setting that it is not given its default, so a null gives it that too. */

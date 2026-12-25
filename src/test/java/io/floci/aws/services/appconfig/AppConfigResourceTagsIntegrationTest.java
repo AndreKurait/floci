@@ -142,7 +142,7 @@ class AppConfigResourceTagsIntegrationTest {
                     client.deleteApplication(request -> request.applicationId(resource.parent()));
                 }
             }
-            for (String invalid : List.of("null", "[]", "{\"key\":null}", "{\"key\":1}", "{\"\":\"value\"}")) {
+            for (String invalid : List.of("[]", "{\"key\":null}", "{\"key\":1}", "{\"\":\"value\"}")) {
                 given().header("Authorization", authorization).contentType("application/json")
                         .body("{\"Name\":\"invalid-create-tags\",\"Tags\":" + invalid + "}")
                         .post("/applications").then().statusCode(400);
@@ -153,6 +153,13 @@ class AppConfigResourceTagsIntegrationTest {
                     .post("/applications").then().statusCode(201)
                     .body("$", not(hasKey("tags")), "$", not(hasKey("Tags"))).extract().path("Id");
             client.deleteApplication(request -> request.applicationId(id));
+            // A null member is one left out, so the application has no tags.
+            String untagged = given().header("Authorization", authorization).contentType("application/json")
+                    .body("{\"Name\":\"wire-null-tags\",\"Tags\":null}")
+                    .post("/applications").then().statusCode(201).extract().path("Id");
+            assertEquals(Map.of(), client.listTagsForResource(request -> request.resourceArn(
+                    "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + untagged)).tags());
+            client.deleteApplication(request -> request.applicationId(untagged));
         }
     }
 
