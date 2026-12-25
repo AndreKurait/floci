@@ -9,6 +9,7 @@ import com.github.dockerjava.api.model.Volume;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;

@@ -7,9 +7,9 @@ import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
-import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
+import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -17,8 +17,6 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -66,38 +64,6 @@ class ContainerExecTest {
         when(inspectResponse.getExitCodeLong()).thenReturn(0L);
         when(inspectCmd.exec()).thenReturn(inspectResponse);
         when(dockerClient.inspectExecCmd(EXEC_ID)).thenReturn(inspectCmd);
-    }
-
-    @Test
-    void theCreatedExecIdIsHandedOutBeforeTheExecStarts() {
-        completeWith(List.of());
-        List<String> seen = new ArrayList<>();
-        when(dockerClient.execStartCmd(EXEC_ID)).thenAnswer(call -> {
-            assertEquals(List.of(EXEC_ID), seen, "The id must be known before the command can run");
-            return execStartCmd;
-        });
-
-        ContainerExec.run(dockerClient, dockerClient, CONTAINER_ID, CMD, List.of(), Duration.ofSeconds(5),
-                OutputStream.nullOutputStream(), OutputStream.nullOutputStream(), seen::add);
-
-        assertEquals(List.of(EXEC_ID), seen);
-    }
-
-    @Test
-    void isRunningReadsTheExecStateAndTreatsAnUnknownExecAsEnded() {
-        when(inspectResponse.isRunning()).thenReturn(true, false, null);
-        assertTrue(ContainerExec.isRunning(dockerClient, EXEC_ID));
-        assertFalse(ContainerExec.isRunning(dockerClient, EXEC_ID));
-        assertFalse(ContainerExec.isRunning(dockerClient, EXEC_ID));
-
-        when(dockerClient.inspectExecCmd("gone")).thenThrow(
-                new NotFoundException("No such exec instance"));
-        assertFalse(ContainerExec.isRunning(dockerClient, "gone"));
-
-        RuntimeException unreachable = new RuntimeException("docker unreachable");
-        when(dockerClient.inspectExecCmd("unknown")).thenThrow(unreachable);
-        assertSame(unreachable, assertThrows(RuntimeException.class,
-                () -> ContainerExec.isRunning(dockerClient, "unknown")));
     }
 
     @Test
@@ -163,27 +129,13 @@ class ContainerExecTest {
     }
 
     @Test
-    void subsecondTimeoutClosesAttachWithoutInspectingExit() throws IOException {
-        Closeable attach = mock(Closeable.class);
-        startWith(callback -> callback.onStart(attach));
-
-        ContainerExec.Result result = ContainerExec.run(dockerClient, CONTAINER_ID, CMD,
-                Duration.ofNanos(1), OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
-
-        assertTrue(result.timedOut());
-        assertEquals("Timed out after PT0.000000001S", result.stderr());
-        verify(attach).close();
-        verify(dockerClient, never()).inspectExecCmd(EXEC_ID);
-    }
-
-    @Test
     void streamingExecKeepsCreateAndInspectOnTheControlClient() {
         DockerClient streaming = mock(DockerClient.class);
         when(streaming.execStartCmd(EXEC_ID)).thenReturn(execStartCmd);
         completeWith(List.of());
 
         ContainerExec.Result result = ContainerExec.run(dockerClient, streaming, CONTAINER_ID, CMD,
-                List.of("FLOCI_EXEC_TEST=value"), Duration.ofMillis(100),
+                List.of("FLOCI_EXEC_TEST=value"), 5,
                 OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
 
         assertFalse(result.timedOut());
@@ -195,14 +147,14 @@ class ContainerExecTest {
     }
 
     @Test
-    void subsecondStreamingTimeoutClosesTheStreamWithoutInspecting() throws IOException {
+    void aStreamingTimeoutClosesTheStreamWithoutInspecting() throws IOException {
         DockerClient streaming = mock(DockerClient.class);
         when(streaming.execStartCmd(EXEC_ID)).thenReturn(execStartCmd);
         Closeable attach = mock(Closeable.class);
         startWith(callback -> callback.onStart(attach));
 
         ContainerExec.Result result = ContainerExec.run(dockerClient, streaming, CONTAINER_ID, CMD,
-                List.of(), Duration.ofNanos(1), OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
+                List.of(), 0, OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
 
         assertTrue(result.timedOut());
         verify(attach).close();

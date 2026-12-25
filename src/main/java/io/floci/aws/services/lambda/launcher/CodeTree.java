@@ -1,7 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 

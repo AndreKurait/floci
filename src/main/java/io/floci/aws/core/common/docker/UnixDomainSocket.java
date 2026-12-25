@@ -2,6 +2,7 @@ package io.floci.aws.core.common.docker;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.Socket;
@@ -31,8 +32,9 @@ import java.util.concurrent.TimeUnit;
  * <p>Failures keep the blocking channel's shape, so callers that expect an {@link IOException} still get
  * one: closing the socket while another thread waits in a read or write ends that wait with a
  * {@link SocketException} rather than the selector's unchecked {@link ClosedSelectorException}, and an
- * interrupted thread closes the socket and fails with {@link ClosedByInterruptException} instead of
- * spinning, since a selector returns at once while the interrupt flag is set.
+ * interrupted thread closes the socket and fails with {@link InterruptedIOException} instead of
+ * spinning, since a selector returns at once while the interrupt flag is set. It is not the channel's
+ * own {@link ClosedByInterruptException}, which reads as a dropped connection and would be retried.
  */
 final class UnixDomainSocket extends Socket {
 
@@ -61,7 +63,12 @@ final class UnixDomainSocket extends Socket {
     /** Connects to the Unix domain socket at {@code path}. */
     static UnixDomainSocket connect(String path) throws IOException {
         UnixDomainSocketAddress address = UnixDomainSocketAddress.of(path);
-        SocketChannel channel = SocketChannel.open(address);
+        SocketChannel channel;
+        try {
+            channel = SocketChannel.open(address);
+        } catch (ClosedByInterruptException e) {
+            throw interrupted(e);
+        }
         try {
             channel.configureBlocking(false);
             return new UnixDomainSocket(channel, address);
@@ -242,8 +249,14 @@ final class UnixDomainSocket extends Socket {
     private void failIfInterrupted() throws IOException {
         if (Thread.currentThread().isInterrupted()) {
             close();
-            throw new ClosedByInterruptException();
+            throw interrupted(new ClosedByInterruptException());
         }
+    }
+
+    private static InterruptedIOException interrupted(ClosedByInterruptException cause) {
+        InterruptedIOException failure = new InterruptedIOException("Interrupted on the Docker socket");
+        failure.initCause(cause);
+        return failure;
     }
 
     private final class ChannelInputStream extends InputStream {

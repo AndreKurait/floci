@@ -1,6 +1,6 @@
 package io.floci.aws.services.rds.container;
 
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;

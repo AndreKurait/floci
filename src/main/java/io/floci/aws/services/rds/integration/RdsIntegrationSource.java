@@ -12,6 +12,7 @@ import io.floci.aws.services.rds.integration.PostgresRedshiftTypes.SourceColumn;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.Integration;
+import io.floci.core.docker.ContainerExec;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

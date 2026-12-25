@@ -6,15 +6,16 @@ import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -424,7 +425,7 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     }
 
     void copyToContainer(String containerId, Path archive, String remotePath, long backoffMillis) throws IOException {
-        RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, remotePath,
+        StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, remotePath,
                 archive.getFileName().toString(), out -> {
                     try (InputStream stream = Files.newInputStream(archive)) {
                         stream.transferTo(out);

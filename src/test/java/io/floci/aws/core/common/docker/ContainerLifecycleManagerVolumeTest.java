@@ -25,6 +25,7 @@ import io.floci.aws.services.efs.EfsAccessPointRecord;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.RetryingTarCopier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

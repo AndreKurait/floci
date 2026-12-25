@@ -2,9 +2,9 @@ package io.floci.aws.services.docdb;
 
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.testing.SidecarContainersProfile;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;

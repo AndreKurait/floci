@@ -10,13 +10,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;

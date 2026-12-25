@@ -2,10 +2,10 @@ package io.floci.aws.services.lambda.launcher;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Capability;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;

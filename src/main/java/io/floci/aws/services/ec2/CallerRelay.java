@@ -1,11 +1,11 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler.ControlListener;
 import io.floci.aws.services.ec2.net.VpcRoutes;
+import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;

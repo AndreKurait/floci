@@ -15,12 +15,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.testing.DockerRemoval;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.RetryingTarCopier;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.tools.ToolProvider;
-
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;

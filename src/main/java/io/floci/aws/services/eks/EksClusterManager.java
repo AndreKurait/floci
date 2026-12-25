@@ -32,7 +32,6 @@ import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
 import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -46,8 +45,8 @@ import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImageProvider;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.PortAllocator;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -87,8 +86,10 @@ import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.FlociLabels;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -3947,7 +3948,7 @@ public class EksClusterManager
     void linkContainerdCertsDir(String containerId, String clusterName) {
         try {
             byte[] tar = buildContainerdCertsLinkTar();
-            RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
+            StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                     "containerd-certs-link", out -> out.write(tar),
                     RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
         } catch (Exception e) {
@@ -4082,7 +4083,7 @@ public class EksClusterManager
                                  String manifest) {
         writeLocalCopy(localClusterFile(cluster, kind, fileName), manifest, cluster.getName());
         byte[] tar = tarSingleFile(tarEntry, manifest);
-        RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, K3S_DATA_DIR,
+        StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, K3S_DATA_DIR,
                 fileName, out -> out.write(tar),
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
     }
@@ -4396,7 +4397,7 @@ public class EksClusterManager
                 }
                 execInContainerForResult(containerId,
                         new String[]{"mkdir", "-p", EksAutoModeBlockStorageDriver.STATE_DIR}, 10);
-                RetryingTarCopier.copyFile(docker, containerId, EksAutoModeBlockStorageDriver.STATE_DIR,
+                StreamedCopies.copyFile(docker, containerId, EksAutoModeBlockStorageDriver.STATE_DIR,
                         "image.tar", archive, 0600);
                 ContainerExec.Result imported = execInContainerForResult(containerId,
                         EksAutoModeBlockStorageDriver.importCommand(
@@ -4462,7 +4463,7 @@ public class EksClusterManager
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         try {
             Files.writeString(file, token, StandardCharsets.UTF_8);
-            RetryingTarCopier.copyFile(lifecycleManager.getDockerClient(), containerId,
+            StreamedCopies.copyFile(lifecycleManager.getDockerClient(), containerId,
                     EksAutoModeBlockStorageDriver.STATE_DIR, EksAutoModeBlockStorageDriver.TOKEN_FILE_NAME, file,
                     EksAutoModeBlockStorageDriver.TOKEN_FILE_MODE);
         } finally {

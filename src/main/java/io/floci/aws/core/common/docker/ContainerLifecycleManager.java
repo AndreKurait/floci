@@ -40,7 +40,9 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.DockerRetry;
 import io.floci.core.docker.FlociLabels;
+import io.floci.core.docker.RetryingTarCopier;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -377,7 +379,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     /**
      * Runs a Docker call with the thread's interrupt flag cleared and restored after. A launch cancelled at shutdown
-     * is interrupted, and an interrupted thread's next Docker call fails at once with {@code ClosedByInterruptException},
+     * is interrupted, and an interrupted thread's next Docker call fails at once with {@code InterruptedIOException},
      * so the cleanup of the container it had just created would otherwise fail the same way and leave it behind.
      */
     static void uninterrupted(Runnable call) {
