@@ -5602,6 +5602,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int instanceMemoryMb();
 
         /**
+         * How much sooner than others the kernel ends an instance's processes when the machine Floci runs on has no
+         * memory left, as Docker's {@code --oom-score-adj}: up to 1000 sooner, down to -1000 later. 0 changes nothing.
+         */
+        @WithDefault("0")
+        int instanceOomScoreAdj();
+
+        /**
          * Run instance containers with Docker privilege when security groups are not enforced, and launch images
          * that boot systemd or a kubelet. Off by default: privileged guest code controls the Docker host.
          */
