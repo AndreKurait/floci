@@ -206,6 +206,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> deployments() {
         return Stream.of(
+                kept("AWS::StepFunctions::StateMachine", """
+                        'StateMachineName':'{name}','RoleArn':'{role}',
+                        'Definition':{'StartAt':'Done','States':{'Done':{'Type':'Succeed'}}}""" + LIST)
+                        .tags("states:TagResource")
+                        .change(json("states", "AWSStepFunctions.UpdateStateMachine", """
+                                {'stateMachineArn':'{ref}','definition':'{\\"Comment\\":\\"outside\\",
+                                \\"StartAt\\":\\"Done\\",
+                                \\"States\\":{\\"Done\\":{\\"Type\\":\\"Succeed\\"}}}'}""".replace("\n", "")))
+                        .read(json("states", "AWSStepFunctions.DescribeStateMachine", "{'stateMachineArn':'{ref}'}"),
+                                "outside"),
                 kept("AWS::Lambda::EventSourceMapping", """
                         'FunctionName':{'Ref':'Function'},'EventSourceArn':'arn:aws:sqs:us-east-1:{account}:{name}',
                         'BatchSize':5""" + LIST)

@@ -310,7 +310,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                             + " without a new StateMachineName", 400);
         }
 
-        boolean configurationChanged = existing != null
+        // The tags have actions of their own, so an update that changes only them leaves the rest, and the other way.
+        boolean configurationChanged = existing != null && !ctx.changesTagsAlone(r)
                 && !stateMachineConfigurationMatches(
                         existing,
                         definition,
@@ -318,7 +319,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                         loggingConfiguration,
                         tracingConfiguration,
                         encryptionConfiguration);
-        boolean tagsChanged = existing != null && !Objects.equals(existing.getTags(), tags);
+        boolean tagsChanged = existing != null && !ctx.leavesTags(r) && !Objects.equals(existing.getTags(), tags);
 
         if (existing == null || replacement) {
             ctx.requireCreate(r, props);
