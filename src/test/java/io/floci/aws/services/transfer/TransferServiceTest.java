@@ -399,6 +399,7 @@ class TransferServiceTest {
 
         assertTrue(cleared.getEndpointDetails().isEmpty());
         assertTrue(cleared.getIdentityProviderDetails().isEmpty());
+        assertEquals("API_GATEWAY", cleared.getIdentityProviderType());
     }
 
     @Test
@@ -412,18 +413,18 @@ class TransferServiceTest {
 
         ServerSettings change = new ServerSettings(null, "DUALSTACK", null, "after", null,
                 Map.of("DirectoryListingOptimization", "ENABLED"), null, null);
-        Server merged = service.updateServer(server.getServerId(), null, null, null, null, null, null, change);
+        Server merged = service.updateServer(server.getServerId(), null, null, null, null, null, null, null, change);
 
         assertEquals(new ServerSettings("cert-1", "DUALSTACK", "before", "after",
                 Map.of("TlsSessionResumptionMode", "ENABLED"), Map.of("DirectoryListingOptimization", "ENABLED"),
                 List.of("arn:aws:logs:us-east-1:1:log-group:g"), null), merged.getSettings());
 
         Server untouched = service.replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, null, "TransferSecurityPolicy-2020-06", null);
+                null, null, null, "TransferSecurityPolicy-2020-06", null);
         assertEquals(merged.getSettings(), untouched.getSettings());
 
         Server replaced = service.replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, null, "TransferSecurityPolicy-2020-06", created);
+                null, null, null, "TransferSecurityPolicy-2020-06", created);
         assertEquals(created, replaced.getSettings());
         assertEquals(created, service.getServer(server.getServerId()).getSettings());
     }

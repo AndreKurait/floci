@@ -99,12 +99,12 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             Server existing = transferService.getServer(serverId(ctx.priorPhysicalId()));
             rejectUnsupportedChange("Domain", existing.getDomain(), domain);
-            rejectUnsupportedChange("IdentityProviderType", existing.getIdentityProviderType(), identityProviderType);
             Map<String, String> previousTags = transferService.listTagsForResource(existing.getArn());
             String previousTemplateTagKeys = resource.getAttributes().get(TEMPLATE_TAG_KEYS);
             ConfigurationSnapshot previous = new ConfigurationSnapshot(existing.getServerId(),
                     existing.getProtocols(), existing.getEndpointType(), existing.getEndpointDetails(),
-                    existing.getIdentityProviderDetails(), existing.getLoggingRole(),
+                    existing.getIdentityProviderType(), existing.getIdentityProviderDetails(),
+                    existing.getLoggingRole(),
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
                     previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()),
                     existing.getSettings());
@@ -112,8 +112,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             try {
                 server = ctx.changesTagsAlone(resource) ? existing
                         : transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
-                                endpointDetails, identityProviderDetails, loggingRole, securityPolicyName,
-                                existing.getSettings().mergedWith(settings));
+                                endpointDetails, identityProviderType, identityProviderDetails, loggingRole,
+                                securityPolicyName, existing.getSettings().mergedWith(settings));
                 if (!ctx.leavesTags(resource)) {
                     reconcileTags(server.getArn(), managedTagKeys(previousTemplateTagKeys), tags);
                 }
@@ -186,8 +186,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read Transfer server update snapshot", e);
         }
         Server server = transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
-                previous.endpointType(), previous.endpointDetails(), previous.identityProviderDetails(),
-                previous.loggingRole(), previous.securityPolicyName(), previous.settings());
+                previous.endpointType(), previous.endpointDetails(), previous.identityProviderType(),
+                previous.identityProviderDetails(), previous.loggingRole(), previous.securityPolicyName(),
+                previous.settings());
         if (previous.endpointSecurityGroupIds() != null && !previous.endpointSecurityGroupIds().isEmpty()) {
             transferService.restoreVpcEndpointSecurityGroups(previous.serverId(), previous.endpointSecurityGroupIds());
         }
@@ -232,7 +233,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
 
     @RegisterForReflection
     private record ConfigurationSnapshot(String serverId, List<String> protocols, String endpointType,
-                                         Map<String, Object> endpointDetails,
+                                         Map<String, Object> endpointDetails, String identityProviderType,
                                          Map<String, String> identityProviderDetails, String loggingRole,
                                          String securityPolicyName, Map<String, String> tags,
                                          List<String> newTagKeys, String previousTemplateTagKeys,

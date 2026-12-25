@@ -139,7 +139,8 @@ public class TransferHandler {
         ServerSettings settings = ServerSettings.of(req);
 
         Server server = service.updateServer(serverId, protocols, endpointType, endpointDetails,
-                identityProviderDetails, loggingRole, securityPolicyName, settings);
+                textOrNull(req, "IdentityProviderType"), identityProviderDetails, loggingRole, securityPolicyName,
+                settings);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", server.getServerId());

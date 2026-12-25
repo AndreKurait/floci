@@ -201,7 +201,8 @@ class CloudFormationTransferServerIntegrationTest {
         cloudFormation(SETTINGS_STACK, "CreateStack", SETTINGS_TEMPLATE.formatted("""
                 "Certificate":"%s", "IpAddressType":"DUALSTACK", "PreAuthenticationLoginBanner":"first",
                 "ProtocolDetails":{"PassiveIp":"10.0.0.1"}, "StructuredLogDestinations":["log-group-1"],
-                "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"role-1"}]}
+                "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"role-1"}]},
+                "IdentityProviderType":"API_GATEWAY", "IdentityProviderDetails":{"Url":"https://idp.example.com"}
                 """.formatted(certificate), ""));
         String serverId = outputs(SETTINGS_STACK, "CREATE_COMPLETE").get("ServerId");
         describeServer(serverId)
@@ -223,6 +224,8 @@ class CloudFormationTransferServerIntegrationTest {
         describeServer(serverId)
                 .body("Server.Certificate", equalTo(certificate))
                 .body("Server.PreAuthenticationLoginBanner", equalTo("first"))
+                .body("Server.IdentityProviderType", equalTo("API_GATEWAY"))
+                .body("Server.IdentityProviderDetails.Url", equalTo("https://idp.example.com"))
                 .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.1"));
 
         cloudFormation(SETTINGS_STACK, "UpdateStack", SETTINGS_TEMPLATE.formatted(
@@ -231,6 +234,7 @@ class CloudFormationTransferServerIntegrationTest {
         outputs(SETTINGS_STACK, "UPDATE_COMPLETE");
         describeServer(serverId)
                 .body("Server.PreAuthenticationLoginBanner", equalTo("third"))
+                .body("Server.IdentityProviderType", equalTo("SERVICE_MANAGED"))
                 .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.3"))
                 .body("Server.Certificate", equalTo(certificate));
 
