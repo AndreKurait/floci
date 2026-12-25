@@ -35,7 +35,7 @@
   },
   "BatchComputeEnvironment": {
     "type": "AWS::Batch::ComputeEnvironment",
-    "fixed": {"ComputeEnvironmentName": "{N}", "Type": "UNMANAGED"},
+    "fixed": {"Type": "UNMANAGED"},
     "tags": "map"
   },
   "BatchJobDefinition": {

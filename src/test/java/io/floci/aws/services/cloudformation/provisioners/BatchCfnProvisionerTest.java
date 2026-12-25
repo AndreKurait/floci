@@ -20,6 +20,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -145,13 +146,18 @@ class BatchCfnProvisionerTest {
     // ── update ───────────────────────────────────────────────────────────────
 
     private ProvisionContext updateCtx(String priorPhysicalId) {
+        return updateCtx(priorPhysicalId, null);
+    }
+
+    private ProvisionContext updateCtx(String priorPhysicalId, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> { },
+                priorProperties);
     }
 
     @Test
@@ -862,6 +868,47 @@ class BatchCfnProvisionerTest {
         assertTrue(result.applicable());
         assertTrue(result.complete(), "the displaced environment was deleted");
         verify(batch).teardownComputeEnvironment(CE_ARN);
+    }
+
+    /** The tags of a compute environment are create-only, so a new one takes its place under another name. */
+    @Test
+    void newTagsReplaceAComputeEnvironmentThatCloudFormationNamed() {
+        when(batch.createComputeEnvironment(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("computeEnvironmentArn", CE_ARN + "-new"));
+        StackResource r = resource("AWS::Batch::ComputeEnvironment", "Compute");
+        r.getAttributes().put("ComputeEnvironmentName", "envy");
+
+        provisioner.provision(r, taggedEnvironment(null, "blue"), updateCtx(CE_ARN, taggedEnvironment(null, "red")));
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).createComputeEnvironment(request.capture(), anyString());
+        assertNotEquals("envy", JsonNodes.asText(request.getValue().path("computeEnvironmentName")));
+        assertEquals("blue", JsonNodes.asText(request.getValue().path("tags").path("team")));
+        verify(batch, never()).updateComputeEnvironment(any());
+        assertEquals(CE_ARN, provisioner.updateCleanupPhysicalId(r), "the displaced environment is owed a delete");
+    }
+
+    @Test
+    void newTagsAreRefusedForAComputeEnvironmentThatKeepsItsOwnName() {
+        StackResource r = resource("AWS::Batch::ComputeEnvironment", "Compute");
+        r.getAttributes().put("ComputeEnvironmentName", "envy");
+        ProvisionContext ctx = updateCtx(CE_ARN, taggedEnvironment("envy", "red"));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, taggedEnvironment("envy", "blue"), ctx));
+
+        assertTrue(refused.getMessage().contains("custom-named resource requires replacing"), refused.getMessage());
+        verify(batch, never()).createComputeEnvironment(any(), anyString());
+        verify(batch, never()).updateComputeEnvironment(any());
+    }
+
+    private ObjectNode taggedEnvironment(String name, String team) {
+        ObjectNode props = mapper.createObjectNode().put("Type", "UNMANAGED");
+        if (name != null) {
+            props.put("ComputeEnvironmentName", name);
+        }
+        props.putObject("Tags").put("team", team);
+        return props;
     }
 
     @Test
