@@ -140,6 +140,28 @@ class RdsManagedSecretIamIntegrationTest {
         assertEquals(other, createCluster(caller, other).masterUserSecret().kmsKeyId());
     }
 
+    /** The secret is made with RDS's tags on it, which are its own as the permissions to make it are checked. */
+    @Test
+    void aPolicyOnTheTagsOfTheSecretAppliesToTheTagsItIsMadeWith() {
+        String tagged = """
+                {"Effect": "%s", "Action": "%s", "Resource": "*",
+                 "Condition": {"StringLike": {"aws:ResourceTag/aws:rds:primaryDBClusterArn": "*:cluster:%s"}}}
+                """;
+        String describe = statement("Allow", DESCRIBE_KEY, "*");
+        for (String action : List.of(TAG_RESOURCE, CREATE_SECRET)) {
+            allow(STORE, describe, tagged.formatted("Deny", action, id));
+            assertDenied(action, () -> createCluster(caller, null));
+            assertNothingCreated();
+        }
+
+        String tagging = tagged.formatted("Allow", TAG_RESOURCE, id);
+        allow(tagging, tagged.formatted("Allow", CREATE_SECRET, "other"), describe);
+        assertDenied(CREATE_SECRET, () -> createCluster(caller, null));
+        assertNothingCreated();
+        allow(tagging, tagged.formatted("Allow", CREATE_SECRET, id), describe);
+        assertStored(createCluster(caller, null).masterUserSecret().secretArn());
+    }
+
     @Test
     void creatingAnInstanceWithACustomerManagedKeyNeedsTheKey() {
         String key = key();

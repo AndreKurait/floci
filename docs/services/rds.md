@@ -1291,7 +1291,8 @@ With [IAM enforcement](iam.md) on, the caller of `CreateDBCluster`, `CreateDBIns
 for the secret RDS manages, next to those for RDS itself:
 
 - To have RDS manage the password: `secretsmanager:CreateSecret` and `secretsmanager:TagResource` on the secret, and
-  `kms:DescribeKey` on its key, `aws/secretsmanager` when the request names none.
+  `kms:DescribeKey` on its key, `aws/secretsmanager` when the request names none. The tags RDS makes the secret with
+  count there both as `aws:RequestTag/<key>` and as the secret's own `aws:ResourceTag/<key>`.
 - To name a customer managed key, on creation or for a password RDS already manages: also `kms:Decrypt`,
   `kms:GenerateDataKey` and `kms:CreateGrant` on that key.
 - To rotate the password with `RotateMasterUserPassword`: `secretsmanager:RotateSecret` on the secret.

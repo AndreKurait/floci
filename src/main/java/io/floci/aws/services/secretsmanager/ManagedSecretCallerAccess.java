@@ -15,6 +15,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -29,6 +30,7 @@ public class ManagedSecretCallerAccess {
 
     /** An action on no secret in particular, which only a policy for every resource allows. */
     public static final String GET_RANDOM_PASSWORD = "secretsmanager:GetRandomPassword";
+    private static final String CREATE_SECRET = "secretsmanager:CreateSecret";
     private static final String ACCESS_DENIED = "AccessDenied";
     /** EKS user guide: "The condition kms:GrantIsForAWSResource is not supported for the CreateCluster action". */
     private static final String GRANTS_WITHOUT_AWS_RESOURCE = "eks";
@@ -57,8 +59,8 @@ public class ManagedSecretCallerAccess {
 
     /**
      * Refuses a {@code caller} that may not have {@code service} perform one of {@code actions} on the secret
-     * {@code name} it is about to create with {@code tags} under the key {@code kmsKeyId}, as the request names it,
-     * null for none.
+     * {@code name} it is about to create with {@code tags}, which are its own as they are checked, under the key
+     * {@code kmsKeyId}, as the request names it, null for none.
      *
      * @throws AwsException {@code AccessDenied} when the caller lacks a permission
      */
@@ -67,17 +69,17 @@ public class ManagedSecretCallerAccess {
         // The secret's random suffix is not assigned yet, and a policy's -?????? matches this one.
         String secretArn = regionResolver.buildArn("secretsmanager", region,
                 SecretsManagerResourceType.SECRET.prefix() + name + "-??????");
+        Map<String, String> secretTags = new LinkedHashMap<>();
+        tags.forEach(tag -> secretTags.put(tag.key(), tag.value()));
         for (String action : actions) {
-            Map<String, List<String>> request = new HashMap<>();
-            if (!tags.isEmpty()) {
-                request.put("aws:TagKeys", tags.stream().map(Secret.Tag::key).toList());
-                tags.forEach(tag -> request.put("aws:RequestTag/" + tag.key(), List.of(tag.value())));
-            }
-            if ("secretsmanager:CreateSecret".equals(action)) {
+            String resource = GET_RANDOM_PASSWORD.equals(action) ? "*" : secretArn;
+            Map<String, List<String>> request = new HashMap<>(IamConditionContextResolver.madeTagKeys(CREATE_SECRET,
+                    action, resource, secretTags));
+            if (CREATE_SECRET.equals(action)) {
                 request.put("secretsmanager:Name", List.of(name));
                 putKmsKey(request, kmsKeyId, region);
             }
-            requireMay(caller, service, action, GET_RANDOM_PASSWORD.equals(action) ? "*" : secretArn, region, request);
+            requireMay(caller, service, action, resource, region, request);
         }
     }
 
