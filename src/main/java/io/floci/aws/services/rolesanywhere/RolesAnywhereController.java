@@ -1,6 +1,7 @@
 package io.floci.aws.services.rolesanywhere;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
@@ -609,7 +610,7 @@ public class RolesAnywhereController {
             return objectMapper.createObjectNode();
         }
         try {
-            return objectMapper.readTree(body);
+            return JsonNodes.dropNulls(objectMapper.readTree(body));
         } catch (RuntimeException e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }

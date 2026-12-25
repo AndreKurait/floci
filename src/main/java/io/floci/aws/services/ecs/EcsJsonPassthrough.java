@@ -27,7 +27,7 @@ final class EcsJsonPassthrough {
 
     /**
      * The members of {@code node} that are not in {@code consumed}, in the order they arrived, or
-     * {@code null} when there are none.
+     * {@code null} when there are none. One that is null is a member left out.
      */
     static Map<String, Object> capture(JsonNode node, ObjectMapper objectMapper, Set<String> consumed) {
         if (node == null || !node.isObject()) {
@@ -37,7 +37,7 @@ final class EcsJsonPassthrough {
         Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
-            if (consumed.contains(field.getKey())) {
+            if (consumed.contains(field.getKey()) || field.getValue().isNull()) {
                 continue;
             }
             result.put(field.getKey(), objectMapper.convertValue(field.getValue(), Object.class));

@@ -403,27 +403,27 @@ public class CognitoJsonHandler {
                 JsonNodes.asText(request.path("ClientId")),
                 request.hasNonNull("ClientName") ? JsonNodes.asText(request.path("ClientName")) : null,
                 request.hasNonNull("AllowedOAuthFlowsUserPoolClient") ? JsonNodes.asBoolean(request.path("AllowedOAuthFlowsUserPoolClient"), false) : null,
-                request.has("AllowedOAuthFlows") ? readStringList(request.path("AllowedOAuthFlows")) : null,
-                request.has("AllowedOAuthScopes") ? readStringList(request.path("AllowedOAuthScopes")) : null,
+                request.hasNonNull("AllowedOAuthFlows") ? readStringList(request.path("AllowedOAuthFlows")) : null,
+                request.hasNonNull("AllowedOAuthScopes") ? readStringList(request.path("AllowedOAuthScopes")) : null,
                 request.path("AnalyticsConfiguration").isObject()
                         ? objectMapper.convertValue(request.path("AnalyticsConfiguration"),
                         new TypeReference<Map<String, Object>>() {})
                         : null,
-                request.has("CallbackURLs") ? readStringList(request.path("CallbackURLs")) : null,
+                request.hasNonNull("CallbackURLs") ? readStringList(request.path("CallbackURLs")) : null,
                 request.has("DefaultRedirectURI") ? JsonNodes.asText(request.path("DefaultRedirectURI"), null) : null,
-                request.has("ExplicitAuthFlows") ? readStringList(request.path("ExplicitAuthFlows")) : null,
+                request.hasNonNull("ExplicitAuthFlows") ? readStringList(request.path("ExplicitAuthFlows")) : null,
                 request.hasNonNull("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0) : null,
                 request.hasNonNull("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
-                request.has("LogoutURLs") ? readStringList(request.path("LogoutURLs")) : null,
+                request.hasNonNull("LogoutURLs") ? readStringList(request.path("LogoutURLs")) : null,
                 request.has("PreventUserExistenceErrors") ? JsonNodes.asText(request.path("PreventUserExistenceErrors"), null) : null,
-                request.has("ReadAttributes") ? readStringList(request.path("ReadAttributes")) : null,
+                request.hasNonNull("ReadAttributes") ? readStringList(request.path("ReadAttributes")) : null,
                 request.hasNonNull("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0) : null,
-                request.has("SupportedIdentityProviders") ? readStringList(request.path("SupportedIdentityProviders")) : null,
+                request.hasNonNull("SupportedIdentityProviders") ? readStringList(request.path("SupportedIdentityProviders")) : null,
                 request.path("TokenValidityUnits").isObject()
                         ? objectMapper.convertValue(request.path("TokenValidityUnits"),
                         new TypeReference<Map<String, String>>() {})
                         : null,
-                request.has("WriteAttributes") ? readStringList(request.path("WriteAttributes")) : null,
+                request.hasNonNull("WriteAttributes") ? readStringList(request.path("WriteAttributes")) : null,
                 request.path("RefreshTokenRotation").isObject()
                         ? objectMapper.convertValue(request.path("RefreshTokenRotation"),
                         new TypeReference<Map<String, Object>>() {})

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import tools.jackson.core.JacksonException;
@@ -192,7 +193,7 @@ final class ServiceEventsConfigurations {
     static JsonNode echo(JsonNode variant) {
         ObjectNode copy = (ObjectNode) EventBridgeV2RequestShapes.modeled("AwsServiceEventsSourceConfiguration",
                 variant);
-        WebhookEventsConfigurations.dropNulls(copy);
+        JsonNodes.dropNulls(copy);
         ObjectNode configuration = copy.objectNode();
         configuration.set(AWS_SERVICE, copy);
         return configuration;

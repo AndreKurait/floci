@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -333,24 +332,10 @@ final class WebhookEventsConfigurations {
                 SECRET_MEMBERS.forEach(configuration::remove);
             }
         }
-        dropNulls(copy);
+        JsonNodes.dropNulls(copy);
         ObjectNode configuration = copy.objectNode();
         configuration.set(WEBHOOK, copy);
         return configuration;
-    }
-
-    static void dropNulls(JsonNode node) {
-        if (node instanceof ObjectNode object) {
-            Iterator<Map.Entry<String, JsonNode>> fields = object.properties().iterator();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                if (field.getValue().isNull()) {
-                    fields.remove();
-                } else {
-                    dropNulls(field.getValue());
-                }
-            }
-        }
     }
 
     // ──────────────────────────── Helpers ────────────────────────────

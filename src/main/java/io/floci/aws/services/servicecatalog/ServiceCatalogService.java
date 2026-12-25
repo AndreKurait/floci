@@ -1638,7 +1638,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (request.hasNonNull("Description")) {
             constraint.put("Description", JsonNodes.asText(request.get("Description")));
         }
-        if (request.has("Parameters")) {
+        if (request.hasNonNull("Parameters")) {
             constraint.set("Parameters", request.get("Parameters").deepCopy());
         }
         associationStore.put(id, constraint);

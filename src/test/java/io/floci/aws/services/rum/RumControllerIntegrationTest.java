@@ -252,7 +252,7 @@ class RumControllerIntegrationTest {
         String authorization = auth("000000000108", EAST);
         create(authorization, "{\"Name\":\"validation-monitor\",\"Domain\":\"example.com\"}");
 
-        for (String body : List.of("[]", "null", "{\"Domain\":\"  \"}", "{\"Domain\":null}")) {
+        for (String body : List.of("[]", "null", "{\"Domain\":\"  \"}")) {
             given()
                     .contentType("application/json")
                     .header("Authorization", authorization)
@@ -264,17 +264,20 @@ class RumControllerIntegrationTest {
                     .body("__type", equalTo("ValidationException"));
         }
 
-        String noOpBody = given()
-                .contentType("application/json")
-                .header("Authorization", authorization)
-                .body("{}")
-                .when()
-                .patch("/appmonitor/validation-monitor")
-                .then()
-                .statusCode(200)
-                .extract().asString();
-        assertTrue(noOpBody.isEmpty());
-        assertFalse(noOpBody.contains("{}"));
+        // A null is a member left out, and one left out keeps its value.
+        for (String body : List.of("{}", "{\"Domain\":null,\"AppMonitorConfiguration\":null}")) {
+            String noOpBody = given()
+                    .contentType("application/json")
+                    .header("Authorization", authorization)
+                    .body(body)
+                    .when()
+                    .patch("/appmonitor/validation-monitor")
+                    .then()
+                    .statusCode(200)
+                    .extract().asString();
+            assertTrue(noOpBody.isEmpty());
+            assertFalse(noOpBody.contains("{}"));
+        }
     }
 
     @Test

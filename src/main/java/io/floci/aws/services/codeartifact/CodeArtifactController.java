@@ -230,7 +230,7 @@ public class CodeArtifactController {
         JsonNode req = readTree(body);
         String region = regionResolver.resolveRegion(headers);
         CodeArtifactRepository r = service.updateRepository(region, domain, domainOwner, repository,
-                text(req, "description"), req.has("upstreams") ? readUpstreams(req.get("upstreams")) : null);
+                text(req, "description"), req.hasNonNull("upstreams") ? readUpstreams(req.get("upstreams")) : null);
         return ok(single("repository", repositoryDescription(r)));
     }
 

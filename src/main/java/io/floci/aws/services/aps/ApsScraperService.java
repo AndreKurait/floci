@@ -254,7 +254,7 @@ public class ApsScraperService {
      * {@code clientToken}, answers what that update did and changes nothing.
      */
     public Scraper updateScraper(String region, String scraperId, JsonNode request) {
-        String configuration = request.has("scrapeConfiguration")
+        String configuration = request.hasNonNull("scrapeConfiguration")
                 ? configurationBlob(request.path("scrapeConfiguration")) : null;
         String clientToken = text(request, "clientToken");
         String fingerprint = ApsRequestShapes.fingerprint(request);
@@ -270,24 +270,24 @@ public class ApsScraperService {
                 }
             }
             requireSettled(scraper);
-            requireRunnableExporter(region, request.has("exporters")
+            requireRunnableExporter(region, request.hasNonNull("exporters")
                             ? jsonOrNull(request.get("exporters")) : scraper.getExporters(),
                     configuration != null ? configuration : scraper.getConfigurationBlob());
             requireVpcSourceTargetsAsNamed(scraper.getSource() == null ? null : JSON.readTree(scraper.getSource()),
                     configuration != null ? configuration : scraper.getConfigurationBlob());
-            if (request.has("alias")) {
+            if (request.hasNonNull("alias")) {
                 scraper.setAlias(text(request, "alias"));
             }
             if (configuration != null) {
                 scraper.setConfigurationBlob(configuration);
             }
-            if (request.has("destination")) {
+            if (request.hasNonNull("destination")) {
                 scraper.setDestination(JSON.writeValueAsString(request.path("destination")));
                 scraper.setRoleConfiguration(jsonOrNull(request.get("roleConfiguration")));
-            } else if (request.has("roleConfiguration")) {
+            } else if (request.hasNonNull("roleConfiguration")) {
                 scraper.setRoleConfiguration(jsonOrNull(request.get("roleConfiguration")));
             }
-            if (request.has("exporters")) {
+            if (request.hasNonNull("exporters")) {
                 scraper.setExporters(jsonOrNull(request.get("exporters")));
             }
             // An update resolves the OpenSearch domain anew, as a recreated one needs.

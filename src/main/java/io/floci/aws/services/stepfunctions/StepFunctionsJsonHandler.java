@@ -176,9 +176,9 @@ public class StepFunctionsJsonHandler {
                 new StepFunctionsService.UpdateStateMachineRequest(
                         definition,
                         roleArn,
-                        request.get("loggingConfiguration"), request.has("loggingConfiguration"),
-                        request.get("tracingConfiguration"), request.has("tracingConfiguration"),
-                        request.get("encryptionConfiguration"), request.has("encryptionConfiguration"),
+                        request.get("loggingConfiguration"), request.hasNonNull("loggingConfiguration"),
+                        request.get("tracingConfiguration"), request.hasNonNull("tracingConfiguration"),
+                        request.get("encryptionConfiguration"), request.hasNonNull("encryptionConfiguration"),
                         publish,
                         optionalText(request, "versionDescription")),
                 keyCheck);
@@ -266,7 +266,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleUpdateStateMachineAlias(JsonNode request) {
-        boolean descriptionProvided = request.has("description");
+        boolean descriptionProvided = request.hasNonNull("description");
         StateMachineAlias alias = service.updateStateMachineAlias(
                 requiredText(request, "stateMachineAliasArn"),
                 optionalText(request, "description"),

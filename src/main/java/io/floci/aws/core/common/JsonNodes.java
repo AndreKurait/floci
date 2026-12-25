@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.POJONode;
 
 import java.math.BigDecimal;
@@ -57,6 +58,18 @@ public final class JsonNodes {
             return defaultValue;
         }
         return documentText(node);
+    }
+
+    /**
+     * {@code request} without the members that are null, its own and those of the structures in it, which is how a
+     * server reads them. A null in a list stays. Not for a request that holds a document, whose nulls are values.
+     */
+    public static JsonNode dropNulls(JsonNode request) {
+        if (request instanceof ObjectNode structure) {
+            structure.properties().removeIf(member -> member.getValue().isNull());
+        }
+        request.forEach(JsonNodes::dropNulls);
+        return request;
     }
 
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */

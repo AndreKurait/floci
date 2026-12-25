@@ -62,9 +62,15 @@ class SecurityHubOrganizationIntegrationTest {
         given().header("Authorization", auth(administrator)).get("/organization/configuration").then().statusCode(200)
                 .body("OrganizationConfiguration.ConfigurationType", equalTo("CENTRAL"));
         String policyId = given().contentType("application/json").header("Authorization", auth(administrator))
-                .body("{\"Name\":\"security-policy\",\"ConfigurationPolicy\":{"
+                .body("{\"Name\":\"security-policy\",\"Description\":\"kept\",\"ConfigurationPolicy\":{"
                         + "\"SecurityHub\":{\"ServiceEnabled\":true}}}")
                 .post("/configurationPolicy/create").then().statusCode(200).extract().path("Id");
+        // A null is a member left out, which leaves the setting as it is.
+        given().contentType("application/json").header("Authorization", auth(administrator))
+                .body("{\"Description\":null,\"ConfigurationPolicy\":null}")
+                .patch("/configurationPolicy/" + policyId).then().statusCode(200)
+                .body("Description", equalTo("kept"))
+                .body("ConfigurationPolicy.SecurityHub.ServiceEnabled", equalTo(true));
         given().header("Authorization", auth(administrator)).get("/configurationPolicy/get/" + policyId)
                 .then().statusCode(200).body("Id", equalTo(policyId));
 

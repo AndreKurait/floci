@@ -1,6 +1,7 @@
 package io.floci.aws.services.rum;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.rum.model.AppMonitor;
@@ -59,7 +60,7 @@ public class RumController {
             if (request == null || !request.isObject()) {
                 throw new AwsException("ValidationException", "Request body must be a JSON object.", 400);
             }
-            return request;
+            return JsonNodes.dropNulls(request);
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {

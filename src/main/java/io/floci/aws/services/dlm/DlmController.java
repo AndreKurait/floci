@@ -1,6 +1,7 @@
 package io.floci.aws.services.dlm;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dlm.model.LifecyclePolicy;
@@ -137,7 +138,7 @@ public class DlmController {
 
     private JsonNode readTree(String body) {
         try {
-            return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+            return JsonNodes.dropNulls(objectMapper.readTree(body == null || body.isBlank() ? "{}" : body));
         } catch (Exception e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }

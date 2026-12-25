@@ -463,7 +463,7 @@ public class GlueCatalogService {
                         + allowFullTableExternalDataAccess);
             }
         }
-        Map<String, Object> federatedCatalog = input.has("FederatedCatalog")
+        Map<String, Object> federatedCatalog = input.hasNonNull("FederatedCatalog")
                 ? mapper.convertValue(input.get("FederatedCatalog"), new TypeReference<>() {})
                 : catalog.getFederatedCatalog();
         if (federatedCatalog != null && S3_TABLES_CONNECTION.equals(federatedCatalog.get("ConnectionName"))) {
@@ -472,25 +472,25 @@ public class GlueCatalogService {
         if (allowFullTableExternalDataAccess != null) {
             catalog.setAllowFullTableExternalDataAccess(allowFullTableExternalDataAccess);
         }
-        if (input.has("Description")) {
+        if (input.hasNonNull("Description")) {
             catalog.setDescription(JsonNodes.asText(input.get("Description"), null));
         }
-        if (input.has("Parameters")) {
+        if (input.hasNonNull("Parameters")) {
             catalog.setParameters(mapper.convertValue(input.get("Parameters"), new TypeReference<>() {}));
         }
         catalog.setFederatedCatalog(federatedCatalog);
-        if (input.has("TargetRedshiftCatalog")) {
+        if (input.hasNonNull("TargetRedshiftCatalog")) {
             catalog.setTargetRedshiftCatalog(mapper.convertValue(input.get("TargetRedshiftCatalog"),
                     new TypeReference<>() {}));
         }
-        if (input.has("CatalogProperties")) {
+        if (input.hasNonNull("CatalogProperties")) {
             catalog.setCatalogProperties(mapper.convertValue(input.get("CatalogProperties"), new TypeReference<>() {}));
         }
-        if (input.has("CreateTableDefaultPermissions")) {
+        if (input.hasNonNull("CreateTableDefaultPermissions")) {
             catalog.setCreateTableDefaultPermissions(mapper.convertValue(input.get("CreateTableDefaultPermissions"),
                     new TypeReference<>() {}));
         }
-        if (input.has("CreateDatabaseDefaultPermissions")) {
+        if (input.hasNonNull("CreateDatabaseDefaultPermissions")) {
             catalog.setCreateDatabaseDefaultPermissions(mapper.convertValue(
                     input.get("CreateDatabaseDefaultPermissions"), new TypeReference<>() {}));
         }

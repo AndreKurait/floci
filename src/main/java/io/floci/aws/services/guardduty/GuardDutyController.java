@@ -2,6 +2,7 @@ package io.floci.aws.services.guardduty;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.guardduty.model.Detector;
@@ -77,7 +78,7 @@ public class GuardDutyController {
             if (request == null || !request.isObject()) {
                 throw new AwsException("BadRequestException", "Request body must be a JSON object.", 400);
             }
-            return request;
+            return JsonNodes.dropNulls(request);
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {

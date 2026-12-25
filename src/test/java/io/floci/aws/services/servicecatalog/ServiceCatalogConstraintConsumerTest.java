@@ -123,6 +123,8 @@ class ServiceCatalogConstraintConsumerTest {
 
         call("UpdateConstraint", "{\"Id\":\"" + constraintId + "\",\"Parameters\":\"" + parameters.formatted("two")
                 + "\"}").then().statusCode(200);
+        call("UpdateConstraint", "{\"Id\":\"" + constraintId + "\",\"Description\":\"kept\",\"Parameters\":null}")
+                .then().statusCode(200);
         call("DescribeConstraint", "{\"Id\":\"" + constraintId + "\"}").then().statusCode(200)
                 .body("ConstraintParameters", equalTo("{\"LocalRoleName\":\"two\"}"));
         call("ListConstraintsForPortfolio", "{\"PortfolioId\":\"" + portfolioId + "\"}").then().statusCode(200)

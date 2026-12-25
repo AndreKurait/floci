@@ -1,6 +1,7 @@
 package io.floci.aws.services.fis;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
@@ -240,7 +241,7 @@ public class FisController {
             if (request == null || !request.isObject()) {
                 throw validation("Request body must be a JSON object.");
             }
-            return request;
+            return JsonNodes.dropNulls(request);
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {

@@ -615,6 +615,23 @@ class ApsScraperServiceTest {
     }
 
     @Test
+    void anUpdateLeavesWhatItGivesAsNull() {
+        ObjectNode request = aliased(request(CLUSTER, WORKSPACE, null), "metrics");
+        request.putObject("roleConfiguration").put("targetRoleArn", "arn:aws:iam::000000000000:role/Target");
+        String scraperId = service.createScraper(REGION, request).getScraperId();
+        Scraper before = service.describeScraper(REGION, scraperId);
+
+        service.updateScraper(REGION, scraperId, JSON.createObjectNode().putNull("alias").putNull("destination")
+                .putNull("roleConfiguration").putNull("exporters").putNull("scrapeConfiguration"));
+
+        Scraper after = service.describeScraper(REGION, scraperId);
+        assertEquals("metrics", after.getAlias());
+        assertEquals(before.getDestination(), after.getDestination());
+        assertEquals(before.getRoleConfiguration(), after.getRoleConfiguration());
+        assertEquals(before.getConfigurationBlob(), after.getConfigurationBlob());
+    }
+
+    @Test
     void aScraperStillSettlingTakesNoUpdate() {
         runAtOnce = false;
         String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();

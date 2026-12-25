@@ -1625,9 +1625,9 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
     public synchronized SsoApplication updateApplication(JsonNode request) {
         String applicationArn = validateApplicationArn(required(request, "ApplicationArn"));
         SsoApplication current = getApplication(applicationArn);
-        String name = request != null && request.has("Name")
+        String name = request != null && request.hasNonNull("Name")
                 ? optionalString(request, "Name", 1, 100) : current.name();
-        String description = request != null && request.has("Description")
+        String description = request != null && request.hasNonNull("Description")
                 ? optionalString(request, "Description", 1, 128) : current.description();
         String status = current.status();
         if (request != null && request.has("Status") && !request.get("Status").isNull()) {
@@ -1787,10 +1787,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
 
     public synchronized PermissionSet updatePermissionSet(JsonNode request) {
         PermissionSet current = getPermissionSet(required(request, "InstanceArn"), required(request, "PermissionSetArn"));
-        String description = request.has("Description") ? optionalDescription(request) : current.description();
-        String session = request.has("SessionDuration")
+        String description = request.hasNonNull("Description") ? optionalDescription(request) : current.description();
+        String session = request.hasNonNull("SessionDuration")
                 ? validateSession(required(request, "SessionDuration")) : current.sessionDuration();
-        String relayState = request.has("RelayState") ? optionalRelayState(request) : current.relayState();
+        String relayState = request.hasNonNull("RelayState") ? optionalRelayState(request) : current.relayState();
         PermissionSet updated = new PermissionSet(current.arn(), current.name(), description, session, relayState,
                 new LinkedHashMap<>(current.managedPolicies()),
                 new LinkedHashMap<>(current.customerManagedPolicies()), current.inlinePolicy(), current.permissionsBoundary(),

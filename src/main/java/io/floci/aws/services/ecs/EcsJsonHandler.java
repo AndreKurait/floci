@@ -658,10 +658,10 @@ public class EcsJsonHandler {
         request.setHealthCheckGracePeriodSeconds(req.hasNonNull("healthCheckGracePeriodSeconds")
                 ? JsonNodes.asInt(req.path("healthCheckGracePeriodSeconds"), 0) : null);
         request.setDeploymentConfiguration(parseRawObject(req.path("deploymentConfiguration")));
-        if (req.has("loadBalancers")) {
+        if (req.hasNonNull("loadBalancers")) {
             request.setLoadBalancers(parseLoadBalancers(req.path("loadBalancers")));
         }
-        if (req.has("serviceRegistries")) {
+        if (req.hasNonNull("serviceRegistries")) {
             request.setServiceRegistries(parseRawObjectList(req.path("serviceRegistries")));
         }
         request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, SERVICE_CONSUMED));

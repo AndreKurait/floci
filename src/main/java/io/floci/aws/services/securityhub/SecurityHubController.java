@@ -667,7 +667,7 @@ public class SecurityHubController {
 
     private JsonNode readTree(String body) {
         try {
-            return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+            return JsonNodes.dropNulls(objectMapper.readTree(body == null || body.isBlank() ? "{}" : body));
         } catch (Exception e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }
