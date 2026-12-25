@@ -3868,7 +3868,9 @@ public class RdsQueryHandler {
     }
 
     private String vpcSecurityGroupsXml(DbInstance i) {
-        List<String> groupIds = i.getVpcSecurityGroupIds();
+        // A cluster manages its members' groups, so those that a member's own request named are not in effect.
+        boolean member = i.getDbClusterIdentifier() != null && !i.getDbClusterIdentifier().isBlank();
+        List<String> groupIds = member ? List.of() : i.getVpcSecurityGroupIds();
         if (groupIds.isEmpty()) {
             groupIds = service.defaultVpcSecurityGroupIds(i);
         }

@@ -190,11 +190,18 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         return kind != null && kind != Kind.UNCHANGED;
     }
 
+    /** {@code properties} without the tags, which the topic also has from its stack and from CloudFormation. */
+    private static JsonNode withoutTags(JsonNode properties) {
+        return properties == null || !properties.isObject() ? properties
+                : ((ObjectNode) properties).deepCopy().without("Tags");
+    }
+
     /** Whether this literal, same-topic update recorded the DisplayName undo that rolls it back. */
     private boolean rememberDisplayName(StackResource resource, JsonNode properties, ProvisionContext ctx,
                                         SnsService.TopicCreation creation) {
         if (creation.created()
-                || !literalTopicProperties(properties) || !literalTopicProperties(ctx.priorProperties())
+                || !literalTopicProperties(withoutTags(properties))
+                || !literalTopicProperties(withoutTags(ctx.priorProperties()))
                 || topicNameChanged(properties, ctx)) {
             return false;
         }
@@ -443,7 +450,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             if (fifo) {
                 desired.putIfAbsent("ContentBasedDeduplication", "false");
-                desired.putIfAbsent("FifoThroughputScope", "Topic");
+                // Written only over a scope the topic has, so that a topic without one stays as it was.
+                if (topic.getAttributes().containsKey("FifoThroughputScope")) {
+                    desired.putIfAbsent("FifoThroughputScope", "Topic");
+                }
             }
             // A dropped MaximumMessageSize goes back to the AWS default, but only where one was
             // set: writing the default onto a topic that never carried the attribute would make
@@ -1149,6 +1159,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         resource.getAttributes().put(POLICY_TAKEOVER_ATTR, owed.toString());
         throw firstFailure;
+    }
+
+    @Override
+    public String takeoverRecord() {
+        return POLICY_TAKEOVER_ATTR;
     }
 
     /** Puts {@code taken} back on the topic while it still holds the policy the create wrote, true when it did. */

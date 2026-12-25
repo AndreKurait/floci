@@ -8,3 +8,4 @@ AWS::EC2::LaunchTemplate	ec2-launch-templates >>	each change makes a new version
 AWS::ECS::TaskDefinition	ecs-task-definitions >> status = INACTIVE	each change makes a new revision, and the one before stays as INACTIVE, https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deregister-task-definition-v2.html
 AWS::ECS::TaskDefinition	ecs-task-definitions.	each change makes a new revision, and the one before stays as INACTIVE, https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deregister-task-definition-v2.html
 AWS::SES::ContactList	ses-contact-lists.Topics[].SubscriptionManagement = ENABLED	the default, which an update writes out, https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_Topic.html
+AWS::SNS::Topic	sns-topics.Attributes.FifoThroughputScope = Topic	the default, which an update writes out, https://docs.aws.amazon.com/sns/latest/api/API_SetTopicAttributes.html

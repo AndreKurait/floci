@@ -127,7 +127,7 @@ class MwaaEnvironmentCfnIntegrationTest {
     private static void assertEnvironment(String name, int maxWorkers, String stage) {
         getEnvironment(name).statusCode(200)
             .body("Environment.MaxWorkers", equalTo(maxWorkers))
-            .body("Environment.Tags", aMapWithSize(1))
+            .body("Environment.Tags.findAll { !it.key.startsWith('aws:') }", aMapWithSize(1))
             .body("Environment.Tags.stage", equalTo(stage));
     }
 

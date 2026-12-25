@@ -2,6 +2,7 @@ package io.floci.aws.services.s3tables;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -59,7 +60,8 @@ class S3TablesCloudFormationIntegrationTest {
                 "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(List.of("raw", "events"), place(tables, arn));
         assertEquals(256, compaction(tables, bucket, "raw", "events"));
-        assertEquals(Map.of("team", "a"), tables.listTagsForResource(request -> request.resourceArn(arn)).tags());
+        assertEquals(Map.of("team", "a"),
+                StackTags.others(tables.listTagsForResource(request -> request.resourceArn(arn)).tags()));
 
         Stack updated = stack.update(table("curated", "facts", changed, ""), "UPDATE_COMPLETE");
         assertEquals(List.of(arn, "facts"), List.of(output(updated, "Arn"), output(updated, "Ref")));
@@ -68,7 +70,8 @@ class S3TablesCloudFormationIntegrationTest {
         assertEquals(128, compaction(tables, bucket, "curated", "facts"));
         assertEquals("disabled", maintenance(tables, bucket, "curated", "facts")
                 .get(TableMaintenanceType.ICEBERG_SNAPSHOT_MANAGEMENT).statusAsString());
-        assertEquals(Map.of("team", "b"), tables.listTagsForResource(request -> request.resourceArn(arn)).tags());
+        assertEquals(Map.of("team", "b"),
+                StackTags.others(tables.listTagsForResource(request -> request.resourceArn(arn)).tags()));
 
         Stack replaced = stack.update(table("curated", "facts2", "\"Tags\": []", "")
                 .replace("INTELLIGENT_TIERING", "STANDARD"), "UPDATE_COMPLETE");

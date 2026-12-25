@@ -17,6 +17,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudtrail.model.AdvancedEventSelector;
@@ -149,7 +150,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
             throw new AwsException("S3BucketDoesNotExistException", "S3 bucket name is required.", 400);
         }
         Map<String, String> initialTags = tags == null ? Map.of() : tags;
-        if (initialTags.size() > MAX_TAGS_PER_RESOURCE) {
+        if (SystemTags.counted(initialTags) > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("TagsLimitExceededException",
                     "Tag limit exceeded for trail " + name
                             + ". Maximum allowed: " + MAX_TAGS_PER_RESOURCE + ".", 400);
@@ -483,7 +484,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                     "ResourceNotFoundException", "Resource not found: " + resourceId, 400));
             Map<String, String> merged = entry.mutableTags();
             merged.putAll(tagsToAdd);
-            if (merged.size() > MAX_TAGS_PER_RESOURCE) {
+            if (SystemTags.counted(merged) > MAX_TAGS_PER_RESOURCE) {
                 throw new AwsException("TagsLimitExceededException",
                         "Tag limit exceeded for resource " + resourceId
                                 + ". Maximum allowed: " + MAX_TAGS_PER_RESOURCE + ".", 400);

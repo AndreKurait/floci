@@ -157,7 +157,8 @@ class CloudFormationElbV2ListenerRuleRollbackIntegrationTest {
 
     private Map<String, String> tags(String ruleArn) {
         List<Tag> tags = elb().describeTags(request -> request.resourceArns(ruleArn)).tagDescriptions().getFirst().tags();
-        return tags.stream().collect(Collectors.toMap(Tag::key, Tag::value));
+        return tags.stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private static String template(int priority, String path, String sourceIp, String group, String team,

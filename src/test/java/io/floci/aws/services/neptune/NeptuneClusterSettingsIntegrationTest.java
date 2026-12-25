@@ -59,6 +59,7 @@ class NeptuneClusterSettingsIntegrationTest {
             .statusCode(200)
             .body(containsString("<Port>8200</Port>"))
             .body(containsString("<StorageEncrypted>false</StorageEncrypted>"))
+            .body(containsString("<NetworkType>IPV4</NetworkType>"))
             .body(containsString("<DeletionProtection>true</DeletionProtection>"))
             .body(containsString("<CopyTagsToSnapshot>false</CopyTagsToSnapshot>"))
             .body(containsString("<BackupRetentionPeriod>7</BackupRetentionPeriod>"))
@@ -246,6 +247,33 @@ class NeptuneClusterSettingsIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<GlobalClusters>"));
+    }
+
+    @Test
+    @Order(8)
+    void aCapacityRangeOrNetworkTypeTheClusterCannotHaveIsRefused() {
+        assertCapacityRefused("MinCapacity", "32",
+                "Serverless v2 minimum capacity must be less than or equal to maximum capacity");
+        assertCapacityRefused("MinCapacity", "1.3",
+                "Serverless v2 capacity value 1.3 is not valid. It must be a multiple of 0.5.");
+        assertCapacityRefused("MaxCapacity", "256",
+                "Serverless v2 capacity value 256.0 is not valid. The valid scaling range for this cluster is"
+                        + " 0.0 to 128.0.");
+        rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID).formParam("NetworkType", "DUAL")
+        .when().post("/")
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>NetworkTypeNotSupported</Code>"));
+    }
+
+    private static void assertCapacityRefused(String member, String value, String message) {
+        rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID)
+            .formParam("ServerlessV2ScalingConfiguration." + member, value)
+        .when().post("/")
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>InvalidParameterValue</Code>"))
+            .body(containsString(message));
     }
 
     @Test

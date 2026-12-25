@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RequestChecks.Check;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -111,16 +112,17 @@ public class CfnResourceAccess {
     /**
      * Requires what the request {@code operation} with the JSON {@code body}, its members named as the SDK's input
      * names them, needs when it is made directly in {@code region}, as {@link #requireIam} does for a request to IAM.
+     * The tags CloudFormation gives with it ({@link SystemTags}) need nothing, nor does a request that only gives them.
      *
      * @throws AwsException {@code AccessDenied} when it may not be made
      */
     public void require(String operation, JsonNode body, String region) {
-        if (!enforces()) {
+        if (!enforces() || SystemTags.only(operation, body)) {
             return;
         }
         String partition = AwsRegions.partitionFor(region);
         String madeIn = requestRegion(operation, region);
-        SentRequest request = SentRequest.json(body);
+        SentRequest request = SentRequest.json(SystemTags.without(body));
         refuse(roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
                 decision(partition, madeIn, request)));
     }
@@ -144,7 +146,7 @@ public class CfnResourceAccess {
      * @throws AwsException {@code AccessDenied} when it is not allowed on one of them
      */
     public void requireAction(String action, String operation, JsonNode body, String region) {
-        if (enforces()) {
+        if (enforces() && !SystemTags.only(operation, body)) {
             refuse(actionRefusal(action, operation, body, region));
         }
     }
@@ -156,7 +158,7 @@ public class CfnResourceAccess {
     Optional<String> actionRefusal(String action, String operation, JsonNode body, String region) {
         String partition = AwsRegions.partitionFor(region);
         String madeIn = requestRegion(operation, region);
-        SentRequest request = SentRequest.json(body);
+        SentRequest request = SentRequest.json(SystemTags.without(body));
         RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, madeIn, request);
         return roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
                 (check, context) -> action.equals(check.action()) ? decision.refusal(check, context)
@@ -242,8 +244,9 @@ public class CfnResourceAccess {
     }
 
     /**
-     * The {@code iam:PassRole} check of each role the JSON request {@code body} for {@code operation} passes when it is
-     * made in {@code region}, read as the same direct request's are.
+     * The {@code iam:PassRole} check of each role, and the {@code lambda:PassNetworkConnector} check of each network
+     * connector, the JSON request {@code body} for {@code operation} passes when it is made in {@code region}, read as
+     * the same direct request's are.
      */
     public List<Check> passedRoles(String operation, JsonNode body, String region) {
         return roleAccess.passedRoles(operation, SentRequest.json(body), AwsRegions.partitionFor(region), region,
@@ -251,7 +254,7 @@ public class CfnResourceAccess {
     }
 
     /**
-     * Requires {@code iam:PassRole} for each of {@code roles}, the {@link #passedRoles} of the request.
+     * Requires each of {@code roles}, the {@link #passedRoles} of the request.
      *
      * @throws AwsException {@code AccessDenied} when one may not be passed
      */
@@ -259,7 +262,7 @@ public class CfnResourceAccess {
         if (!enforces() || roles.isEmpty()) {
             return;
         }
-        SentRequest request = SentRequest.json(body);
+        SentRequest request = SentRequest.json(SystemTags.without(body));
         refuse(roleAccess.passedRolesRefusalAs(operation, request, region, regionResolver.getAccountId(), roles,
                 decision(AwsRegions.partitionFor(region), region, request)));
     }

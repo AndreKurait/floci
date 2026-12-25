@@ -202,7 +202,7 @@ class CloudFormationRuleRollbackIdentityIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void skippedDeleteDebtSurvivesALaterPreMutationFailure(boolean adoptDebtThroughAlias) {
+    void deleteDebtOfARollbackSurvivesALaterPreMutationFailure(boolean adoptDebtThroughAlias) {
         String original = stack.name() + "-original";
         String replacement = stack.name() + "-replacement";
         EventBridgeClient events = stack.client(EventBridgeClient.builder());
@@ -212,9 +212,7 @@ class CloudFormationRuleRollbackIdentityIntegrationTest {
             stack.create(before);
             doThrow(new AwsException("InternalException", "owned replacement delete failure", 500))
                     .when(eventBridgeService).deleteRule(replacement, bus(), "us-east-1");
-            stack.update(template(replacement, true, true, 30), "UPDATE_ROLLBACK_FAILED");
-            cfn.continueUpdateRollback(r -> r.stackName(stack.name()).resourcesToSkip("Rule"));
-            CfnStackWaits.awaitStatus(cfn, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+            stack.update(template(replacement, true, true, 30), "UPDATE_ROLLBACK_COMPLETE");
             doCallRealMethod().when(eventBridgeService).deleteRule(replacement, bus(), "us-east-1");
 
             String invalid = before.replace("\"EventBusName\":{\"Ref\":\"Bus\"}",

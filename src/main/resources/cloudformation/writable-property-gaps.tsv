@@ -44,15 +44,10 @@ AWS::DSQL::Cluster	Source	accepted and ignored
 AWS::DocDB::DBCluster	EnableCloudwatchLogsExports	accepted and ignored: Floci exports no DocumentDB logs
 AWS::DocDB::DBCluster	GlobalClusterIdentifier	accepted and ignored: Floci has no DocumentDB global clusters
 AWS::DocDB::DBCluster	MasterUserSecretKmsKeyId	accepted and ignored: Floci keeps no DocumentDB password in Secrets Manager
-AWS::DocDB::DBCluster	NetworkType	accepted and ignored
 AWS::DocDB::DBCluster	Port	accepted and ignored: the cluster reports the port it is reachable on
 AWS::DocDB::DBCluster	RestoreType	accepted and ignored: a restore always copies the data
 AWS::DocDB::DBCluster	RotateMasterUserPassword	accepted and ignored: Floci keeps no DocumentDB password in Secrets Manager
-AWS::DocDB::DBCluster	ServerlessV2ScalingConfiguration	accepted and ignored
-AWS::DocDB::DBCluster	StorageType	accepted and ignored
-AWS::DocDB::DBInstance	CACertificateIdentifier	accepted and ignored
-AWS::DocDB::DBInstance	CertificateRotationRestart	accepted and ignored
-AWS::DocDB::DBInstance	EnablePerformanceInsights	accepted and ignored
+AWS::DocDB::DBInstance	CertificateRotationRestart	accepted and ignored: another certificate authority counts at once, without a restart
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored
 AWS::DynamoDB::GlobalTable	TableType	accepted and ignored
 AWS::EC2::CapacityReservation	UnusedReservationBillingOwnerId	Floci serves no AssociateCapacityReservationBillingOwner
@@ -146,15 +141,6 @@ AWS::Lambda::Function	FunctionScalingConfig	accepted and ignored
 AWS::Lambda::Function	PublishToLatestPublished	accepted and ignored
 AWS::Lambda::Function	RuntimeConfig	accepted and ignored; runtime ARN and alias settings are not passed to the Lambda service
 AWS::Lambda::Function	TenancyConfig	accepted and ignored
-AWS::Lambda::MicrovmImage	AdditionalOsCapabilities	accepted and ignored
-AWS::Lambda::MicrovmImage	BaseImageVersion	accepted and ignored
-AWS::Lambda::MicrovmImage	CpuConfigurations	accepted and ignored
-AWS::Lambda::MicrovmImage	EgressNetworkConnectors	accepted and ignored
-AWS::Lambda::MicrovmImage	EnvironmentVariables	accepted and ignored
-AWS::Lambda::MicrovmImage	Hooks	accepted and ignored
-AWS::Lambda::MicrovmImage	KmsKeyIdentifier	accepted and ignored; local MicroVM image builds do not model KMS encryption
-AWS::Lambda::MicrovmImage	Logging	accepted and ignored
-AWS::Lambda::MicrovmImage	Resources	accepted and ignored
 AWS::Lambda::Version	FunctionScalingConfig	accepted and ignored
 AWS::Lightsail::Disk	AddOns	accepted and ignored: Floci has no EnableAddOn of Lightsail
 AWS::Lightsail::Disk	Location	its members are read-only
@@ -179,13 +165,11 @@ AWS::MemoryDB::Cluster	NetworkType	ignored
 AWS::MemoryDB::Cluster	Port	ignored: the endpoint has the port of the proxy
 AWS::MemoryDB::Cluster	SnapshotArns	ignored: Floci takes no MemoryDB snapshots
 AWS::MemoryDB::Cluster	SnapshotName	ignored: Floci takes no MemoryDB snapshots
-AWS::Neptune::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::Neptune::DBCluster	GlobalClusterIdentifier	accepted and ignored: Floci has no Neptune global clusters
-AWS::Neptune::DBCluster	NetworkType	accepted and ignored
 AWS::Neptune::DBCluster	RestoreToTime	accepted and ignored: Floci does not restore Neptune clusters to a point in time
 AWS::Neptune::DBCluster	RestoreType	accepted and ignored: Floci does not restore Neptune clusters to a point in time
 AWS::Neptune::DBCluster	UseLatestRestorableTime	accepted and ignored: Floci does not restore Neptune clusters to a point in time
-AWS::Neptune::DBInstance	AllowMajorVersionUpgrade	accepted and ignored
+AWS::Neptune::DBInstance	AllowMajorVersionUpgrade	accepted and ignored: the cluster has the engine version, and an update of it needs no such permission
 AWS::NetworkFirewall::Firewall	DeleteAssociatedNatGateways	accepted and ignored: Floci has no proxy mode firewalls
 AWS::NetworkFirewall::Firewall	NatGatewayCreateMappings	accepted and ignored: Floci has no proxy mode firewalls
 AWS::NetworkFirewall::Firewall	ProxySettings	accepted and ignored: Floci has no proxy mode firewalls

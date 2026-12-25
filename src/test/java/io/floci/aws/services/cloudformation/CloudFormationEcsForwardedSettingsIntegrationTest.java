@@ -5,6 +5,8 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
@@ -330,7 +332,7 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             .body("taskDefinition.containerDefinitions[2].dependsOn[1].condition", equalTo("HEALTHY"))
             .body("taskDefinition.containerDefinitions[2].stopTimeout", equalTo(90))
             .body("taskDefinition.containerDefinitions[2].restartPolicy.ignoredExitCodes", equalTo(List.of(0, 143)))
-            .body("tags[0].value", equalTo("search"));
+            .body("tags.findAll { !it.key.startsWith('aws:') }.value", equalTo(List.of("search")));
     }
 
     @Test
@@ -349,11 +351,10 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
 
     /** What DescribeTaskDefinition reports for {@code family}, without what names the revision and says when it was registered. */
     private static Map<String, Object> describeDefinition(String family) {
-        Map<String, Object> answer = describeTaskDefinition(family).extract().path("$");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> definition = new HashMap<>((Map<String, Object>) answer.get("taskDefinition"));
+        ExtractableResponse<Response> answer = describeTaskDefinition(family).extract();
+        Map<String, Object> definition = new HashMap<>(answer.<Map<String, Object>>path("taskDefinition"));
         definition.keySet().removeAll(Set.of("family", "taskDefinitionArn", "registeredAt"));
-        definition.put("tags", answer.get("tags"));
+        definition.put("tags", answer.path("tags.findAll { !it.key.startsWith('aws:') }"));
         return definition;
     }
 

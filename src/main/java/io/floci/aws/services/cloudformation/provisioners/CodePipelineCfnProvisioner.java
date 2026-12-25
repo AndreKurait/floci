@@ -401,10 +401,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         ctx.requireCreate(r, props);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         boolean kept = update && name.equals(previousPhysicalId);
-        boolean standing = !kept && webhookExists(name, ctx);
-        // PutWebhook writes over a webhook that has the name, which then is not this resource's to change or delete,
-        // unless it is one the resource still has to delete.
-        if (standing && !ReplacementCleanup.owes(r, name::equals)) {
+        // PutWebhook writes over a webhook that has the name, which then is not this resource's to change or delete.
+        if (!kept && webhookExists(name, ctx)) {
             throw CfnExceptions.alreadyExists(WEBHOOK, name);
         }
         JsonNode response = codePipelineService.handle("PutWebhook",
@@ -416,7 +414,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(name);
         r.getAttributes().put("Url", JsonNodes.asText(response.path("webhook").path("url"), ""));
         // Name is this resource's identity, so a rename leaves the webhook under the old name to the cleanup.
-        ReplacementCleanup.record(r, ctx, attributesBefore, update && !kept, !standing);
+        ReplacementCleanup.record(r, ctx, attributesBefore, update && !kept);
     }
 
     private boolean webhookExists(String name, ProvisionContext ctx) {

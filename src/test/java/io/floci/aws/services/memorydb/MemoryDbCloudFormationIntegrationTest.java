@@ -9,6 +9,7 @@ import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -180,9 +181,10 @@ class MemoryDbCloudFormationIntegrationTest {
         assertEquals(name, cluster.getSubnetGroupName());
         assertTrue(cluster.isTlsEnabled());
         for (String type : List.of("UserArn", "AclArn", "SubnetsArn", "ClusterArn")) {
-            assertEquals(Map.of("Step", step), memoryDb.storedTags(output(current, type)), type);
+            assertEquals(Map.of("Step", step), StackTags.others(memoryDb.storedTags(output(current, type))), type);
         }
-        assertEquals(Map.of("Step", step), parameterGroups.storedTags(output(current, "ParametersArn")));
+        assertEquals(Map.of("Step", step),
+                StackTags.others(parameterGroups.storedTags(output(current, "ParametersArn"))));
     }
 
     private User user() {

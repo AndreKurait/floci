@@ -51,6 +51,11 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
     }
 
     @Override
+    public String publicPhysicalId(String physicalId) {
+        return CognitoPoolScopedLifecycle.name(physicalId);
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         String poolId = required(ctx.resolveOptional(properties, "UserPoolId"), "UserPoolId");
         String providerName = required(ctx.resolveOptional(properties, "ProviderName"), "ProviderName");

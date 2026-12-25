@@ -119,6 +119,13 @@ class CognitoResourceServerCfnProvisionerTest {
 
 
     @Test
+    void anEventNamesItWithoutItsUserPool() {
+        assertEquals("orders", provisioner.publicPhysicalId("[\"us-east-1_pool\",\"orders\"]"));
+        assertEquals("[orders]", provisioner.publicPhysicalId("[orders]"));
+        assertNull(provisioner.publicPhysicalId(null));
+    }
+
+    @Test
     void servesResourceServerType() {
         assertEquals(Set.of("AWS::Cognito::UserPoolResourceServer"), provisioner.resourceTypes());
     }

@@ -5,6 +5,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -90,7 +91,7 @@ class EksAccessEntryCfnIntegrationTest {
         assertEquals(arn, output(created, "Ref"));
         assertEquals(arn, output(created, "Arn"));
         assertEquals("dev", entry().username());
-        assertEquals(Map.of("stage", "v1"), entry().tags());
+        assertEquals(Map.of("stage", "v1"), StackTags.others(entry().tags()));
         assertEquals(List.of(VIEW), policies());
         eks.associateAccessPolicy(request -> request.clusterName(name).principalArn(principal).policyArn(ADMIN)
                 .accessScope(scope -> scope.type("cluster")));
@@ -101,7 +102,7 @@ class EksAccessEntryCfnIntegrationTest {
         assertEquals(arn, updated.accessEntryArn());
         assertNotEquals("dev", updated.username());
         assertEquals(List.of("ops"), updated.kubernetesGroups());
-        assertEquals(Map.of("stage", "v2"), updated.tags());
+        assertEquals(Map.of("stage", "v2"), StackTags.others(updated.tags()));
         assertEquals(List.of(ADMIN, EDIT), policies());
 
         CfnStackWaits.updateStack(root, name,
@@ -109,7 +110,7 @@ class EksAccessEntryCfnIntegrationTest {
                 "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(updated.username(), entry().username());
         assertEquals(List.of("ops"), entry().kubernetesGroups());
-        assertEquals(Map.of("stage", "v2"), entry().tags());
+        assertEquals(Map.of("stage", "v2"), StackTags.others(entry().tags()));
         assertEquals(List.of(ADMIN, EDIT), policies());
 
         String second = EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, ACCOUNT);
@@ -168,7 +169,7 @@ class EksAccessEntryCfnIntegrationTest {
 
         allow(eksStatement("eks:TagResource") + "," + eksStatement("eks:UntagResource"));
         CfnStackWaits.updateStack(caller, name, template(principal, identity, VIEW, "v2", ""), "UPDATE_COMPLETE");
-        assertEquals(Map.of("stage", "v2"), entry().tags());
+        assertEquals(Map.of("stage", "v2"), StackTags.others(entry().tags()));
         assertEquals("outside", entry().username());
         assertEquals(List.of(), policies());
 
@@ -177,7 +178,7 @@ class EksAccessEntryCfnIntegrationTest {
         CfnStackWaits.updateStack(caller, name, template(principal, identity, EDIT, "v2", ""), "UPDATE_COMPLETE");
         assertEquals(List.of(EDIT), policies());
         assertEquals("outside", entry().username());
-        assertEquals(Map.of("stage", "outside"), entry().tags());
+        assertEquals(Map.of("stage", "outside"), StackTags.others(entry().tags()));
     }
 
     private void assertRefused(String template, String action, String granted) {

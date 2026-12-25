@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.DomainResource;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.UserProfileResource;
@@ -427,7 +428,7 @@ public class SageMakerDomainService {
         Map<String, String> tags = target.tags().orElseThrow(() ->
                 new AwsException("ResourceNotFound", "SageMaker resource not found", 400));
         Map<String, String> additions = SageMakerService.tagsFromList(request.path("Tags"));
-        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + tags.size() > 50) {
+        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + SystemTags.counted(tags) > 50) {
             throw SageMakerService.validation("Resource cannot have more than 50 tags");
         }
         tags.putAll(additions);
@@ -692,7 +693,7 @@ public class SageMakerDomainService {
             if (required) {
                 throw SageMakerService.validation("Tags is required");
             }
-        } else if (!tags.isArray() || tags.size() > 50) {
+        } else if (!tags.isArray() || SystemTags.counted(tags) > 50) {
             throw SageMakerService.validation("Tags must contain at most 50 items");
         }
     }

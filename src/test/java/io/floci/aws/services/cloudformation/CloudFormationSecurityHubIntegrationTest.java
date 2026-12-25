@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.AfterEach;
@@ -112,8 +113,8 @@ class CloudFormationSecurityHubIntegrationTest {
         JsonPath hub = get(ACCOUNT, "/accounts");
         assertEquals(!one, hub.getBoolean("AutoEnableControls"));
         assertEquals(one ? "STANDARD_CONTROL" : "SECURITY_CONTROL", hub.getString("ControlFindingGenerator"));
-        assertEquals(Map.of("stage", stage), get(ACCOUNT,
-                "/tags/" + URLEncoder.encode(ARN + "hub/default", StandardCharsets.UTF_8)).getMap("Tags"));
+        assertEquals(Map.of("stage", stage), StackTags.others(get(ACCOUNT,
+                "/tags/" + URLEncoder.encode(ARN + "hub/default", StandardCharsets.UTF_8)).getMap("Tags")));
         assertEquals(List.of(STANDARD), post(ACCOUNT, "/standards/get", "{}")
                 .getList("StandardsSubscriptions.StandardsArn"));
 

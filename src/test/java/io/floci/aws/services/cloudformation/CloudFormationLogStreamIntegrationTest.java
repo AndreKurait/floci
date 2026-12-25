@@ -172,7 +172,7 @@ class CloudFormationLogStreamIntegrationTest {
     }
 
     @Test
-    void deleteStackAfterFailedRollbackCleansBothOwnedStreams() throws Exception {
+    void deleteStackAfterARollbackThatLeftAStreamCleansBoth() throws Exception {
         String originalGroup = createGroup();
         String targetGroup = createGroup();
         String stream = "application";
@@ -182,7 +182,7 @@ class CloudFormationLogStreamIntegrationTest {
                 .when(logsService).deleteLogStream(targetGroup, stream, "us-east-1");
         try {
             updateStack(stack, template(targetGroup, stream, null, false, true));
-            awaitStatus(stack, "UPDATE_ROLLBACK_FAILED");
+            awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(List.of("original event"), messages(originalGroup, stream));
             assertEquals(List.of(stream), streams(targetGroup));
         } finally {
@@ -190,32 +190,29 @@ class CloudFormationLogStreamIntegrationTest {
         }
 
         deleteStack(stack);
-        assertTrue(streams(originalGroup).isEmpty(), "The original stream remains owned after failed rollback");
+        assertTrue(streams(originalGroup).isEmpty(), "The original stream remains owned after the rollback");
         assertTrue(streams(targetGroup).isEmpty(), "The failed replacement still needs cleanup");
     }
 
     @Test
-    void aContinuedRollbackDeletesTheNewStreamAndKeepsTheOriginal() throws Exception {
+    void theUpdateAfterARollbackThatLeftAStreamDeletesThatAndKeepsTheOriginal() throws Exception {
         String originalGroup = createGroup();
         String targetGroup = createGroup();
         String stream = "application";
         String stack = createStack(template(originalGroup, stream, null, false, false), "CREATE_COMPLETE");
         putEvent(originalGroup, stream, "original event");
         doThrow(new AwsException("ServiceUnavailableException", "temporary delete failure", 503))
-                .doThrow(new AwsException("ServiceUnavailableException", "temporary delete failure", 503))
                 .doCallRealMethod().when(logsService).deleteLogStream(targetGroup, stream, "us-east-1");
         updateStack(stack, template(targetGroup, stream, null, false, true));
-        awaitStatus(stack, "UPDATE_ROLLBACK_FAILED");
-        CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
-        assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack).status());
+        awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(List.of("original event"), messages(originalGroup, stream));
         assertEquals(List.of(stream), streams(targetGroup));
 
-        CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        updateStack(stack, CfnUpdates.forceUpdate(template(originalGroup, stream, null, false, false)));
+        awaitStatus(stack, "UPDATE_COMPLETE");
         // Both streams have one name, which is the physical ID, so only the log group tells them apart.
         assertEquals(List.of("original event"), messages(originalGroup, stream));
-        assertTrue(streams(targetGroup).isEmpty(), "The continued rollback deletes the new stream");
+        assertTrue(streams(targetGroup).isEmpty(), "The next update deletes the new stream");
     }
 
     @Test

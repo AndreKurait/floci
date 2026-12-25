@@ -11146,9 +11146,8 @@ def test_a_function_named_alone_is_checked_without_the_version_its_name_ends_in(
 
 def test_the_operations_granted_in_other_accounts_are_the_lambda_guide_s_list_as_it_stands(tmp_path):
     page = tmp_path / "lambda-cross-account-actions.json"
-    page.write_text(json.dumps({"operations": ["GetAlias", "Invoke"], "permissions": ["InvokeFunctionUrl"]}),
-                    encoding="utf-8")
-    assert r.granted_in_other_accounts.__wrapped__(page) == {"lambda:GetAlias", "lambda:Invoke"}
+    page.write_text(json.dumps({"namespace": "guide", "operations": ["GetAlias", "Invoke"]}), encoding="utf-8")
+    assert r.granted_in_other_accounts.__wrapped__(page) == {"guide:GetAlias", "guide:Invoke"}
 
 
 def test_the_actions_granted_are_those_the_listed_operations_are_authorized_as():
@@ -11168,35 +11167,50 @@ def test_the_function_member_is_the_one_the_guide_s_paragraph_names_a_version_or
     assert r.function_member() == "Function"
 
 
+def test_the_function_s_type_is_the_one_its_member_fills_alone():
+    def entries(kind):
+        return {"lambda:GetFunction": {"resources": [{"type": kind, "fill": {"FunctionName": "FunctionName"}}]},
+                "lambda:Invoke": {"resources": [{"type": f"{kind} alias",
+                                                 "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"}}]},
+                "lambda:TagResource": {"resources": [{"types": [kind, "layer"], "arn": "Resource"}]}}
+    assert r.function_kind(entries("function")) == "function"
+    assert r.function_kind(entries("routine")) == "routine"
+    assert r.function_kind({"lambda:TagResource": entries("function")["lambda:TagResource"]}) is None
+    # An operation the guide does not list says nothing of the function.
+    assert r.function_kind({"lambda:PutThing": entries("function")["lambda:GetFunction"]}) is None
+    with pytest.raises(ValueError, match="not one type"):
+        r.function_kind({**entries("function"), "lambda:GetAlias": entries("routine")["lambda:GetFunction"]})
+
+
 def test_a_function_its_function_member_names_is_read_in_its_account_for_an_action_another_account_is_granted():
     aliases = {"action": "lambda:ListAliases", "types": ["function"],
                "resources": [{"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}]}
-    assert r.with_in_its_account(aliases, GRANTED)["resources"] == [
+    assert r.with_in_its_account(aliases, GRANTED, "function")["resources"] == [
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, "inItsAccount": True}]
     # An invocation's alias and version, which its Qualifier names beside the function, are that function's.
     invoke = {"action": "lambda:InvokeFunction", "types": ["function"],
               "resources": [{"type": "function alias", "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"},
                              "arnOf": {"FunctionName": "function"}, "apis": ["rest"]}]}
-    assert r.with_in_its_account(invoke, GRANTED)["resources"] == [
+    assert r.with_in_its_account(invoke, GRANTED, "function")["resources"] == [
         {"type": "function alias", "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"},
          "arnOf": {"FunctionName": "function"}, "inItsAccount": True, "apis": ["rest"]}]
     read = {"action": "lambda:GetFunction", "types": ["function"],
             "resources": [{"types": ["function"], "arn": "FunctionName", "apis": ["rest"]}]}
-    assert r.with_in_its_account(read, GRANTED)["resources"] == [
+    assert r.with_in_its_account(read, GRANTED, "function")["resources"] == [
         {"types": ["function"], "arn": "FunctionName", "inItsAccount": True, "apis": ["rest"]}]
 
 
 def test_the_function_an_arn_of_several_types_may_name_is_read_in_its_account_apart_from_the_others():
     tag = {"action": "lambda:TagResource", "types": ["function", "layer"],
            "resources": [{"types": ["function", "layer"], "arn": "Resource", "apis": ["rest"]}]}
-    assert r.with_in_its_account(tag, GRANTED)["resources"] == [
+    assert r.with_in_its_account(tag, GRANTED, "function")["resources"] == [
         {"types": ["function"], "arn": "Resource", "inItsAccount": True, "apis": ["rest"]},
         {"types": ["layer"], "arn": "Resource", "apis": ["rest"]}]
     # Beside the function its own member names, an ARN of another member is no function the call acts on.
     code = {"action": "lambda:UpdateFunctionCode", "types": ["function"],
             "resources": [{"types": ["function"], "arn": "SourceKMSKeyArn"},
                           {"type": "function", "fill": {"FunctionName": "FunctionName"}}]}
-    assert r.with_in_its_account(code, GRANTED)["resources"] == [
+    assert r.with_in_its_account(code, GRANTED, "function")["resources"] == [
         {"types": ["function"], "arn": "SourceKMSKeyArn"},
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "inItsAccount": True}]
 
@@ -11206,30 +11220,30 @@ def test_an_event_bus_a_member_names_by_its_arn_is_read_in_its_account():
             "arnOf": {"EventBusName": "event-bus"}, "apis": ["json"]}
     named = {"action": "events:PutTargets", "types": ["rule"], "resources": [
         {"types": ["rule"], "arn": "Targets[].Arn", "apis": ["json"]}, rule]}
-    assert r.with_in_its_account(named, GRANTED)["resources"] == [
+    assert r.with_in_its_account(named, GRANTED, "function")["resources"] == [
         {"types": ["rule"], "arn": "Targets[].Arn", "apis": ["json"]},
         {"type": "rule", "fill": {"EventBusName": "EventBusName", "RuleName": "Name"},
          "arnOf": {"EventBusName": "event-bus"}, "inItsAccount": True, "apis": ["json"]}]
     # A bus its request names by its name alone, and a member of another service's of the same kind, stay as they were.
     deleted = {"action": "events:DeleteEventBus", "types": ["event-bus"],
                "resources": [{"type": "event-bus", "fill": {"EventBusName": "Name"}}]}
-    assert r.with_in_its_account(deleted, GRANTED) == deleted
+    assert r.with_in_its_account(deleted, GRANTED, "function") == deleted
     other = {"action": "schemas:PutTargets", "types": ["rule"], "resources": [rule]}
-    assert r.with_in_its_account(other, GRANTED) == other
+    assert r.with_in_its_account(other, GRANTED, "function") == other
 
 
 def test_a_resource_of_an_action_the_guide_lists_not_or_of_another_member_is_as_it_was():
     versions = {"action": "lambda:UpdateFunctionConfiguration", "types": ["function"],
                 "resources": [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]}
-    assert r.with_in_its_account(versions, GRANTED) == versions
+    assert r.with_in_its_account(versions, GRANTED, "function") == versions
     # A topic is checked as the caller's of its name too: no vendored page says which member names it.
     publish = {"action": "sns:Publish", "types": ["topic"], "resources": [{"types": ["topic"], "arn": "TopicArn"}]}
-    assert r.with_in_its_account(publish, GRANTED) == publish
+    assert r.with_in_its_account(publish, GRANTED, "function") == publish
     # Another member of a granted action names nothing.
     other = {"action": "lambda:GetFunction", "types": ["function"],
              "resources": [{"type": "function", "fill": {"FunctionName": "Name"}}]}
-    assert r.with_in_its_account(other, GRANTED) == other
-    assert r.with_in_its_account(None, GRANTED) is None
+    assert r.with_in_its_account(other, GRANTED, "function") == other
+    assert r.with_in_its_account(None, GRANTED, "function") is None
 
 
 # Each operation the generated table reads in the account its resource's ARN names (`inItsAccount`), with the test
@@ -12319,6 +12333,15 @@ def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_pat
         "https://a and https://b and the pages they link to no longer give what ordered.json holds for a: run "
         "fetch_a.py"]
     assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
+
+
+def test_every_fetcher_of_a_vendored_source_gives_its_pages():
+    # `--verify` alone calls it, online, so a fetcher without it would stop every later check of the file there.
+    tables = {name: value for name, value in vars(r).items() if name.endswith("_FETCHERS")}
+    assert "PERMISSION_FETCHERS" in tables
+    assert [(name, key) for name, fetchers in tables.items() for key, fetcher in fetchers.items()
+            if not callable(getattr(fetcher, "fetch_all", None))] == []
+
 
 RECORD_STATEMENTS = [
     {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",

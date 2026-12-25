@@ -279,9 +279,8 @@ class CloudFormationElbV2SubnetUpdateIntegrationTest {
 
     /**
      * ResourcesToSkip leaves a skipped resource as the failed update left it. Skipping only the load
-     * balancer keeps it on the added subnet, so that subnet still cannot be deleted. Skipping the
-     * subnet as well completes the rollback with both left in place, and the stack still deletes
-     * cleanly, load balancer first.
+     * balancer keeps it on the added subnet, so that subnet still cannot be deleted. That completes
+     * the rollback with both left in place, and the stack still deletes cleanly, load balancer first.
      */
     @Test
     void continueUpdateRollbackWithResourcesToSkipLeavesTheSkippedLoadBalancerOnTheAddedSubnet() {
@@ -296,11 +295,9 @@ class CloudFormationElbV2SubnetUpdateIntegrationTest {
             assertEquals(1, addedSubnet.size());
 
             CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH, "Alb");
-            CfnStackWaits.StackState stillFailed = CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED");
-            assertTrue(stillFailed.reason().contains("SubnetC"), stillFailed.reason());
-
-            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH, "SubnetC");
             CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+            request(CFN_AUTH, "DescribeStackResource", "StackName", stack, "LogicalResourceId", "SubnetC")
+                    .statusCode(200).body(containsString("<ResourceStatus>DELETE_FAILED</ResourceStatus>"));
             assertEquals(Set.of(created.get("SubnetA"), addedSubnet.iterator().next()),
                     Set.copyOf(loadBalancerSubnets(created.get("Alb"))));
             assertEquals(3, vpcSubnets(created.get("Vpc")).size());

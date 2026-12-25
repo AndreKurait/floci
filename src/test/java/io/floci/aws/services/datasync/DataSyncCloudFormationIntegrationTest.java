@@ -5,6 +5,7 @@ import io.floci.aws.services.datasync.model.DataSyncLocation;
 import io.floci.aws.services.datasync.model.DataSyncTask;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -91,7 +92,7 @@ class DataSyncCloudFormationIntegrationTest {
         assertEquals("/" + value, transfer.getExcludes().at("/0/Value").asString());
         assertEquals("one".equals(value) ? 1048576 : 2097152, transfer.getOptions().path("BytesPerSecond").asInt());
         for (String arn : new String[] {agent, share, task}) {
-            assertEquals(Map.of("Owner", value), dataSync.listTagsForResource(arn));
+            assertEquals(Map.of("Owner", value), StackTags.others(dataSync.listTagsForResource(arn)));
         }
     }
 

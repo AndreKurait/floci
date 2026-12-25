@@ -41,6 +41,7 @@ public class NeptuneCluster {
     private String replicationSourceIdentifier;
     private Double serverlessV2MinCapacity;
     private Double serverlessV2MaxCapacity;
+    private String networkType = "IPV4";
     private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Instant createdAt;
 
@@ -160,6 +161,9 @@ public class NeptuneCluster {
 
     public Double getServerlessV2MaxCapacity() { return serverlessV2MaxCapacity; }
     public void setServerlessV2MaxCapacity(Double serverlessV2MaxCapacity) { this.serverlessV2MaxCapacity = serverlessV2MaxCapacity; }
+
+    public String getNetworkType() { return networkType; }
+    public void setNetworkType(String networkType) { this.networkType = networkType; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) {

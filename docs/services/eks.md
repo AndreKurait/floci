@@ -534,7 +534,9 @@ nothing is refused with `InvalidRequestException` ("No changes needed for EKS Au
 
 In CloudFormation, `AWS::EKS::Cluster` creates its cluster with `ComputeConfig`, `StorageConfig` and
 `KubernetesNetworkConfig.ElasticLoadBalancing`, and an update changes them in place through `UpdateClusterConfig`:
-a property the template drops is read as disabled, and a stack rollback puts the configuration before back.
+a property the template drops is read as disabled, and a stack rollback puts the configuration before back. The access
+entry that the update had EKS make for the node role goes with the rollback, unless it was changed since; one that the
+role had before stays.
 
 With IAM enforcement on, `CreateCluster` checks `iam:PassRole` on the cluster role, passed to
 `eks.amazonaws.com`, and on the node role, passed to `ec2.amazonaws.com`, the service its trust policy names. A

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -8,14 +9,17 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
@@ -800,6 +804,88 @@ class RequestChecksTest {
                 "the Resource Groups Tagging API does not tag the resource type of " + object), reasons);
     }
 
+    /**
+     * What a tagging API page says a type also needs on one side is checked beside the type's own action there: the
+     * read of a Glue connection to untag it, which no page says a tag needs; and the FailureInfo page's example of an
+     * alarm is CloudWatch's own action, with the tags of the request.
+     */
+    @Test
+    void aTaggingApiWriteIsCheckedForWhatAPageSaysTheTypeNeedsOnThatSide() throws Exception {
+        String connection = "arn:aws:glue:us-east-1:000000000000:connection/c1";
+        String alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:a1";
+        String arns = "\"ResourceARNList\":[\"" + connection + "\",\"" + alarm + "\"]";
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
+        Map<String, List<String>> untagged = Map.of("aws:TagKeys", List.of("team"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("glue:TagResource", connection, tagged, null, "tag " + connection,
+                                null),
+                        new RequestChecks.Check("cloudwatch:TagResource", alarm, tagged, null, "tag " + alarm, null)),
+                checks("tag:TagResources", "{" + arns + ",\"Tags\":{\"team\":\"a\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("glue:UntagResource", connection, untagged, null,
+                                "untag " + connection, null),
+                        new RequestChecks.Check("glue:GetConnection", connection, Map.of()),
+                        new RequestChecks.Check("cloudwatch:UntagResource", alarm, untagged, null, "untag " + alarm,
+                                null)),
+                checks("tag:UntagResources", "{" + arns + ",\"TagKeys\":[\"team\"]}"));
+    }
+
+    /**
+     * The role path reads a write's members as its handler does ({@link TaggingApiMembers}): a list given as an object,
+     * or tags given as an array, is a member the handler answers as missing, so it names nothing to check either. Tags
+     * given as an array give no key: each resource is still checked for its tagging action, with no
+     * {@code aws:RequestTag} key and an empty {@code aws:TagKeys}.
+     */
+    @Test
+    void aTaggingApiWritesMembersOfAnotherShapeNameNothingAsTheHandlerReadsThem() throws Exception {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:q1";
+        Map<String, List<String>> none = Map.of("aws:TagKeys", List.of());
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of())),
+                checks("tag:TagResources", "{\"ResourceARNList\":{\"a\":\"" + queue + "\"},"
+                        + "\"Tags\":{\"team\":\"a\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:UntagQueue", queue, none, null, "untag " + queue, null)),
+                checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + queue + "\"],"
+                        + "\"TagKeys\":{\"k\":\"team\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:TagQueue", queue, none, null, "tag " + queue, null)),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"Tags\":[\"team\"]}"));
+        assertNull(TaggingApiMembers.tagsOrNull(MAPPER.readTree("[\"team\"]")));
+        assertEquals(Map.of("team", "a"), TaggingApiMembers.tagsOrNull(MAPPER.readTree("{\"team\":\"a\"}")));
+        assertNull(TaggingApiMembers.stringsOrNull(MAPPER.readTree("{\"k\":\"v\"}")));
+    }
+
+    /**
+     * The tagging API writes the role path checks are exactly the operations whose generated per-entry rows name a
+     * side of the tagging API action table, each read from the members its row names, taken here from the vendored file
+     * itself. A regeneration that dropped TagResources' or UntagResources' row would leave its role-path calls with no
+     * per-resource check, so the two are pinned as well.
+     */
+    @Test
+    void theTaggingApiWritesAreTheGeneratedByResourceTypeRows() throws Exception {
+        Map<String, List<IamAuthorizedActions.TaggingWrite>> generated = new TreeMap<>();
+        try (InputStream in = RequestChecksTest.class.getClassLoader()
+                .getResourceAsStream("aws/iam-authorized-actions.json")) {
+            MAPPER.readTree(in).path("perEntry").properties().forEach(namespace -> namespace.getValue().properties()
+                    .forEach(operation -> {
+                        List<IamAuthorizedActions.TaggingWrite> writes = new ArrayList<>();
+                        operation.getValue().forEach(row -> {
+                            if (row.has("byResourceType")) {
+                                writes.add(new IamAuthorizedActions.TaggingWrite(
+                                        TaggingApiActions.Side.of(row.path("byResourceType").asString()),
+                                        row.path("resources").asString(null), row.path("tags").asString(null),
+                                        row.path("tagKeys").asString(null)));
+                            }
+                        });
+                        if (!writes.isEmpty()) {
+                            generated.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(writes));
+                        }
+                    }));
+        }
+        assertEquals(generated, new TreeMap<>(RequestChecks.TAGGING_API_WRITES));
+        assertEquals(Set.of("tag:TagResources", "tag:UntagResources"), RequestChecks.TAGGING_API_WRITES.keySet());
+    }
+
     /** An operation the request-resource table does not read needs nothing here. */
     @Test
     void anOperationTheTableDoesNotReadNeedsNothing() throws Exception {
@@ -817,6 +903,34 @@ class RequestChecksTest {
                         Map.of("iam:PassedToService", List.of("lambda.amazonaws.com")))),
                 RequestChecks.ofPassedRoles("lambda:CreateFunction", SentRequest.json(body), "aws", "us-east-1",
                         "000000000000", new PassedRoleLookups(null, List.of())));
+    }
+
+    // Catches: a service or a stack acting for its caller handing out a network connector unasked.
+    @Test
+    void theNetworkConnectorsARequestPassesAreCheckedWithItsRoles() throws Exception {
+        String role = "arn:aws:iam::000000000000:role/build";
+        String connector = "arn:aws:lambda:us-east-1:000000000000:network-connector:nc-0123456789abcdef0:1";
+        String managed = "arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:";
+        RequestChecks.Check passedRole = new RequestChecks.Check("iam:PassRole", role,
+                Map.of("iam:PassedToService", List.of("lambda.amazonaws.com")));
+
+        assertEquals(List.of(passedRole, passesConnector(managed + "INTERNET_EGRESS")), passedBy(
+                "lambda:CreateMicrovmImage", "{\"buildRoleArn\":\"" + role + "\",\"egressNetworkConnectors\":[]}"));
+        assertEquals(List.of(passedRole, passesConnector(connector)), passedBy("lambda:CreateMicrovmImage",
+                "{\"buildRoleArn\":\"" + role + "\",\"egressNetworkConnectors\":[\"" + connector + "\"]}"));
+        assertEquals(List.of(passesConnector(connector), passesConnector(managed + "HTTP_INGRESS")),
+                checks("lambda:RunMicrovm", "{\"imageIdentifier\":\"arn:aws:lambda:us-east-1:000000000000:"
+                        + "microvm-image:web\",\"egressNetworkConnectors\":[\"" + connector + "\"]}").stream()
+                        .filter(check -> check.action().equals("lambda:PassNetworkConnector")).toList());
+    }
+
+    private static RequestChecks.Check passesConnector(String arn) {
+        return new RequestChecks.Check("lambda:PassNetworkConnector", arn, Map.of());
+    }
+
+    private static List<RequestChecks.Check> passedBy(String operation, String body) throws Exception {
+        return RequestChecks.ofPassedRoles(operation, SentRequest.json(MAPPER.readTree(body)), "aws", "us-east-1",
+                "000000000000", new PassedRoleLookups(null, List.of()));
     }
 
     /** An operation the table does not hold would read as passing no role. */

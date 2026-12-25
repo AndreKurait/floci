@@ -255,7 +255,7 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     @Test
-    void failedReplacementCleanupRemainsOwnedAndTrackedForRetry() throws Exception {
+    void aReplacementThatCannotBeDeletedEitherIsLeftToTheCleanup() throws Exception {
         when(ec2.describeSecurityGroups("us-east-1", List.of("sg-old"), List.of(), Map.of()))
                 .thenReturn(List.of(group("sg-old", "old", "web tier", "vpc-1")));
         when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
@@ -271,9 +271,7 @@ class Ec2SecurityGroupCfnProvisionerTest {
                 () -> provisioner.provision(r, inlineIngress(), ctx("sg-old"))));
 
         assertEquals(List.of(cleanupFailure), List.of(failure.getSuppressed()));
-        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
-        assertTrue(r.getAttributes().get(CfnRollback.REPLACEMENT_CLEANUP_ATTR).contains("sg-new"));
-        assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains("still in use"));
+        ProvisionContexts.assertLeftToTheCleanup(r, "sg-new");
         verify(ec2, never()).deleteSecurityGroup("us-east-1", "sg-old");
     }
 

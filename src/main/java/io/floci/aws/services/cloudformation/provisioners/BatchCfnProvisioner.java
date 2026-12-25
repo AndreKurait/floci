@@ -110,31 +110,19 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Undoes a Batch update when a later resource fails the same stack update. A replacement is
      * undone through the cleanup record, which points the resource back at the prior entity and
-     * deletes the one this update created. Otherwise the update was in place, and the snapshot
-     * taken before the mutating call is replayed through the same update call that changed it.
+     * deletes the one this update created. Otherwise the update was in place, and the resource is
+     * given back what the snapshot taken before the mutating call has.
      *
      * <p>The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
      * place for the next attempt rather than reporting a rollback that never happened. A resource
      * this update never touched carries no snapshot and answers false, so the engine keeps
      * reporting honestly instead of claiming a rollback it did not perform.
      *
-     * <p><strong>Known limitation, compute environments only.</strong> The restore is exact for
-     * every value the environment already carried, and cannot remove one the failed update
-     * introduced. A {@code serviceRole}, a {@code computeResources} key, or a {@code context},
-     * {@code unmanagedvCpus}, {@code updatePolicy}, {@code ecsSettings} or {@code eksConfiguration}
-     * that was absent before the update is absent from the snapshot too, so the restore call simply
-     * omits it, and UpdateComputeEnvironment leaves an omitted field alone and merges
-     * {@code computeResources} rather than replacing it. The value therefore survives a rollback
-     * the stack reports as successful.
+     * <p>A compute environment is given back what it had directly: UpdateComputeEnvironment has no way to take away a
+     * setting that only the failed update gave it, such as a {@code serviceRole} or {@code unmanagedvCpus}. The page of
+     * the action does not say whether such a setting stays when CloudFormation rolls back.
      *
-     * <p>This is not a gap that can be closed here. UpdateComputeEnvironment is the only way to
-     * put the environment back, and its request shape has no removal: every member other than
-     * {@code computeEnvironment} is an optional set-value, and the partial-merge semantics are
-     * AWS's own. Recorded rather than worked around, in the way
-     * {@code CognitoCfnProvisioner} records its own in-place rollback limitation, and pinned by
-     * {@code BatchCfnProvisionerTest.aRollbackCannotRemoveAValueTheFailedUpdateAdded}.
-     *
-     * <p>Job queues are not affected: {@code updateJobQueue} assigns
+     * <p>A job queue is put back by the update call: {@code updateJobQueue} assigns
      * {@code computeEnvironmentOrder}, {@code jobStateTimeLimitActions} and
      * {@code serviceEnvironmentOrder} wholesale rather than merging them, and {@code state} and
      * {@code priority} are always present, so that restore is exact. A scheduling policy cannot
@@ -164,12 +152,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private void restoreSnapshot(StackResource resource, JsonNode snapshot) {
         String priorId = JsonNodes.asText(snapshot.path("physicalId"), null);
         switch (JsonNodes.asText(snapshot.path("type"), "")) {
-            case "AWS::Batch::ComputeEnvironment" -> {
-                ObjectNode update = JsonNodeFactory.instance.objectNode();
-                update.put("computeEnvironment", priorId);
-                copySnapshotted(update, snapshot, COMPUTE_ENVIRONMENT_UPDATABLE);
-                batchService.updateComputeEnvironment(update);
-            }
+            case "AWS::Batch::ComputeEnvironment" -> batchService.restoreComputeEnvironment(priorId, snapshot);
             case "AWS::Batch::JobQueue" -> {
                 ObjectNode update = JsonNodeFactory.instance.objectNode();
                 update.put("jobQueue", priorId);

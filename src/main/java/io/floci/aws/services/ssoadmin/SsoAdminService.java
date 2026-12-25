@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -627,7 +628,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         Map<String, String> updated = new LinkedHashMap<>(resourceTagOverrides.get(resourceArn)
                 .orElseGet(resource::tags));
         updated.putAll(requestedTags);
-        if (updated.size() > 75) {
+        if (SystemTags.counted(updated) > 75) {
             throw quota("A resource can have at most 75 tags.");
         }
         resourceTagOverrides.put(resourceArn, updated);
@@ -2786,7 +2787,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         if (node == null || node.isNull()) {
             return tags;
         }
-        if (!node.isArray() || node.size() > 75) {
+        if (!node.isArray() || SystemTags.counted(node) > 75) {
             throw validation("Tags must contain at most 75 entries.");
         }
         for (JsonNode tag : node) {
@@ -2798,7 +2799,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
             String value = valueNode != null && valueNode.isString() ? valueNode.stringValue(null) : null;
             if (key.length() > 128 || !TAG_VALUE.matcher(key).matches()
                     || value == null || value.length() > 256 || !TAG_VALUE.matcher(value).matches()
-                    || key.regionMatches(true, 0, "aws:", 0, 4)) {
+                    || key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)) {
                 throw validation("Tag key or value is invalid.");
             }
             if (tags.putIfAbsent(key, value) != null) {

@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -61,6 +62,36 @@ class LambdaMicrovmImageRequestFieldsIntegrationTest {
                 .body("environmentVariables.STAGE", equalTo("created"))
                 .body("additionalOsCapabilities", contains("ALL"))
                 .body("cpuConfigurations[0].architecture", equalTo("ARM_64"));
+    }
+
+    @Test
+    void eachVersionReturnsTheHooksMemoryLogStreamAndDescriptionItWasBuiltWith() {
+        String name = create("""
+                ,"description":"first build",
+                 "resources":[{"minimumMemoryInMiB":512}],
+                 "logging":{"cloudWatch":{"logGroup":"/aws/lambda-microvms/image-fields","logStream":"builds"}},
+                 "hooks":{"port":9000,
+                          "microvmHooks":{"run":"ENABLED","runTimeoutInSeconds":30,"suspend":"DISABLED"},
+                          "microvmImageHooks":{"ready":"ENABLED","readyTimeoutInSeconds":600}}
+                """);
+        given().contentType("application/json").body(updateBody(",\"description\":\"second build\""))
+                .when().put(IMAGES + "/" + name).then().statusCode(200)
+                .body("resources[0].minimumMemoryInMiB", equalTo(2048))
+                .body("hooks", nullValue());
+
+        given().when().get(IMAGES + "/" + name + "/versions/1.0").then().statusCode(200)
+                .body("description", equalTo("first build"))
+                .body("resources", equalTo(List.of(Map.of("minimumMemoryInMiB", 512))))
+                .body("logging.cloudWatch.logStream", equalTo("builds"))
+                .body("hooks.port", equalTo(9000))
+                .body("hooks.microvmHooks", equalTo(
+                        Map.of("run", "ENABLED", "runTimeoutInSeconds", 30, "suspend", "DISABLED")))
+                .body("hooks.microvmImageHooks", equalTo(Map.of("ready", "ENABLED", "readyTimeoutInSeconds", 600)));
+        given().when().get(IMAGES + "/" + name + "/versions/2.0").then().statusCode(200)
+                .body("description", equalTo("second build"))
+                .body("resources", equalTo(List.of(Map.of("minimumMemoryInMiB", 2048))))
+                .body("logging", nullValue())
+                .body("hooks", nullValue());
     }
 
     @Test

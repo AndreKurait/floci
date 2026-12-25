@@ -1007,6 +1007,7 @@ class CloudFormationEventBusIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stackName);
     }
 
+    /** The tags of the bus but for those CloudFormation gives it. */
     private Map<String, String> busTags(String busArn) {
         List<Map<String, String>> tags = callEventBridge("AWSEvents.ListTagsForResource",
                 "{\"ResourceARN\":\"" + busArn + "\"}", 200).getList("Tags");
@@ -1014,6 +1015,7 @@ class CloudFormationEventBusIntegrationTest {
         for (Map<String, String> tag : tags) {
             byKey.put(tag.get("Key"), tag.get("Value"));
         }
+        byKey.keySet().removeIf(key -> key.startsWith("aws:"));
         return byKey;
     }
 
@@ -1101,10 +1103,10 @@ class CloudFormationEventBusIntegrationTest {
         String[][] cases = {
                 {"reserved-lower", """
                         [{"Key":"aws:reserved","Value":"value"}]
-                        """, "reserved aws: prefix"},
+                        """, "aws: prefixed tag key names are not allowed for external use."},
                 {"reserved-upper", """
                         [{"Key":"AWS:reserved","Value":"value"}]
-                        """, "reserved aws: prefix"},
+                        """, "aws: prefixed tag key names are not allowed for external use."},
                 {"invalid-key", """
                         [{"Key":"bad*key","Value":"value"}]
                         """, "Key contains unsupported characters"},

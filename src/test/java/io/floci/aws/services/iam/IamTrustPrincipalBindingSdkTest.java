@@ -436,7 +436,6 @@ class IamTrustPrincipalBindingSdkTest {
         private final String path = "/trust-sdk/" + marker + "/";
         private final List<Tag> tags = List.of(Tag.builder().key("audit-owner").value(marker).build());
         private final Set<String> roles = new LinkedHashSet<>();
-        private final Set<String> cfnRoles = new LinkedHashSet<>();
         private final Set<String> users = new LinkedHashSet<>();
         private final Map<String, String> ids = new LinkedHashMap<>();
         private final Map<String, String> rolePartitions = new LinkedHashMap<>();
@@ -495,7 +494,6 @@ class IamTrustPrincipalBindingSdkTest {
         private ObjectNode cfnRole(ObjectNode resources, String logical, String label) {
             String roleName = name(label);
             ownRole(roleName);
-            cfnRoles.add(roleName);
             return resources.putObject(logical).put("Type", "AWS::IAM::Role").putObject("Properties")
                     .put("RoleName", roleName).put("Path", path);
         }
@@ -651,7 +649,7 @@ class IamTrustPrincipalBindingSdkTest {
             assertEquals(path, value.path());
             assertEquals("arn:" + rolePartitions.getOrDefault(name, "aws") + ":iam::"
                     + ACCOUNT + ":role" + path + name, value.arn());
-            assertEquals(cfnRoles.contains(name) ? List.of() : tags, value.tags());
+            assertEquals(tags, value.tags());
             assertTrue(roles.contains(name));
             String previous = ids.putIfAbsent("role:" + name, value.roleId());
             if (previous != null) {

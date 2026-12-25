@@ -11,6 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -127,6 +128,12 @@ public class IamUserToGroupAdditionCfnProvisioner implements CfnResourceProvisio
             r.getAttributes().put(GROUP_ATTR, membership.groupName());
             r.getAttributes().put(USER_ATTR_PREFIX + membership.userName(), membership.userName());
         }
+        CfnWrittenPolicy.claim(r.getAttributes(), recorded(r).stream()
+                .map(IamUserToGroupAdditionCfnProvisioner::claimKey).toList(), null);
+    }
+
+    private static String claimKey(Membership membership) {
+        return "iam:Member:" + membership.groupName() + ":" + membership.userName();
     }
 
     private static void write(ArrayNode list, Iterable<Membership> memberships) {
@@ -147,6 +154,18 @@ public class IamUserToGroupAdditionCfnProvisioner implements CfnResourceProvisio
     @Override
     public void delete(StackResource resource, String region) {
         recorded(resource).forEach(this::remove);
+    }
+
+    /**
+     * What a rollback could not delete is one more addition than the template has. It leaves the members that another
+     * addition has declared since, which found them in the group.
+     */
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        List<Map<String, String>> claims = resource.getAttributes().containsKey(CfnRollback.UNDELETED_CREATE_ATTR)
+                ? CfnWrittenPolicy.attributesOf(peers) : List.of();
+        recorded(resource).stream().filter(membership -> !CfnWrittenPolicy.isClaimed(claims, claimKey(membership)))
+                .forEach(this::remove);
     }
 
     @Override

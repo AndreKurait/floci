@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
@@ -124,7 +125,8 @@ class CloudFormationUnchangedSettingsIamIntegrationTest extends CloudFormationEn
 
         String retagged = template.replace("\"red\"", "\"blue\"");
         deploy("UpdateStack", caller(STACKS_ONLY, allow("cognito-idp:TagResource")), retagged, "UPDATE_COMPLETE");
-        assertEquals(Map.of("team", "blue"), cognito("DescribeUserPool", pool).getMap("UserPool.UserPoolTags"));
+        assertEquals(Map.of("team", "blue"),
+                StackTags.others(cognito("DescribeUserPool", pool).getMap("UserPool.UserPoolTags")));
         assertEquals(outside, poolSettings(pool));
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow("cognito-idp:UpdateUserPool")),

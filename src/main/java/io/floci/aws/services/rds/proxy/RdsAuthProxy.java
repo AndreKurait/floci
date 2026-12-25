@@ -396,8 +396,7 @@ public class RdsAuthProxy {
                 // connection is admitted before it takes one of the proxy's connection permits.
                 Thread.ofVirtual().name("rds-proxy-conn-" + instanceId)
                         .start(() -> {
-                            if (!admission.admits(client.getLocalAddress(), client.getLocalPort(),
-                                    client.getInetAddress())) {
+                            if (!admission.admits(client)) {
                                 closeQuietly(client);
                                 return;
                             }

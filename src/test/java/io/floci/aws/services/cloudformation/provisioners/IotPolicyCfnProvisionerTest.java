@@ -258,7 +258,7 @@ class IotPolicyCfnProvisionerTest {
     }
 
     @Test
-    void policyReplacementReportsARollbackFailureWhenTheNewPolicyCannotBeRemoved() throws Exception {
+    void aReplacementThatCannotBeDeletedEitherIsLeftToTheCleanup() throws Exception {
         when(iot.createPolicy("renamed", DOCUMENT, REGION)).thenReturn(policy("renamed", DOCUMENT));
         doThrow(new AwsException("InternalFailureException", "tagging failed", 500)).when(iot).tagResource(eq(RENAMED_ARN), any());
         doThrow(new AwsException("InternalFailureException", "storage", 500)).when(iot).deletePolicy("renamed", REGION);
@@ -270,7 +270,7 @@ class IotPolicyCfnProvisionerTest {
 
         assertEquals("InternalFailureException", e.getErrorCode());
         assertEquals(1, e.getSuppressed().length);
-        assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains("renamed"));
+        ProvisionContexts.assertLeftToTheCleanup(r, "renamed");
     }
 
     @Test

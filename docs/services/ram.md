@@ -102,9 +102,13 @@ A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFo
   org-based sharing, and neither does an account principal once organization sharing is
   enabled. `AcceptResourceShareInvitation`/`RejectResourceShareInvitation` are receiver-only
   (`OperationNotPermittedException` otherwise) and terminal once accepted or rejected
-  (`ResourceShareInvitationAlready{Accepted,Rejected}Exception` on a repeat call); floci does
-  not model time-based `EXPIRED` transitions, or what happens to an invitation after its share
-  is deleted. `GetResourceShareInvitations` only returns invitations the caller received, not
+  (`ResourceShareInvitationAlready{Accepted,Rejected}Exception` on a repeat call). An account taken off
+  a share keeps no invitation to it but a rejected one: an open one answers
+  `ResourceShareInvitationArnNotFoundException`. Added again, by `AssociateResourceShare` or by the
+  rollback of a stack update that took it off, it is invited anew and uses the share once it accepted
+  that invitation, whatever it accepted before; AWS's pages don't describe an account added again.
+  floci does not model time-based `EXPIRED` transitions, or what happens to an invitation after its
+  share is deleted. `GetResourceShareInvitations` only returns invitations the caller received, not
   ones it sent, matching the API reference ("invitations that you have received"). A
   syntactically invalid ARN passed to any of the three fails with `MalformedArnException`.
 - With `allowExternalPrincipals` false, `CreateResourceShare` and `AssociateResourceShare` refuse a principal outside the

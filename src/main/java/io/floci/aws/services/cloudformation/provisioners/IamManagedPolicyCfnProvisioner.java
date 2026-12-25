@@ -262,10 +262,12 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } catch (RuntimeException failure) {
-            restoreOnUpdateFailure(failure, r, policyArn, changes, inPlaceUpdate);
-            if (change.replaces() && r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+            if (!change.replaces()) {
+                restoreOnUpdateFailure(failure, r, policyArn, changes, inPlaceUpdate);
+            } else if (!undo(failure, r, policyArn, changes, null)) {
                 ReplacementCleanup.recordOrphan(r, policyArn, TYPE, ctx.region());
-                ReplacementCleanup.retryOrphan(r, policyArn);
+                Throwable[] undone = failure.getSuppressed();
+                CfnRollback.reportLeftover(ctx, policyArn, undone[undone.length - 1]);
             }
             throw failure;
         }

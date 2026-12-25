@@ -6,6 +6,7 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.AfterEach;
@@ -136,7 +137,7 @@ class CloudFormationEventsV2SubscriberIntegrationTest {
             assertEquals(8, events.describeEventBus(request -> request.eventBusArn(busArn)).storageConfiguration()
                     .retentionPeriodInDays());
             assertEquals(Map.of("team", "outside"),
-                    events.listTagsForResource(request -> request.resourceArn(busArn)).tags());
+                    StackTags.others(events.listTagsForResource(request -> request.resourceArn(busArn)).tags()));
 
             events.updateEventBus(request -> request.eventBusArn(busArn).description("outside"));
             String tagged = described.replace("\"Value\":\"orders\"", "\"Value\":\"billing\"");
@@ -144,7 +145,7 @@ class CloudFormationEventsV2SubscriberIntegrationTest {
             updateStack(stack, tagged);
             awaitStatus(stack, "UPDATE_COMPLETE");
             assertEquals(Map.of("team", "billing"),
-                    events.listTagsForResource(request -> request.resourceArn(busArn)).tags());
+                    StackTags.others(events.listTagsForResource(request -> request.resourceArn(busArn)).tags()));
             assertEquals("outside", events.describeEventBus(request -> request.eventBusArn(busArn)).description());
         }
     }

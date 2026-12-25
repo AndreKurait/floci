@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import software.amazon.awssdk.services.ecs.model.CapacityProvider;
 import software.amazon.awssdk.services.ecs.model.CapacityProviderStatus;
 import software.amazon.awssdk.services.ecs.model.CapacityProviderUpdateStatus;
 import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
+import software.amazon.awssdk.services.ecs.model.Tag;
 
 import java.util.List;
 
@@ -161,7 +163,8 @@ class CloudFormationEcsCapacityIntegrationTest {
             CapacityProvider recreated = ecs.describeCapacityProviders(
                     request -> request.capacityProviders(name).includeWithStrings("TAGS")).capacityProviders().getFirst();
             assertThat(recreated.statusAsString(), equalTo("ACTIVE"));
-            assertThat(recreated.tags().getFirst().value(), equalTo("after"));
+            assertThat(StackTags.others(recreated.tags(), Tag::key),
+                    equalTo(List.of(Tag.builder().key("owner").value("after").build())));
             ecs.deleteCapacityProvider(request -> request.capacityProvider(name));
         } finally {
             CfnStackWaits.deleteStack(stack, CFN_AUTH);

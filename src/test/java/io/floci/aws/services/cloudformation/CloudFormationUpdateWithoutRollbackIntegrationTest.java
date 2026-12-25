@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.cloudformation.model.Tag;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.Parameter;
+import software.amazon.awssdk.services.ssm.model.ResourceTypeForTagging;
 
 import java.time.Duration;
 import java.util.List;
@@ -213,6 +214,24 @@ class CloudFormationUpdateWithoutRollbackIntegrationTest {
         stack.update(template(parameter("Good", "d")), "UPDATE_COMPLETE");
     }
 
+    /** The one that succeeded has the tags the stack has now, and the one that failed those it had. */
+    @Test
+    void rollbackStackGivesTheResourcesTheTagsOfThen() {
+        stack.create(template(parameter("Good", "a"), parameter("Bad", "a", "Good")), Map.of("team", "one"));
+        cloudFormation().updateStack(request -> request.stackName(stack.name()).disableRollback(true)
+                .templateBody(template(parameter("Good", "b"), parameter("Bad", "b" + MISMATCH, "Good")))
+                .tags(Tag.builder().key("team").value("two").build(), Tag.builder().key("zone").value("a").build()));
+        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_FAILED");
+        assertEquals(Map.of("team", "two", "zone", "a"), tags("Good"));
+        assertEquals(Map.of("team", "one"), tags("Bad"));
+
+        cloudFormation().rollbackStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(Map.of("team", "one"), tags("Good"));
+        assertEquals(Map.of("team", "one"), tags("Bad"));
+    }
+
     @Test
     void rollbackStackGoesBackToTheParameterStoresValueOfThen() {
         SsmClient ssm = stack.client(SsmClient.builder());
@@ -281,6 +300,14 @@ class CloudFormationUpdateWithoutRollbackIntegrationTest {
         SsmClient ssm = stack.client(SsmClient.builder());
         return List.of(resources).stream().map(name -> ssm.getParameter(request -> request.name(
                 resource(name).physicalResourceId())).parameter().value()).toList();
+    }
+
+    /** The tags of a parameter but those CloudFormation gives itself. */
+    private Map<String, String> tags(String parameter) {
+        return stack.client(SsmClient.builder()).listTagsForResource(request -> request
+                .resourceType(ResourceTypeForTagging.PARAMETER).resourceId(resource(parameter).physicalResourceId()))
+                .tagList().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(tag -> tag.key(), tag -> tag.value()));
     }
 
     private Map<String, String> statuses() {

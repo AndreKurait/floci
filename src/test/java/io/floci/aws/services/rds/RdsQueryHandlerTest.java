@@ -601,6 +601,20 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_showsAClustersMemberInTheClustersGroupsWhateverItsRequestNamed() {
+        DbInstance member = makeInstance("member");
+        member.setDbClusterIdentifier("orders");
+        member.setVpcSecurityGroupIds(List.of("sg-of-its-request"));
+        when(service.listDbInstances(null, null)).thenReturn(List.of(member));
+        when(service.defaultVpcSecurityGroupIds(member)).thenReturn(List.of("sg-of-the-cluster"));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<VpcSecurityGroupId>sg-of-the-cluster</VpcSecurityGroupId>"), body);
+        assertFalse(body.contains("sg-of-its-request"), body);
+    }
+
+    @Test
     void describeDbInstances_reportsIncompatibleParametersWhenTheDatabaseRefusedItsGroup() {
         DbInstance refused = makeInstance("refused");
         DbInstance rebooting = makeInstance("rebooting");

@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The settings a global table's template gives the table in the stack's Region, on create, update and rollback. */
@@ -77,7 +78,7 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
 
         assertFalse(table().deletionProtectionEnabled());
         assertEquals("STANDARD", table().tableClassSummary().tableClassAsString());
-        assertEquals(-1, table().onDemandThroughput().maxReadRequestUnits());
+        assertNull(table().onDemandThroughput());
         assertEquals("DISABLED", recovery());
         assertEquals("DISABLED", insights());
         assertEquals(Map.of(), tags(table()));
@@ -264,7 +265,7 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
         assertEquals(Map.of(), tags(table));
         assertTrue(table.tableClassSummary() == null
                 || "STANDARD".equals(table.tableClassSummary().tableClassAsString()));
-        assertTrue(table.onDemandThroughput() == null || table.onDemandThroughput().maxReadRequestUnits() == -1);
+        assertNull(table.onDemandThroughput());
     }
 
     private void assertCapacity(long read, long write) {

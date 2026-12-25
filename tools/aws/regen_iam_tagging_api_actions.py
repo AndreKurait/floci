@@ -4,8 +4,8 @@
 The Resource Groups Tagging API's TagResources and UntagResources need, beside their own `tag:` permission, the tagging
 permission of the service that owns each resource: "In addition to the tag:TagResources permission required by this
 operation, you must also have the tagging permission defined by the service that created the resource"
-(tools/aws/sources/tagging-api-permissions.json, which tools/aws/fetch_tagging_api_permissions.py copies from the two
-API reference pages). The Service Reference lists only `tag:TagResources` for the operation, so that permission is not
+(tools/aws/sources/tagging-api-permissions.json, which tools/aws/fetch_tagging_api_permissions.py copies from the API
+reference's pages). The Service Reference lists only `tag:TagResources` for the operation, so that permission is not
 in the authorized-actions table: this file gives it, for each resource type of each namespace the request resources
 table gives ARN formats for (`arnFormats` in src/main/resources/aws/iam-request-resources.json), keyed by the ARN's
 service segment and the type whose format the ARN fits, as Floci reads `aws:ResourceTag` from it.
@@ -58,9 +58,8 @@ The Service Reference is live rather than a pinned dependency, so the gates spli
   read alike; every candidate must be one its description or a `candidate` record gives that side; every entry's
   `requestKeys` must be, in full, what the request-tag keys the descriptions file vendors for its actions and its type
   give (`request_key_problems`); the vendored source's examples must hold (EC2's instance needs `ec2:CreateTags` and
-  `ec2:DeleteTags`); and every tagging action
-  iam-tag-on-create.json gives a namespace must be one of the namespace's tag candidates here, but those the file's
-  `tagOnCreateExceptions` names.
+  `ec2:DeleteTags`, CloudWatch's alarm `cloudwatch:TagResource`); and every tagging action iam-tag-on-create.json gives
+  a namespace must be one of the namespace's tag candidates here, but those the file's `tagOnCreateExceptions` names.
 - `--verify` is online and stdlib-only. Every entry, `notTaggable` and `tagOnCreateExceptions` must be what the
   reference gives now with the vendored sources, and the tagging API permissions source must still say what its pages
   do; the other two sources are verified by their own fetchers. A type AWS has given tagging actions since is reported
@@ -125,10 +124,6 @@ UNMEASURED_ALSO: dict[tuple[str, str, str], str] = {("s3", "bucket", "untag"): "
 # (list_apigatewayv2) gives the formats of HTTP and WebSocket APIs as /apis/${ApiId}, and the generation checks that
 # rest-routes.json gives the prefix to the client's routes alone (`client_prefixes`).
 OTHER_CLIENTS: dict[str, dict[str, str]] = {"apigateway": {"/apis/": "apigatewayv2"}}
-
-# The tagging API's own namespace is no owning service: an ARN that names it is a resource of no service the API tags,
-# so the file gives it no entry, and Floci refuses it under IAM enforcement rather than write it on `tag:` alone.
-TAGGING_API_NAMESPACE = "tag"
 
 
 # --------------------------------------------------------------------------- #
@@ -427,9 +422,13 @@ def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dic
                                any_of(exceptions))
     untaggable = not_taggable(documents, arn_formats, exceptions)
     methods = method_types(arn_formats)
+    # The tagging API's own namespace is no owning service: an ARN that names it is a resource of no service the API
+    # tags, so the file gives it no entry, and Floci refuses it under IAM enforcement rather than write it on the
+    # tagging API's own permission alone.
+    own = fetch_tagging_api_permissions.own_namespace(inputs["permissions"])
     result: dict[str, dict[str, dict]] = {}
     for namespace in sorted(arn_formats):
-        if namespace in methods or namespace == TAGGING_API_NAMESPACE:
+        if namespace in methods or namespace == own:
             continue
         document = by_namespace.get(namespace)
         if document is None:
@@ -639,7 +638,7 @@ def _entry_problems(namespace: str, kind: str, entry: object) -> list[str]:
 def load_inputs() -> dict:
     """The vendored files the file is derived from and checked against, by name."""
     return {"arnFormats": json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"],
-            "permissions": json.loads(PERMISSIONS.read_text(encoding="utf-8")),
+            "permissions": fetch_tagging_api_permissions.load(PERMISSIONS),
             "routes": json.loads(REST_ROUTES.read_text(encoding="utf-8")),
             "tagOnCreate": json.loads(TAG_ON_CREATE.read_text(encoding="utf-8")),
             "descriptions": json.loads(DESCRIPTIONS.read_text(encoding="utf-8")),
@@ -657,6 +656,9 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
     namespaces = document["namespaces"]
     methods = method_types(arn_formats)
     also = vendored_also(permissions, exceptions)
+    own = fetch_tagging_api_permissions.own_namespace(permissions)
+    if own in namespaces or own in document["notTaggable"]:
+        problems.append(f"{own} is the tagging API's own namespace, which owns no taggable resource")
     for namespace, entries in namespaces.items():
         for kind in entries:
             if kind != ANY_TYPE and kind not in arn_formats.get(namespace, {}):
@@ -716,12 +718,13 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
             problems.append(f"{namespace} {kind} does not also need {sorted(set(wanted))} on {side}, as the vendored "
                             f"sources and UNMEASURED_ALSO give")
     for operation in permissions["operations"]:
-        example = operation["example"]
-        needed = example["permissions"][1]
-        entry = (namespaces.get(example["namespace"]) or {}).get(example["type"]) or {}
-        if needed not in entry.get(operation["side"], []):
-            problems.append(f"{example['namespace']} {example['type']} does not give {needed} to "
-                            f"{operation['side']}, which the {operation['operation']} page's example needs")
+        for example in operation["examples"]:
+            needed = example["permissions"][1]
+            entry = (namespaces.get(example["namespace"]) or {}).get(example["type"]) or {}
+            if needed not in entry.get(operation["side"], []):
+                problems.append(f"{example['namespace']} {example['type']} does not give {needed} to "
+                                f"{operation['side']}, which an example of {operation['operation']} on the tagging "
+                                f"API's pages needs")
     excepted = set(document.get("tagOnCreateExceptions") or {})
     problems += [f"iam-tag-on-create.json gives {action.split(':', 1)[0]} ['{action}'], which is none of its tag "
                  f"candidates here and no tagOnCreateExceptions entry: run make iam-tagging-api-actions-sync"

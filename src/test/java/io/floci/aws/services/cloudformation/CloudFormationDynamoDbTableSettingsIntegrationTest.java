@@ -48,13 +48,13 @@ class CloudFormationDynamoDbTableSettingsIntegrationTest {
     @Test
     void anUpdateAppliesTheSettingsAndDroppingThemPutsTheDefaultsBack() {
         stack.create(template("", "", ""));
-        assertDefaults(null);
+        assertDefaults();
 
         stack.update(template(ALL, INDEX, ""), "UPDATE_COMPLETE");
         assertEverySettingApplied();
 
         stack.update(template("", "", ""), "UPDATE_COMPLETE");
-        assertDefaults(-1L);
+        assertDefaults();
     }
 
     @Test
@@ -172,18 +172,11 @@ class CloudFormationDynamoDbTableSettingsIntegrationTest {
         assertEquals("ENABLED", insights("by-other").contributorInsightsStatusAsString());
     }
 
-    private void assertDefaults(Long noMaximum) {
+    private void assertDefaults() {
         TableDescription table = table();
         assertEquals("STANDARD", table.tableClassSummary().tableClassAsString());
-        OnDemandThroughput index = table.globalSecondaryIndexes().getFirst().onDemandThroughput();
-        if (noMaximum == null) {
-            assertNull(table.onDemandThroughput());
-            assertNull(index);
-        } else {
-            assertEquals(noMaximum, table.onDemandThroughput().maxReadRequestUnits());
-            assertEquals(noMaximum, table.onDemandThroughput().maxWriteRequestUnits());
-            assertEquals(noMaximum, index.maxReadRequestUnits());
-        }
+        assertNull(table.onDemandThroughput());
+        assertNull(table.globalSecondaryIndexes().getFirst().onDemandThroughput());
         assertEquals("DISABLED", insights(null).contributorInsightsStatusAsString());
         assertEquals("DISABLED", insights("by-other").contributorInsightsStatusAsString());
     }

@@ -491,7 +491,9 @@ class SnsCfnProvisionerTest {
 
     @Test
     void anUpdateThatDropsAPropertyResetsItToItsDefault() {
-        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        Topic topic = topic(TOPIC_ARN);
+        topic.setAttributes(Map.of("FifoThroughputScope", "MessageGroup", "ContentBasedDeduplication", "true"));
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic);
 
         // The template dropped both properties, so both go back to their create-time values.
         provisionUpdate("""
@@ -500,6 +502,18 @@ class SnsCfnProvisionerTest {
 
         verify(sns).setTopicAttributes(TOPIC_ARN, "FifoThroughputScope", "Topic", REGION);
         verify(sns).setTopicAttributes(TOPIC_ARN, "ContentBasedDeduplication", "false", REGION);
+    }
+
+    @Test
+    void anUpdateWritesNoThroughputScopeOnATopicWithoutOne() {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events.fifo", "FifoTopic": true, "DisplayName": "events"}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "events", REGION);
+        verify(sns, never()).setTopicAttributes(eq(TOPIC_ARN), eq("FifoThroughputScope"), any(), any());
     }
 
     @Test
@@ -982,6 +996,26 @@ class SnsCfnProvisionerTest {
         provisioner.provision(r, resolved,
                 new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", TOPIC_ARN, null, prior));
         return r;
+    }
+
+    /** Every topic of a stack has the tags CloudFormation gives it, which tell nothing about whose name it is. */
+    @Test
+    void theUndoOfADisplayNameLeavesATopicMadeAgainAlone() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenReturn(Map.of("cost", "1"));
+        StackResource resource = provisionUpdate("{\"TopicName\": \"events\", \"DisplayName\": \"one\"}", """
+                {"TopicName": "events", "DisplayName": "two", "Tags": [{"Key": "cost", "Value": "1"}]}""");
+        SnsService.DriftTopic updated = sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000");
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000")).thenReturn(new SnsService.DriftTopic(TOPIC_ARN,
+                "events", Instant.EPOCH.plusSeconds(1), Map.of("DisplayName", "theirs"), Map.of(), false));
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+        verify(sns, never()).setTopicAttributes(TOPIC_ARN, "DisplayName", "one", REGION);
+
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000")).thenReturn(updated);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "one", REGION);
     }
 
     @Test

@@ -196,6 +196,7 @@ class CloudFormationConfigServiceIntegrationTest {
 
     private Map<String, String> tags(String arn) {
         return config().listTagsForResource(request -> request.resourceArn(arn)).tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
@@ -225,6 +226,7 @@ class CloudFormationConfigServiceIntegrationTest {
         for (String arn : List.of("AuthorizationArn", "AggregatorArn", "PackArn")) {
             assertEquals(Map.of("stage", stage), config()
                     .listTagsForResource(request -> request.resourceArn(output(created, arn))).tags().stream()
+                    .filter(tag -> !tag.key().startsWith("aws:"))
                     .collect(Collectors.toMap(Tag::key, Tag::value)));
         }
     }

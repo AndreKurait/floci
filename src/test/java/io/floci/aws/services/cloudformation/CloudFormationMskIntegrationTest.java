@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
@@ -107,7 +108,7 @@ class CloudFormationMskIntegrationTest {
         assertEquals(List.of("subnet-aaa", "subnet-bbb"),
                 info.getList("clusterInfo.serverless.vpcConfigs[0].subnetIds"));
         assertEquals(true, info.getBoolean("clusterInfo.serverless.clientAuthentication.sasl.iam.enabled"));
-        assertEquals(Map.of("stage", "one"), info.getMap("clusterInfo.tags"));
+        assertEquals(Map.of("stage", "one"), StackTags.others(info.getMap("clusterInfo.tags")));
 
         CloudFormationClient stacks = stack.client(CloudFormationClient.builder());
         CfnStackWaits.createStack(stacks, stack.name() + "-second", template, "ROLLBACK_COMPLETE");
@@ -238,7 +239,7 @@ class CloudFormationMskIntegrationTest {
             assertEquals(configuration, info.getString("currentBrokerSoftwareInfo.configurationArn"));
             assertEquals(2, info.getInt("currentBrokerSoftwareInfo.configurationRevision"));
         }
-        assertEquals(Map.of("Stage", stage, "kept", "1"), info.getMap("tags"));
+        assertEquals(Map.of("Stage", stage, "kept", "1"), StackTags.others(info.getMap("tags")));
         // A cluster that takes only SCRAM clients reports its brokers under their member.
         assertEquals(!old, given().get("/v1/clusters/{arn}/bootstrap-brokers", arn).then().statusCode(200)
                 .extract().jsonPath().getMap("$").containsKey("bootstrapBrokerStringSaslScram"));

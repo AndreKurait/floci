@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.xray.model.SamplingRule;
@@ -415,7 +416,7 @@ public class XrayService implements Resettable {
         SamplingRule requested = parseRule(requireObject(request.path("SamplingRule"), "SamplingRule"));
         if (request.path("Tags").isArray()) {
             Map<String, String> tags = tags(request.path("Tags"));
-            if (tags.size() > MAX_TAGS) {
+            if (SystemTags.counted(tags) > MAX_TAGS) {
                 throw validation("A sampling rule takes at most " + MAX_TAGS + " tags.");
             }
             requested.setTags(tags);
@@ -596,7 +597,7 @@ public class XrayService implements Resettable {
         synchronized (lockFor(region)) {
             SamplingRule rule = taggedRule(request, region).copy();
             rule.getTags().putAll(tags(request.path("Tags")));
-            if (rule.getTags().size() > MAX_TAGS) {
+            if (SystemTags.counted(rule.getTags()) > MAX_TAGS) {
                 throw new AwsException("TooManyTagsException",
                         "A sampling rule takes at most " + MAX_TAGS + " tags.", 400);
             }
@@ -653,14 +654,16 @@ public class XrayService implements Resettable {
 
     /** The tags a request lists, refused whole when one breaks the limits AWS documents for them. */
     private static Map<String, String> tags(JsonNode list) {
-        if (!list.isArray() || list.size() > MAX_TAGS_PER_CALL) {
+        if (!list.isArray() || SystemTags.counted(list) > MAX_TAGS_PER_CALL) {
             throw validation("Tags must be a list of at most " + MAX_TAGS_PER_CALL + " tags.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : list) {
             JsonNode key = tag.path("Key");
             JsonNode value = tag.path("Value");
-            if (!isString(key, 1, 128) || key.stringValue().startsWith("aws:") || !isString(value, 0, 256)) {
+            if (!isString(key, 1, 128)
+                    || key.stringValue().startsWith("aws:") && !SystemTags.given(key.stringValue())
+                    || !isString(value, 0, 256)) {
                 throw validation("Each tag needs a Key of 1 to 128 characters that does not begin with aws:"
                         + " and a Value of at most 256.");
             }

@@ -1,11 +1,15 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 
 
 import static io.restassured.RestAssured.given;
@@ -406,6 +410,33 @@ class CloudFormationIamUserIntegrationTest {
 
         CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
         assertUserMissing(userName);
+    }
+
+    /** The user changes its password a second time after the update, for which IAM wants the one it has. */
+    @Test
+    void anUpdateOfThePathLeavesThePasswordTheUserHasChosen() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String userName = "console-own-user-" + suffix;
+        String stackName = "cfn-console-own-stack-" + suffix;
+        String loginProfile = "\"LoginProfile\": {\"Password\": \"Sup3r$ecret!\", \"PasswordResetRequired\": true}";
+        String stackId = createStack(stackName, loginProfileTemplate(userName, loginProfile));
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE", CFN_AUTH);
+        AccessKey key;
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "111122223333", Region.US_EAST_1)) {
+            key = iam.createAccessKey(request -> request.userName(userName)).accessKey();
+        }
+        try (IamClient user = AwsTestClients.create(IamClient.builder(), key.accessKeyId(), key.secretAccessKey(),
+                Region.US_EAST_1)) {
+            user.changePassword(request -> request.oldPassword("Sup3r$ecret!").newPassword("0wn$ecret!"));
+
+            updateStack(stackName, loginProfileTemplate(userName, "\"Path\": \"/console/\", " + loginProfile));
+            CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
+
+            assertThat(getLoginProfile(userName).then().statusCode(200).extract().asString(),
+                    containsString("<PasswordResetRequired>false</PasswordResetRequired>"));
+            user.changePassword(request -> request.oldPassword("0wn$ecret!").newPassword("Th1rd$ecret!"));
+        }
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
     }
 
     @Test

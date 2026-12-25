@@ -1,7 +1,21 @@
 AWS::Batch::JobDefinition	change	left: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	change	replaced	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	change	system tags: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	drop	left: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	drop	system tags: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	rollback	left: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	rollback	system tags: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	stack tag	left: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	stack tag	system tags: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	stack tag rollback	left: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	stack tag rollback	replaced	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	stack tag rollback	system tags: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobQueue	stack tag	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
+AWS::Batch::JobQueue	stack tag rollback	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
 AWS::EC2::EC2Fleet	change	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	drop	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	rollback	left: 	A deleted fleet is still described for a while, with its tags.
+AWS::EC2::EC2Fleet	stack tag	left: 	A deleted fleet is still described for a while, with its tags.
+AWS::EC2::EC2Fleet	stack tag rollback	left: 	A deleted fleet is still described for a while, with its tags.
+AWS::RedshiftServerless::Snapshot	stack tag	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.
+AWS::RedshiftServerless::Snapshot	stack tag rollback	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.

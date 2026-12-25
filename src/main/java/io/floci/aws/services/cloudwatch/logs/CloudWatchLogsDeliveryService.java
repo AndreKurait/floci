@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -327,7 +328,7 @@ public class CloudWatchLogsDeliveryService {
     public synchronized void tag(String arn, Map<String, String> tags, String region) {
         retag(arn, region, current -> {
             Map<String, String> merged = TagCommits.with(current, tags);
-            if (merged.size() > MAX_TAGS) {
+            if (SystemTags.counted(merged) > MAX_TAGS) {
                 throw validation("A resource can have at most " + MAX_TAGS + " tags.");
             }
             return merged;

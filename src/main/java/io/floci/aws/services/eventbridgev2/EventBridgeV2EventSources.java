@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
@@ -169,7 +170,7 @@ public class EventBridgeV2EventSources implements Resettable, AccountPurgeable {
         if (kmsKey != null) {
             refuseAwsManagedKey(keyIdentifier, kmsKey, region);
         }
-        EventBridgeV2Service.requireStoredTagLimit(tags.size());
+        EventBridgeV2Service.requireStoredTagLimit(SystemTags.counted(tags));
 
         String hostId = WebhookTokens.newHostId(random);
         Instant now = clock.instant();
@@ -249,7 +250,7 @@ public class EventBridgeV2EventSources implements Resettable, AccountPurgeable {
         if (sources.get(key).isPresent()) {
             throw EventBridgeV2Service.resourceAlreadyExists();
         }
-        EventBridgeV2Service.requireStoredTagLimit(tags.size());
+        EventBridgeV2Service.requireStoredTagLimit(SystemTags.counted(tags));
 
         Instant now = clock.instant();
         EventSourceV2 source = new EventSourceV2();

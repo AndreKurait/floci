@@ -295,7 +295,8 @@ class CloudFormationClassicLoadBalancerIntegrationTest {
 
     private Map<String, String> tags(String physical) {
         return elb.describeTags(request -> request.loadBalancerNames(physical)).tagDescriptions().getFirst().tags()
-                .stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private Map<String, String> outputs() {

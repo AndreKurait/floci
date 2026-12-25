@@ -108,8 +108,9 @@ class CloudFormationReplacementRollbackIntegrationTest {
         String dropped = stack.name() + "-dropped";
         stack.create(rules(name, dropped));
 
-        stack.update(rules(name, dropped).replace("\"First\"", "\"Renamed\"").replace("\"Second\"", "\"Other\"")
-                .replace(dropped, stack.name() + "-new"), "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStackUnvalidated(stack.client(CloudFormationClient.builder()), stack.name(),
+                rules(name, dropped).replace("\"First\"", "\"Renamed\"").replace("\"Second\"", "\"Other\"")
+                        .replace(dropped, stack.name() + "-new"), "UPDATE_ROLLBACK_COMPLETE");
 
         assertAll(
                 () -> assertNotNull(CONFIG_RULE.read(stack, name), "Rule another logical ID asked for"),
@@ -219,13 +220,13 @@ class CloudFormationReplacementRollbackIntegrationTest {
     }
 
     /**
-     * A replacement whose delete failed during rollback and was skipped stays owed: the next successful
+     * A replacement whose delete failed during rollback stays owed: the next successful
      * update deletes it, with events, whatever DeletionPolicy says about the live stream (removed) and
      * whatever UpdateReplacePolicy says about the one that update displaces (kept).
      */
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"DeletionPolicy", "UpdateReplacePolicy"})
-    void skippedRollbackReplacementIsDeletedByTheNextSuccessfulUpdate(String policyName) {
+    void replacementThatTheRollbackLeftIsDeletedByTheNextSuccessfulUpdate(String policyName) {
         boolean removed = "DeletionPolicy".equals(policyName);
         String policy = "\"" + policyName + "\": \"Retain\",";
         String oldName = stack.name() + "-old";
@@ -241,9 +242,7 @@ class CloudFormationReplacementRollbackIntegrationTest {
         stack.create(STREAM.template(stack.name(), oldName, policy, ""));
         try {
             stack.update(STREAM.template(stack.name(), owedName, policy, CfnStackWaits.failingResourceAfter("Subject")),
-                    "UPDATE_ROLLBACK_FAILED");
-            CfnStackWaits.continueUpdateRollback(stack.name(), null, "Subject");
-            CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+                    "UPDATE_ROLLBACK_COMPLETE");
             blocked.set(false);
             stack.update(removed ? "{\"Resources\": {\"Keep\": {\"Type\": \"AWS::SNS::Topic\"}}}"
                     : STREAM.template(stack.name(), liveName, policy, ""), "UPDATE_COMPLETE");
@@ -290,17 +289,17 @@ class CloudFormationReplacementRollbackIntegrationTest {
         stack.create(group.template(stack.name(), oldGroup, retain, ""));
         try {
             stack.update(group.template(owedConfig, owedGroup, retain,
-                    CfnStackWaits.failingResourceAfter("Subject")), "UPDATE_ROLLBACK_FAILED");
-            CfnStackWaits.continueUpdateRollback(stack.name(), null, "Subject", "LaunchConfig");
-            CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+                    CfnStackWaits.failingResourceAfter("Subject")), "UPDATE_ROLLBACK_COMPLETE");
             blocked.set(false);
             String kept = group.template(stack.name(), oldGroup, "", "");
             String reason = stack.update(kept.substring(0, kept.indexOf("\"Subject\"")) + kept.substring(kept.indexOf("\"LaunchConfig\": {")),
                     "UPDATE_COMPLETE").stackStatusReason();
             assertAll(
                     () -> assertNull(reason, "Update completed with a cleanup failure"),
-                    () -> assertEquals(0, stack.client(CloudFormationClient.builder()).describeStackEvents(r -> r.stackName(stack.name()))
-                            .stackEvents().stream().filter(e -> "DELETE_FAILED".equals(e.resourceStatusAsString())).count()),
+                    () -> assertEquals(2, stack.client(CloudFormationClient.builder())
+                            .describeStackEvents(r -> r.stackName(stack.name())).stackEvents().stream()
+                            .filter(e -> "DELETE_FAILED".equals(e.resourceStatusAsString())).count(),
+                            "Those of the rollback"),
                     () -> assertNull(group.read(stack, owedGroup), "Owed group"),
                     () -> assertEquals(0, autoscaling.describeLaunchConfigurations(r -> r.launchConfigurationNames(owedConfig))
                             .launchConfigurations().size(), "Owed launch configuration"));

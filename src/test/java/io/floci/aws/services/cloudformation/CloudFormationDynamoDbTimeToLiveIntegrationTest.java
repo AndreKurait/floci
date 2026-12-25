@@ -206,11 +206,11 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
 
     /**
      * A committed in-place update is never rolled back. A later replacing update fails and cannot
-     * delete the table it created, so its rollback fails; retrying that rollback deletes that table
-     * and must keep the tags the committed update set rather than put back the ones from before it.
+     * delete the table it created; its rollback must keep the tags the committed update set rather
+     * than put back the ones from before it, and the stack's delete removes both tables.
      */
     @Test
-    void retryingAFailedReplacementRollbackKeepsTheCommittedTags() {
+    void aRollbackThatLeavesTheReplacementKeepsTheCommittedTags() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-ddb-ttl-retry-" + suffix;
         String table = "ttl-retry-table-" + suffix;
@@ -233,22 +233,20 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
                     .deleteTable(anyString(), anyString());
             try {
                 cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(replacement, "prod", TTL_ENABLED, ""));
-                assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+                assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
             } finally {
                 Mockito.doCallRealMethod().when(dynamoDbService)
                         .updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
                 Mockito.doCallRealMethod().when(dynamoDbService).deleteTable(anyString(), anyString());
             }
 
-            describeTable(replacement).statusCode(200);
-
-            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
-            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
-
-            describeTable(replacement).statusCode(400).body("__type", containsString("ResourceNotFoundException"));
             dynamoDb("ListTagsOfResource", "{\"ResourceArn\": \"" + tableArn + "\"}")
                 .statusCode(200)
                 .body("Tags.Value", contains("prod"));
+
+            deleteStack(stack);
+            dynamoDb("DescribeTable", "{\"TableName\": \"" + table + "\"}").statusCode(400);
+            dynamoDb("DescribeTable", "{\"TableName\": \"" + replacement + "\"}").statusCode(400);
         } catch (RuntimeException | Error failure) {
             testFailure = failure;
             throw failure;
@@ -467,10 +465,6 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
 
     private ValidatableResponse describeTimeToLive(String table) {
         return dynamoDb("DescribeTimeToLive", "{\"TableName\": \"" + table + "\"}").statusCode(200);
-    }
-
-    private ValidatableResponse describeTable(String table) {
-        return dynamoDb("DescribeTable", "{\"TableName\": \"" + table + "\"}");
     }
 
     private ValidatableResponse dynamoDb(String action, String body) {

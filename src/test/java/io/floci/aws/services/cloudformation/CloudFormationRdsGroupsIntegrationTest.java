@@ -117,7 +117,8 @@ class CloudFormationRdsGroupsIntegrationTest {
 
     private Map<String, String> tags(Stack created) {
         return rds().listTagsForResource(request -> request.resourceName(output(created, "SubnetGroupArn")))
-                .tagList().stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .tagList().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private RdsClient rds() {

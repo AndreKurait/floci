@@ -77,7 +77,9 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
         request.put("name", name);
 
         if (ctx.isUpdate() && !stub && !change.replaces()) {
-            if (!request.has("tags") && ctx.previouslyDeclared("Tags")) {
+            if (ctx.leaves(PROJECT, props, "Tags")) {
+                request.remove("tags");
+            } else if (!request.has("tags") && ctx.previouslyDeclared("Tags")) {
                 // UpdateProject leaves the tags of a project that the request says nothing of.
                 request.putArray("tags");
             }

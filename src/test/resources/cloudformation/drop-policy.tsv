@@ -317,6 +317,30 @@ AWS::ECS::Service	Tags	clear	only the keys the stack wrote
 AWS::ECS::Service	TaskDefinition	keep:required for the ECS controller
 AWS::ECS::Service	VolumeConfigurations	keep:AWS removes volume configurations only through a declared empty list
 AWS::ECS::Service	VpcLatticeConfigurations	keep:no AWS page says what removing it does, so the stored value stays; a declared empty list clears it
+AWS::ElastiCache::CacheCluster	AZMode	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	AutoMinorVersionUpgrade	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	CacheNodeType	keep:required by AWS
+AWS::ElastiCache::CacheCluster	CacheParameterGroupName	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	CacheSubnetGroupName	create-only
+AWS::ElastiCache::CacheCluster	ClusterName	create-only
+AWS::ElastiCache::CacheCluster	Engine	create-only
+AWS::ElastiCache::CacheCluster	EngineVersion	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	IpDiscovery	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	LogDeliveryConfigurations	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	NetworkType	create-only
+AWS::ElastiCache::CacheCluster	NotificationTopicArn	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	NumCacheNodes	keep:required by AWS
+AWS::ElastiCache::CacheCluster	Port	create-only
+AWS::ElastiCache::CacheCluster	PreferredAvailabilityZone	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	PreferredAvailabilityZones	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	PreferredMaintenanceWindow	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	SnapshotArns	create-only
+AWS::ElastiCache::CacheCluster	SnapshotName	create-only
+AWS::ElastiCache::CacheCluster	SnapshotRetentionLimit	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	SnapshotWindow	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	Tags	clear	remove the tags the prior template declared, keeping the others
+AWS::ElastiCache::CacheCluster	TransitEncryptionEnabled	keep:the update changes only the security groups and the tags of a cluster, so the stored value stays
+AWS::ElastiCache::CacheCluster	VpcSecurityGroupIds	clear	the cluster has none of its own then, as one created without
 AWS::ElastiCache::ReplicationGroup	AtRestEncryptionEnabled	create-only
 AWS::ElastiCache::ReplicationGroup	AuthToken	keep:Floci's ModifyReplicationGroup does not take another token or none; the update logs a warning
 AWS::ElastiCache::ReplicationGroup	AutoMinorVersionUpgrade	default:true

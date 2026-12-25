@@ -159,7 +159,8 @@ class CfnRoleRequestsTest {
             AWS::IoT::Logging | {"RoleArn":"@a"} | a>iot
             AWS::IoT::TopicRule | {"TopicRulePayload":{"Actions":[{"S3":{"RoleArn":"@a"}},{"DynamoDBv2":{"RoleArn":"@b"}}],"ErrorAction":{"Sqs":{"RoleArn":"@c"}}}} | a>iot b>iot c>iot
             AWS::KinesisFirehose::DeliveryStream | {"ExtendedS3DestinationConfiguration":{"RoleARN":"@a"},"KinesisStreamSourceConfiguration":{"RoleARN":"@b"}} | a>firehose b>firehose
-            AWS::Lambda::MicrovmImage | {"BuildRoleArn":"@a"} | a>lambda
+            AWS::Lambda::MicrovmImage | {"BuildRoleArn":"@a"} | \
+            a>lambda arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:INTERNET_EGRESS
             AWS::Lambda::NetworkConnector | {"OperatorRole":"@a"} | a>lambda
             AWS::Lambda::WebFunctionRevision | {"ServiceConfig":{"ExecutionRoleArn":"@a"}} | a>lambda
             AWS::Logs::AccountPolicy | {"PolicyType":"SUBSCRIPTION_FILTER_POLICY","PolicyDocument":{"RoleArn":"@a"}} | a>logs
@@ -286,6 +287,24 @@ class CfnRoleRequestsTest {
         assertEquals("AWSCloudFormationStackSetAdministrationRole>cloudformation",
                 passed("AWS::CloudFormation::StackSet", "{}", UnaryOperator.identity()));
         assertEquals("", passed("AWS::CloudFormation::StackSet", "{\"PermissionModel\":\"SERVICE_MANAGED\"}",
+                UnaryOperator.identity()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"%s\"]", "{\"Fn::Split\":[\",\",\"%s\"]}"})
+    void anImageThatNamesAConnectorPassesThatOneAlone(String list) {
+        String connector = "arn:aws:lambda:us-east-1:000000000000:network-connector:nc-0123456789abcdef0";
+        assertEquals("a>lambda " + connector, passed("AWS::Lambda::MicrovmImage",
+                "{\"BuildRoleArn\":\"@a\",\"EgressNetworkConnectors\":" + list.formatted(connector) + "}",
+                UnaryOperator.identity()));
+    }
+
+    // Catches: a stack giving a web function another's way into a VPC with nobody asked for it.
+    @Test
+    void theConnectorOfAWebFunctionRevisionIsPassedWithItsRole() {
+        String connector = "arn:aws:lambda:us-east-1:000000000000:network-connector:nc-0123456789abcdef0:1";
+        assertEquals("a>lambda " + connector, passed("AWS::Lambda::WebFunctionRevision",
+                "{\"ServiceConfig\":{\"ExecutionRoleArn\":\"@a\",\"EgressNetworkConnectorArn\":\"" + connector + "\"}}",
                 UnaryOperator.identity()));
     }
 

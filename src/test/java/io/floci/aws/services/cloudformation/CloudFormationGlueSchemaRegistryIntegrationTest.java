@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -99,7 +100,8 @@ class CloudFormationGlueSchemaRegistryIntegrationTest {
         assertEquals(description, schema.description());
         assertEquals(checkpoint, schema.schemaCheckpoint());
         assertEquals("AVRO", schema.dataFormatAsString());
-        assertEquals(Map.of("stage", stage), glue().getTags(request -> request.resourceArn(arn)).tags());
+        assertEquals(Map.of("stage", stage),
+                StackTags.others(glue().getTags(request -> request.resourceArn(arn)).tags()));
         String registry = glue().getRegistry(request -> request.registryId(id -> id.registryName(stack.name())))
                 .description();
         assertEquals("old".equals(stage) ? "schemas" : null, registry);

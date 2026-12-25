@@ -18,6 +18,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -32,6 +33,10 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
     private static final String HANDLE = ",\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}";
     private static final String PASSES_NONE = """
             {"Effect": "Allow", "NotAction": "iam:*", "Resource": "*"}""";
+    private static final String PASSES_NO_CONNECTOR = """
+            {"Effect": "Allow", "NotAction": "lambda:PassNetworkConnector", "Resource": "*"}""";
+    private static final String MANAGED_EGRESS =
+            "arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:INTERNET_EGRESS";
 
     /** Each type, the service its role is passed to, and its properties: the role's name, the account, the role's ARN. */
     private enum Passing {
@@ -212,6 +217,50 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
     }
 
     @Test
+    void aMicrovmImageIsBuiltOnlyByWhoMayPassItsNetworkConnector() {
+        String image = resource("AWS::Lambda::MicrovmImage", """
+                "Name":"image-%s","BuildRoleArn":"%s","CodeArtifact":{"Uri":"s3://code/app.zip"},
+                "BaseImageArn":"arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1\""""
+                .formatted(suffix, first));
+
+        assertCreateRefused(caller(PASSES_NO_CONNECTOR), image, "lambda:PassNetworkConnector", MANAGED_EGRESS);
+        deleteStack(root);
+        deploy("CreateStack", caller(PASSES_NO_CONNECTOR, passConnector(MANAGED_EGRESS)), image, "CREATE_COMPLETE");
+    }
+
+    @Test
+    void anImageThatNamesAConnectorIsBuiltOnlyByWhoMayPassThatOne() {
+        String connector = "arn:aws:lambda:us-east-1:" + account + ":network-connector:nc-0123456789abcdef0";
+        String image = resource("AWS::Lambda::MicrovmImage", """
+                "Name":"named-%s","BuildRoleArn":"%s","CodeArtifact":{"Uri":"s3://code/app.zip"},
+                "BaseImageArn":"arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1",
+                "EgressNetworkConnectors":["%s"]"""
+                .formatted(suffix, first, connector));
+
+        assertCreateRefused(caller(PASSES_NO_CONNECTOR, passConnector(MANAGED_EGRESS)), image,
+                "lambda:PassNetworkConnector", connector);
+        deleteStack(root);
+        deploy("CreateStack", caller(PASSES_NO_CONNECTOR, passConnector(connector)), image, "CREATE_COMPLETE");
+    }
+
+    /** The function does not exist, which is said only once the connector may be passed. */
+    @Test
+    void aWebFunctionRevisionIsGivenItsNetworkConnectorOnlyByWhoMayPassIt() {
+        String connector = "arn:aws:lambda:us-east-1:" + account + ":network-connector:nc-0123456789abcdef0:1";
+        String revision = resource("AWS::Lambda::WebFunctionRevision", """
+                "FunctionName":"missing","BuildConfig":{"CodeConfig":{"S3Object":{"Bucket":"code","Key":"app.zip"}},
+                "RuntimeConfig":{"Runtime":"nodejs24.x"}},
+                "ServiceConfig":{"ExecutionRoleArn":"%s","EgressNetworkConnectorArn":"%s"}"""
+                .formatted(first, connector));
+
+        assertCreateRefused(caller(PASSES_NO_CONNECTOR), revision, "lambda:PassNetworkConnector", connector);
+        deleteStack(root);
+        deploy("CreateStack", caller(PASSES_NO_CONNECTOR, passConnector(connector)), revision, "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                not(containsString("is not authorized to perform")));
+    }
+
+    @Test
     void theStacksServiceRolePassesTheRole() {
         String able = serviceRole("able", PASSES_NONE + "," + pass(first, "states"));
         Map<String, String> caller = caller(PASSES_NONE, pass(able, "cloudformation"));
@@ -315,6 +364,10 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
     private static String pass(String role, String service) {
         return "{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"" + role
                 + "\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"" + service + ".amazonaws.com\"}}}";
+    }
+
+    private static String passConnector(String connector) {
+        return statement("Allow", "lambda:PassNetworkConnector", connector);
     }
 
     private String template(Passing passing, String role, String more) {

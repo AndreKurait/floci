@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -204,7 +205,7 @@ public class BedrockService implements ResourceProvider {
         String guardrailId = newGuardrailId();
         String guardrailArn = regionResolver.buildArn("bedrock", region, BedrockResourceType.GUARDRAIL.prefix() + guardrailId);
         Map<String, String> tags = parseTagList(request.get("tags"));
-        if (tags.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(tags) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(guardrailArn, tags.size());
         }
         Instant now = Instant.now();
@@ -406,7 +407,7 @@ public class BedrockService implements ResourceProvider {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String arn = regionResolver.buildArn("bedrock", region, APPLICATION_INFERENCE_PROFILE_PREFIX + id);
         Map<String, String> initialTags = tags == null ? Map.of() : Map.copyOf(tags);
-        if (initialTags.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(initialTags) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(arn, initialTags.size());
         }
         Instant now = Instant.now();
@@ -934,7 +935,7 @@ public class BedrockService implements ResourceProvider {
             ApplicationInferenceProfile profile = getApplicationInferenceProfile(resourceArn, region);
             Map<String, String> merged = new HashMap<>(profile.getTags() != null ? profile.getTags() : Map.of());
             merged.putAll(tags);
-            if (merged.size() > TAGS_PER_RESOURCE_MAX) {
+            if (SystemTags.counted(merged) > TAGS_PER_RESOURCE_MAX) {
                 throw tooManyTags(profile.getInferenceProfileArn(), merged.size());
             }
             applicationInferenceProfiles.put(applicationProfileKey(region, profile.getInferenceProfileId()),
@@ -946,7 +947,7 @@ public class BedrockService implements ResourceProvider {
                 ? new HashMap<>()
                 : new HashMap<>(guardrail.getTags());
         merged.putAll(tags);
-        if (merged.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(merged) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(guardrail.getGuardrailArn(), merged.size());
         }
         guardrail.setTags(merged);
@@ -1458,7 +1459,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     public static void validateTagListSize(JsonNode tagsNode, String errorCode, String propertyName) {
-        if (tagsNode.size() > TAG_LIST_MAX) {
+        if (SystemTags.counted(tagsNode) > TAG_LIST_MAX) {
             throw new AwsException(errorCode,
                     propertyName + " must have at most " + TAG_LIST_MAX + " items.", 400);
         }

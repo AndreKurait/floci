@@ -11,6 +11,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -744,7 +745,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         Map<String, String> currentTags = cert.getTags() != null ? new HashMap<>(cert.getTags()) : new HashMap<>();
         currentTags.putAll(tags);
 
-        if (currentTags.size() > MAX_TAGS) {
+        if (SystemTags.counted(currentTags) > MAX_TAGS) {
             throw new AwsException("TooManyTagsException",
                 "Certificate cannot have more than " + MAX_TAGS + " tags", 400);
         }
@@ -1292,7 +1293,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         if (tags == null) return;
 
         // Check total number of tags
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("ValidationException",
                 "Cannot have more than " + MAX_TAGS + " tags", 400);
         }
@@ -1305,7 +1306,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 throw new AwsException("ValidationException",
                     "Tag key must be 1-" + MAX_TAG_KEY_LENGTH + " characters", 400);
             }
-            if (key.toLowerCase().startsWith("aws:")) {
+            if (key.toLowerCase().startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException("ValidationException",
                     "Tag key cannot start with 'aws:'", 400);
             }

@@ -21,10 +21,10 @@ class LambdaMicrovmImageRebuildSettingsTest {
                 mock(RegionResolver.class), mock(StorageFactory.class));
         LambdaMicrovmsService.RuntimeSettings original = new LambdaMicrovmsService.RuntimeSettings(
                 List.of("original-connector"), "/original", false,
-                Map.of("STAGE", "one"), List.of("ALL"), List.of("ARM_64"));
+                Map.of("STAGE", "one"), List.of("ALL"), List.of("ARM_64"), "original-stream", 512, null);
         LambdaMicrovmsService.RuntimeSettings replacement = new LambdaMicrovmsService.RuntimeSettings(
                 List.of("replacement-connector"), null, true,
-                Map.of("STAGE", "two"), List.of(), List.of("X86_64"));
+                Map.of("STAGE", "two"), List.of(), List.of("X86_64"), null, 1024, null);
         service.createImage("us-east-1", "000000000000", "rebuild-settings",
                 "original-base", "original-role", "s3://bucket/original.zip", "original description",
                 "9", original, Map.of("owner", "original"));

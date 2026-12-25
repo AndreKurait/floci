@@ -214,7 +214,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                 throw new IllegalStateException("Could not read the Redshift Serverless namespace update snapshot", e);
             }
         }
-        return ReplacementCleanup.rollback(resource, this::delete);
+        return ReplacementCleanup.rollback(resource, this::delete) || MovedTags.restore(resource, this::tagCalls);
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> service.storedTags(arn), keys -> service.untagResource(arn, keys, region),
+                tags -> service.tagResource(arn, tags, region));
     }
 
     private NamedChange provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx, boolean priorIsStub) {
@@ -462,7 +467,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             workgroup = ctx.leavesAllBut(WORKGROUP, props, WORKGROUP_NOT_UPDATED)
                     ? service.getWorkgroup(name, ctx.region())
                     : service.updateWorkgroup(name, settings, ctx.region());
-            if (!ctx.leaves(WORKGROUP, props, "Tags")) {
+            if (!restores && ctx.changesTagsAlone(r)) {
+                // The only update of a workgroup whose rollback puts everything back.
+                MovedTags.moveAll(r, props, ctx, workgroup.getWorkgroupArn(), this::tagCalls);
+            } else if (!ctx.leaves(WORKGROUP, props, "Tags")) {
                 reconcileTags(workgroup.getWorkgroupArn(), tags, ctx);
             }
         } else {

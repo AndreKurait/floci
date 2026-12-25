@@ -141,6 +141,19 @@ final class CognitoPoolScopedLifecycle {
         resource.getAttributes().put(poolAttr, identity.poolId());
     }
 
+    /** The name in an address of {@link #encode}, or what is given where that is none. */
+    static String name(String physicalId) {
+        if (physicalId == null || !physicalId.startsWith("[\"")) {
+            return physicalId;
+        }
+        try {
+            JsonNode address = MAPPER.readTree(physicalId);
+            return address.isArray() && address.size() == 2 ? JsonNodes.asText(address.get(1)) : physicalId;
+        } catch (JacksonException noAddress) {
+            return physicalId;
+        }
+    }
+
     private static String encode(Identity identity) {
         return MAPPER.createArrayNode().add(identity.poolId()).add(identity.name()).toString();
     }

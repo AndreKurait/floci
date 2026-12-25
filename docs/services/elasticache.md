@@ -466,6 +466,11 @@ stays. Encryption in transit cannot be turned off, so an update that asks for it
 update fails, the group gets back what it had, except that encryption in transit that was turned on stays on, in the
 mode `preferred`.
 
+An update of an
+[`AWS::ElastiCache::CacheCluster`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-cachecluster.html)
+calls `ModifyCacheCluster` for `VpcSecurityGroupIds`. A cluster whose template drops them has no groups of its own
+afterwards, and one gets its groups back when a later step of the update fails.
+
 As on AWS, these replace the group: an `AuthToken` where it had none, other `NumNodeGroups` or
 `NodeGroupConfiguration` unless the `UpdatePolicy` says `UseOnlineResharding`, and another `ReplicasPerNodeGroup`
 beside a `NodeGroupConfiguration`. Another `NumCacheNodes` replaces an `AWS::ElastiCache::CacheCluster` that names no
@@ -474,7 +479,7 @@ fails.
 
 Everything else that AWS changes in place is ignored with a warning in the log that names it: of a replication group
 its description, node type, engine version, parameter group, failover, Multi-AZ and another `AuthToken`, and of a cache
-cluster everything but its tags.
+cluster everything but its security groups and tags.
 
 ## OpenTelemetry metrics
 

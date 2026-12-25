@@ -77,16 +77,22 @@ final class CfnWrittenPolicy {
      * The resources among {@code stackResources} that may claim what {@code resource} would take off: those still in
      * the stack other than itself that kept claims, or the marks of a topic that kept none. A resource is itself by
      * its logical id, since the stack hands out copies of its resources, and a copy of this one must not count as
-     * its own peer.
+     * its own peer. What a rollback could not delete is another one than the resource made anew under its logical id.
      */
     static List<StackResource> claimingPeers(StackResource resource, Collection<StackResource> stackResources) {
         return stackResources.stream()
-                .filter(peer -> !Objects.equals(peer.getLogicalId(), resource.getLogicalId())
+                .filter(peer -> !(Objects.equals(peer.getLogicalId(), resource.getLogicalId())
+                        && isUndeleted(peer) == isUndeleted(resource))
                         && !"DELETE_COMPLETE".equals(peer.getStatus())
                         && peer.getAttributes() != null && (peer.getAttributes().containsKey(CLAIMS_ATTR)
                         || peer.getAttributes().keySet().stream()
                         .anyMatch(key -> key.startsWith(INLINE_SUBSCRIPTION_MARK))))
                 .toList();
+    }
+
+    private static boolean isUndeleted(StackResource resource) {
+        return resource.getAttributes() != null
+                && resource.getAttributes().containsKey(CfnRollback.UNDELETED_CREATE_ATTR);
     }
 
     /**

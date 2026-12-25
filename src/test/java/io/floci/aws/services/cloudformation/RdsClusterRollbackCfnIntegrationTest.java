@@ -41,7 +41,8 @@ class RdsClusterRollbackCfnIntegrationTest {
                 "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(Set.of("env=blue"), rds().listTagsForResource(request -> request.resourceName(arn))
-                .tagList().stream().map(RdsClusterRollbackCfnIntegrationTest::pair).collect(Collectors.toSet()));
+                .tagList().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .map(RdsClusterRollbackCfnIntegrationTest::pair).collect(Collectors.toSet()));
     }
 
     // Catches: a cluster whose update switched deletion protection on, or moved the backup window, kept

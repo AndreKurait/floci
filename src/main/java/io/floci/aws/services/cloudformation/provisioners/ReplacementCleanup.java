@@ -9,14 +9,17 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
@@ -36,6 +39,10 @@ import java.util.function.Predicate;
  * entity's id and attributes are kept beside the list only while this update's replacement can
  * still be rolled back.
  *
+ * <p>An entity owed a delete is known by its physical id, which for many types is a name. What tells it from one
+ * somebody makes under that name after removing it is kept beside it ({@link #keepIdentities}), and an entity that is
+ * another one by the time it would be deleted or taken back stays as it is ({@link #leaveRemade}).
+ *
  * <p>{@code PipesCfnProvisioner} carries its own richer record because it also snapshots the
  * entity's configuration for in-place rollback; this is the plain version for types without one.
  * A provisioner calls {@link #record} at the end of a successful {@code provision} and delegates
@@ -47,6 +54,10 @@ public final class ReplacementCleanup {
     private static final Logger LOG = Logger.getLogger(ReplacementCleanup.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int MAX_ATTEMPTS = 3;
+    /** On an entity owed a delete: what {@link CfnEntityIdentities} tells it by. */
+    private static final String IDENTITY = "identity";
+    /** The same for the replacement of the update being run, which nothing lists while it is the live entity. */
+    private static final String REPLACEMENT_IDENTITY = "replacementIdentity";
 
     /**
      * The hidden records that say what the stack gave the entity, or how it deletes or names it. The next update
@@ -161,6 +172,7 @@ public final class ReplacementCleanup {
         cleanup.remove("priorPhysicalId");
         cleanup.remove("undeletedReplacement");
         cleanup.remove("priorAttributes");
+        cleanup.remove(REPLACEMENT_IDENTITY);
         cleanup.put("region", ctx.region());
         String prior = ctx.priorPhysicalId();
         boolean priorIsStub = CfnResourceDispatcher.isStub(prior, attributesBeforeProvision);
@@ -176,7 +188,7 @@ public final class ReplacementCleanup {
                 ctx.passedRoles().putFormer(priorAttributes);
             }
             if (!priorIsStub && !prior.equals(r.getPhysicalId())) {
-                addDisplaced(cleanup, prior, r.getResourceType(), ctx.region(), true, attributesBeforeProvision);
+                addDisplaced(cleanup, prior, r.getResourceType(), ctx.region(), true, attributesBeforeProvision, null);
             }
         }
         if (replaced && !replacementCreated) {
@@ -199,9 +211,13 @@ public final class ReplacementCleanup {
         try {
             create.accept(replacement);
         } catch (RuntimeException e) {
+            mergeDisplaced(r, replacement);
             if ("true".equals(replacement.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
                 recordOrphan(r, replacement.getPhysicalId(), r.getResourceType(), ctx.region(),
                         replacement.getAttributes());
+                Throwable[] undone = e.getSuppressed();
+                CfnRollback.reportLeftover(ctx, replacement.getPhysicalId(),
+                        undone.length == 0 ? e : undone[undone.length - 1]);
             }
             throw e;
         }
@@ -220,8 +236,8 @@ public final class ReplacementCleanup {
      * standing again, and a resource still owing its delete would put it on the next cleanup's list.
      * A replacement whose delete fails is listed in its place, never retained (a failed update
      * created it), so the next committed update or the stack delete removes it, and the failure
-     * propagates so the stack reports it. A retry (CloudFormation {@code ContinueUpdateRollback})
-     * re-attempts that failed delete. Returns false when this update replaced nothing, which
+     * propagates so the stack reports it: {@link CfnResourceDispatcher} takes the rollback as done then, as
+     * {@link #undeletedByRollback} tells it. Returns false when this update replaced nothing, which
      * leaves the engine's handling of in-place updates unchanged.
      *
      * <p>A replacement this update did not create is left standing: the resource points back to the
@@ -231,6 +247,9 @@ public final class ReplacementCleanup {
     static boolean rollback(StackResource r, Deleter deleter) {
         ObjectNode cleanup = read(r);
         boolean kept = cleanup != null && cleanup.remove("replacementKept") != null;
+        if (cleanup != null) {
+            cleanup.remove("deleteFailed");
+        }
         String undeleted = cleanup == null ? null : JsonNodes.asText(cleanup.path("undeletedReplacement"), null);
         if (undeleted != null) {
             JsonNode owed = null;
@@ -245,7 +264,7 @@ public final class ReplacementCleanup {
                 return true;
             }
             return deleteReplacement(r, cleanup, deleter, JsonNodes.asText(owed.path("resourceType"), r.getResourceType()),
-                    undeleted, attributes(owed.path("attributes")));
+                    undeleted, attributes(owed.path("attributes")), JsonNodes.asText(owed.path(IDENTITY), null));
         }
         if (cleanup == null || JsonNodes.asText(cleanup.path("priorPhysicalId"), null) == null) {
             return false;
@@ -266,9 +285,11 @@ public final class ReplacementCleanup {
         cleanup.remove("priorPhysicalId");
         cleanup.remove("priorAttributes");
         cleanup.remove("replacementPreexisting");
+        String identity = JsonNodes.asText(cleanup.path(REPLACEMENT_IDENTITY), null);
+        cleanup.remove(REPLACEMENT_IDENTITY);
         removeDisplaced(cleanup, prior);
         if (kept) {
-            addDisplaced(cleanup, replacement, r.getResourceType(), region(cleanup), false, attempted);
+            addDisplaced(cleanup, replacement, r.getResourceType(), region(cleanup), false, attempted, identity);
         }
         write(r, cleanup);
         if (replacementPreexisting || kept) {
@@ -277,7 +298,7 @@ public final class ReplacementCleanup {
         if (prior.equals(replacement) && !CfnResourceDispatcher.isStub(prior, r.getAttributes())) {
             return true;
         }
-        return deleteReplacement(r, cleanup, deleter, r.getResourceType(), replacement, attempted);
+        return deleteReplacement(r, cleanup, deleter, r.getResourceType(), replacement, attempted, identity);
     }
 
     /** The replacement {@link #rollback} would delete, or null when it deletes none. */
@@ -321,15 +342,47 @@ public final class ReplacementCleanup {
                 || key.endsWith("TagKeys") || ENTITY_RECORDS.contains(key);
     }
 
+    /**
+     * The replacement that {@link #rollback} just failed to delete, or null when it failed otherwise or has not. One
+     * under the physical ID of the resource is what that has, so it is not among them.
+     */
+    static String undeletedByRollback(StackResource r) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null || !cleanup.has("deleteFailed")) {
+            return null;
+        }
+        String undeleted = JsonNodes.asText(cleanup.path("undeletedReplacement"), null);
+        return Objects.equals(undeleted, r.getPhysicalId()) ? null : undeleted;
+    }
+
+    /**
+     * Has the rollback fail over the delete that {@link #rollback} just tried: with it, the provisioner puts back
+     * something that was there before the update, and that is what is missing now.
+     */
+    static void failRollback(StackResource r) {
+        ObjectNode cleanup = read(r);
+        if (cleanup != null && cleanup.remove("deleteFailed") != null) {
+            write(r, cleanup);
+        }
+    }
+
+    /** Has the next {@link #rollback} delete {@code physicalId} first, which it owes and has left standing. */
+    static void retryDelete(StackResource r, String physicalId) {
+        ObjectNode cleanup = readOrEmpty(r);
+        cleanup.put("undeletedReplacement", physicalId);
+        write(r, cleanup);
+    }
+
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */
     private static boolean deleteReplacement(StackResource r, ObjectNode cleanup, Deleter deleter,
                                              String resourceType, String replacement,
-                                             Map<String, String> attributes) {
+                                             Map<String, String> attributes, String identity) {
         try {
             deleter.delete(entity(resourceType, replacement, attributes), region(cleanup));
         } catch (RuntimeException deleteFailure) {
-            addDisplaced(cleanup, replacement, resourceType, region(cleanup), false, attributes);
+            addDisplaced(cleanup, replacement, resourceType, region(cleanup), false, attributes, identity);
             cleanup.put("undeletedReplacement", replacement);
+            cleanup.put("deleteFailed", true);
             write(r, cleanup);
             throw deleteFailure;
         }
@@ -340,8 +393,8 @@ public final class ReplacementCleanup {
     }
 
     /**
-     * Ends the retry a failed rollback left for the replacement it could not delete. Only
-     * ContinueUpdateRollback retries that delete, and a new update reaches the resource only once
+     * Ends the retry a failed rollback left for the replacement it could not delete, as one of an older
+     * Floci does. Only ContinueUpdateRollback retries that delete, and a new update reaches the resource only once
      * one skipped it, so the dispatcher calls this as an update starts: otherwise rolling back an
      * attempt that failed before {@link #record} would retry the earlier delete instead of undoing
      * the attempt. The replacement stays listed, so the next committed update or the stack delete
@@ -350,6 +403,7 @@ public final class ReplacementCleanup {
     static void endRollbackRetry(StackResource r) {
         ObjectNode cleanup = read(r);
         if (cleanup != null && cleanup.remove("undeletedReplacement") != null) {
+            cleanup.remove("deleteFailed");
             write(r, cleanup);
         }
     }
@@ -385,7 +439,8 @@ public final class ReplacementCleanup {
     /**
      * Whether the resource itself still owes the entity of a type its id {@code names} a delete: one an earlier update
      * of it made or displaced and could not delete. A provision may take that one back, where any other that has the
-     * name is somebody else's and is refused. An id of another type names another entity.
+     * name is somebody else's and is refused. An id of another type names another entity. One that nothing tells from
+     * a later one, or that {@link #leaveRemade} could not read, may be somebody else's.
      */
     static boolean owes(StackResource r, Predicate<String> names) {
         ObjectNode cleanup = read(r);
@@ -394,7 +449,9 @@ public final class ReplacementCleanup {
         }
         boolean retain = "Retain".equals(r.getUpdateReplacePolicy());
         for (JsonNode entry : cleanup.path("displaced")) {
-            if (isOwed(entry, null, retain) && names.test(JsonNodes.asText(entry.path("physicalId"), null))
+            if (isOwed(entry, null, retain) && entry.has(IDENTITY)
+                    && JsonNodes.asInt(entry.path("cleanupAttempts"), 0) < MAX_ATTEMPTS
+                    && names.test(JsonNodes.asText(entry.path("physicalId"), null))
                     && r.getResourceType().equals(JsonNodes.asText(entry.path("resourceType"), null))) {
                 return true;
             }
@@ -486,7 +543,114 @@ public final class ReplacementCleanup {
         cleanup.set("displaced", kept);
         cleanup.remove("priorPhysicalId");
         cleanup.remove("priorAttributes");
+        cleanup.remove(REPLACEMENT_IDENTITY);
         write(r, cleanup);
+    }
+
+    /**
+     * Keeps what tells every entity owed a delete, and the replacement a rollback would delete, from one made later
+     * under the same name. What was kept before stays: it names the entity the resource had.
+     */
+    static void keepIdentities(StackResource r, String accountId, CfnEntityIdentities identities) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return;
+        }
+        boolean told = false;
+        for (JsonNode entry : cleanup.path("displaced")) {
+            told |= keepIdentity((ObjectNode) entry, IDENTITY, identities,
+                    JsonNodes.asText(entry.path("resourceType"), r.getResourceType()),
+                    JsonNodes.asText(entry.path("physicalId"), null),
+                    JsonNodes.asText(entry.path("region"), region(cleanup)), accountId);
+        }
+        String replacement = rollbackDeletes(r);
+        if (replacement != null && replacement.equals(r.getPhysicalId())) {
+            told |= keepIdentity(cleanup, REPLACEMENT_IDENTITY, identities, r.getResourceType(), replacement,
+                    region(cleanup), accountId);
+        }
+        if (told) {
+            cleanup.put("account", accountId);
+            write(r, cleanup);
+        }
+    }
+
+    private static boolean keepIdentity(ObjectNode record, String field, CfnEntityIdentities identities,
+                                        String resourceType, String physicalId, String region, String accountId) {
+        if (physicalId == null || record.has(field)) {
+            return false;
+        }
+        Optional<String> identity = identities.of(resourceType, physicalId, region, accountId);
+        identity.ifPresent(value -> record.put(field, value));
+        return identity.isPresent();
+    }
+
+    /**
+     * Why the entity of {@code physicalId}, which a cleanup or {@link #rollback} would delete, is left alone: it was
+     * removed and another was made under its name since. Empty when it is the one the resource had, is gone or nothing
+     * was kept to tell.
+     *
+     * @throws IllegalStateException when it cannot be read to tell
+     */
+    static Optional<String> remade(StackResource r, String physicalId, CfnEntityIdentities identities) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return Optional.empty();
+        }
+        // The live entity can have the id of one listed before it was made, which that one's identity does not tell.
+        JsonNode record = cleanup;
+        String field = REPLACEMENT_IDENTITY;
+        if (!physicalId.equals(r.getPhysicalId())) {
+            record = entryOf(cleanup, physicalId);
+            field = IDENTITY;
+        }
+        String kept = JsonNodes.asText(record.path(field), null);
+        return kept == null ? Optional.empty() : identities.replacedSince(kept,
+                JsonNodes.asText(record.path("resourceType"), r.getResourceType()), physicalId,
+                JsonNodes.asText(record.path("region"), region(cleanup)),
+                JsonNodes.asText(cleanup.path("account"), null));
+    }
+
+    private static JsonNode entryOf(ObjectNode cleanup, String physicalId) {
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                return entry;
+            }
+        }
+        return MissingNode.getInstance();
+    }
+
+    /**
+     * Takes off the delete list every entity that is not the one the resource had any more ({@link #remade}). One that
+     * cannot be read to tell is not deleted either: {@link #complete} reports it with that reason.
+     *
+     * @return the physical ids of those taken off, each with the reason
+     */
+    static Map<String, String> leaveRemade(StackResource r, CfnEntityIdentities identities) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return Map.of();
+        }
+        Map<String, String> left = new LinkedHashMap<>();
+        Map<String, String> unread = new HashMap<>();
+        boolean retain = "Retain".equals(r.getUpdateReplacePolicy());
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (!isOwed(entry, liveEntityId(r), retain)) {
+                continue;
+            }
+            String physicalId = JsonNodes.asText(entry.path("physicalId"));
+            try {
+                remade(r, physicalId, identities).ifPresent(reason -> left.put(physicalId, reason));
+            } catch (IllegalStateException e) {
+                unread.put(physicalId, e.getMessage());
+            }
+        }
+        if (!left.isEmpty()) {
+            release(r, left.keySet());
+        }
+        if (!unread.isEmpty()) {
+            refuse(r, (type, physicalId, attributes) -> Optional.ofNullable(unread.get(physicalId)));
+        }
+        return left;
     }
 
     /** Keeps failed-create orphans eligible for a later operation after this cleanup's bounded retries. */
@@ -651,26 +815,16 @@ public final class ReplacementCleanup {
         if (region != null) {
             cleanup.put("region", region);
         }
-        addDisplaced(cleanup, physicalId, resourceType, region, false, attributes);
-        write(r, cleanup);
-    }
-
-    /**
-     * Has {@link #rollback} delete the orphan {@code physicalId} when the rollback that fails over it is continued. It
-     * replaces the resource and has another physical ID.
-     */
-    static void retryOrphan(StackResource r, String physicalId) {
-        ObjectNode cleanup = readOrEmpty(r);
-        cleanup.put("undeletedReplacement", physicalId);
+        addDisplaced(cleanup, physicalId, resourceType, region, false, attributes, null);
         write(r, cleanup);
     }
 
     /**
      * Carries the entities {@code from} owes a delete onto {@code into}, keeping their attempt
-     * counts and regions and skipping ids {@code into} already lists or owns, and the one of them that a
-     * continued rollback deletes. The engine calls this
-     * through {@code mergeFailedUpdateResourceTracking} when it restores the previous resource
-     * after a failed update, so an orphan the attempt recorded is not lost with the attempt.
+     * counts and regions and skipping ids {@code into} already lists or owns, of which it takes only what
+     * tells the entity the attempt left under the id. The engine calls this through
+     * {@code mergeFailedUpdateResourceTracking} when it restores the previous resource after a failed
+     * update, so an orphan the attempt recorded is not lost with the attempt.
      */
     public static void mergeDisplaced(StackResource into, StackResource from) {
         ObjectNode source = read(from);
@@ -681,6 +835,9 @@ public final class ReplacementCleanup {
         if (JsonNodes.asText(target.path("region"), null) == null && JsonNodes.asText(source.path("region"), null) != null) {
             target.put("region", JsonNodes.asText(source.path("region")));
         }
+        if (source.has("account")) {
+            target.set("account", source.path("account"));
+        }
         ArrayNode displaced = target.withArray("displaced");
         for (JsonNode entry : source.path("displaced")) {
             String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
@@ -690,6 +847,9 @@ public final class ReplacementCleanup {
             boolean present = false;
             for (JsonNode existing : displaced) {
                 if (physicalId.equals(JsonNodes.asText(existing.path("physicalId"), null))) {
+                    if (entry.has(IDENTITY)) {
+                        ((ObjectNode) existing).set(IDENTITY, entry.path(IDENTITY));
+                    }
                     present = true;
                     break;
                 }
@@ -697,10 +857,6 @@ public final class ReplacementCleanup {
             if (!present) {
                 displaced.add(entry.deepCopy());
             }
-        }
-        String undeleted = JsonNodes.asText(source.path("undeletedReplacement"), null);
-        if (undeleted != null && !undeleted.equals(into.getPhysicalId())) {
-            target.put("undeletedReplacement", undeleted);
         }
         write(into, target);
     }
@@ -741,16 +897,20 @@ public final class ReplacementCleanup {
     /**
      * @param attributes those the entity had, whose public ones and {@link CfnHandlerAccess#IDENTIFIER_ATTR} say what a
      *                   delete is allowed on ({@link #refuse})
+     * @param identity what tells the entity, or null when {@link #keepIdentities} has yet to read it. An entity listed
+     *                 already under the id was the resource's again since, so what told that one does not hold
      */
     private static void addDisplaced(ObjectNode cleanup, String physicalId, String resourceType, String region,
-                                     boolean retainable, Map<String, String> attributes) {
+                                     boolean retainable, Map<String, String> attributes, String identity) {
         ArrayNode displaced = cleanup.withArray("displaced");
         for (JsonNode entry : displaced) {
             if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                identify((ObjectNode) entry, identity);
                 return;
             }
         }
         ObjectNode entry = displaced.addObject();
+        identify(entry, identity);
         entry.put("physicalId", physicalId);
         entry.put("resourceType", resourceType);
         entry.put("region", region);
@@ -762,6 +922,14 @@ public final class ReplacementCleanup {
                 known.put(name, value);
             }
         });
+    }
+
+    private static void identify(ObjectNode entry, String identity) {
+        if (identity == null) {
+            entry.remove(IDENTITY);
+        } else {
+            entry.put(IDENTITY, identity);
+        }
     }
 
     private static void removeDisplaced(ObjectNode cleanup, String physicalId) {

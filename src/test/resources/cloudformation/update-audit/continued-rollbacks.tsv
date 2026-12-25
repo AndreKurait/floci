@@ -13,5 +13,6 @@ AWS::Kinesis::Stream	kinesis-streams >> shards[].closed = true	the shards that w
 AWS::MSK::ClusterPolicy	msk-cluster-policies.currentVersion	the update and its rollback each make a new version, https://docs.aws.amazon.com/msk/1.0/apireference/clusters-clusterarn-policy.html
 AWS::Route53::CidrCollection	route53-cidr-collections.version	Route 53 counts each change, https://docs.aws.amazon.com/Route53/latest/APIReference/API_CollectionSummary.html
 AWS::Route53Resolver::ResolverConfig	route53resolver-resolver-configs >> AutodefinedReverse = ENABLED	the one of the former VPC is set back to ENABLED, not removed, https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-route53resolver-resolverconfig.html
+AWS::SNS::Topic	sns-topics.Attributes.FifoThroughputScope = Topic	the default, which an update writes out, https://docs.aws.amazon.com/sns/latest/api/API_SetTopicAttributes.html
 AWS::SSM::Association	ssm-associations.AssociationVersion	the update and its rollback each make a new version, https://docs.aws.amazon.com/systems-manager/latest/userguide/state-manager-associations-edit.html
 AWS::SecretsManager::SecretTargetAttachment	secretsmanager-secrets >> versions.<uuid>.versionStages = []	the version the update made stays, https://docs.aws.amazon.com/secretsmanager/latest/userguide/whats-in-a-secret.html

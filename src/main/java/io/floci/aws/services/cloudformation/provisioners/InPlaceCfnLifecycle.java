@@ -232,6 +232,11 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         return tookOver;
     }
 
+    @Override
+    public String takeoverRecord() {
+        return SNAPSHOT_ATTR;
+    }
+
     /**
      * A provisioner of this kind gives the resource a new physical ID only once it has created what that names, or
      * right before {@link #takeOver}, which leaves a snapshot or the old ID.

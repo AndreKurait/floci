@@ -158,9 +158,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     AsgSnapshot snapshot = MAPPER.readValue(rawSnapshot, AsgSnapshot.class);
                     // UpdateAutoScalingGroup treats null as "leave unchanged". Restore an unset
                     // snapshot member with its API default instead; -1 removes DefaultInstanceWarmup.
-                    // InstanceMaintenancePolicy clears with -1 on both percentages. The service-linked
-                    // role, AZ distribution and capacity reservation members have no clearing value
-                    // on UpdateAutoScalingGroup, so an unset snapshot member is cleared afterwards.
+                    // InstanceMaintenancePolicy clears with -1 on both percentages. A default is stored
+                    // as a value, and the service-linked role, AZ distribution and capacity reservation
+                    // members have no clearing value, so an unset snapshot member is cleared afterwards.
                     AsgOptionalFields optionalFields = new AsgOptionalFields(
                             snapshot.desiredCapacityType() != null ? snapshot.desiredCapacityType() : "units",
                             snapshot.capacityRebalance() != null ? snapshot.capacityRebalance() : false,
@@ -1093,6 +1093,15 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {
         AutoScalingGroup group = requireAutoScalingGroup(snapshot.region(), snapshot.name());
+        if (snapshot.desiredCapacityType() == null) {
+            group.setDesiredCapacityType(null);
+        }
+        if (snapshot.capacityRebalance() == null) {
+            group.setCapacityRebalance(null);
+        }
+        if (snapshot.maxInstanceLifetime() == null) {
+            group.setMaxInstanceLifetime(null);
+        }
         if (snapshot.placementGroup() == null) {
             group.setPlacementGroup(null);
         }

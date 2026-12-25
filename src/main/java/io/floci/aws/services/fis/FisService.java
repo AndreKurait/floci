@@ -9,6 +9,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -633,7 +634,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             default -> throw validation("The ARN does not identify a taggable AWS FIS resource.");
         };
         tags.forEach(current::put);
-        if (current.size() > MAX_TAGS) {
+        if (SystemTags.counted(current) > MAX_TAGS) {
             throw validation("A resource can have at most 50 tags.");
         }
         saveResourceTags(region, resource, current);
@@ -1823,7 +1824,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         if (tags == null) {
             throw validation("tags must be supplied.");
         }
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw validation("A resource can have at most 50 tags.");
         }
         tags.forEach((key, value) -> {
@@ -1841,7 +1842,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         if (key == null || key.isEmpty() || key.length() > 128) {
             throw validation("Tag keys must contain between 1 and 128 characters.");
         }
-        if (key.regionMatches(true, 0, "aws:", 0, 4)) {
+        if (key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)) {
             throw validation("Tag keys must not use the reserved aws: prefix.");
         }
         if (!TAG_VALUE.matcher(key).matches()) {

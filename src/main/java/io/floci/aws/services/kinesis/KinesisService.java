@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -690,7 +691,7 @@ public class KinesisService implements ResourceProvider {
     private void validateResourceTagLimit(Map<String, String> current, Map<String, String> added) {
         for (Map.Entry<String, String> entry : added.entrySet()) {
             if (entry.getKey() == null || !VALID_RESOURCE_TAG_CHARACTERS.matcher(entry.getKey()).matches()
-                    || entry.getKey().regionMatches(true, 0, "aws:", 0, 4)
+                    || entry.getKey().regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(entry.getKey())
                     || entry.getValue() == null || !VALID_RESOURCE_TAG_CHARACTERS.matcher(entry.getValue()).matches()) {
                 throw new AwsException("InvalidArgumentException", "Invalid tag key or value", 400);
             }

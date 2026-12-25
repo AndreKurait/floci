@@ -6,6 +6,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -331,7 +332,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         requireUsable(authority);
         Map<String, String> merged = new LinkedHashMap<>(authority.tags());
         merged.putAll(tags);
-        if (merged.size() > PrivateCaRequests.MAX_TAGS) {
+        if (SystemTags.counted(merged) > PrivateCaRequests.MAX_TAGS) {
             throw new AwsException("TooManyTagsException",
                     "A certificate authority can have at most " + PrivateCaRequests.MAX_TAGS + " tags", 400);
         }

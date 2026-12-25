@@ -13,6 +13,7 @@ import io.floci.aws.services.docdb.model.DocDbClusterSettings;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
+import io.floci.aws.services.rds.RdsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -380,7 +381,11 @@ public class DocDbQueryHandler {
                 params.getFirst("PreferredMaintenanceWindow"),
                 optionalBoolean(params.getFirst("DeletionProtection")),
                 create ? availabilityZones(params) : null,
-                optionalBoolean(params.getFirst("CopyTagsToSnapshot")));
+                optionalBoolean(params.getFirst("CopyTagsToSnapshot")),
+                params.getFirst("NetworkType"),
+                params.getFirst("StorageType"),
+                optionalDouble(params.getFirst("ServerlessV2ScalingConfiguration.MinCapacity")),
+                optionalDouble(params.getFirst("ServerlessV2ScalingConfiguration.MaxCapacity")));
     }
 
     private static List<String> availabilityZones(MultivaluedMap<String, String> params) {
@@ -396,7 +401,10 @@ public class DocDbQueryHandler {
                 optionalBoolean(params.getFirst("AutoMinorVersionUpgrade")),
                 params.getFirst("PreferredMaintenanceWindow"),
                 optionalBoolean(params.getFirst("CopyTagsToSnapshot")),
-                optionalInt(params.getFirst("PromotionTier")));
+                optionalInt(params.getFirst("PromotionTier")),
+                params.getFirst("CACertificateIdentifier"),
+                optionalBoolean(params.getFirst("EnablePerformanceInsights")),
+                params.getFirst("PerformanceInsightsKMSKeyId"));
     }
 
     private static List<String> memberList(MultivaluedMap<String, String> params, String prefix) {
@@ -426,6 +434,17 @@ public class DocDbQueryHandler {
             return Integer.parseInt(value.trim());
         } catch (NumberFormatException e) {
             throw new AwsException("InvalidParameterValue", "Value " + value + " is not a valid integer.", 400);
+        }
+    }
+
+    private static Double optionalDouble(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("InvalidParameterValue", "Value " + value + " is not a valid number.", 400);
         }
     }
 
@@ -459,10 +478,26 @@ public class DocDbQueryHandler {
                         ? c.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)
                 .elem("DeletionProtection", c.isDeletionProtection())
                 .elem("CopyTagsToSnapshot", c.isCopyTagsToSnapshot())
+                .elem("NetworkType", c.getNetworkType())
                 .elem("DbClusterResourceId", c.getDbClusterResourceId())
                 .elem("DBClusterArn", c.getDbClusterArn());
         if (c.getKmsKeyId() != null && !c.getKmsKeyId().isBlank()) {
             xml.elem("KmsKeyId", c.getKmsKeyId());
+        }
+        // "The storage type isn't returned when you set it to standard" (API reference, CreateDBCluster)
+        if (!"standard".equals(c.getStorageType())) {
+            xml.elem("StorageType", c.getStorageType());
+        }
+        if (c.getServerlessV2PlatformVersion() != null) {
+            xml.start("ServerlessV2ScalingConfiguration");
+            if (c.getServerlessV2MinCapacity() != null) {
+                xml.elem("MinCapacity", String.valueOf(c.getServerlessV2MinCapacity()));
+            }
+            if (c.getServerlessV2MaxCapacity() != null) {
+                xml.elem("MaxCapacity", String.valueOf(c.getServerlessV2MaxCapacity()));
+            }
+            xml.end("ServerlessV2ScalingConfiguration")
+               .elem("ServerlessV2PlatformVersion", c.getServerlessV2PlatformVersion());
         }
         xml.start("VpcSecurityGroups");
         for (String groupId : c.getVpcSecurityGroupIds()) {
@@ -496,7 +531,8 @@ public class DocDbQueryHandler {
     }
 
     private String instanceInnerXml(DocDbInstance i) {
-        return new XmlBuilder()
+        DocDbCluster cluster = clusterOf(i);
+        XmlBuilder xml = new XmlBuilder()
                 .elem("DBInstanceIdentifier", i.getDbInstanceIdentifier())
                 .elem("DBClusterIdentifier", i.getDbClusterIdentifier())
                 .elem("DBInstanceClass", i.getDbInstanceClass())
@@ -509,7 +545,9 @@ public class DocDbQueryHandler {
                 .end("Endpoint")
                 .elem("IAMDatabaseAuthenticationEnabled", i.isIamDatabaseAuthenticationEnabled())
                 .elem("MultiAZ", false)
-                .elem("StorageEncrypted", storageEncryptedOf(i))
+                .elem("StorageEncrypted", cluster != null && cluster.isStorageEncrypted())
+                .elem("StorageType", cluster != null ? cluster.getStorageType() : null)
+                .elem("NetworkType", cluster != null ? cluster.getNetworkType() : null)
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
                         ? i.getAvailabilityZone() : AvailabilityZones.defaultForArn(i.getDbInstanceArn(), config))
                 .elem("AutoMinorVersionUpgrade", i.isAutoMinorVersionUpgrade())
@@ -519,15 +557,28 @@ public class DocDbQueryHandler {
                 .elem("PromotionTier", i.getPromotionTier())
                 .elem("DbiResourceId", i.getDbiResourceId())
                 .elem("DBInstanceArn", i.getDbInstanceArn())
-                .build();
+                .elem("PerformanceInsightsEnabled", i.isPerformanceInsightsEnabled());
+        if (i.isPerformanceInsightsEnabled()) {
+            xml.elem("PerformanceInsightsKMSKeyId", i.getPerformanceInsightsKmsKeyId());
+        }
+        RdsService.InstanceCertificate ca = service.certificateOf(i);
+        xml.elem("CACertificateIdentifier", ca.caIdentifier())
+           .start("CertificateDetails").elem("CAIdentifier", ca.caIdentifier());
+        if (ca.validTill() != null) {
+            xml.elem("ValidTill", ca.validTill().toString());
+        }
+        return xml.end("CertificateDetails").build();
     }
 
-    /** An instance's encryption is its cluster's; a member of a cluster that is gone reads unencrypted. */
-    private boolean storageEncryptedOf(DocDbInstance i) {
+    /**
+     * The cluster of an instance, whose encryption, storage and network type are the instance's; null for a member of
+     * a cluster that is gone, which reads unencrypted.
+     */
+    private DocDbCluster clusterOf(DocDbInstance i) {
         try {
-            return service.getDbCluster(i.getDbClusterIdentifier()).isStorageEncrypted();
+            return service.getDbCluster(i.getDbClusterIdentifier());
         } catch (AwsException e) {
-            return false;
+            return null;
         }
     }
 

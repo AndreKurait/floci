@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.EndpointRelays;
 import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -37,6 +38,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
 
 /**
  * DB instance endpoints served in their VPC, with {@code endpoints-in-vpc} on. As RDS places an instance in a subnet
@@ -60,12 +62,16 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
         VpcRouteTableListener, AccountPurgeable {
 
     static final String SERVICE = "rds-endpoint";
+    /** The name a container reaches Floci by when it runs on the Docker host itself. */
+    private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private static final Logger LOG = Logger.getLogger(RdsEndpointAddresses.class);
 
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final DockerHostResolver dockerHostResolver;
     private final VpcAddressRelays relays;
+    /** The address natively running Floci has on Docker's default bridge; empty where it has none. */
+    private final Supplier<Optional<String>> dockerBridgeAddress;
 
     @Inject
     void relayLogs(RelayLogs logs) {
@@ -106,15 +112,17 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
                 config.services().rds().dockerNetwork().orElse(null),
                 VpcAddressRelays.Placements.stored(storageFactory.create("rds", "rds-endpoint-relays.json",
                         new TypeReference<Map<String, VpcAddressRelays.Placement>>() {})),
-                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager, dockerBridgeAddress)));
+                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager, dockerBridgeAddress)),
+                dockerBridgeAddress::resolve);
     }
 
     RdsEndpointAddresses(EmulatorConfig config, RegionResolver regionResolver, DockerHostResolver dockerHostResolver,
-                         VpcAddressRelays relays) {
+                         VpcAddressRelays relays, Supplier<Optional<String>> dockerBridgeAddress) {
         this.config = config;
         this.regionResolver = regionResolver;
         this.dockerHostResolver = dockerHostResolver;
         this.relays = relays;
+        this.dockerBridgeAddress = dockerBridgeAddress;
     }
 
     /**
@@ -269,16 +277,33 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
         return relays.targetsPort(port);
     }
 
+    /** The relays, for the auth proxies they name their clients to. */
+    public EndpointRelays relays() {
+        return relays;
+    }
+
     private VpcAddressRelays.Relay relay(DbInstance instance, String accountId, String region, int proxyPort) {
-        return new VpcAddressRelays.Relay(instance.getVpcEndpointId(), accountId, region, instance.getVpcId(),
-                instance.getVpcEndpointSubnetId(), servedPort(instance), relayTarget(), proxyPort,
+        return relay(instance.getVpcEndpointId(), accountId, region, instance.getVpcId(),
+                instance.getVpcEndpointSubnetId(), servedPort(instance), proxyPort,
                 "DB instance " + instance.getDbInstanceIdentifier());
     }
 
-    // The relay reaches the proxy at Floci's address on the network it joins besides its VPC's, as RDS's database
-    // containers on that network are reached.
-    private String relayTarget() {
-        return dockerHostResolver.resolveOn(relays.network().orElse(null));
+    /**
+     * A relay to the auth proxy on {@code proxyPort} that names its clients there, where the proxy sees the relay's own
+     * address and so can tell it from every other peer: at Floci's address on the network the relay joins besides its
+     * VPC's, as RDS's database containers on that network are reached, or, for Floci on the Docker host itself, at its
+     * address on Docker's default bridge. Elsewhere, as on Docker Desktop, a relay's connections may come from an
+     * address that others share: it names no one, and is itself the client the proxy sees.
+     */
+    private VpcAddressRelays.Relay relay(String relayId, String accountId, String region, String vpcId,
+                                         String subnetId, int port, int proxyPort, String name) {
+        String network = relays.network().orElse(null);
+        Optional<String> own = dockerHostResolver.attachedAddressOn(network);
+        String target = own.orElseGet(() -> dockerHostResolver.resolveOn(network));
+        Optional<String> bridge = DOCKER_HOST_NAME.equals(target) ? dockerBridgeAddress.get() : Optional.empty();
+        return new VpcAddressRelays.Relay(relayId, accountId, region, vpcId, subnetId,
+                List.of(new VpcAddressRelays.Forward(port, proxyPort, null, own.isPresent() || bridge.isPresent())),
+                bridge.orElse(target), name);
     }
 
     /**
@@ -292,8 +317,8 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
      */
     public String serve(String relayId, String accountId, String region, String vpcId, String subnetId, int port,
                         int proxyPort, String name, String preferredAddress) {
-        return relays.serve(new VpcAddressRelays.Relay(relayId, accountId, region, vpcId, subnetId, port,
-                relayTarget(), proxyPort, name), preferredAddress);
+        return relays.serve(relay(relayId, accountId, region, vpcId, subnetId, port, proxyPort, name),
+                preferredAddress);
     }
 
     /**

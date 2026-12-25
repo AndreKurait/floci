@@ -23,7 +23,6 @@ AWS::DataSync::LocationObjectStorage	ManagedSecretConfig	Floci makes no secret f
 AWS::DataSync::LocationSMB	ManagedSecretConfig	Floci makes no secret for the credentials
 AWS::DataSync::Task	DestinationNetworkInterfaceArns	Floci makes no network interface for a task
 AWS::DataSync::Task	SourceNetworkInterfaceArns	Floci makes no network interface for a task
-AWS::DocDB::DBCluster	ServerlessV2PlatformVersion	Floci has no serverless DocumentDB platform to name
 AWS::EC2::CapacityReservation	CapacityAllocationSet	Floci does not tell the allocations of a reservation apart
 AWS::EC2::CapacityReservation	CapacityReservationFleetId	Floci serves no Capacity Reservation Fleets
 AWS::EC2::CapacityReservation	CommitmentInfo	only a future-dated reservation has one, which the type cannot create
@@ -73,7 +72,6 @@ AWS::IoT::SoftwarePackageVersion	SbomValidationStatus	Floci serves no SBOM opera
 AWS::Kinesis::Stream	WarmThroughputObject	the dotted WarmThroughputObject.TargetMiBps and WarmThroughputObject.CurrentMiBps are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::Lambda::MicrovmImage	CreatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::MicrovmImage	LatestFailedImageVersion	failure history is not tracked
-AWS::Lambda::MicrovmImage	State	microvm image state is not modelled
 AWS::Lambda::MicrovmImage	UpdatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::NetworkConnector	State	network connector state is not modelled
 AWS::Lambda::Permission	Id	schema gives no description and AWS's value is unclear; the physical id is a composite functionName|statementId

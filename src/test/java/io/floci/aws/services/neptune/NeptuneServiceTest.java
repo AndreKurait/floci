@@ -578,6 +578,47 @@ class NeptuneServiceTest {
     }
 
     @Test
+    void theInstancesTakeTheirParameterGroupWithAMajorUpgradeAlone() {
+        service.createDbCluster("graph", "1.2.1.0", false);
+        service.createDbInstance("reader", "graph", "db.r5.large", null, false);
+        Map<String, String> before = service.instanceParameterGroups("graph");
+
+        service.modifyDbCluster("graph", "1.2.1.1", null, NeptuneClusterSettings.unchanged(), "of-1-3");
+        assertEquals(before, service.instanceParameterGroups("graph"));
+        service.modifyDbCluster("graph", "1.3.2.1", null, NeptuneClusterSettings.unchanged(), "of-1-3");
+        assertEquals("of-1-3", service.getDbInstance("reader").getDbParameterGroupName());
+
+        service.modifyDbCluster("graph", "1.4.0.0", null, NeptuneClusterSettings.unchanged());
+        assertEquals(Map.of("reader", "of-1-3"), service.instanceParameterGroups("graph"));
+    }
+
+    // Catches: a refused change that has already set another part of the request on the stored cluster.
+    @Test
+    void aCapacityOrNetworkTypeTheClusterCannotHaveChangesNothing() {
+        service.createDbCluster("graph", "1.3.2.1", false, serverless(1.0, 8.0), Map.of());
+        doThrow(new AwsException("NetworkTypeNotSupported", "no IPv6", 400)).when(rds)
+                .requireInstanceNetworkType("DUAL", null, null, "us-east-1");
+
+        for (NeptuneClusterSettings refused : List.of(serverless(16.0, null), serverless(null, 129.0),
+                serverless(1.3, null), NeptuneClusterSettings.unchanged().withNetworkType("DUAL"),
+                NeptuneClusterSettings.unchanged().withNetworkType("IPV6"))) {
+            assertThrows(AwsException.class, () -> service.modifyDbCluster("graph", "1.4.0.0", true, refused));
+        }
+
+        NeptuneCluster cluster = service.getDbCluster("graph");
+        assertEquals("1.3.2.1", cluster.getEngineVersion());
+        assertFalse(cluster.isIamDatabaseAuthenticationEnabled());
+        assertEquals(1.0, cluster.getServerlessV2MinCapacity());
+        assertEquals(8.0, cluster.getServerlessV2MaxCapacity());
+        assertEquals("IPV4", cluster.getNetworkType());
+    }
+
+    private static NeptuneClusterSettings serverless(Double minimum, Double maximum) {
+        return new NeptuneClusterSettings(null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, minimum, maximum);
+    }
+
+    @Test
     void rolesAreAssociatedOnceAndRemovedByArn() {
         service.createDbCluster("roles", "1.3.2.1", false);
         String roleArn = "arn:aws:iam::000000000000:role/neptune-load";

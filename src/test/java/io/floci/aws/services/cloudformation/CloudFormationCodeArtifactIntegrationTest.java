@@ -258,7 +258,7 @@ class CloudFormationCodeArtifactIntegrationTest {
         for (String output : List.of("Domain", "App", "Group")) {
             assertEquals(Map.of("stage", stage, "kept", "1"), codeArtifact
                     .listTagsForResource(r -> r.resourceArn(output(stack, output))).tags().stream()
-                    .collect(Collectors.toMap(Tag::key, Tag::value)));
+                    .filter(tag -> !tag.key().startsWith("aws:")).collect(Collectors.toMap(Tag::key, Tag::value)));
         }
     }
 }

@@ -10,6 +10,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.PointInTimeRecovery;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -859,6 +860,15 @@ class DynamoDbLocalBackendTest {
         answer("DescribeTimeToLive", 200, "{\"TimeToLiveDescription\":{\"TimeToLiveStatus\":\"DISABLED\"}}");
 
         assertEquals(new TimeToLive(false, null), backend.timeToLive(SCOPE, "orders"));
+    }
+
+    @Test
+    void pointInTimeRecoveryStaysOffWithoutACall() throws Exception {
+        backend.updatePointInTimeRecovery(SCOPE, "orders", true, 7);
+
+        assertEquals(new PointInTimeRecovery(false, null), backend.pointInTimeRecovery(SCOPE, "orders"));
+        neverSent("UpdateContinuousBackups");
+        neverSent("DescribeContinuousBackups");
     }
 
     @Test

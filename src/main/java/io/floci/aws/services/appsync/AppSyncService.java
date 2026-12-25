@@ -188,9 +188,7 @@ public class AppSyncService {
 
         Object additionalObj = request.get("additionalAuthenticationProviders");
         if (additionalObj instanceof List<?> additionalList) {
-            List<AdditionalAuthenticationProvider> providers = objectMapper.convertValue(
-                additionalList, new TypeReference<List<AdditionalAuthenticationProvider>>() {});
-            api.setAdditionalAuthenticationProviders(providers);
+            api.setAdditionalAuthenticationProviders(additionalProviders(additionalList));
         }
         assertUniqueAuthProviders(api);
 
@@ -271,13 +269,18 @@ public class AppSyncService {
         if (request.containsKey("additionalAuthenticationProviders")) {
             Object additionalObj = request.get("additionalAuthenticationProviders");
             if (additionalObj instanceof List<?> additionalList) {
-                existing.setAdditionalAuthenticationProviders(
-                    objectMapper.convertValue(additionalList, new TypeReference<List<AdditionalAuthenticationProvider>>() {}));
+                existing.setAdditionalAuthenticationProviders(additionalProviders(additionalList));
             }
         }
         assertUniqueAuthProviders(existing);
         apiStore.put(apiId, existing);
         return existing;
+    }
+
+    /** The providers of a request. An empty list leaves the API as one that was created without the member. */
+    private List<AdditionalAuthenticationProvider> additionalProviders(List<?> requested) {
+        return requested.isEmpty() ? null
+                : objectMapper.convertValue(requested, new TypeReference<List<AdditionalAuthenticationProvider>>() {});
     }
 
     public synchronized void deleteGraphqlApi(String apiId) {

@@ -8,6 +8,7 @@ import io.floci.aws.services.ssoadmin.model.AccessControlAttribute;
 import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -84,7 +85,7 @@ class CloudFormationSsoApplicationIntegrationTest {
         assertEquals("ENABLED", application.portalOptions().visibility());
         assertEquals("https://example.com/" + step, application.portalOptions().signInOptions().applicationUrl());
         assertEquals(output(stack, "StoreArn"), application.identityStoreArn());
-        assertEquals(Map.of("Step", step), sso.storedTags(application.applicationArn()));
+        assertEquals(Map.of("Step", step), StackTags.others(sso.storedTags(application.applicationArn())));
         assertEquals(List.of(new AccessControlAttribute(step, "${path:enterprise.costCenter}")),
                 sso.getInstanceAccessControlAttributeConfiguration(output(stack, "Instance"))
                         .accessControlAttributes());

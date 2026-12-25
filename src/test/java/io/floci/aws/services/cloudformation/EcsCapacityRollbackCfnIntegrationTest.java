@@ -42,7 +42,8 @@ class EcsCapacityRollbackCfnIntegrationTest {
                 request -> request.capacityProviders(name).includeWithStrings("TAGS")).capacityProviders().getFirst();
         assertEquals("ENABLED", restored.autoScalingGroupProvider().managedTerminationProtectionAsString());
         assertEquals(80, restored.autoScalingGroupProvider().managedScaling().targetCapacity());
-        assertEquals("blue", restored.tags().getFirst().value());
+        assertEquals(List.of("blue"), restored.tags().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .map(tag -> tag.value()).toList());
     }
 
     // Catches: a cluster whose association update changed the default capacity provider strategy kept the

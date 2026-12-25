@@ -3,6 +3,7 @@ package io.floci.aws.services.rds.proxy;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.EndpointRelays;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.lifecycle.ShutdownHook;
@@ -47,6 +48,7 @@ public class RdsProxyManager implements ShutdownHook {
     private final ConcurrentHashMap<String, RdsAuthProxy> pendingFailedStarts = new ConcurrentHashMap<>();
     private volatile Predicate<String> forceSsl = instanceId -> false;
     private volatile Function<String, VpcResource> resourceVpcs = instanceId -> VpcResource.UNKNOWN;
+    private volatile EndpointRelays endpointRelays = EndpointRelays.NONE;
 
     /** A manager outside CDI, as in tests, whose proxies listen on loopback unless configured otherwise. */
     public RdsProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
@@ -152,7 +154,8 @@ public class RdsProxyManager implements ShutdownHook {
                 roleLogins.forBackend(backendRuntimeId), mysqlIamLogins);
         try {
             proxy.start(proxyPort, listenerAddresses.resolveInet(rdsConfig.proxyBindAddress(), LISTENER),
-                    listenerAddresses.forVpc(() -> resourceVpcs.apply(instanceId)));
+                    listenerAddresses.behindRelays(listenerAddresses.forVpc(() -> resourceVpcs.apply(instanceId)),
+                            endpointRelays));
         } catch (IOException e) {
             RuntimeException failure = new RuntimeException(
                     "Failed to start RDS proxy for instance " + instanceId
@@ -202,6 +205,11 @@ public class RdsProxyManager implements ShutdownHook {
     /** Tells where a proxy's database is in its VPC, by the id it was started with, as each connection opens. */
     public void resourceVpcs(Function<String, VpcResource> resourceVpcs) {
         this.resourceVpcs = resourceVpcs;
+    }
+
+    /** Tells the relays that serve the proxies' endpoints in their VPC, for the proxies started from now on. */
+    public void endpointRelays(EndpointRelays endpointRelays) {
+        this.endpointRelays = endpointRelays;
     }
 
     /**

@@ -82,5 +82,5 @@ def test_a_page_whose_wording_changed_is_refused(gone, message):
 
 def test_the_vendored_file_is_stale_when_the_page_says_otherwise():
     built = f.build(lambda url: PAGE)
-    assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), lambda url: PAGE)
-    assert f.stale(built, lambda url: PAGE.replace("Experience/two", "Experience/three"))
+    assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), f.fetch_all(lambda url: PAGE))
+    assert f.stale(built, f.fetch_all(lambda url: PAGE.replace("Experience/two", "Experience/three")))

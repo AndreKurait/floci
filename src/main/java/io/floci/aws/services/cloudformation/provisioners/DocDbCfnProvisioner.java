@@ -28,6 +28,7 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
     private static final Logger LOG = Logger.getLogger(DocDbCfnProvisioner.class);
     private static final String DB_CLUSTER = "AWS::DocDB::DBCluster";
     private static final String DB_INSTANCE = "AWS::DocDB::DBInstance";
+    private static final String SCALING = "ServerlessV2ScalingConfiguration";
     private static final int NAME_MAX = 63;
 
     private final DocDbService docDb;
@@ -90,6 +91,12 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("ReadEndpoint", cluster.getReaderEndpoint());
         r.getAttributes().put("Port", String.valueOf(cluster.getPort()));
         r.getAttributes().put("PortAsString", String.valueOf(cluster.getPort()));
+        String platformVersion = cluster.getServerlessV2PlatformVersion();
+        if (platformVersion != null) {
+            r.getAttributes().put("ServerlessV2PlatformVersion", platformVersion);
+        } else {
+            r.getAttributes().remove("ServerlessV2PlatformVersion");
+        }
     }
 
     /**
@@ -191,6 +198,7 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private static DocDbClusterSettings clusterSettings(JsonNode values, boolean create) {
+        JsonNode scaling = structure(values, SCALING);
         return new DocDbClusterSettings(
                 create ? text(values, "DBSubnetGroupName") : null,
                 text(values, "DBClusterParameterGroupName"),
@@ -202,7 +210,15 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
                 text(values, "PreferredMaintenanceWindow"),
                 flag(values, "DeletionProtection"),
                 create ? texts(values, "AvailabilityZones") : null,
-                flag(values, "CopyTagsToSnapshot"));
+                flag(values, "CopyTagsToSnapshot"),
+                text(values, "NetworkType"),
+                text(values, "StorageType"),
+                capacity(scaling, "MinCapacity"),
+                capacity(scaling, "MaxCapacity"));
+    }
+
+    private static Double capacity(JsonNode scaling, String name) {
+        return scaling.hasNonNull(name) ? scaling.get(name).asDouble() : null;
     }
 
     private void instance(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
@@ -236,7 +252,8 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static DocDbInstanceSettings instanceSettings(JsonNode values) {
         return new DocDbInstanceSettings(flag(values, "AutoMinorVersionUpgrade"),
-                text(values, "PreferredMaintenanceWindow"), null, null);
+                text(values, "PreferredMaintenanceWindow"), null, null, text(values, "CACertificateIdentifier"),
+                flag(values, "EnablePerformanceInsights"), null);
     }
 
     /** DocumentDB stores an identifier in lower case. */
@@ -252,27 +269,36 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
         if (DB_INSTANCE.equals(resourceType)) {
             DocDbInstance instance = docDb.getDbInstance(physicalId);
             return held.put("DBInstanceClass", instance.getDbInstanceClass())
+                    .put("CACertificateIdentifier", instance.getCaCertificateIdentifier())
+                    .put("EnablePerformanceInsights", instance.isPerformanceInsightsEnabled())
                     .put("AutoMinorVersionUpgrade", instance.isAutoMinorVersionUpgrade())
                     .put("PreferredMaintenanceWindow", instance.getPreferredMaintenanceWindow());
         }
         DocDbCluster cluster = docDb.getDbCluster(physicalId);
         cluster.getVpcSecurityGroupIds().forEach(held.putArray("VpcSecurityGroupIds")::add);
+        held.putObject(SCALING).put("MinCapacity", cluster.getServerlessV2MinCapacity())
+                .put("MaxCapacity", cluster.getServerlessV2MaxCapacity());
         return held.put("EngineVersion", cluster.getEngineVersion())
                 .put("DBClusterParameterGroupName", cluster.getDbClusterParameterGroupName())
                 .put("BackupRetentionPeriod", cluster.getBackupRetentionPeriod())
                 .put("PreferredBackupWindow", cluster.getPreferredBackupWindow())
                 .put("PreferredMaintenanceWindow", cluster.getPreferredMaintenanceWindow())
                 .put("DeletionProtection", cluster.isDeletionProtection())
-                .put("CopyTagsToSnapshot", cluster.isCopyTagsToSnapshot());
+                .put("CopyTagsToSnapshot", cluster.isCopyTagsToSnapshot())
+                .put("NetworkType", cluster.getNetworkType())
+                .put("StorageType", cluster.getStorageType());
     }
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         if (DB_INSTANCE.equals(resourceType)) {
             modifyInstance(physicalId, held);
-        } else {
-            modifyCluster(physicalId, held);
+            return;
         }
+        if (held.has(SCALING)) {
+            docDb.removeServerlessCapacity(physicalId);
+        }
+        modifyCluster(physicalId, held);
     }
 
     @Override
@@ -325,6 +351,12 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return undoUpdate(resource);
+        boolean undone = undoUpdate(resource);
+        String id = resource.getPhysicalId();
+        if (DB_CLUSTER.equals(resource.getResourceType()) && docDb.hasCluster(id)
+                && docDb.getDbCluster(id).getServerlessV2PlatformVersion() == null) {
+            resource.getAttributes().remove("ServerlessV2PlatformVersion");
+        }
+        return undone;
     }
 }

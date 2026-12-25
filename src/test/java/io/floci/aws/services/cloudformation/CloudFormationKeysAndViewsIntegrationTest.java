@@ -19,6 +19,7 @@ import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -90,7 +91,7 @@ class CloudFormationKeysAndViewsIntegrationTest {
                     JsonNode held = schedulingPolicies(arn).path(0);
                     assertEquals("one".equals(step) ? 600 : 900,
                             held.at("/fairsharePolicy/shareDecaySeconds").intValue());
-                    assertEquals(Map.of("step", step), callIn(() -> batch.listTagsForResource(arn)));
+                    assertEquals(Map.of("step", step), StackTags.others(callIn(() -> batch.listTagsForResource(arn))));
                 });
         assertTrue(schedulingPolicies(arn).isEmpty());
     }
@@ -119,7 +120,7 @@ class CloudFormationKeysAndViewsIntegrationTest {
             assertEquals(one ? Set.of("eu-west-1", "us-west-2") : Set.of("us-west-2"),
                     Set.copyOf(key.getReplicationRegions()));
             assertEquals(one ? policy("GetKey").replace("\\", "") : null, key.getResourcePolicy());
-            assertEquals(Map.of("step", step), callIn(() -> keys.listTags(key)));
+            assertEquals(Map.of("step", step), StackTags.others(callIn(() -> keys.listTags(key))));
         });
         assertEquals("DELETE_PENDING", callIn(() -> keys.findKey(REGION, made[0])).getKeyState());
     }
@@ -182,7 +183,7 @@ class CloudFormationKeysAndViewsIntegrationTest {
                     assertEquals(baseline, output(created, "Ref"));
                     assertEquals("ACTIVE", output(created, "Att"));
                     assertEquals("one".equals(step) ? IndexType.LOCAL : IndexType.AGGREGATOR, held.type());
-                    assertEquals(Map.of("step", step), held.tags());
+                    assertEquals(Map.of("step", step), StackTags.others(held.tags()));
                 });
         assertNotEquals(baseline, callIn(() -> explorer.getIndex(REGION)).arn());
     }
@@ -201,7 +202,7 @@ class CloudFormationKeysAndViewsIntegrationTest {
                     boolean one = "one".equals(step);
                     assertEquals("service:" + (one ? "s3" : "sqs"), held.filters().filterString());
                     assertEquals(one, held.includesTags());
-                    assertEquals(Map.of("step", step), held.tags());
+                    assertEquals(Map.of("step", step), StackTags.others(held.tags()));
                 });
         assertThrows(AwsException.class, () -> callIn(() -> explorer.getView(made[0])));
     }

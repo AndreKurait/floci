@@ -490,7 +490,8 @@ abstract class CloudFormationHalfMadeUpdateFixture {
     private boolean continueRollback(CloudFormationClient client, String name, JsonNode one, JsonNode first,
                                      JsonNode second, String stack, String call, List<Left> found) throws IOException {
         String type = one.get("type").asString();
-        String id = create(client, stack, template(one, type, first, stack, false));
+        String original = template(one, type, first, stack, false);
+        String id = create(client, stack, original);
         try {
             Map<String, String> before = services.stored(others(type));
             CALLS.refuse(call, true);
@@ -513,6 +514,11 @@ abstract class CloudFormationHalfMadeUpdateFixture {
                 if (!"UPDATE_ROLLBACK_COMPLETE".equals(status)) {
                     report(found, type, name, call, "status", status + ": " + ended.stackStatusReason());
                 }
+            } else if (client.describeStackEventsPaginator(request -> request.stackName(id)).stackEvents().stream()
+                    .anyMatch(event -> "DELETE_FAILED".equals(event.resourceStatusAsString()))) {
+                // A new resource that the first rollback could not delete goes with the next update. What a continued
+                // one leaves is a fault, as it was asked to delete it.
+                CfnStackWaits.updateStack(client, stack, withOutput(original), "UPDATE_COMPLETE");
             }
             LOG.info("CONTINUED\t" + type + "\t" + name + "\t" + call + "\t" + status);
             compare(type, name, stack, call, before, found);
@@ -520,6 +526,13 @@ abstract class CloudFormationHalfMadeUpdateFixture {
         } finally {
             delete(client, id);
         }
+    }
+
+    /** The template with something new that changes none of its resources. */
+    private static String withOutput(String template) {
+        ObjectNode next = (ObjectNode) MAPPER.readTree(template);
+        next.withObject("/Outputs/Next").put("Value", "next");
+        return next.toString();
     }
 
     /** The template with a log group that comes after its resource {@code R}. */

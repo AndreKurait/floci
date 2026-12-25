@@ -423,10 +423,10 @@ class CloudFormationLogsMetricFilterIntegrationTest {
             }
             cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(group, suffix, additions),
                     Map.of("FilterName", added ? "old" : "new", "Pattern", "FATAL"));
-            describeStacks(stack, "UPDATE_ROLLBACK_FAILED");
+            describeStacks(stack, added ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_FAILED");
             StackResource failed = cloudFormationService.describeStacks(stack, "us-east-1")
                     .getFirst().getResources().get(added ? "AddedFilter" : "Filter");
-            assertEquals("UPDATE_FAILED", failed.getStatus());
+            assertEquals(added ? "DELETE_FAILED" : "UPDATE_FAILED", failed.getStatus());
             String snapshot = failed.getAttributes().get(CfnRollback.METRIC_FILTER_UPDATE_SNAPSHOT_ATTR);
             if (added) {
                 assertNull(snapshot, "new resources carry create ownership, not an update snapshot");

@@ -2531,6 +2531,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return updateRole(roleName, description, 0);
     }
 
+    /**
+     * Gives the verified role the description it had before an update, none where {@code description} is null.
+     * UpdateRole can only empty a description, so this serves the undo of an update alone.
+     */
+    public IamRole restoreRoleDescription(String roleName, String description, String expectedRoleId) {
+        synchronized (resourceNameLock) {
+            IamRole role = getRole(roleName);
+            requireSameRole(role, roleName, expectedRoleId);
+            role.setDescription(description);
+            roles.put(roleName, role);
+            return role;
+        }
+    }
+
     public void updateAssumeRolePolicy(String roleName, String policyDocument) {
         validateRoleName(roleName);
         IamPolicyDocuments.checkTrustPolicy(policyDocument);

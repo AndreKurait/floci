@@ -15,6 +15,7 @@ import io.floci.aws.services.ses.model.TenantResourceAssociation;
 import io.floci.aws.services.ses.model.TenantSuppressionAttributes;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -80,7 +81,7 @@ class CloudFormationSesSettingsIntegrationTest {
         Tenant tenant = tenants.getTenant(stack.name(), REGION);
         assertEquals(POLICY + policy, tenant.reputationPolicy());
         assertEquals(suppression, tenant.suppressionAttributes());
-        assertEquals(List.of(new Tag("Step", step)), tenant.tags());
+        assertEquals(List.of(new Tag("Step", step)), StackTags.others(tenant.tags(), Tag::key));
         assertEquals(List.of(sets).stream().map(set -> ARN + "configuration-set/" + stack.name() + "-" + set).toList(),
                 tenants.listTenantResources(tenant, null, REGION).stream()
                         .map(TenantResourceAssociation::resourceArn).toList());
@@ -112,11 +113,12 @@ class CloudFormationSesSettingsIntegrationTest {
 
     private void assertSettings(String step, String mode) {
         assertEquals(mode, pools.getDedicatedIpPool(stack.name(), REGION).getScalingMode());
-        assertEquals(List.of(new Tag("Step", step)), pools.getDedicatedIpPool(stack.name(), REGION).getTags());
+        assertEquals(List.of(new Tag("Step", step)),
+                StackTags.others(pools.getDedicatedIpPool(stack.name(), REGION).getTags(), Tag::key));
         CustomVerificationEmailTemplate template = templates.getCustomVerificationEmailTemplate(stack.name(), REGION);
         assertEquals(step, template.getTemplateSubject());
         assertEquals("https://example.com/" + step, template.getSuccessRedirectionURL());
-        assertEquals(List.of(new Tag("Step", step)), template.getTags());
+        assertEquals(List.of(new Tag("Step", step)), StackTags.others(template.getTags(), Tag::key));
         assertEquals(List.of(stack.name() + "-" + step), filters());
     }
 

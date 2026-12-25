@@ -31,6 +31,7 @@ class CfnIgnoredPropertiesTest {
     private static final String EIP = "AWS::EC2::EIP";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final CloudFormationTemplateEngine templates = mock(CloudFormationTemplateEngine.class);
 
     @Test
     void theListHoldsThePropertiesFlociIgnoresAndLeavesOutTheOnesItRejects() {
@@ -60,7 +61,7 @@ class CfnIgnoredPropertiesTest {
         properties.putObject("CognitoStreams");
         properties.putObject("CognitoEvents");
 
-        StackResource resource = dispatcher(pool, config(true)).provision("Pool", POOL, properties, null,
+        StackResource resource = dispatcher(pool, config(true)).provision("Pool", POOL, properties, templates,
                 "us-east-1", "000000000000", "my-stack");
 
         assertTrue(pool.provisioned);
@@ -76,7 +77,7 @@ class CfnIgnoredPropertiesTest {
         properties.putObject("CognitoEvents");
 
         StackResource resource = dispatcher(new Recording("Created at once."), config(true)).provision("Pool",
-                POOL, properties, null, "us-east-1", "000000000000", "my-stack");
+                POOL, properties, templates, "us-east-1", "000000000000", "my-stack");
 
         assertEquals("Created at once. Floci does not apply this property of AWS::Cognito::IdentityPool: "
                 + "CognitoEvents. It was accepted and has no effect.", resource.getStatusReason());
@@ -88,7 +89,7 @@ class CfnIgnoredPropertiesTest {
         ObjectNode properties = mapper.createObjectNode().put("IdentityPoolName", "pool");
         properties.putObject("CognitoEvents");
 
-        StackResource resource = dispatcher(pool, config(false)).provision("Pool", POOL, properties, null,
+        StackResource resource = dispatcher(pool, config(false)).provision("Pool", POOL, properties, templates,
                 "us-east-1", "000000000000", "my-stack");
 
         assertFalse(pool.provisioned);
@@ -103,7 +104,7 @@ class CfnIgnoredPropertiesTest {
         Recording pool = new Recording(null);
 
         StackResource resource = dispatcher(pool, config(false)).provision("Pool", POOL,
-                mapper.createObjectNode().put("IdentityPoolName", "pool"), null, "us-east-1", "000000000000",
+                mapper.createObjectNode().put("IdentityPoolName", "pool"), templates, "us-east-1", "000000000000",
                 "my-stack");
 
         assertTrue(pool.provisioned);

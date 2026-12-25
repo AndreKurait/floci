@@ -1,11 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RdsFamilyQuerySupport;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -48,10 +50,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -669,20 +674,30 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Moves the stored tags of {@code arn} from what the template declared before, {@code from}, to what it
-     * declares now, {@code to}, in one commit: the keys it dropped are removed and the ones it gained or changed
-     * are set. A tag the template did not change is left as it is, and so is one added outside the stack. The
-     * answer says what each key it touched held in the store, taken in the same step, so the change can be undone
-     * exactly.
+     * Moves the stored tags of a kept resource to the {@code declared} ones, in one commit: the keys the template
+     * dropped are removed and the tags it gained or changed are set. A tag it did not change is left as it is, and so
+     * is one added outside the stack. The answer says what each key it touched held in the store, taken in the same
+     * step, so the change can be undone exactly, or is null when there is nothing to change.
+     *
+     * <p>What it declared before is on record. The previous properties have the keys of a failed update that was not
+     * undone, too, and those of a resource from before tags were recorded. Whether such an update wrote a tag is not
+     * known, so the next one writes them all.
      */
-    private TagUndo changeStoredTags(String arn, Map<String, String> from, Map<String, String> to) {
-        List<String> removed = from.keySet().stream().filter(key -> !to.containsKey(key)).sorted().toList();
-        Map<String, String> set = new LinkedHashMap<>();
-        to.keySet().stream().sorted().forEach(key -> {
-            if (!to.get(key).equals(from.get(key))) {
-                set.put(key, to.get(key));
-            }
-        });
+    private TagUndo retag(StackResource r, ProvisionContext ctx, Map<String, String> attributesBefore, String arn,
+                          Map<String, String> declared) {
+        Map<String, String> recorded = recordedTags(DB_TAGS.read(attributesBefore));
+        Set<String> removed = new TreeSet<>(
+                CfnStackTags.templateKeys(r.getResourceType(), ctx.priorProperties(), ctx.priorEngine()));
+        removed.addAll(recorded.keySet());
+        removed.removeAll(declared.keySet());
+        Map<String, String> set = new TreeMap<>(declared);
+        if (!ctx.writesAll()) {
+            set.entrySet().removeAll(recorded.entrySet());
+        }
+        return set.isEmpty() && removed.isEmpty() ? null : changeStoredTags(arn, set, List.copyOf(removed));
+    }
+
+    private TagUndo changeStoredTags(String arn, Map<String, String> set, List<String> removed) {
         Map<String, String> before = rdsService.replaceTags(arn, set, removed);
         Map<String, String> restore = new LinkedHashMap<>();
         List<String> absent = new ArrayList<>();
@@ -875,14 +890,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("DBSubnetGroupArn", group.getDbSubnetGroupArn());
         }
         recordTags(r, ctx, attributesBefore, tags,
-                existing == null ? null : retag(group.getDbSubnetGroupArn(), attributesBefore, tags));
+                existing == null ? null : retag(r, ctx, attributesBefore, group.getDbSubnetGroupArn(), tags));
         ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
-    }
-
-    /** Moves a kept resource's tags to the declared ones, or answers null when the template did not change them. */
-    private TagUndo retag(String arn, Map<String, String> attributesBefore, Map<String, String> declared) {
-        Map<String, String> before = recordedTags(DB_TAGS.read(attributesBefore));
-        return declared.equals(before) ? null : changeStoredTags(arn, before, declared);
     }
 
     private static void recordTags(StackResource r, ProvisionContext ctx, Map<String, String> attributesBefore,
@@ -967,8 +976,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
-            setParameters(r, props, engine, name, region,
-                    () -> rdsService.deleteDbParameterGroup(name, region));
+            setParameters(r, props, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbParameterGroupName());
@@ -1012,8 +1020,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
                     region);
-            setParameters(r, props, engine, name, region,
-                    () -> rdsService.deleteDbClusterParameterGroup(name, region));
+            setParameters(r, props, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
@@ -1025,11 +1032,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
                              String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
-        String record = DB_TAGS.read(attributesBefore);
-        // A group from before its tags were recorded has those of the previous template.
-        Map<String, String> before = record != null ? recordedTags(record)
-                : ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine());
-        TagUndo undo = ctx.leavesTags(r) || declared.equals(before) ? null : changeStoredTags(arn, before, declared);
+        TagUndo undo = ctx.leavesTags(r) ? null : retag(r, ctx, attributesBefore, arn, declared);
         try {
             updateParameters(r, props, ctx, name, region);
         } catch (RuntimeException failure) {
@@ -1059,20 +1062,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Sets a new group's parameters; the group goes again when RDS refuses them, as no later step names it. */
-    private void setParameters(StackResource r, JsonNode props, CloudFormationTemplateEngine engine, String name,
-                               String region, Runnable delete) {
-        Map<String, String> declared = RdsCfnParameters.declared(props == null ? null : props.get("Parameters"), engine);
+    private void setParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
+        Map<String, String> declared = RdsCfnParameters.declared(
+                props == null ? null : props.get("Parameters"), ctx.engine());
         if (declared.isEmpty()) {
             return;
         }
         try {
             RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(declared, null);
         } catch (RuntimeException failure) {
-            try {
-                delete.run();
-            } catch (RuntimeException undoFailure) {
-                failure.addSuppressed(undoFailure);
-            }
+            CfnRollback.removeCreated(r, ctx, name, failure, () -> delete(r.getResourceType(), name, region));
             throw failure;
         }
     }
@@ -1098,17 +1097,105 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         DbInstanceInPlaceState before = DbInstanceInPlaceState.of(kept);
+        ProvisionContext update = withHeldSettings(ctx, kept);
         dropInPlaceRecord(r);
         recordTagUndo(r, null);
         try {
-            createOrUpdateDbInstance(r, props, engine, ctx, region, before);
+            createOrUpdateDbInstance(r, props, engine, update, region, before);
         } catch (RuntimeException failure) {
             DbInstance live = sameNameExistingResource(id, id, name -> rdsService.getDbInstance(name, region));
             if (live != null) {
-                recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, ctx);
+                recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, update);
             }
             throw failure;
         }
+    }
+
+    /**
+     * {@code ctx} with what {@code instance} has for each setting that the previous template declared with a value that
+     * no longer resolves, as one of a deleted parameter. CloudFormation has the values of the previous deployment, so
+     * that is not this update's to fail. Nothing stands in for a gone value that says whether the instance is replaced
+     * ({@code StorageEncrypted}, {@code KmsKeyId}, {@code AvailabilityZone}, {@link #DB_INSTANCE_SOURCES}): an update
+     * that compares it fails before it changes anything. The password has {@link #previousPassword}.
+     */
+    private ProvisionContext withHeldSettings(ProvisionContext ctx, DbInstance instance) {
+        if (!(ctx.priorProperties() instanceof ObjectNode prior)) {
+            return ctx;
+        }
+        ObjectNode known = prior.deepCopy();
+        heldSettings(instance).properties().stream()
+                .filter(held -> ctx.previouslyDeclared(held.getKey()) && !resolves(ctx, held.getKey(), held.getValue()))
+                .forEach(held -> known.set(held.getKey(), held.getValue()));
+        return ctx.withPriorProperties(known);
+    }
+
+    /** Whether the previous template's {@code property}, a list, an object or a value as {@code held} is, resolves. */
+    private boolean resolves(ProvisionContext ctx, String property, JsonNode held) {
+        JsonNode prior = ctx.priorProperties();
+        try {
+            if (held.isArray()) {
+                resolveStringList(prior, property, ctx.priorEngine());
+            } else if (held.isObject()) {
+                held.propertyNames().forEach(name -> resolveOptional(prior.get(property), name, ctx.priorEngine()));
+            } else {
+                resolveOptional(prior, property, ctx.priorEngine());
+            }
+            return true;
+        } catch (AwsException | IllegalStateException unresolved) {
+            LOG.debugv("The previous {0} of DB instance {1} no longer resolves: {2}", property, ctx.priorPhysicalId(),
+                    unresolved.getMessage());
+            return false;
+        }
+    }
+
+    /** What {@code instance} has of the settings an update changes in place, by the names a template gives them. */
+    private ObjectNode heldSettings(DbInstance instance) {
+        ObjectNode held = MAPPER.createObjectNode()
+                .put("AllocatedStorage", instance.getAllocatedStorage())
+                .put("AutoMinorVersionUpgrade", instance.isAutoMinorVersionUpgrade())
+                .put("BackupRetentionPeriod", instance.getBackupRetentionPeriod())
+                .put("CACertificateIdentifier", instance.getCaCertificateIdentifier())
+                .put("CopyTagsToSnapshot", instance.isCopyTagsToSnapshot())
+                .put("DBInstanceClass", instance.getDbInstanceClass())
+                .put("DBParameterGroupName", instance.getParameterGroupName())
+                .put("DatabaseInsightsMode", instance.getDatabaseInsightsMode())
+                .put("DeletionProtection", instance.isDeletionProtection())
+                .put("EnableIAMDatabaseAuthentication", instance.isIamDatabaseAuthenticationEnabled())
+                .put("EnablePerformanceInsights", instance.isPerformanceInsightsEnabled())
+                .put("EngineLifecycleSupport", instance.getEngineLifecycleSupport())
+                .put("EngineVersion", instance.getEngineVersion())
+                .put("Iops", instance.getIops())
+                .put("LicenseModel", instance.getLicenseModel())
+                .put("ManageMasterUserPassword", instance.getMasterUserSecretArn() != null)
+                .put("MaxAllocatedStorage", instance.getMaxAllocatedStorage())
+                .put("MonitoringInterval", instance.getMonitoringInterval())
+                .put("MonitoringRoleArn", instance.getMonitoringRoleArn())
+                .put("MultiAZ", instance.isMultiAz())
+                .put("NetworkType", instance.getNetworkType())
+                .put("OptionGroupName", instance.getOptionGroupName())
+                .put("PerformanceInsightsKMSKeyId", instance.getPerformanceInsightsKmsKeyId())
+                .put("PerformanceInsightsRetentionPeriod", instance.getPerformanceInsightsRetentionPeriod())
+                .put("Port", instance.getRequestedPort())
+                .put("PreferredBackupWindow", instance.getPreferredBackupWindow())
+                .put("PreferredMaintenanceWindow", instance.getPreferredMaintenanceWindow())
+                .put("PromotionTier", instance.getPromotionTier())
+                .put("PubliclyAccessible", instance.isPubliclyAccessible())
+                .put("StorageThroughput", instance.getStorageThroughput())
+                .put("StorageType", instance.getStorageType());
+        held.putObject("MasterUserSecret").put("KmsKeyId", instance.getMasterUserSecretKmsKeyId());
+        held.set("EnableCloudwatchLogsExports",
+                MAPPER.valueToTree(DbInstanceStoredSettings.of(instance).enabledCloudwatchLogsExports()));
+        held.set("VPCSecurityGroups", MAPPER.valueToTree(instance.getVpcSecurityGroupIds()));
+        // Of several replicas, some were started outside the stack, and the instance does not say which.
+        List<String> replicas = instance.getAutomatedBackupReplicationArns();
+        if (replicas.size() == 1) {
+            String replicaRegion = AwsArnUtils.parse(replicas.getFirst()).region();
+            rdsService.replicatingBackup(instance, replicaRegion).ifPresent(replica ->
+                    held.put("AutomaticBackupReplicationRegion", replicaRegion)
+                            .put("AutomaticBackupReplicationRetentionPeriod", replica.getBackupRetentionPeriod())
+                            .put("AutomaticBackupReplicationKmsKeyId", replica.getKmsKeyId()));
+        }
+        return held;
     }
 
     /**
@@ -1159,7 +1246,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode secret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
         String masterUserSecretKmsKeyId = resolveOptional(secret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
-        Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
         List<String> vpcSecurityGroups = resolveStringList(props, "VPCSecurityGroups", engine);
         DbInstance instance = sameNameExistingResource(priorPhysicalId, id,
                 name -> rdsService.getDbInstance(name, region));
@@ -1220,6 +1306,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
         BackupReplication replication = backupReplication(props, engine);
+        boolean replicationChanges = !created && backupReplicationChanges(props, ctx);
         if (created && replication != null) {
             Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
             int retention = declared != null ? declared : 1;
@@ -1245,7 +1332,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // A template that drops the source of a read replica makes it an instance of its own.
             boolean promotes = ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
                     && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null;
-            if (replication != null && backupReplicationChanges(props, ctx)) {
+            if (replication != null && replicationChanges) {
                 Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
                 int retention = declared != null ? declared : promotes ? 1 : instance.getBackupRetentionPeriod();
                 rdsService.requireReplicableBackups(instance, retention, replication.region(),
@@ -1333,12 +1420,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         // A kept instance's tags change in place; a created one, a replacement included, had them at its
         // first write.
-        recordTagUndo(r, !created && !declaredTags.equals(tagsBefore)
-                ? changeStoredTags(instance.getDbInstanceArn(), tagsBefore, declaredTags) : null);
+        recordTagUndo(r, created ? null
+                : retag(r, ctx, attributesBefore, instance.getDbInstanceArn(), declaredTags));
         if (created) {
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         } else {
-            if (backupReplicationChanges(props, ctx)) {
+            if (replicationChanges) {
                 changeBackupReplication(r, instance, replication, ctx);
             }
             reconcileInstanceSecurityGroups(r, props, instance, desiredGroups, stateBefore, ctx);
@@ -2061,7 +2148,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode clusterSecret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
         String secretKmsKeyId = resolveOptional(clusterSecret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
-        Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
         boolean created = cluster == null;
         if (created) {
             ctx.requireCreate(r, props);
@@ -2084,8 +2170,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // template turned it on; a null leaves the stored setting alone, as a template that never declared it does.
         Boolean manageOnUpdate = unsent.contains("ManageMasterUserPassword") ? null
                 : requestedManage != null ? requestedManage
-                : ctx.previouslyDeclared("ManageMasterUserPassword") && Boolean.TRUE.equals(parseOptionalStrictBoolProp(
-                        ctx.priorProperties(), "ManageMasterUserPassword", ctx.priorEngine())) ? Boolean.FALSE : null;
+                : managedBefore(ctx, cluster) ? Boolean.FALSE : null;
         String backupWindow = unsent.contains("PreferredBackupWindow") ? null
                 : resolveOptional(props, "PreferredBackupWindow", engine);
         String maintenanceWindow = unsent.contains("PreferredMaintenanceWindow") ? null
@@ -2105,7 +2190,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
         if (!created) {
             apiSettings = apiSettings.orElse(
-                    previousApiSettings(ctx.priorProperties(), ctx.priorEngine()).leftOut(cluster));
+                    previousApiSettings(ctx.priorProperties(), ctx.priorEngine(), DbClusterApiSettings.NONE)
+                            .leftOut(cluster));
         }
         if (created || modifies) {
             apiSettings.validate(rdsService, region, id, created,
@@ -2117,8 +2203,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         boolean changesPassword = !created && !unsent.contains("MasterUserPassword");
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings), ctx,
-                        region, modifies, changesPassword, setsHttpEndpoint);
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings),
+                        apiSettings.heldBy(cluster), ctx, region, modifies, changesPassword, setsHttpEndpoint);
         String passwordReference = changesPassword ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
@@ -2219,8 +2305,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // The last change of the update, after every other one has been accepted: a refused retag
             // changes no tag, and the catch below puts the other settings back. A kept cluster's tags
             // change in place; a created one, a replacement included, had them at its first write.
-            tagUndo = !created && !declaredTags.equals(tagsBefore)
-                    ? changeStoredTags(cluster.getDbClusterArn(), tagsBefore, declaredTags) : null;
+            tagUndo = created ? null
+                    : retag(r, ctx, attributesBefore, cluster.getDbClusterArn(), declaredTags);
         } catch (RuntimeException e) {
             if (!created) {
                 restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges);
@@ -2342,10 +2428,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * with the previous deployment's parameters, so a rollback puts back what CloudFormation sends and
      * not a value changed outside the stack. A setting it did not declare keeps the live value, and so do the ones
      * the update leaves: all but the HTTP endpoint unless it {@code modifies} the cluster, and that endpoint unless it
-     * {@code setsHttpEndpoint}.
+     * {@code setsHttpEndpoint}. A declared value that no longer resolves, as one of a deleted parameter, is not this
+     * update's to fail: the live value stands in for it, {@code held} for those of {@link DbClusterApiSettings}.
      */
-    private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, ProvisionContext ctx,
-                                                             String region, boolean modifies,
+    private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, DbClusterApiSettings held,
+                                                             ProvisionContext ctx, String region, boolean modifies,
                                                              boolean changesPassword, boolean setsHttpEndpoint) {
         JsonNode prior = ctx.priorProperties();
         CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
@@ -2353,40 +2440,63 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return live;
         }
         // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
-        boolean httpEndpoint = setsHttpEndpoint ? ctx.previouslyDeclared("EnableHttpEndpoint")
-                && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine) : live.httpEndpoint();
+        Boolean declaredEndpoint = setsHttpEndpoint ? orNullWhenGone(() -> ctx.previouslyDeclared("EnableHttpEndpoint")
+                && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine)) : null;
+        boolean httpEndpoint = declaredEndpoint != null ? declaredEndpoint : live.httpEndpoint();
         if (!modifies) {
             return live.declaring(null, null, null, null, null, httpEndpoint, null, null, DbClusterApiSettings.NONE);
         }
         return live.declaring(
                 changesPassword && ctx.previouslyDeclared("MasterUserPassword")
                         ? previousPassword(prior, priorEngine, region) : null,
-                ctx.previouslyDeclared("EnableIAMDatabaseAuthentication")
-                        ? parseBoolProp(prior, "EnableIAMDatabaseAuthentication", priorEngine) : null,
-                ctx.previouslyDeclared("PreferredBackupWindow")
-                        ? resolveOptional(prior, "PreferredBackupWindow", priorEngine) : null,
-                ctx.previouslyDeclared("PreferredMaintenanceWindow")
-                        ? resolveOptional(prior, "PreferredMaintenanceWindow", priorEngine) : null,
-                ctx.previouslyDeclared("DeletionProtection")
-                        ? parseOptionalStrictBoolProp(prior, "DeletionProtection", priorEngine) : null,
+                declaredBefore(ctx, "EnableIAMDatabaseAuthentication",
+                        name -> parseBoolProp(prior, name, priorEngine)),
+                declaredBefore(ctx, "PreferredBackupWindow", name -> resolveOptional(prior, name, priorEngine)),
+                declaredBefore(ctx, "PreferredMaintenanceWindow", name -> resolveOptional(prior, name, priorEngine)),
+                declaredBefore(ctx, "DeletionProtection",
+                        name -> parseOptionalStrictBoolProp(prior, name, priorEngine)),
                 httpEndpoint,
-                ctx.previouslyDeclared("ManageMasterUserPassword")
-                        ? parseOptionalStrictBoolProp(prior, "ManageMasterUserPassword", priorEngine) : null,
-                ctx.previouslyDeclared("MasterUserSecret") && prior.has("MasterUserSecret")
-                        ? resolveOptional(prior.get("MasterUserSecret"), "KmsKeyId", priorEngine) : null,
-                previousApiSettings(prior, priorEngine).orElse(live.settings()));
+                declaredBefore(ctx, "ManageMasterUserPassword",
+                        name -> parseOptionalStrictBoolProp(prior, name, priorEngine)),
+                declaredBefore(ctx, "MasterUserSecret",
+                        name -> resolveOptional(prior.get(name), "KmsKeyId", priorEngine)),
+                previousApiSettings(prior, priorEngine, held).orElse(live.settings()));
     }
 
     /**
-     * The settings of {@link DbClusterApiSettings} the previous template declared, none when they no
-     * longer resolve.
+     * The settings of {@link DbClusterApiSettings} the previous template declared, or {@code whenGone} when one of
+     * them no longer resolves.
      */
-    private DbClusterApiSettings previousApiSettings(JsonNode prior, CloudFormationTemplateEngine priorEngine) {
+    private DbClusterApiSettings previousApiSettings(JsonNode prior, CloudFormationTemplateEngine priorEngine,
+                                                     DbClusterApiSettings whenGone) {
+        DbClusterApiSettings declared = orNullWhenGone(() -> parseClusterApiSettings(prior, priorEngine));
+        return declared != null ? declared : whenGone;
+    }
+
+    /**
+     * Whether the previous template had Secrets Manager manage the password of {@code cluster}, which answers when what
+     * that template declared no longer resolves.
+     */
+    private boolean managedBefore(ProvisionContext ctx, DbCluster cluster) {
+        if (cluster == null || !ctx.previouslyDeclared("ManageMasterUserPassword")) {
+            return false;
+        }
+        Boolean declared = declaredBefore(ctx, "ManageMasterUserPassword",
+                name -> parseOptionalStrictBoolProp(ctx.priorProperties(), name, ctx.priorEngine()));
+        return declared != null ? declared : cluster.getMasterUserSecretArn() != null;
+    }
+
+    /** {@link #orNullWhenGone} for a property, or null when the previous template did not declare it. */
+    private static <T> T declaredBefore(ProvisionContext ctx, String property, Function<String, T> value) {
+        return ctx.previouslyDeclared(property) ? orNullWhenGone(() -> value.apply(property)) : null;
+    }
+
+    /** What {@code previous} reads in the previous template, or null when a value there no longer resolves. */
+    private static <T> T orNullWhenGone(Supplier<T> previous) {
         try {
-            return parseClusterApiSettings(prior, priorEngine);
+            return previous.get();
         } catch (AwsException | IllegalStateException ignored) {
-            // a value that no longer resolves is not this update's to fail: the live settings stay
-            return DbClusterApiSettings.NONE;
+            return null;
         }
     }
 
@@ -3177,8 +3287,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private String changedValue(JsonNode props, String name, ProvisionContext ctx) {
         String value = blankToNull(resolveOptional(props, name, ctx.engine()));
         JsonNode prior = ctx.priorProperties();
-        return prior == null || Objects.equals(value, blankToNull(resolveOptional(prior, name, ctx.priorEngine())))
-                ? null : value;
+        return prior == null || value == null
+                || value.equals(blankToNull(resolveOptional(prior, name, ctx.priorEngine()))) ? null : value;
     }
 
     private int parseIntProp(JsonNode props, String name, CloudFormationTemplateEngine engine, int fallback) {

@@ -16,6 +16,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -1474,7 +1475,8 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
             return;
         }
         boolean invalid = tags.entrySet().stream()
-                .anyMatch(e -> e.getValue() == null || e.getKey().toLowerCase(Locale.ROOT).startsWith("aws:"));
+                .anyMatch(e -> e.getValue() == null
+                        || e.getKey().toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(e.getKey()));
         if (invalid) {
             throw new AwsException("ValidationException", INVALID_TAGS, 400);
         }

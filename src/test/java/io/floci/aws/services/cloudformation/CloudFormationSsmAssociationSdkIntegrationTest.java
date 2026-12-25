@@ -77,7 +77,8 @@ class CloudFormationSsmAssociationSdkIntegrationTest {
                 ObjectNode blocked = scenario.template.withObject("/Resources").putObject("Blocked");
                 blocked.put("Type", "AWS::SSM::Parameter").put("DependsOn", "Registration");
                 blocked.putObject("Properties").put("Name", collision).put("Type", "String").put("Value", "replace");
-                scenario.update("UPDATE_ROLLBACK_COMPLETE");
+                CfnStackWaits.updateStackUnvalidated(scenario.cfn, scenario.stackName, scenario.template.toString(),
+                        "UPDATE_ROLLBACK_COMPLETE");
                 assertEquals(id, scenario.output("AssociationRef"));
                 assertEquals(original, scenario.describe(id).name());
                 assertMissingDocument(scenario.ssm, replacement);

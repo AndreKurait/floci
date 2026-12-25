@@ -119,8 +119,8 @@ class CloudFormationTransferServerIntegrationTest {
                 .body("Server.ServerId", equalTo(serverId))
                 .body("Server.Arn", equalTo(outputs.get("ServerArn")))
                 .body("Server.LoggingRole", equalTo("role-1"))
-                .body("Server.Tags[0].Key", equalTo("stage"))
-                .body("Server.Tags[0].Value", equalTo("first"));
+                .body("Server.Tags.find { !it.Key.startsWith('aws:') }.Key", equalTo("stage"))
+                .body("Server.Tags.find { !it.Key.startsWith('aws:') }.Value", equalTo("first"));
         describeServer(defaultedId)
                 .body("Server.Domain", equalTo("S3"))
                 .body("Server.EndpointType", equalTo("PUBLIC"))

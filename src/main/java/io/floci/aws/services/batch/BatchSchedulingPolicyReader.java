@@ -1,6 +1,7 @@
 package io.floci.aws.services.batch;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Fairshare;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Quota;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Share;
@@ -156,7 +157,7 @@ public class BatchSchedulingPolicyReader {
     }
 
     public static Map<String, String> tags(Map<String, String> tags) {
-        if (tags == null || tags.size() > 50) {
+        if (tags == null || SystemTags.counted(tags) > 50) {
             throw invalid("A policy supports at most 50 tags.");
         }
         tags.forEach((key, value) -> {
@@ -179,7 +180,7 @@ public class BatchSchedulingPolicyReader {
 
     private static void tagKey(String key) {
         if (key == null || key.isEmpty() || key.codePointCount(0, key.length()) > 128
-                || key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+                || key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key)) {
             throw invalid("Tag keys must contain 1-128 characters and cannot start with aws:.");
         }
     }

@@ -245,6 +245,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         throw first;
     }
 
+    @Override
+    public String takeoverRecord() {
+        return TAKEOVER_ATTR;
+    }
+
     /** Whether the principal holds a document this resource wrote under the name, as its claims say. */
     private boolean holdsWhatTheResourceWrote(StackResource resource, String kind, String principal,
                                               String policyName) {
@@ -445,6 +450,12 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
                 iam.deleteGroupPolicy(name, policyName);
             }
         });
+    }
+
+    /** The physical ID is the policy's name alone. Whose policy a principal has is told by the claims. */
+    @Override
+    public boolean isSameEntity(StackResource one, StackResource other) {
+        return false;
     }
 
     /** The key a policy resource claims a principal's inline policy by: the kind, the principal and the name. */

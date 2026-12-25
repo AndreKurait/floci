@@ -91,6 +91,13 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void anEventNamesARouteWithoutItsApi() {
+        assertEquals("route-1", provisioner.publicPhysicalId("AWS::ApiGatewayV2::Route", API_ID + "/route-1"));
+        assertEquals("route-1", provisioner.publicPhysicalId("AWS::ApiGatewayV2::Route", "route-1"));
+        assertEquals(API_ID, provisioner.publicPhysicalId("AWS::ApiGatewayV2::Api", API_ID));
+    }
+
+    @Test
     void authorizerWithNonNumericTtlIsRejected() throws Exception {
         StackResource authorizer = provisioner.provision("MyAuth", "AWS::ApiGatewayV2::Authorizer",
                 mapper.readTree("""

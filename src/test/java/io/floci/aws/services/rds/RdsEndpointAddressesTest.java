@@ -3,6 +3,7 @@ package io.floci.aws.services.rds;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcRelayFixture;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -14,6 +15,7 @@ import io.floci.aws.services.rds.model.DbInstanceStatus;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -45,6 +47,8 @@ class RdsEndpointAddressesTest {
     private VpcRelayFixture fixture;
     private RdsEndpointAddresses addresses;
     private DockerHostResolver hostResolver;
+    /** Floci's own address on Docker's default bridge, as it runs on the Docker host itself. */
+    private Optional<String> dockerBridge = Optional.empty();
 
     @BeforeEach
     void setUp() {
@@ -65,7 +69,7 @@ class RdsEndpointAddressesTest {
         when(hostResolver.resolve()).thenReturn("host.docker.internal");
         when(hostResolver.resolveOn(any())).thenReturn("host.docker.internal");
         addresses = new RdsEndpointAddresses(config, new RegionResolver(REGION, ACCOUNT), hostResolver,
-                fixture.relays(RdsEndpointAddresses.SERVICE, null));
+                fixture.relays(RdsEndpointAddresses.SERVICE, null), () -> dockerBridge);
     }
 
     @Test
@@ -143,7 +147,7 @@ class RdsEndpointAddressesTest {
     }
 
     @Test
-    void aRelayReachesTheProxyAtFlocisAddressOnTheNetworkItJoins() {
+    void aRelayReachesTheProxyAtTheAddressThatNamesFlociOnTheNetworkItJoins() {
         when(fixture.containerBuilder.resolveDockerNetwork(Optional.empty())).thenReturn(Optional.of("rds-net"));
         when(hostResolver.resolveOn("rds-net")).thenReturn("172.30.0.5");
         DbInstance instance = instance("db1", "us-east-1a", null);
@@ -153,6 +157,53 @@ class RdsEndpointAddressesTest {
 
         verify(fixture.builder).withCmd(List.of("TCP-LISTEN:5432,fork,reuseaddr,nodelay,backlog=4096",
                 "TCP:172.30.0.5:7004,nodelay"));
+        assertFalse(addresses.relays().namesClientsTo("relay-1", 7004),
+                "the proxy may see another address than the relay's");
+    }
+
+    // Catches: a proxy that takes every client in the VPC for the relay, though it sees the relay's own address.
+    @Test
+    void aRelayNamesItsClientsWhereFlociIsOnTheNetworkItJoins() {
+        when(fixture.containerBuilder.resolveDockerNetwork(Optional.empty())).thenReturn(Optional.of("rds-net"));
+        when(hostResolver.resolveOn("rds-net")).thenReturn("floci.example.internal");
+        when(hostResolver.attachedAddressOn("rds-net")).thenReturn(Optional.of("172.30.0.5"));
+        DbInstance instance = instance("db1", "us-east-1a", null);
+        addresses.assign(instance);
+
+        addresses.serve(instance, ACCOUNT, REGION, 7004);
+
+        assertNamesItsClientsTo("172.30.0.5");
+    }
+
+    @Test
+    void aRelayNamesItsClientsToFlociOnTheDockerHostItself() {
+        dockerBridge = Optional.of("172.17.0.1");
+
+        addresses.serve("relay-of-a-proxy", ACCOUNT, REGION, "vpc-1", "subnet-a", 5432, 7004, "DB proxy app", null);
+
+        assertNamesItsClientsTo("172.17.0.1");
+    }
+
+    // Catches: a preface sent where the proxy cannot tell the relay, whose connections come through another host.
+    @Test
+    void aRelayToADockerHostOverrideNamesNoClient() {
+        dockerBridge = Optional.of("172.17.0.1");
+        when(hostResolver.resolveOn(any())).thenReturn("192.0.2.10");
+        DbInstance instance = instance("db1", "us-east-1a", null);
+        addresses.assign(instance);
+
+        addresses.serve(instance, ACCOUNT, REGION, 7004);
+
+        verify(fixture.builder).withCmd(List.of("TCP-LISTEN:5432,fork,reuseaddr,nodelay,backlog=4096",
+                "TCP:192.0.2.10:7004,nodelay"));
+        assertFalse(addresses.relays().namesClientsTo("relay-1", 7004));
+    }
+
+    private void assertNamesItsClientsTo(String target) {
+        verify(fixture.builder).withCmd(ArgumentMatchers.<List<String>>argThat(
+                command -> command.contains("TCP:" + target + ":7004,nodelay")
+                        && command.contains(SocatProxyPreface.run("/tmp/floci-preface.sh"))));
+        assertTrue(addresses.relays().namesClientsTo("relay-1", 7004));
     }
 
     @Test

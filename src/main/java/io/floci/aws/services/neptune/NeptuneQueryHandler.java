@@ -177,7 +177,7 @@ public class NeptuneQueryHandler {
         Boolean iamEnabled = iamStr != null ? Boolean.parseBoolean(iamStr) : null;
 
         NeptuneCluster cluster = service.modifyDbCluster(id, engineVersion, iamEnabled,
-                clusterSettings(params, false));
+                clusterSettings(params, false), params.getFirst("DBInstanceParameterGroupName"));
         String newId = params.getFirst("NewDBClusterIdentifier");
         if (newId != null) {
             cluster = service.renameDbCluster(id, newId);
@@ -432,7 +432,8 @@ public class NeptuneQueryHandler {
                 create ? null : listParam(params, "CloudwatchLogsExportConfiguration.DisableLogTypes", "member"),
                 create ? params.getFirst("ReplicationSourceIdentifier") : null,
                 optionalDouble(params.getFirst("ServerlessV2ScalingConfiguration.MinCapacity")),
-                optionalDouble(params.getFirst("ServerlessV2ScalingConfiguration.MaxCapacity")));
+                optionalDouble(params.getFirst("ServerlessV2ScalingConfiguration.MaxCapacity")),
+                params.getFirst("NetworkType"));
     }
 
     private static NeptuneInstanceSettings instanceSettings(MultivaluedMap<String, String> params, boolean create) {
@@ -542,6 +543,7 @@ public class NeptuneQueryHandler {
                 .elem("StorageEncrypted", c.isStorageEncrypted())
                 .elem("KmsKeyId", c.getKmsKeyId())
                 .elem("StorageType", c.getStorageType())
+                .elem("NetworkType", c.getNetworkType())
                 .elem("DBSubnetGroup", c.getDbSubnetGroupName() != null ? c.getDbSubnetGroupName() : "default")
                 .elem("DBClusterParameterGroup", c.getDbClusterParameterGroupName() != null
                         ? c.getDbClusterParameterGroupName()
@@ -644,6 +646,7 @@ public class NeptuneQueryHandler {
                 .elem("StorageEncrypted", cluster != null && cluster.isStorageEncrypted())
                 .elem("KmsKeyId", cluster != null ? cluster.getKmsKeyId() : null)
                 .elem("StorageType", cluster != null ? cluster.getStorageType() : null)
+                .elem("NetworkType", cluster != null ? cluster.getNetworkType() : null)
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
                         ? i.getAvailabilityZone() : AvailabilityZones.defaultForArn(i.getDbInstanceArn(), config))
                 .elem("PreferredBackupWindow", backupWindow)

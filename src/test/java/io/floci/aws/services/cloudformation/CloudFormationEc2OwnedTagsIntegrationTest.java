@@ -154,6 +154,7 @@ class CloudFormationEc2OwnedTagsIntegrationTest {
         Map<String, String> tags = new TreeMap<>();
         ec2.describeTags(request -> request.filters(filter -> filter.name("resource-id").values(resourceId)))
                 .tags().forEach(tag -> tags.put(tag.key(), tag.value()));
+        tags.keySet().removeIf(key -> key.startsWith("aws:"));
         return tags;
     }
 }

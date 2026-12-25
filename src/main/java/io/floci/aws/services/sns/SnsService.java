@@ -165,6 +165,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** Includes the original send and two immediate retries for local SQS fan-out. */
     private static final int SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS = 3;
     private static final String SUBSCRIPTION_REDRIVE_POLICY = "RedrivePolicy";
+    /** The subscription attributes that an empty value takes away. */
+    private static final Set<String> SUBSCRIPTION_POLICIES =
+            Set.of("DeliveryPolicy", "FilterPolicy", SUBSCRIPTION_REDRIVE_POLICY);
     /** Default value of the {@code MaximumMessageSize} topic attribute, and the ceiling below
      *  which a topic carries no subscription restrictions. AWS raised the maximum to 1 MiB in
      *  September 2026 but left the default at 256 KiB, so an unconfigured topic is unchanged. */
@@ -2115,7 +2118,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             // A store that refuses the write leaves the subscription the attributes it had (role ARN, filter policy,
             // redrive policy): delivery and authorization read them.
             Map<String, String> previous = sub.getAttributes();
-            sub.setAttributes(changed(previous, next -> next.put(attributeName, attributeValue)));
+            boolean cleared = SUBSCRIPTION_POLICIES.contains(attributeName)
+                    && (attributeValue == null || attributeValue.isEmpty());
+            sub.setAttributes(changed(previous, next -> {
+                if (cleared) {
+                    next.remove(attributeName);
+                } else {
+                    next.put(attributeName, attributeValue);
+                }
+            }));
             TagCommits.commit(() -> subscriptionStore.put(key, sub), previous, sub::setAttributes);
         }
     }

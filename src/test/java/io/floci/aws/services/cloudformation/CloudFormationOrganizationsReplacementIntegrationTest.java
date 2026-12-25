@@ -74,7 +74,7 @@ class CloudFormationOrganizationsReplacementIntegrationTest extends CloudFormati
         assertNotEquals(inner, unitIn(replacement));
         assertEquals(List.of(replacement), policyTargets());
         assertEquals(List.of("kept"), organizations("ListTagsForResource", "ResourceId", replacement)
-                .getList("Tags.Key", String.class));
+                .getList("Tags.findAll { !it.Key.startsWith('aws:') }.Key", String.class));
         assertEquals(List.of(), unitsIn(first));
     }
 

@@ -218,7 +218,7 @@ class CloudFormationEfsIntegrationTest {
             .then().statusCode(200)
                 .body("FileSystems", hasSize(1))
                 .body("FileSystems[0].NumberOfMountTargets", equalTo(1))
-                .body("FileSystems[0].Tags[0].Key", equalTo("env"));
+                .body("FileSystems[0].Tags.find { !it.Key.startsWith('aws:') }.Key", equalTo("env"));
 
             given().queryParam("AccessPointId", accessPointId)
             .when().get("/2015-02-01/access-points")
@@ -255,7 +255,7 @@ class CloudFormationEfsIntegrationTest {
             .then().statusCode(200)
                 .body("FileSystems[0].ThroughputMode", equalTo("provisioned"))
                 .body("FileSystems[0].ProvisionedThroughputInMibps", equalTo(64.0f))
-                .body("FileSystems[0].Tags[0].Key", equalTo("team"));
+                .body("FileSystems[0].Tags.find { !it.Key.startsWith('aws:') }.Key", equalTo("team"));
 
             given()
             .when().get("/2015-02-01/mount-targets/" + output(after, "MtId") + "/security-groups")

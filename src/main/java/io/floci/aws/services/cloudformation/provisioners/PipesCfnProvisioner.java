@@ -33,6 +33,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String PIPE = "AWS::Pipes::Pipe";
     private static final int PIPE_NAME_MAX_LENGTH = 64;
+    /** On a pipe a rollback could not delete: when it was created. */
+    private static final String CREATED_ATTR = "__FlociPipeCreatedAt";
 
     private final PipesService pipesService;
     private final ObjectMapper objectMapper;
@@ -245,7 +247,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
      * because that delete can fail and its failure leaves the provisioner. A resource still naming
      * the replacement, with the cleanup still on it, is one the next update deletes the prior pipe
      * for, which is the pipe this rollback exists to keep. The delete failing therefore leaves the
-     * replacement orphaned and the prior pipe standing, and the stack reports the failure.
+     * replacement and the prior pipe standing, and the stack deletes the replacement later.
      */
     private void restoreRenamedPipe(StackResource resource, JsonNode cleanup) {
         String priorPipeName = JsonNodes.asText(cleanup.path("priorPipeName"), null);
@@ -291,7 +293,28 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                     + " while rolling back resource " + resource.getLogicalId()
                     + ": it was not created by this stack update, so both pipes are left as they are.");
         }
-        pipesService.deletePipe(replacementPipeName, region);
+        try {
+            pipesService.deletePipe(replacementPipeName, region);
+        } catch (RuntimeException failure) {
+            StackResource left = new StackResource();
+            left.setPhysicalId(replacementPipeName);
+            left.getAttributes().put("Arn", replacement.getArn());
+            left.getAttributes().put(CREATED_ATTR, Long.toString(createdAtEpochMilli));
+            UndeletedReplacement.leave(resource, left, failure);
+        }
+    }
+
+    /** Leaves alone a pipe that was made under the name of one a rollback had left. */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String created = resource.getAttributes().get(CREATED_ATTR);
+        Pipe pipe = created == null ? null : pipeOnFile(resource.getPhysicalId(), region);
+        if (pipe != null && pipe.getCreationTime() != null
+                && !created.equals(Long.toString(pipe.getCreationTime().toEpochMilli()))) {
+            LOG.warnv("Left pipe {0} in place: the stack did not create it", resource.getPhysicalId());
+            return;
+        }
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     /**

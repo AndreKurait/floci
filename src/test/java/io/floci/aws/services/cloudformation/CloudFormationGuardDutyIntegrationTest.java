@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
@@ -128,7 +129,7 @@ class CloudFormationGuardDutyIntegrationTest {
         JsonPath detector = get(account, "/detector/" + id);
         assertEquals(status, detector.getString("status"));
         assertEquals(frequency(stage), detector.getString("findingPublishingFrequency"));
-        assertEquals(Map.of("stage", stage, "kept", "1"), detector.getMap("tags"));
+        assertEquals(Map.of("stage", stage, "kept", "1"), StackTags.others(detector.getMap("tags")));
         assertEquals(features, features(detector));
     }
 
@@ -146,7 +147,7 @@ class CloudFormationGuardDutyIntegrationTest {
         JsonPath destination = get(account, "/detector/" + detector + "/publishingDestination/" + id);
         assertEquals("arn:aws:s3:::" + stage, destination.getString("destinationProperties.destinationArn"));
         assertEquals(stage + "-key", destination.getString("destinationProperties.kmsKeyArn"));
-        assertEquals(Map.of("stage", stage, "kept", "1"), destination.getMap("tags"));
+        assertEquals(Map.of("stage", stage, "kept", "1"), StackTags.others(destination.getMap("tags")));
     }
 
     private static CloudFormationClient client(String account) {

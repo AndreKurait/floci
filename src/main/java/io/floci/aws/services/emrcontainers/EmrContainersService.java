@@ -14,6 +14,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.docker.ContainerVpcSource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -516,7 +517,7 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
         run.put(SPARK_APPLICATION_ID, sparkApplicationId());
         ObjectNode tags = tags(template.get("jobTags"));
         tags.setAll(tags(request.get("tags")));
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw tooManyTags();
         }
         run.set("tags", tags);
@@ -1078,7 +1079,7 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
         ObjectNode updated = target.resource().deepCopy();
         ObjectNode merged = tags(updated.get("tags"));
         merged.setAll(tags(request.get("tags")));
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw tooManyTags();
         }
         updated.set("tags", merged);

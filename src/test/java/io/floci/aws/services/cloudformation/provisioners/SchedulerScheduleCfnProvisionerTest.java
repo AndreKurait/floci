@@ -105,6 +105,17 @@ class SchedulerScheduleCfnProvisionerTest {
     }
 
     @Test
+    void aNameIsTheSameScheduleOnlyInTheSameGroup() throws Exception {
+        StackResource one = resource();
+        StackResource other = resource();
+        provisioner.provision(one, properties("same", "a"), context(null));
+        provisioner.provision(other, properties("same", "b"), context(null));
+
+        assertTrue(provisioner.isSameEntity(one, one));
+        assertFalse(provisioner.isSameEntity(one, other));
+    }
+
+    @Test
     void theCleanupContextKeepsTheEnginesChanges() throws Exception {
         StackResource resource = resource();
         provisioner.provision(resource, properties("same", "a"), context(null));

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
@@ -51,7 +52,7 @@ class CloudFormationVpcLinkIntegrationTest {
         assertEquals("link-" + stage, link.getString("name"));
         assertEquals(stage, link.getString("description"));
         assertEquals(List.of(TARGET.formatted(target)), link.getList("targetArns"));
-        assertEquals(Map.of("stage", stage), link.getMap("tags"));
+        assertEquals(Map.of("stage", stage), StackTags.others(link.getMap("tags")));
     }
 
     private static String template(String stage, String target, String more) {

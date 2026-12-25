@@ -2,6 +2,7 @@ package io.floci.aws.services.neptune.model;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.RdsFamilyServerlessCapacity;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -31,10 +32,30 @@ public record NeptuneClusterSettings(List<String> availabilityZones,
                                      List<String> disableLogTypes,
                                      String replicationSourceIdentifier,
                                      Double serverlessV2MinCapacity,
-                                     Double serverlessV2MaxCapacity) {
+                                     Double serverlessV2MaxCapacity,
+                                     String networkType) {
 
     public static final Set<String> STORAGE_TYPES = Set.of("standard", "iopt1");
     public static final Set<String> LOG_TYPES = Set.of("audit", "slowquery");
+    private static final Set<String> NETWORK_TYPES = Set.of("IPV4", "DUAL");
+    /** The NCUs a live account names as the range of a cluster. */
+    private static final double LOWEST_SERVERLESS_CAPACITY = 0;
+    private static final double HIGHEST_SERVERLESS_CAPACITY = 128;
+
+    /** Settings that leave the network type as it is. */
+    public NeptuneClusterSettings(List<String> availabilityZones, Integer port, Integer backupRetentionPeriod,
+                                  String preferredBackupWindow, String preferredMaintenanceWindow,
+                                  String dbSubnetGroupName, String dbClusterParameterGroupName,
+                                  List<String> vpcSecurityGroupIds, Boolean storageEncrypted, String kmsKeyId,
+                                  String storageType, Boolean deletionProtection, Boolean copyTagsToSnapshot,
+                                  List<String> enableLogTypes, List<String> disableLogTypes,
+                                  String replicationSourceIdentifier, Double serverlessV2MinCapacity,
+                                  Double serverlessV2MaxCapacity) {
+        this(availabilityZones, port, backupRetentionPeriod, preferredBackupWindow, preferredMaintenanceWindow,
+                dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds, storageEncrypted, kmsKeyId,
+                storageType, deletionProtection, copyTagsToSnapshot, enableLogTypes, disableLogTypes,
+                replicationSourceIdentifier, serverlessV2MinCapacity, serverlessV2MaxCapacity, null);
+    }
 
     public static NeptuneClusterSettings defaults() {
         return new NeptuneClusterSettings(null, null, null, null, null, null, null, null, null,
@@ -68,13 +89,32 @@ public record NeptuneClusterSettings(List<String> availabilityZones,
             throw new AwsException("InvalidParameterValue",
                     "Invalid storage type: " + storageType + ". Valid values are standard and iopt1.", 400);
         }
-        if (serverlessV2MinCapacity != null && serverlessV2MaxCapacity != null
-                && serverlessV2MinCapacity > serverlessV2MaxCapacity) {
-            throw new AwsException("InvalidParameterCombination",
-                    "ServerlessV2ScalingConfiguration MinCapacity must not exceed MaxCapacity.", 400);
+        if (networkType != null && !networkType.isBlank() && !NETWORK_TYPES.contains(networkType)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Invalid network type: " + networkType + ". Valid values are IPV4 and DUAL.", 400);
         }
         requireKnownLogTypes(enableLogTypes);
         requireKnownLogTypes(disableLogTypes);
+    }
+
+    /** Refuses capacities the cluster cannot have, a null one being {@code current}'s; null for a new cluster. */
+    public void requireCapacity(NeptuneCluster current) {
+        if (serverlessV2MinCapacity == null && serverlessV2MaxCapacity == null) {
+            return;
+        }
+        RdsFamilyServerlessCapacity.require(
+                serverlessV2MinCapacity != null || current == null
+                        ? serverlessV2MinCapacity : current.getServerlessV2MinCapacity(),
+                serverlessV2MaxCapacity != null || current == null
+                        ? serverlessV2MaxCapacity : current.getServerlessV2MaxCapacity(),
+                LOWEST_SERVERLESS_CAPACITY, HIGHEST_SERVERLESS_CAPACITY);
+    }
+
+    public NeptuneClusterSettings withNetworkType(String type) {
+        return new NeptuneClusterSettings(availabilityZones, port, backupRetentionPeriod, preferredBackupWindow,
+                preferredMaintenanceWindow, dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds,
+                storageEncrypted, kmsKeyId, storageType, deletionProtection, copyTagsToSnapshot, enableLogTypes,
+                disableLogTypes, replicationSourceIdentifier, serverlessV2MinCapacity, serverlessV2MaxCapacity, type);
     }
 
     private static void requireKnownLogTypes(List<String> logTypes) {
@@ -144,6 +184,9 @@ public record NeptuneClusterSettings(List<String> availabilityZones,
         }
         if (serverlessV2MaxCapacity != null) {
             cluster.setServerlessV2MaxCapacity(serverlessV2MaxCapacity);
+        }
+        if (networkType != null && !networkType.isBlank()) {
+            cluster.setNetworkType(networkType);
         }
     }
 }

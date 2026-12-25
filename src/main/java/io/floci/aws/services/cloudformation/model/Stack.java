@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -88,6 +89,11 @@ public class Stack {
      */
     private volatile Set<String> importedExports = Set.of();
     private Map<String, StackResource> resources = orderedMap();
+    /**
+     * What an update made, its rollback could not delete and no logical ID of the stack names any more. The next
+     * update or the delete of the stack deletes it. One whose logical ID is free is still among the resources.
+     */
+    private List<StackResource> undeletedResources = new CopyOnWriteArrayList<>();
     private List<StackEvent> events = new CopyOnWriteArrayList<>();
     /** The stack's operations in the order they ran; one stored before they were kept has none of the earlier. */
     private List<StackOperation> operations = new CopyOnWriteArrayList<>();
@@ -232,6 +238,16 @@ public class Stack {
         }
     }
 
+    @JsonIgnore
+    public List<StackResource> getUndeletedResources() { return undeletedResources; }
+    @JsonProperty("undeletedResources")
+    public void setUndeletedResources(List<StackResource> undeletedResources) {
+        this.undeletedResources = new CopyOnWriteArrayList<>(
+                undeletedResources != null ? undeletedResources : List.of());
+    }
+    @JsonProperty("undeletedResources")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<StackResource> undeletedResourcesSnapshot() { return new ArrayList<>(undeletedResources); }
     @JsonIgnore
     public List<StackEvent> getEvents() { return events; }
     @JsonProperty("events")

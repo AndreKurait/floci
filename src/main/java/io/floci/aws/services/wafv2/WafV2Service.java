@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -636,7 +637,7 @@ public class WafV2Service {
         WafV2Resource resource = taggable(resourceArn);
         Map<String, String> previous = resource.getTags();
         Map<String, String> merged = TagCommits.with(previous, tags);
-        requireTagCount(merged.size());
+        requireTagCount(SystemTags.counted(merged));
         resource.setTags(merged);
         TagCommits.commit(() -> persistTagged(resource), previous, resource::setTags);
     }
@@ -883,7 +884,7 @@ public class WafV2Service {
                 throw invalidParameter("TAGS", tag.getKey(), "ILLEGAL_ARGUMENT");
             }
         }
-        requireTagCount(tags.size());
+        requireTagCount(SystemTags.counted(tags));
     }
 
     private void requireValidTagKey(String key, String field) {

@@ -180,6 +180,9 @@ class VpcAddressRelaysTest {
                 new VpcAddressRelays.Forward(443, 7002)), null);
 
         assertEquals(List.of(true), beforeTheStart);
+        assertTrue(relays.anyTo(7001));
+        assertTrue(relays.anyTo(7002));
+        assertFalse(relays.anyTo(80));
         assertTrue(relays.namesClientsTo("relay-1", 7001));
         assertFalse(relays.namesClientsTo("relay-1", 7002), "that port's target reads no preface");
         assertFalse(relays.namesClientsTo("relay-1", 80));
@@ -190,6 +193,7 @@ class VpcAddressRelaysTest {
 
         relays.stop("lb1");
 
+        assertFalse(relays.anyTo(7001));
         assertFalse(relays.namesClientsTo("relay-1", 7001));
         assertFalse(relays.namesClientsAt("10.0.1.20", 7001));
     }

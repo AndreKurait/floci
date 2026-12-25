@@ -254,6 +254,7 @@ class CloudFormationAcmPcaIntegrationTest {
 
     private static Map<String, String> tags(AcmPcaClient pca, String arn) {
         return pca.listTags(request -> request.certificateAuthorityArn(arn)).tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -196,7 +197,7 @@ class CloudFormationBackupPlanIntegrationTest {
     }
 
     private Map<String, String> tags(String arn) {
-        return backup().listTags(request -> request.resourceArn(arn)).tags();
+        return StackTags.others(backup().listTags(request -> request.resourceArn(arn)).tags());
     }
 
     private BackupClient backup() {

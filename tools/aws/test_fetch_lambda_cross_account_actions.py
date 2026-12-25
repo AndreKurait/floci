@@ -20,6 +20,29 @@ access to your Lambda Event Functions. A resource-based policy is a JSON documen
 + **Full JSON policy** – Use the [PutResourcePolicy](https://docs.aws.amazon.com/lambda/latest/api/\
 API_PutResourcePolicy.html) API action to add a complete JSON policy document.
 
+## Example resource-based policies
+<a name="access-control-resource-based-examples"></a>
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": "*",
+            "Action": "lambda:InvokeFunction",
+            "Resource": "arn:aws:lambda:us-east-2:111122223333:function:my-function"
+        },
+        {
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": ["lambda:CreateAlias", "lambda:DeleteAlias"],
+            "Resource": "arn:aws:lambda:us-east-2:111122223333:function:my-function"
+        }
+    ]
+}
+```
+
 ## Supported API actions
 <a name="permissions-resource-api"></a>
 
@@ -35,14 +58,14 @@ def fetch(page: str = PAGE):
     return lambda url: page
 
 
-def test_the_whole_list_is_read_an_action_of_no_operation_apart():
+def test_every_operation_of_the_list_is_read_and_no_action_that_is_a_permission_only():
     built = f.build(fetch())
     assert built["grants"] == ("With resource-based permissions policies, you can grant other AWS accounts, users, "
                                "organizations, and AWS services access to your Lambda Event Functions.")
     assert built["quote"] == SENTENCE
     # PutResourcePolicy, which another section names, is none of them.
     assert built["operations"] == ["CreateAlias", "GetAlias", "Invoke"]
-    assert built["permissions"] == ["InvokeFunctionUrl"]
+    assert built["namespace"] == "lambda"
     assert built["_source"]["pages"] == [f.PAGE]
 
 
@@ -56,9 +79,13 @@ def test_the_list_ends_with_its_section():
     (lambda page: page.replace("## Supported API actions", "## Actions"), "has no section"),
     (lambda page: page.replace(SENTENCE, "These actions support them"), "no longer says which actions"),
     (lambda page: page.replace("(permission only)", ""), "neither an operation"),
+    (lambda page: page.replace("[InvokeFunctionUrl]", "[InvokeByMail]"), "lists InvokeByMail as a permission only"),
     (lambda page: page.replace("API_GetAlias.html", "API_ListAliases.html"), "neither an operation"),
     (lambda page: page.replace("+ [Invoke]", "+ `lambda:Invoke` [Invoke]"), "neither an operation"),
     (lambda page: page[:page.index("+ [GetAlias]")], "lists no operation"),
+    (lambda page: page.replace("lambda:DeleteAlias", "s3:GetObject"), "not actions of one namespace"),
+    (lambda page: page.replace("lambda:InvokeFunction", "*"), "not actions of one namespace"),
+    (lambda page: page.replace('"Action"', '"NotAction"'), "not actions of one namespace"),
 ])
 def test_a_page_worded_or_laid_out_otherwise_is_refused(changed, refusal):
     with pytest.raises(ValueError, match=refusal):
@@ -67,8 +94,8 @@ def test_a_page_worded_or_laid_out_otherwise_is_refused(changed, refusal):
 
 @pytest.mark.parametrize("changed", [
     lambda page: page.replace("+ [Invoke](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html)\n", ""),
-    lambda page: page.replace("+ [InvokeFunctionUrl](urls-auth.md) (permission only)\n", ""),
     lambda page: page.replace("AWS accounts, users,", "AWS accounts,"),
+    lambda page: page.replace('"lambda:', '"other:'),
 ])
 def test_the_vendored_file_is_stale_once_the_page_says_something_else(changed) -> None:
     built = f.build(fetch())
@@ -86,7 +113,7 @@ def test_the_vendored_file_holds_the_guides_list():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     assert vendored["grants"].startswith("With resource-based permissions policies, you can grant other AWS accounts")
     assert vendored["quote"] == SENTENCE
+    assert vendored["namespace"] == "lambda"
     assert len(vendored["operations"]) == 28
     assert {"GetAlias", "GetPolicy", "ListVersionsByFunction", "GetFunctionConfiguration",
             "UpdateFunctionCode"} <= set(vendored["operations"])
-    assert vendored["permissions"] == ["InvokeFunctionUrl"]

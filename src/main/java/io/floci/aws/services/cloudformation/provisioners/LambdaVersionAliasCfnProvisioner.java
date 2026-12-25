@@ -131,6 +131,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
+    public String takeoverRecord() {
+        return FOUND_ATTR;
+    }
+
+    @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         // The update committed, so what an in-place change snapshotted for a rollback is spent. clearUpdate runs
         // only after a replacement, and a snapshot left here would be put back by the rollback of a later update.
@@ -356,6 +361,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             } catch (RuntimeException refused) {
                 // The owner can allow it only now that there is a version, so the next cleanup asks again.
                 ReplacementCleanup.recordOrphan(r, versionArn, r.getResourceType(), ctx.region());
+                CfnRollback.reportLeftover(ctx, versionArn, refused);
                 cause.addSuppressed(refused);
             }
             return;
@@ -474,17 +480,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         if (!ctx.isUpdate() && ctx.retainFailedResources()) {
             reconcileCapacity.run();
         } else {
-            try {
-                CfnRollback.guarded(r, ctx, true,
-                        () -> delete("AWS::Lambda::Alias", r.getPhysicalId(), ctx.region()),
-                        () -> { }, reconcileCapacity);
-            } catch (RuntimeException failure) {
-                if (!ctx.isUpdate()) {
-                    // So that the rollback of the stack reports the alias as deleted, as for any resource it made.
-                    r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
-                }
-                throw failure;
-            }
+            CfnRollback.guarded(r, ctx, true,
+                    () -> delete("AWS::Lambda::Alias", r.getPhysicalId(), ctx.region()),
+                    () -> { }, reconcileCapacity);
         }
         if (ctx.isUpdate()) {
             // Name and FunctionName are replacement properties: the new alias exists and is ready, so

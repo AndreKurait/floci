@@ -655,6 +655,36 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @Test
+    void anOnDemandMaximumThatIsRemovedIsNoLongerShown() throws Exception {
+        handler.handle("CreateTable", mapper.readTree("""
+                {"TableName": "maximums", "BillingMode": "PAY_PER_REQUEST",
+                 "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}],
+                 "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
+                 "OnDemandThroughput": {"MaxReadRequestUnits": 5, "MaxWriteRequestUnits": 6},
+                 "GlobalSecondaryIndexes": [{"IndexName": "by-id",
+                   "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
+                   "Projection": {"ProjectionType": "ALL"}, "OnDemandThroughput": {"MaxReadRequestUnits": 7}}]}
+                """), "eu-west-1");
+
+        JsonNode oneLeft = updatedTable("""
+                {"TableName": "maximums", "OnDemandThroughput": {"MaxReadRequestUnits": -1}}""");
+        assertEquals(mapper.readTree("{\"MaxWriteRequestUnits\": 6}"), oneLeft.get("OnDemandThroughput"));
+
+        JsonNode noneLeft = updatedTable("""
+                {"TableName": "maximums", "OnDemandThroughput": {"MaxWriteRequestUnits": -1},
+                 "GlobalSecondaryIndexUpdates": [{"Update": {"IndexName": "by-id",
+                   "OnDemandThroughput": {"MaxReadRequestUnits": -1}}}]}""");
+        assertFalse(noneLeft.has("OnDemandThroughput"));
+        assertFalse(noneLeft.get("GlobalSecondaryIndexes").get(0).has("OnDemandThroughput"));
+    }
+
+    private JsonNode updatedTable(String request) throws Exception {
+        Response response = handler.handle("UpdateTable", mapper.readTree(request), "eu-west-1");
+        assertEquals(200, response.getStatus());
+        return mapper.convertValue(response.getEntity(), JsonNode.class).get("TableDescription");
+    }
+
+    @Test
     void updateTableChangesGsiProvisionedThroughput() throws Exception {
         createProvisionedTableWithGsi("gsi-provisioned-table", "eu-west-1");
 

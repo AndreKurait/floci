@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -88,7 +89,7 @@ class CloudFormationLambdaFunctionRollbackIntegrationTest {
         assertEquals(Map.of("A", "one"), after.environment().variables());
         assertEquals(before.codeSha256(), after.codeSha256());
         assertEquals(Map.of("team", "a", "stage", "prod"),
-                lambda.listTags(request -> request.resource(after.functionArn())).tags());
+                StackTags.others(lambda.listTags(request -> request.resource(after.functionArn())).tags()));
         assertEquals(3, lambda.getFunctionConcurrency(request -> request.functionName(stack.name() + "-fn"))
                 .reservedConcurrentExecutions());
     }

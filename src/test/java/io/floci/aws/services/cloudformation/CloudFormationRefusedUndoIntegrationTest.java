@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.invocation.InvocationOnMock;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
@@ -162,10 +163,47 @@ class CloudFormationRefusedUndoIntegrationTest {
         assertEquals(List.of("ddl"), parameters.stream()
                 .filter(parameter -> "log_statement".equals(parameter.parameterName()))
                 .map(Parameter::parameterValue).toList());
-        String arn = "arn:aws:rds:us-east-1:000000000000:" + (cluster ? "cluster-pg:" : "pg:") + name;
-        Map<String, String> tags = client.listTagsForResource(request -> request.resourceName(arn)).tagList().stream()
-                .collect(Collectors.toMap(Tag::key, Tag::value));
-        assertEquals("one", tags.get("stage"));
+        assertEquals(Map.of("stage", "one"), tags((cluster ? "cluster-pg:" : "pg:") + name));
+    }
+
+    /**
+     * The update gives the stack other tags, too. Its rollback takes them from the group again, or the next update
+     * where the rollback skipped the group.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aParameterGroupLosesTheTagsOfTheStacksFailedUpdate(boolean skipped) {
+        doAnswer(this::asPlanned).when(rds).replaceTags(any(), any(), any());
+        doAnswer(this::asPlanned).when(rds).modifyDbParameterGroup(any(), any(), any(), any());
+        String resources = """
+                {"Resources": {"Subject": {"Type": "AWS::RDS::DBParameterGroup", "Properties": {
+                  "Description": "refused undo", "Family": "postgres16", "Parameters": {"log_statement": "%s"}}}%s}}""";
+        stack.create(resources.formatted("ddl", ""), Map.of("team", "one"));
+        String group = "pg:" + physicalId("Subject");
+        assertEquals(Map.of("team", "one"), tags(group));
+
+        synchronized (this) {
+            plan = "+----";
+        }
+        stack.update(resources.formatted("all", ""), Map.of("team", "two", "zone", "a"), "UPDATE_ROLLBACK_FAILED");
+        assertEquals(Map.of("team", "two", "zone", "a"), tags(group));
+
+        if (skipped) {
+            CfnStackWaits.continueUpdateRollback(stack.name(), null, "Subject");
+            CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Map.of("team", "two", "zone", "a"), tags(group));
+            stack.update(resources.formatted("ddl", ", \"More\": {\"Type\": \"AWS::SQS::Queue\"}"), "UPDATE_COMPLETE");
+        } else {
+            continueRollback();
+        }
+        assertEquals(Map.of("team", "one"), tags(group));
+    }
+
+    /** The tags of what has the ARN of {@code resource}, but those CloudFormation gives itself. */
+    private Map<String, String> tags(String resource) {
+        return stack.client(RdsClient.builder()).listTagsForResource(request -> request
+                .resourceName("arn:aws:rds:us-east-1:000000000000:" + resource)).tagList().stream()
+                .filter(tag -> !tag.key().startsWith("aws:")).collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     /** What the secret got from others meanwhile, as the password of a rotation, stays. */

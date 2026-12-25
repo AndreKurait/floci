@@ -19,15 +19,20 @@ import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBInstanceAutomatedBackup;
 import software.amazon.awssdk.services.rds.model.DBSnapshot;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.floci.aws.testing.Ec2Requests.defaultSecurityGroupId;
 import static io.floci.aws.testing.RdsRequests.auroraClusterWithMember;
 import static io.floci.aws.testing.RdsRequests.vpcSecurityGroupIds;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -362,6 +367,123 @@ class CloudFormationRdsDbInstanceIntegrationTest {
                 rds.deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(resourceId));
             }
         }
+    }
+
+    /**
+     * CloudFormation has the values of the previous deployment. Floci reads them again, so what the instance has stands
+     * in for one that is gone, in the update and in its rollback.
+     */
+    @Test
+    void aFailedUpdatePutsBackWhatTheInstanceHadWhenAValueOfThePreviousTemplateIsGone() {
+        try (SsmClient ssm = stack.client(SsmClient.builder())) {
+            Map<String, String> values = Map.of("retention", "7", "window", "03:00-04:00", "yes", "true",
+                    "log", "postgresql", "replica", "us-west-2");
+            values.forEach((name, value) -> ssm.putParameter(request ->
+                    request.name(parameter(name)).value(value).type(ParameterType.STRING)));
+            String before = """
+                    , "BackupRetentionPeriod": "%s", "PreferredBackupWindow": "%s", "DeletionProtection": "%s",
+                    "PubliclyAccessible": "%3$s", "EnableIAMDatabaseAuthentication": "%3$s",
+                    "EnableCloudwatchLogsExports": ["%s"], "AutomaticBackupReplicationRegion": "%s\""""
+                    .formatted(reference("retention"), reference("window"), reference("yes"), reference("log"),
+                            reference("replica"));
+            String id = output(stack.create(withSettings(before, false)), "DbId");
+            String resourceId = instance(id).dbiResourceId();
+            ssm.deleteParameters(request -> request.names(values.keySet().stream().map(this::parameter).toList()));
+            String after = """
+                    , "BackupRetentionPeriod": 9, "PreferredBackupWindow": "07:00-08:00", "DeletionProtection": false,
+                    "PubliclyAccessible": false, "EnableIAMDatabaseAuthentication": false,
+                    "EnableCloudwatchLogsExports": ["upgrade"], "AutomaticBackupReplicationRegion": "eu-west-1\"""";
+
+            stack.update(withSettings(after, true), "UPDATE_ROLLBACK_COMPLETE");
+
+            // The later resource failed the update, not the instance.
+            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertHeld(id, 7, "03:00-04:00", true, "postgresql");
+            assertEquals("replicating 7", replicatedBackup(resourceId, Region.US_WEST_2));
+
+            assertEquals(id, output(stack.update(withSettings(after, false), "UPDATE_COMPLETE"), "DbId"));
+            assertHeld(id, 9, "07:00-08:00", false, "upgrade");
+            assertEquals("retained 7", replicatedBackup(resourceId, Region.US_WEST_2));
+            assertEquals("replicating 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+
+            stack.update(withSettings("", false), "UPDATE_COMPLETE");
+            for (Region region : List.of(Region.US_WEST_2, Region.EU_WEST_1)) {
+                try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", region)) {
+                    rds.deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(resourceId));
+                }
+            }
+        }
+    }
+
+    /** ModifyDBInstance has changed the instance by the time that the rollback's values are read. */
+    @Test
+    void aFailedUpdatePutsBackASettingWhosePreviousValueOnlyTheRollbackReads() {
+        try (SsmClient ssm = stack.client(SsmClient.builder())) {
+            ssm.putParameter(request -> request.name(parameter("yes")).value("true").type(ParameterType.STRING));
+            String settings = ", \"PubliclyAccessible\": \"%1$s\", \"PromotionTier\": %2$d";
+            String id = output(stack.create(withSettings(settings.formatted(reference("yes"), 1), false)), "DbId");
+            ssm.deleteParameter(request -> request.name(parameter("yes")));
+
+            stack.update(withSettings(settings.formatted("false", 2), true), "UPDATE_ROLLBACK_COMPLETE");
+
+            // DescribeDBInstances has the promotion tier of a cluster's member alone.
+            assertEquals(List.of(true, 1), List.of(instance(id).publiclyAccessible(),
+                    rdsService.getDbInstance(id).getPromotionTier()));
+            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        }
+    }
+
+    private void assertHeld(String id, int retention, String window, boolean on, String log) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of(retention, window, on, on, on, List.of(log)),
+                List.of(instance.backupRetentionPeriod(), instance.preferredBackupWindow(),
+                        instance.deletionProtection(), instance.publiclyAccessible(),
+                        instance.iamDatabaseAuthenticationEnabled(), instance.enabledCloudwatchLogsExports()));
+    }
+
+    /** Another zone replaces the instance, and this update cannot tell what the previous one was. */
+    @Test
+    void anUpdateThatCannotTellWhetherItReplacesTheInstanceChangesNothing() {
+        try (SsmClient ssm = stack.client(SsmClient.builder())) {
+            ssm.putParameter(request -> request.name(parameter("zone")).value("us-east-1a").type(ParameterType.STRING));
+            String zone = ", \"BackupRetentionPeriod\": 3, \"AvailabilityZone\": ";
+            String id = output(stack.create(withSettings(zone + "\"" + reference("zone") + "\"", false)), "DbId");
+            ssm.deleteParameter(request -> request.name(parameter("zone")));
+
+            stack.update(withSettings(zone.replace("3", "5") + "\"us-east-1b\"", false), "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(List.of(id), stackInstanceIds());
+            assertEquals("us-east-1a", instance(id).availabilityZone());
+            assertEquals(3, instance(id).backupRetentionPeriod());
+        }
+    }
+
+    @Test
+    void anUpdateThatDropsASourceItCanNoLongerReadKeepsTheInstance() {
+        try (SsmClient ssm = stack.client(SsmClient.builder())) {
+            String primary = output(stack.create(copyTemplate(
+                    "\"SourceDBInstanceIdentifier\": {\"Ref\": \"Primary\"}")), "PrimaryId");
+            String snapshot = stack.name() + "-gone";
+            rds().createDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot).dbInstanceIdentifier(primary));
+            ssm.putParameter(request -> request.name(parameter("source")).value(snapshot).type(ParameterType.STRING));
+            String restored = output(stack.update(copyTemplate("\"BackupRetentionPeriod\": 4, "
+                    + "\"DBSnapshotIdentifier\": \"" + reference("source") + "\""), "UPDATE_COMPLETE"), "DbId");
+            ssm.deleteParameter(request -> request.name(parameter("source")));
+            rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
+
+            stack.update(copyTemplate("\"BackupRetentionPeriod\": 6"), "UPDATE_COMPLETE");
+
+            assertEquals(List.of(restored), stackInstanceIds());
+            assertEquals(6, instance(restored).backupRetentionPeriod());
+        }
+    }
+
+    private String parameter(String name) {
+        return "/" + stack.name() + "/" + name;
+    }
+
+    private String reference(String parameter) {
+        return "{{resolve:ssm:" + parameter(parameter) + "}}";
     }
 
     private static String replicatedBackup(String resourceId, Region region) {

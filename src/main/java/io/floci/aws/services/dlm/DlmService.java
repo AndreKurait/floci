@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -389,7 +390,7 @@ public class DlmService implements Resettable, TagHandler {
         if (tags == null || (requireOne && tags.isEmpty())) {
             throw invalidRequest("Tags must contain at least one entry.");
         }
-        if (tags.size() > 200) {
+        if (SystemTags.counted(tags) > 200) {
             throw invalidRequest("Tags must contain no more than 200 entries.");
         }
         tags.forEach((key, value) -> {
@@ -401,7 +402,7 @@ public class DlmService implements Resettable, TagHandler {
     }
 
     private static void validateTagKey(String key) {
-        if (key == null || !TAG_KEY.matcher(key).matches()) {
+        if (key == null || !TAG_KEY.matcher(key).matches() && !SystemTags.given(key)) {
             throw invalidRequest("Tag keys must be 1-128 valid characters and must not start with aws:.");
         }
     }

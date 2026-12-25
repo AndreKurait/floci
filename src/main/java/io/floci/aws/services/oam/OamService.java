@@ -9,6 +9,7 @@ import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.DenyStatements;
@@ -217,7 +218,7 @@ public class OamService implements StoredResourceArns {
         validateTags(tags);
         Map<String, String> merged = new LinkedHashMap<>(resourceTags(arn));
         merged.putAll(tags == null ? Map.of() : tags);
-        if (merged.size() > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
+        if (SystemTags.counted(merged) > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
         saveTags(arn, merged);
     }
 
@@ -470,7 +471,7 @@ public class OamService implements StoredResourceArns {
 
     private static void validateTags(Map<String, String> tags) {
         if (tags == null) return;
-        if (tags.size() > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
+        if (SystemTags.counted(tags) > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
         for (Map.Entry<String, String> e : tags.entrySet()) {
             if (e.getKey() == null || e.getKey().isEmpty() || e.getKey().length() > 128
                     || (e.getValue() != null && e.getValue().length() > 256)) {

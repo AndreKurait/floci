@@ -197,6 +197,11 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         throw firstFailure;
     }
 
+    @Override
+    public String takeoverRecord() {
+        return POLICY_TAKEOVER_ATTR;
+    }
+
     /** Puts {@code taken} back on the queue while it still holds the policy the create wrote, true when it did. */
     private boolean restorePolicyOfAnotherResource(String queueUrl, JsonNode taken, String region) {
         String held = currentQueuePolicy(queueUrl, region);

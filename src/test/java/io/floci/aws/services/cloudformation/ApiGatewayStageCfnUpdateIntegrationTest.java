@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -292,7 +293,7 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 assertEquals("cert-1", created.clientCertificateId());
                 assertEquals(CanarySettings.builder().percentTraffic(10.0).deploymentId(d2).useStageCache(false)
                         .stageVariableOverrides(Map.of("a", "x")).build(), created.canarySettings());
-                assertEquals(Map.of("env", "dev", "team", "x"), created.tags());
+                assertEquals(Map.of("env", "dev", "team", "x"), StackTags.others(created.tags()));
 
                 api.updateStage(r -> r.restApiId(apiId).stageName("prod").patchOperations(
                         PatchOperation.builder().op(Op.REPLACE).path("/variables/z").value("v").build()));
@@ -303,7 +304,7 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 assertEquals("1.6", changed.cacheClusterSize());
                 assertEquals(CanarySettings.builder().percentTraffic(25.0).deploymentId(d2).build(),
                         changed.canarySettings());
-                assertEquals(Map.of("env", "prod"), changed.tags());
+                assertEquals(Map.of("env", "prod"), StackTags.others(changed.tags()));
 
                 String rejected = updated.replace("\"Variables\":{\"a\":\"1b\",\"c\":\"3\"}", "\"Variables\":{\"a\":\"9\"}")
                         .replace("\"env\",\"Value\":\"prod\"", "\"other\",\"Value\":\"1\"")
@@ -318,7 +319,7 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
                 GetStageResponse dropped = stage(api, apiId);
                 assertEquals(Map.of("z", "v"), dropped.variables());
-                assertTrue(dropped.tags().isEmpty());
+                assertEquals(Map.of(), StackTags.others(dropped.tags()));
                 // Properties no AWS page says a drop clears stay as they were.
                 assertTrue(dropped.cacheClusterEnabled());
                 assertEquals("1.6", dropped.cacheClusterSize());

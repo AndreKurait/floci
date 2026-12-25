@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -788,7 +789,7 @@ public class GuardDutyService implements StoredResourceArns {
             return null;
         }
         JsonNode tagsNode = request.get("tags");
-        if (!tagsNode.isObject() || tagsNode.size() > MAX_PLAN_TAGS) {
+        if (!tagsNode.isObject() || SystemTags.counted(tagsNode) > MAX_PLAN_TAGS) {
             throw badRequest("tags must be an object with at most " + MAX_PLAN_TAGS + " entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
@@ -805,7 +806,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     /** The tag rules of a Malware Protection plan, shared by creation and the tag routes. */
     private static void requireValidPlanTag(String key, String value) {
-        if (key.length() > 128 || !PLAN_TAG_KEY_PATTERN.matcher(key).matches()) {
+        if (key.length() > 128 || !PLAN_TAG_KEY_PATTERN.matcher(key).matches() && !SystemTags.given(key)) {
             throw badRequest("tags contains an invalid key: " + key);
         }
         if (value.length() > 256) {
@@ -872,7 +873,7 @@ public class GuardDutyService implements StoredResourceArns {
             tags.forEach(GuardDutyService::requireValidPlanTag);
             Map<String, String> previous = plan.getTags();
             Map<String, String> merged = TagCommits.with(previous, tags);
-            if (merged.size() > MAX_PLAN_TAGS) {
+            if (SystemTags.counted(merged) > MAX_PLAN_TAGS) {
                 throw badRequest("A Malware Protection plan can have at most " + MAX_PLAN_TAGS + " tags.");
             }
             plan.setTags(merged);
@@ -1266,7 +1267,7 @@ public class GuardDutyService implements StoredResourceArns {
             return null;
         }
         JsonNode tagsNode = request.get("tags");
-        if (!tagsNode.isObject() || tagsNode.size() > 50) {
+        if (!tagsNode.isObject() || SystemTags.counted(tagsNode) > 50) {
             throw badRequest("tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();

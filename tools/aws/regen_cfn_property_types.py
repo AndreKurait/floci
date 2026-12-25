@@ -271,6 +271,7 @@ RESOURCE_TYPES = [
     'AWS::LakeFormation::TagAssociation',
     'AWS::Lambda::Function',
     'AWS::Lambda::LayerVersion',
+    'AWS::Lambda::MicrovmImage',
     'AWS::Lambda::ResourcePolicy',
     'AWS::Lightsail::Disk',
     'AWS::Lightsail::Instance',

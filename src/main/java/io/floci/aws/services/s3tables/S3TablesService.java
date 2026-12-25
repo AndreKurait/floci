@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
@@ -912,7 +913,7 @@ public class S3TablesService {
                 throw badRequest("The provided tags are invalid. Tag key can only contain alphanumeric characters, "
                         + "spaces, and _.:/=+@-");
             }
-            if (key.startsWith(RESERVED_TAG_PREFIX)) {
+            if (key.startsWith(RESERVED_TAG_PREFIX) && !SystemTags.given(key)) {
                 throw badRequest("Tags beginning with '" + RESERVED_TAG_PREFIX + "' are reserved for system use.");
             }
         }
@@ -923,7 +924,7 @@ public class S3TablesService {
     }
 
     private void requireTagCount(Map<String, String> tags) {
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw badRequest("The provided tags are invalid. Number of user tags must not exceed " + MAX_TAGS);
         }
     }

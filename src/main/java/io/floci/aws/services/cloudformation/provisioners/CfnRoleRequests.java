@@ -30,11 +30,14 @@ import static java.util.Map.entry;
  * ({@link ProvisionContext#passRoles}): a function's default role, the profile of an instance's launch template, and
  * the roles in an API's OpenAPI document. {@code CfnRoleRequestsTest} fails for a type AWS's schema needs
  * {@code iam:PassRole} for that is in neither place.
+ *
+ * <p>A request here that also passes network connectors is asked for those with its roles: AWS's schemas of a MicroVM
+ * image and a web function revision name {@code lambda:PassNetworkConnector} beside {@code iam:PassRole}.
  */
 final class CfnRoleRequests {
 
-    /** Properties holding a list of role ARNs, which a list function or a comma-joined value can give as well. */
-    private static final Set<String> ROLE_LISTS = Set.of("IamRoles", "RoleArns");
+    /** Properties holding a list of ARNs, which a list function or a comma-joined value can give as well. */
+    private static final Set<String> ROLE_LISTS = Set.of("EgressNetworkConnectors", "IamRoles", "RoleArns");
 
     /** The members of a structure that name a role, or the instance profile or launch template that holds one. */
     private static final Pattern ROLE_MEMBER = Pattern.compile(
@@ -166,7 +169,8 @@ final class CfnRoleRequests {
                     "RedshiftDestinationConfiguration", "SnowflakeDestinationConfiguration",
                     "SplunkDestinationConfiguration", "DatabaseSourceConfiguration",
                     "KinesisStreamSourceConfiguration", "MSKSourceConfiguration")),
-            entry("AWS::Lambda::MicrovmImage", lower("lambda:CreateMicrovmImage", "BuildRoleArn")),
+            entry("AWS::Lambda::MicrovmImage",
+                    lower("lambda:CreateMicrovmImage", "BuildRoleArn", "EgressNetworkConnectors")),
             entry("AWS::Lambda::NetworkConnector", same("lambda:CreateNetworkConnector", "OperatorRole")),
             entry("AWS::Lambda::WebFunctionRevision", lower("lambda:CreateWebFunctionRevision", "ServiceConfig")),
             entry("AWS::Logs::AccountPolicy",

@@ -413,11 +413,16 @@ public final class CfnHandlerRequests {
             return List.of(state.at(pointer));
         }
         JsonNode list = state.at(pointer.substring(0, entry.start()));
-        String own = LOWER_THEN_UPPER.matcher(resourceType.substring(resourceType.lastIndexOf(':') + 1))
-                .replaceAll("-").toLowerCase(Locale.ROOT);
+        String own = specified(resourceType);
         return (list.isArray() ? list.valueStream() : Stream.of(list))
                 .filter(specification -> own.equals(JsonNodes.asText(specification.path("ResourceType"), own)))
                 .map(specification -> specification.at(pointer.substring(entry.end()))).toList();
+    }
+
+    /** What a {@code TagSpecification} calls a resource of {@code resourceType}, as in client-vpn-endpoint. */
+    static String specified(String resourceType) {
+        return LOWER_THEN_UPPER.matcher(resourceType.substring(resourceType.lastIndexOf(':') + 1))
+                .replaceAll("-").toLowerCase(Locale.ROOT);
     }
 
     private static Map<String, String> tags(JsonNode given) {

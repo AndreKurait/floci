@@ -3566,7 +3566,9 @@ and `UntagResources` are checked as `tag:TagResources` and `tag:UntagResources` 
 gives them, and their `perEntry` rows name no action: each ARN they name needs the tagging permission of the service
 that owns it ("you must also have the tagging permission defined by the service that created the resource", copied by
 `tools/aws/fetch_tagging_api_permissions.py`), which `src/main/resources/aws/iam-tagging-api-actions.json` gives for
-the ARN's resource type (`byResourceType`), and the handler answers a refused ARN in `FailedResourcesMap`, as
+the ARN's resource type (`byResourceType`), with any other action the tagging API's pages say the type also needs. The
+rows name the members of each request that botocore's model gives the ARNs and the tags or tag keys in, and the handler
+answers a refused ARN in `FailedResourcesMap`, as
 [the tagging API's page](resource-groups-tagging.md#iam-enforcement) describes.
 An operation the Service Reference lists as
 authorized by another action of its namespace is also checked as that action where botocore says when. A member of its
@@ -4368,7 +4370,8 @@ boundary, session policy, by its explicit deny or by the allow it lacks, and an 
 managed policy or a boundary also names that policy's ARN. The check runs before the request reaches
 Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. AppSync's
 `CreateDataSource` and `UpdateDataSource` are listed too, but botocore's model has no member for their
-connector, so they are not read, for the reason the generator derives from the model.
+connector, so they are not read, for the reason the generator derives from the model. A stack and a
+service that makes such a request for a role, such as Step Functions, need the action on the same connectors.
 
 A request that tags the resource it creates also needs the service's tagging action. The SNS API
 reference has "To be able to tag a topic on creation, you must have the sns:CreateTopic and

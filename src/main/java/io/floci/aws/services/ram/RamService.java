@@ -340,6 +340,22 @@ public class RamService implements StoredResourceArns {
         }
     }
 
+    /**
+     * Ends the invitations to the share of accounts that leave it, or that join it anew: one accepted before no longer
+     * counts and an open one can't be accepted any more. A rejected one gives nothing, so it stays on record. Called
+     * under this service's lock, like every write of an invitation.
+     */
+    private void endInvitations(ResourceShare share, List<String> principals) {
+        for (ResourceShareInvitation invitation : allInvitations()) {
+            if (invitation.resourceShareArn().equals(share.getResourceShareArn())
+                    && principals.contains(invitation.receiverAccountId())
+                    && !"REJECTED".equals(invitation.status())) {
+                AccountAwareStorageBackend.deleteInAccount(invitations, invitation.receiverAccountId(),
+                        invitation.resourceShareInvitationArn());
+            }
+        }
+    }
+
     /** {@code arn:aws:ram:<region>:<account>:resource-share/<id>} → {@code <region>}. */
     private static String extractRegion(String resourceShareArn) {
         return AwsArnUtils.regionOrDefault(resourceShareArn, "");
@@ -552,16 +568,20 @@ public class RamService implements StoredResourceArns {
     /**
      * Puts a share back as it was before a change that is undone: its name, setting, principals and resources at once.
      * Nothing is refused, as the share had all of it, and each use still asks for the organization. An account that
-     * comes back is invited again as {@link #associateResourceShare} does, unless the share isn't open to it.
+     * comes back is invited again as {@link #associateResourceShare} does, unless the share isn't open to it, and one
+     * the change had added has no invitation any more.
      */
     public synchronized ResourceShare restoreResourceShare(String resourceShareArn, String name,
                                                            boolean allowExternalPrincipals, List<String> principals,
                                                            List<String> resourceArns, String callerAccountId,
                                                            String region) {
         ResourceShare share = requireOwnedShare(resourceShareArn, callerAccountId, region);
+        List<String> comingBack = withoutAll(principals, share.getPrincipals());
+        endInvitations(share, comingBack);
         ResourceShare stored = putForOwner(share.withName(name).withAllowExternalPrincipals(allowExternalPrincipals)
                 .withPrincipalsAndResources(List.copyOf(principals), List.copyOf(resourceArns)));
-        inviteAccountPrincipals(stored, withoutAll(principals, share.getPrincipals()).stream()
+        endInvitations(share, withoutAll(share.getPrincipals(), principals));
+        inviteAccountPrincipals(stored, comingBack.stream()
                 .filter(principal -> isAllowed(principal, allowExternalPrincipals, callerAccountId)).toList());
         return stored;
     }
@@ -611,15 +631,16 @@ public class RamService implements StoredResourceArns {
         // would also leave an invitation on record for a principal the stored share lost.
         synchronized (this) {
             ResourceShare share = requireOwnedShare(resourceShareArn, callerAccountId, region);
-            requireAllowed(withoutAll(principals, share.getPrincipals()), share.isAllowExternalPrincipals(),
-                    callerAccountId);
+            List<String> added = withoutAll(principals, share.getPrincipals());
+            requireAllowed(added, share.isAllowExternalPrincipals(), callerAccountId);
+            // Before the share has them: an account that was on it earlier uses it only with a new invitation.
+            endInvitations(share, added);
             ResourceShare updated = share.withPrincipalsAndResources(
                     mergeDistinct(share.getPrincipals(), principals),
                     mergeDistinct(share.getResourceArns(), resourceArns));
             ResourceShare stored = putForOwner(updated);
-            // Only newly-added principals: re-associating one already on the share (or one that
-            // already has a live invitation) must not spawn a second invitation.
-            inviteAccountPrincipals(stored, withoutAll(principals, share.getPrincipals()));
+            // Only newly-added principals: re-associating one already on the share must not spawn a second invitation.
+            inviteAccountPrincipals(stored, added);
             return stored;
         }
     }
@@ -631,7 +652,9 @@ public class RamService implements StoredResourceArns {
         ResourceShare updated = share.withPrincipalsAndResources(
                 withoutAll(share.getPrincipals(), principals),
                 withoutAll(share.getResourceArns(), resourceArns));
-        return putForOwner(updated);
+        ResourceShare stored = putForOwner(updated);
+        endInvitations(share, withoutAll(share.getPrincipals(), updated.getPrincipals()));
+        return stored;
     }
 
     /**

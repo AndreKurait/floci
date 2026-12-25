@@ -108,7 +108,8 @@ class CloudFormationRdsDbProxyEndpointIntegrationTest {
 
     private Map<String, String> tags(String name) {
         return rds().listTagsForResource(request -> request.resourceName(endpoint(name).dbProxyEndpointArn()))
-                .tagList().stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .tagList().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private RdsClient rds() {

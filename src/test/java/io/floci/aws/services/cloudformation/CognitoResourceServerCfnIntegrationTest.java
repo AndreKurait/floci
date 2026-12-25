@@ -136,7 +136,7 @@ class CognitoResourceServerCfnIntegrationTest {
     }
 
     @Test
-    void aPoolReplacementAfterFailedRollbackUsesTheRestoredPoolAndClearsTheOrphan() throws Exception {
+    void aPoolReplacementAfterARollbackUsesTheRestoredPoolAndClearsWhatThatLeft() throws Exception {
         String originalPool = createPool();
         String failedPool = createPool();
         String finalPool = createPool();
@@ -146,7 +146,7 @@ class CognitoResourceServerCfnIntegrationTest {
         try {
             ObjectNode attempted = template(failedPool, IDENTIFIER, "Failed replacement", "write");
             addFailingDependentResource(attempted);
-            updateStack(attempted, "UPDATE_ROLLBACK_FAILED");
+            updateStack(attempted, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(IDENTIFIER, output("ServerRef"));
             assertServer(originalPool, IDENTIFIER, "Original API", "read");
             assertServer(failedPool, IDENTIFIER, "Failed replacement", "write");
@@ -154,10 +154,6 @@ class CognitoResourceServerCfnIntegrationTest {
             doCallRealMethod().when(cognitoService).deleteResourceServer(failedPool, IDENTIFIER);
         }
         clearInvocations(cognitoService);
-
-        continueUpdateRollback("UPDATE_ROLLBACK_COMPLETE");
-        assertServerGone(failedPool, IDENTIFIER);
-        assertServer(originalPool, IDENTIFIER, "Original API", "read");
 
         updateStack(template(finalPool, IDENTIFIER, "Final API", "admin"), "UPDATE_COMPLETE");
 
@@ -452,12 +448,11 @@ class CognitoResourceServerCfnIntegrationTest {
         try {
             ObjectNode firstAttempt = template(replacementPool, IDENTIFIER, "First attempt", "write");
             addFailingDependentResource(firstAttempt);
-            updateStack(firstAttempt, "UPDATE_ROLLBACK_FAILED");
+            updateStack(firstAttempt, "UPDATE_ROLLBACK_COMPLETE");
             assertServer(replacementPool, IDENTIFIER, "First attempt", "write");
         } finally {
             doCallRealMethod().when(cognitoService).deleteResourceServer(replacementPool, IDENTIFIER);
         }
-        continueUpdateRollback("UPDATE_ROLLBACK_COMPLETE", "Server");
         deleteServer(replacementPool);
         doAnswer(invocation -> {
             cognitoService.describeResourceServer(replacementPool, IDENTIFIER);
@@ -467,7 +462,7 @@ class CognitoResourceServerCfnIntegrationTest {
             ObjectNode secondAttempt = template(replacementPool, IDENTIFIER, "Second attempt", "admin");
             addFailingDependentResource(secondAttempt);
             secondAttempt.withObject("/Resources/Broken/Properties").put("ClientName", "second-broken");
-            updateStack(secondAttempt, "UPDATE_ROLLBACK_FAILED");
+            updateStack(secondAttempt, "UPDATE_ROLLBACK_COMPLETE");
             assertServer(originalPool, IDENTIFIER, "Original API", "read");
             assertServer(replacementPool, IDENTIFIER, "Second attempt", "admin");
         } finally {
@@ -490,11 +485,10 @@ class CognitoResourceServerCfnIntegrationTest {
         try {
             ObjectNode attempted = template(historicalPool, IDENTIFIER, "Failed replacement", "write");
             addFailingDependentResource(attempted);
-            updateStack(attempted, "UPDATE_ROLLBACK_FAILED");
+            updateStack(attempted, "UPDATE_ROLLBACK_COMPLETE");
         } finally {
             doCallRealMethod().when(cognitoService).deleteResourceServer(historicalPool, IDENTIFIER);
         }
-        continueUpdateRollback("UPDATE_ROLLBACK_COMPLETE", "Server");
         assertServer(historicalPool, IDENTIFIER, "Failed replacement", "write");
         deleteServer(originalPool);
         clearInvocations(cognitoService);
@@ -642,7 +636,7 @@ class CognitoResourceServerCfnIntegrationTest {
         try {
             ObjectNode attempted = template(replacementPool, IDENTIFIER, "Failed replacement", "write");
             addFailingDependentResource(attempted);
-            updateStack(attempted, "UPDATE_ROLLBACK_FAILED");
+            updateStack(attempted, "UPDATE_ROLLBACK_COMPLETE");
             clearInvocations(cognitoService);
 
             cloudFormation("DeleteStack", null);

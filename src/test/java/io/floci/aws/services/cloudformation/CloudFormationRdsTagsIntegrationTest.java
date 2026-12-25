@@ -7,9 +7,14 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.Tag;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -21,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * {@code Tags} on {@code AWS::RDS::DBInstance} and {@code AWS::RDS::DBCluster}, read back through
  * {@code ListTagsForResource}: they are there once the stack is created, a change to them updates the
  * database in place and leaves a tag added outside the stack alone, a template that drops them removes
- * them, and a failed update puts an instance's back.
+ * them, and a failed update puts an instance's back. The update after one that was not undone gives them, and an
+ * {@code AWS::RDS::DBSubnetGroup}, the tags of its own template.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -93,6 +99,75 @@ class CloudFormationRdsTagsIntegrationTest {
         assertEquals(Map.of("env", "dev", "team", "a"), tags(clusterArn(clusterId)));
     }
 
+    /** RDS refuses the setting before the tags are changed, and nothing is undone. */
+    @ParameterizedTest
+    @CsvSource({"db, false", "db, true", "subgrp, false", "subgrp, true"})
+    void theUpdateAfterARefusedOneGivesTheTagsOfItsTemplate(String kind, boolean drops) {
+        String arn = "arn:aws:rds:us-east-1:000000000000:" + kind + ":"
+                + output(stack.create(refusable(kind, DEV, false)), "Id");
+        assertEquals(Map.of("env", "dev", "team", "a"), tags(arn));
+
+        updateWithoutRollback(refusable(kind, PROD, true), "UPDATE_FAILED");
+        assertEquals(Map.of("env", "dev", "team", "a"), tags(arn));
+
+        updateWithoutRollback(refusable(kind, drops ? null : PROD, false), "UPDATE_COMPLETE");
+        assertEquals(drops ? Map.of() : Map.of("env", "prod", "owner", "b"), tags(arn));
+    }
+
+    @Test
+    void aTagWhoseValueCanNoLongerBeReadIsTakenAway() {
+        SsmClient ssm = stack.client(SsmClient.builder());
+        String stored = "/" + stack.name() + "/value";
+        String group = """
+                {"Resources": {"Group": {"Type": "AWS::RDS::DBParameterGroup", "Properties": {
+                  "Description": "gone tag", "Family": "postgres16"%s}}
+                }, "Outputs": {"Id": {"Value": {"Ref": "Group"}}}}
+                """;
+        ssm.putParameter(request -> request.name(stored).value("dev").type(ParameterType.STRING));
+        String arn;
+        try {
+            arn = "arn:aws:rds:us-east-1:000000000000:pg:" + output(stack.create(group.formatted(
+                    ", \"Tags\": [{\"Key\": \"env\", \"Value\": \"{{resolve:ssm:" + stored + "}}\"}]")), "Id");
+            assertEquals(Map.of("env", "dev"), tags(arn));
+        } finally {
+            ssm.deleteParameter(request -> request.name(stored));
+        }
+
+        stack.update(group.formatted(""), "UPDATE_COMPLETE");
+
+        assertEquals(Map.of(), tags(arn));
+    }
+
+    private void updateWithoutRollback(String template, String expectedStatus) {
+        CloudFormationClient client = stack.client(CloudFormationClient.builder());
+        client.updateStack(request -> request.stackName(stack.name()).templateBody(template).disableRollback(true));
+        CfnStackWaits.awaitStatus(client, stack.name(), expectedStatus);
+    }
+
+    /** An instance or a subnet group; when {@code refused}, with less storage or a subnet that does not exist. */
+    private static String refusable(String kind, String tags, boolean refused) {
+        if ("db".equals(kind)) {
+            return """
+                    {"Resources": {
+                      "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                        "DBInstanceClass": "db.t3.micro", "AllocatedStorage": %d, "MasterUsername": "dbadmin",
+                        "MasterUserPassword": "password123"%s}}
+                    }, "Outputs": {"Id": {"Value": {"Ref": "Db"}}}}
+                    """.formatted(refused ? 20 : 30, tagsProperty(tags));
+        }
+        return """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.81.0.0/16"}},
+                  "SubnetA": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "CidrBlock": "10.81.1.0/24", "AvailabilityZone": "us-east-1a"}},
+                  "SubnetB": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "CidrBlock": "10.81.2.0/24", "AvailabilityZone": "us-east-1b"}},
+                  "Group": {"Type": "AWS::RDS::DBSubnetGroup", "Properties": {
+                    "DBSubnetGroupDescription": "refused update", "SubnetIds": [{"Ref": "SubnetA"}, %s]%s}}
+                }, "Outputs": {"Id": {"Value": {"Ref": "Group"}}}}
+                """.formatted(refused ? "\"subnet-0123456789abcdef0\"" : "{\"Ref\": \"SubnetB\"}", tagsProperty(tags));
+    }
+
     /** The cluster alone, with a resource that fails after it when {@code laterFails}. */
     private static String clusterTemplate(String tags, boolean laterFails) {
         return """
@@ -151,6 +226,7 @@ class CloudFormationRdsTagsIntegrationTest {
 
     private Map<String, String> tags(String arn) {
         return rds().listTagsForResource(request -> request.resourceName(arn)).tagList().stream()
+                .filter(tag -> !tag.key().startsWith("aws:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 }

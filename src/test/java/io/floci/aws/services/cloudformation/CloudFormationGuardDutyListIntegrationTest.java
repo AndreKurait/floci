@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -68,7 +69,9 @@ class CloudFormationGuardDutyListIntegrationTest {
             Map<?, ?> held = (Map<?, ?>) after.get(list);
             assertEquals("INACTIVE", held.get("status"));
             assertEquals("s3://lists/new.txt", held.get("location"));
-            assertEquals(Map.of("stage", "new"), held.get("tags"));
+            @SuppressWarnings("unchecked")
+            Map<String, String> tags = (Map<String, String>) held.get("tags");
+            assertEquals(Map.of("stage", "new"), StackTags.others(tags));
         });
         assertEquals("ARCHIVE", ((Map<?, ?>) after.get("Filter")).get("action"));
 

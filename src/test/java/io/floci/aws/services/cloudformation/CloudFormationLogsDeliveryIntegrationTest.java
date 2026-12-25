@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -122,7 +123,7 @@ class CloudFormationLogsDeliveryIntegrationTest {
     }
 
     private Map<String, String> tags(String arn) {
-        return logs.listTagsForResource(r -> r.resourceArn(arn)).tags();
+        return StackTags.others(logs.listTagsForResource(r -> r.resourceArn(arn)).tags());
     }
 
     private String template(String logType, String source, String destination, String delivery, String more) {

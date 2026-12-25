@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.RdsFamilyServerlessCapacity;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.concurrent.ResetGate;
@@ -22,6 +23,7 @@ import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
@@ -73,6 +75,11 @@ public class DocDbService implements Resettable, AccountPurgeable {
             "8.0.0", "docdb8.0",
             "8.0.1", "docdb8.0");
     private static final int MONGO_PORT = 27017;
+    /** The DCUs of the default serverless platform version, as DescribeServerlessV2PlatformVersions has them. */
+    private static final double LOWEST_SERVERLESS_CAPACITY = 0.5;
+    private static final double HIGHEST_SERVERLESS_CAPACITY = 256;
+    /** DocumentDB's default key is the one RDS manages. */
+    private static final String DEFAULT_KMS_KEY_ALIAS = KmsResourceType.ALIAS.resource("aws/rds");
 
     private final StorageBackend<String, DocDbCluster> clusters;
     private final StorageBackend<String, DocDbInstance> instances;
@@ -346,6 +353,18 @@ public class DocDbService implements Resettable, AccountPurgeable {
         } else if (create) {
             subnetGroup = "default";
         }
+        if ("DUAL".equals(settings.networkType())) {
+            rdsService.requireInstanceNetworkType(settings.networkType(), null,
+                    create ? subnetGroup : current.getDbSubnetGroupName(), region);
+        }
+        if (settings.serverlessV2MinCapacity() != null || settings.serverlessV2MaxCapacity() != null) {
+            RdsFamilyServerlessCapacity.require(
+                    create || settings.serverlessV2MinCapacity() != null
+                            ? settings.serverlessV2MinCapacity() : current.getServerlessV2MinCapacity(),
+                    create || settings.serverlessV2MaxCapacity() != null
+                            ? settings.serverlessV2MaxCapacity() : current.getServerlessV2MaxCapacity(),
+                    LOWEST_SERVERLESS_CAPACITY, HIGHEST_SERVERLESS_CAPACITY);
+        }
         String parameterGroup = settings.dbClusterParameterGroupName();
         if (parameterGroup != null && !parameterGroup.isBlank()) {
             if (rdsService == null) {
@@ -393,7 +412,9 @@ public class DocDbService implements Resettable, AccountPurgeable {
                 create ? null : current.getPreferredMaintenanceWindow());
         return new DocDbClusterSettings(subnetGroup, parameterGroup, securityGroups,
                 settings.storageEncrypted(), kmsKeyArn, settings.backupRetentionPeriod(),
-                windows[0], windows[1], settings.deletionProtection(), zones, settings.copyTagsToSnapshot());
+                windows[0], windows[1], settings.deletionProtection(), zones, settings.copyTagsToSnapshot(),
+                settings.networkType(), settings.storageType(), settings.serverlessV2MinCapacity(),
+                settings.serverlessV2MaxCapacity());
     }
 
     /**
@@ -720,6 +741,17 @@ public class DocDbService implements Resettable, AccountPurgeable {
             clusters.put(key(region, id), cluster);
             LOG.infov("DocDB cluster {0} modified", id);
             return cluster;
+        }
+    }
+
+    /** Takes the serverless capacity range away from a cluster, which no ModifyDBCluster request can do. */
+    public void removeServerlessCapacity(String id) {
+        String region = regionResolver.getRegion();
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
+            DocDbCluster cluster = getDbCluster(id);
+            cluster.setServerlessV2MinCapacity(null);
+            cluster.setServerlessV2MaxCapacity(null);
+            clusters.put(key(region, id), cluster);
         }
     }
 
@@ -1554,10 +1586,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
         boolean keyNamed = requested.kmsKeyId() != null && !requested.kmsKeyId().isBlank();
         String kmsKeyId = keyNamed ? requested.kmsKeyId() : (sourceEncrypted ? sourceKmsKeyId : null);
         boolean encrypted = sourceEncrypted || (keyNamed && keyMayEncrypt);
-        return new DocDbClusterSettings(requested.dbSubnetGroupName(), requested.dbClusterParameterGroupName(),
-                requested.vpcSecurityGroupIds(), encrypted, kmsKeyId, requested.backupRetentionPeriod(),
-                requested.preferredBackupWindow(), requested.preferredMaintenanceWindow(),
-                requested.deletionProtection(), requested.availabilityZones(), requested.copyTagsToSnapshot());
+        return requested.encrypted(encrypted, kmsKeyId);
     }
 
     private void loadInto(DocDbCluster cluster, String data) {
@@ -1633,6 +1662,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
                                         DocDbInstanceSettings settings, Map<String, String> tags) {
         String region = regionResolver.getRegion();
         settings.validate();
+        DocDbInstanceSettings resolved = resolveInstanceSettings(settings, null, region);
         // Instance monitor before cluster monitor, the one order every path that holds both uses.
         synchronized (lockFor("instance:" + key(region, id))) {
             synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, dbClusterIdentifier))) {
@@ -1665,7 +1695,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
                 instance.setCreatedAt(Instant.now());
                 instance.setPreferredMaintenanceWindow(cluster.getPreferredMaintenanceWindow() != null
                         ? cluster.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW);
-                settings.applyTo(instance);
+                resolved.applyTo(instance);
                 if (tags != null && !tags.isEmpty()) {
                     instance.setTags(new LinkedHashMap<>(tags));
                 }
@@ -1678,6 +1708,32 @@ public class DocDbService implements Resettable, AccountPurgeable {
                         return instance;
             }
         }
+    }
+
+    /**
+     * The settings with the certificate authority and the Performance Insights key they stand for. A new instance
+     * ({@code current} null) without a certificate authority takes the account's default. Performance Insights turned
+     * on without a key uses, as the API reference has it, the account's default key.
+     */
+    private DocDbInstanceSettings resolveInstanceSettings(DocDbInstanceSettings settings, DocDbInstance current,
+                                                          String region) {
+        String requested = settings.caCertificateIdentifier();
+        String certificate = null;
+        if (rdsService != null && (current == null || (requested != null && !requested.isBlank()))) {
+            certificate = rdsService.resolveCaCertificate(requested, region);
+        }
+        String insightsKey = resolveKmsKeyArn(settings.performanceInsightsKmsKeyId(), region);
+        if (insightsKey == null && Boolean.TRUE.equals(settings.performanceInsightsEnabled()) && kmsService != null
+                && (current == null || current.getPerformanceInsightsKmsKeyId() == null)) {
+            insightsKey = resolveKmsKeyArn(DEFAULT_KMS_KEY_ALIAS, region);
+        }
+        return settings.with(certificate, insightsKey);
+    }
+
+    /** The certificate authority an instance reports, with the end of its validity. */
+    public RdsService.InstanceCertificate certificateOf(DocDbInstance instance) {
+        return rdsService.instanceCertificate(instance.getCaCertificateIdentifier(),
+                regionResolver.regionOf(instance.getDbInstanceArn()));
     }
 
     /** The zone must be one of the cluster's and have a subnet in the cluster's subnet group. */
@@ -1780,13 +1836,15 @@ public class DocDbService implements Resettable, AccountPurgeable {
         settings.validate();
         synchronized (lockFor("instance:" + key(region, id))) {
             DocDbInstance instance = getDbInstance(id);
+            // every check before any change: the store hands out its own object
+            DocDbInstanceSettings resolved = resolveInstanceSettings(settings, instance, region);
             if (dbInstanceClass != null && !dbInstanceClass.isBlank()) {
                 instance.setDbInstanceClass(dbInstanceClass);
             }
             if (iamEnabled != null) {
                 instance.setIamDatabaseAuthenticationEnabled(iamEnabled);
             }
-            settings.applyTo(instance);
+            resolved.applyTo(instance);
             instances.put(key(region, id), instance);
             LOG.infov("DocDB instance {0} modified", id);
             return instance;

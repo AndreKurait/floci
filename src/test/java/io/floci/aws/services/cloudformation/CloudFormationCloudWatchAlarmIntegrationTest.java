@@ -480,6 +480,7 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
         for (Tag tag : cloudWatch.listTagsForResource(request -> request.resourceARN(alarmArn)).tags()) {
             tags.put(tag.key(), tag.value());
         }
+        tags.keySet().removeIf(key -> key.startsWith("aws:"));
         return tags;
     }
 }

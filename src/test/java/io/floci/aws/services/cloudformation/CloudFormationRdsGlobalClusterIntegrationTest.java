@@ -119,6 +119,7 @@ class CloudFormationRdsGlobalClusterIntegrationTest {
 
     private Map<String, String> tags(GlobalCluster global) {
         return rds().listTagsForResource(request -> request.resourceName(global.globalClusterArn())).tagList().stream()
+                .filter(tag -> !tag.key().startsWith("aws:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 

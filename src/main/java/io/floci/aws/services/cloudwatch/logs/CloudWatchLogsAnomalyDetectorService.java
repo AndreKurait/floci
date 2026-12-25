@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -167,7 +168,7 @@ public class CloudWatchLogsAnomalyDetectorService {
     void tag(String arn, Map<String, String> tags, String region) {
         change(arn, region, current -> {
             Map<String, String> merged = TagCommits.with(current.tags(), tags);
-            if (merged.size() > MAX_TAGS) {
+            if (SystemTags.counted(merged) > MAX_TAGS) {
                 throw new AwsException("TooManyTagsException",
                         "A resource can have no more than " + MAX_TAGS + " tags.", 400);
             }

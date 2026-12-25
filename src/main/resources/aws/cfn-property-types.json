@@ -217,6 +217,7 @@
     "AWS::LakeFormation::TagAssociation": "AWS::LakeFormation::TagAssociation",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
+    "AWS::Lambda::MicrovmImage": "AWS::Lambda::MicrovmImage",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
     "AWS::Lightsail::Disk": "AWS::Lightsail::Disk",
     "AWS::Lightsail::Instance": "AWS::Lightsail::Instance",
@@ -23995,6 +23996,245 @@
         "S3Bucket",
         "S3Key"
       ]
+    },
+    "AWS::Lambda::MicrovmImage": {
+      "type": "structure",
+      "members": {
+        "ImageArn": "String",
+        "Name": "AWS::Lambda::MicrovmImage.Name",
+        "State": "AWS::Lambda::MicrovmImage/MicrovmImageState",
+        "BaseImageArn": "AWS::Lambda::MicrovmImage.BaseImageArn",
+        "BaseImageVersion": "AWS::Lambda::MicrovmImage.BaseImageVersion",
+        "BuildRoleArn": "AWS::Lambda::MicrovmImage.BuildRoleArn",
+        "Description": "String",
+        "CodeArtifact": "AWS::Lambda::MicrovmImage/CodeArtifact",
+        "Logging": "AWS::Lambda::MicrovmImage/Logging",
+        "EgressNetworkConnectors": "AWS::Lambda::MicrovmImage.EgressNetworkConnectors",
+        "CpuConfigurations": "AWS::Lambda::MicrovmImage.CpuConfigurations",
+        "Resources": "AWS::Lambda::MicrovmImage.Resources",
+        "AdditionalOsCapabilities": "AWS::Lambda::MicrovmImage.AdditionalOsCapabilities",
+        "Hooks": "AWS::Lambda::MicrovmImage/Hooks",
+        "EnvironmentVariables": "AWS::Lambda::MicrovmImage.EnvironmentVariables",
+        "KmsKeyIdentifier": "AWS::Lambda::MicrovmImage.KmsKeyIdentifier",
+        "Tags": "AWS::Lambda::MicrovmImage.Tags",
+        "LatestActiveImageVersion": "String",
+        "LatestFailedImageVersion": "String",
+        "CreatedAt": "String",
+        "UpdatedAt": "String"
+      },
+      "required": [
+        "Name",
+        "BaseImageArn",
+        "BaseImageVersion",
+        "BuildRoleArn",
+        "Description",
+        "CodeArtifact",
+        "Logging",
+        "EgressNetworkConnectors",
+        "CpuConfigurations",
+        "Resources",
+        "AdditionalOsCapabilities",
+        "Hooks",
+        "EnvironmentVariables"
+      ]
+    },
+    "AWS::Lambda::MicrovmImage.AdditionalOsCapabilities": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Lambda::MicrovmImage.BaseImageArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[^\\s]+$"
+    },
+    "AWS::Lambda::MicrovmImage.BaseImageVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[^\\s]+$"
+    },
+    "AWS::Lambda::MicrovmImage.BuildRoleArn": {
+      "type": "string",
+      "pattern": "^arn:aws[a-zA-Z-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::Lambda::MicrovmImage.CpuConfigurations": {
+      "type": "list",
+      "member": "AWS::Lambda::MicrovmImage/CpuConfiguration",
+      "uniqueItems": true
+    },
+    "AWS::Lambda::MicrovmImage.EgressNetworkConnectors": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::Lambda::MicrovmImage.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::Lambda::MicrovmImage/EnvironmentVariable",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Lambda::MicrovmImage.KmsKeyIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^(arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:(key|alias)/[a-zA-Z0-9:/_-]+|alias/[a-zA-Z0-9:/_-]+|[a-zA-Z0-9-]+)$"
+    },
+    "AWS::Lambda::MicrovmImage.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9-_]+$"
+    },
+    "AWS::Lambda::MicrovmImage.Resources": {
+      "type": "list",
+      "member": "AWS::Lambda::MicrovmImage/Resources",
+      "maxItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::Lambda::MicrovmImage.Tags": {
+      "type": "list",
+      "member": "AWS::Lambda::MicrovmImage/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Lambda::MicrovmImage/CloudWatchLogging": {
+      "type": "structure",
+      "members": {
+        "LogGroup": "AWS::Lambda::MicrovmImage/CloudWatchLogging.LogGroup",
+        "LogStream": "AWS::Lambda::MicrovmImage/CloudWatchLogging.LogStream"
+      }
+    },
+    "AWS::Lambda::MicrovmImage/CloudWatchLogging.LogGroup": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[a-zA-Z0-9_\\-/.#]+$"
+    },
+    "AWS::Lambda::MicrovmImage/CloudWatchLogging.LogStream": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^:*]*$"
+    },
+    "AWS::Lambda::MicrovmImage/CodeArtifact": {
+      "type": "structure",
+      "members": {
+        "Uri": "AWS::Lambda::MicrovmImage/CodeArtifact.Uri"
+      },
+      "required": [
+        "Uri"
+      ]
+    },
+    "AWS::Lambda::MicrovmImage/CodeArtifact.Uri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[^\\s]+$"
+    },
+    "AWS::Lambda::MicrovmImage/CpuConfiguration": {
+      "type": "structure",
+      "members": {
+        "Architecture": "String"
+      },
+      "required": [
+        "Architecture"
+      ]
+    },
+    "AWS::Lambda::MicrovmImage/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Lambda::MicrovmImage/EnvironmentVariable.Key",
+        "Value": "AWS::Lambda::MicrovmImage/EnvironmentVariable.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Lambda::MicrovmImage/EnvironmentVariable.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\s]+$"
+    },
+    "AWS::Lambda::MicrovmImage/EnvironmentVariable.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 4096
+    },
+    "AWS::Lambda::MicrovmImage/HookState": {
+      "type": "string"
+    },
+    "AWS::Lambda::MicrovmImage/Hooks": {
+      "type": "structure",
+      "members": {
+        "Port": "Integer",
+        "MicrovmHooks": "AWS::Lambda::MicrovmImage/MicrovmHooks",
+        "MicrovmImageHooks": "AWS::Lambda::MicrovmImage/MicrovmImageHooks"
+      }
+    },
+    "AWS::Lambda::MicrovmImage/Logging": {
+      "type": "structure",
+      "members": {
+        "Disabled": "Boolean",
+        "CloudWatch": "AWS::Lambda::MicrovmImage/CloudWatchLogging"
+      }
+    },
+    "AWS::Lambda::MicrovmImage/MicrovmHooks": {
+      "type": "structure",
+      "members": {
+        "Run": "AWS::Lambda::MicrovmImage/HookState",
+        "RunTimeoutInSeconds": "Integer",
+        "Resume": "AWS::Lambda::MicrovmImage/HookState",
+        "ResumeTimeoutInSeconds": "Integer",
+        "Suspend": "AWS::Lambda::MicrovmImage/HookState",
+        "SuspendTimeoutInSeconds": "Integer",
+        "Terminate": "AWS::Lambda::MicrovmImage/HookState",
+        "TerminateTimeoutInSeconds": "Integer"
+      }
+    },
+    "AWS::Lambda::MicrovmImage/MicrovmImageHooks": {
+      "type": "structure",
+      "members": {
+        "Ready": "AWS::Lambda::MicrovmImage/HookState",
+        "ReadyTimeoutInSeconds": "Integer",
+        "Validate": "AWS::Lambda::MicrovmImage/HookState",
+        "ValidateTimeoutInSeconds": "Integer"
+      }
+    },
+    "AWS::Lambda::MicrovmImage/MicrovmImageState": {
+      "type": "string"
+    },
+    "AWS::Lambda::MicrovmImage/Resources": {
+      "type": "structure",
+      "members": {
+        "MinimumMemoryInMiB": "Integer"
+      },
+      "required": [
+        "MinimumMemoryInMiB"
+      ]
+    },
+    "AWS::Lambda::MicrovmImage/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Lambda::MicrovmImage/Tag.Key",
+        "Value": "AWS::Lambda::MicrovmImage/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::Lambda::MicrovmImage/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Lambda::MicrovmImage/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::Lambda::ResourcePolicy": {
       "type": "structure",

@@ -1,7 +1,9 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.EndpointRelays;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -95,6 +97,31 @@ class RdsProxyManagerTest {
         try {
             start(manager, "proxy", 0);
             assertTrue(listeningSocket(registry(manager, "proxies").get("proxy")).getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    // Catches: a proxy that judges the relay of its endpoint in a VPC in place of the client that the relay names.
+    @Test
+    void aProxyAdmitsAConnectionAsTheRelaysOfItsEndpointTell() throws Exception {
+        EndpointRelays relays = mock(EndpointRelays.class);
+        ConnectionAdmission clients = mock(ConnectionAdmission.class);
+        ConnectionAdmission relayed = mock(ConnectionAdmission.class);
+        HostListenerAddresses addresses = mock(HostListenerAddresses.class);
+        when(addresses.resolveInet(any(), any())).thenReturn(List.of(InetAddress.getByName("127.0.0.1")));
+        when(addresses.forVpc(any())).thenReturn(clients);
+        when(addresses.behindRelays(clients, relays)).thenReturn(relayed);
+        RdsProxyManager manager = manager(testConfig(), addresses);
+        manager.endpointRelays(relays);
+        try {
+            start(manager, "proxy", 0);
+            ServerSocket listener = listeningSocket(registry(manager, "proxies").get("proxy"));
+            try (Socket client = new Socket(listener.getInetAddress(), listener.getLocalPort())) {
+                client.setSoTimeout(30_000);
+                assertEquals(-1, client.getInputStream().read());
+            }
+            verify(relayed).admits(any(Socket.class));
         } finally {
             manager.stopAll();
         }

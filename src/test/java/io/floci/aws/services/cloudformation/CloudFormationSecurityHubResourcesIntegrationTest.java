@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
@@ -93,8 +94,9 @@ class CloudFormationSecurityHubResourcesIntegrationTest {
                 rule.getMap("Rules[0].Criteria"));
         assertEquals(Map.of("Note", Map.of("Text", stage, "UpdatedBy", "stack")),
                 rule.getMap("Rules[0].Actions[0].FindingFieldsUpdate"));
-        assertEquals(Map.of("stage", stage), get(ACCOUNT, "/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8))
-                .getMap("Tags"));
+        assertEquals(Map.of("stage", stage),
+                StackTags.others(get(ACCOUNT, "/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8))
+                .getMap("Tags")));
     }
 
     private static String action(String stage) {

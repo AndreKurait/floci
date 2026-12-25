@@ -425,6 +425,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 passedRoles, handlerWork, updateReplacePolicy);
     }
 
+    /** A copy of this context that differs only in the previous properties, which its prior engine resolves. */
+    ProvisionContext withPriorProperties(JsonNode priorProperties) {
+        return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
+                passedRoles, handlerWork, updateReplacePolicy);
+    }
+
     /**
      * The update to {@code props} the other way round, as its rollback makes it: from {@code props} to the previous
      * properties, which its {@link #engine} resolves as the previous deployment did.

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -615,7 +616,7 @@ public class EmrServerlessService {
         validateTags(added);
         Map<String, String> merged = current != null ? new LinkedHashMap<>(current) : new LinkedHashMap<>();
         merged.putAll(added);
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw new AwsException("ValidationException",
                     "A resource can have at most " + MAX_TAGS + " tags.", 400);
         }
@@ -748,13 +749,13 @@ public class EmrServerlessService {
 
     /** At most 50 tags, each key and value within TagKey and TagValue and free of the reserved prefix. */
     static void validateTags(Map<String, String> tags) {
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("ValidationException",
                     "A resource can have at most " + MAX_TAGS + " tags.", 400);
         }
         tags.forEach((key, value) -> {
             validateTagKey(key);
-            if (hasReservedPrefix(key)) {
+            if (hasReservedPrefix(key) && !SystemTags.given(key)) {
                 throw new AwsException("ValidationException",
                         "Tag keys may not begin with the reserved prefix aws: (" + key + ")", 400);
             }

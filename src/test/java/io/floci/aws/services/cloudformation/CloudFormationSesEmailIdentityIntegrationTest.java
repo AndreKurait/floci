@@ -1170,7 +1170,7 @@ class CloudFormationSesEmailIdentityIntegrationTest {
                 identity.jsonPath().getString("MailFromAttributes.MailFromDomain"));
         assertEquals(include ? "REJECT_MESSAGE" : "USE_DEFAULT_VALUE",
                 identity.jsonPath().getString("MailFromAttributes.BehaviorOnMxFailure"));
-        List<Map<String, String>> tags = identity.jsonPath().getList("Tags");
+        List<Map<String, String>> tags = identity.jsonPath().getList("Tags.findAll { !it.Key.startsWith('aws:') }");
         assertEquals((include ? 1 : 0) + (members ? 1 : 0), tags.size());
         if (include) {
             assertEquals("new", identity.jsonPath().getString("Tags.find { it.Key == 'purpose' }.Value"));

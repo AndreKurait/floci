@@ -173,8 +173,18 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, (type, id, reg) -> restoreOrDelete(resource, SNAPSHOT, id, reg))) {
-            return true;
+        try {
+            if (ReplacementCleanup.rollback(resource,
+                    (type, id, reg) -> restoreOrDelete(resource, SNAPSHOT, id, reg))) {
+                return true;
+            }
+        } catch (RuntimeException failure) {
+            JsonNode kept = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+            if (kept != null && CfnRollback.snapshotText(kept, "policy") != null) {
+                // The target's own policy, which the update wrote over, is not back.
+                ReplacementCleanup.failRollback(resource);
+            }
+            throw failure;
         }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
         if (snapshot != null) {

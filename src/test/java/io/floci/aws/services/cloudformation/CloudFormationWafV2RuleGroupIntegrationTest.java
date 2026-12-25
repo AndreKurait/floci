@@ -113,7 +113,8 @@ class CloudFormationWafV2RuleGroupIntegrationTest {
                         equalTo("YmFk"));
         get("RegexPatternSet", patterns, output(created, "PatternsId"))
                 .body("RegexPatternSet.RegularExpressionList.RegexString", contains("^a"));
-        tags(output(created, "GroupArn")).body("TagInfoForResource.TagList.Value", contains("old"));
+        tags(output(created, "GroupArn"))
+                .body("TagInfoForResource.TagList.findAll { !it.Key.startsWith('aws:') }.Value", contains("old"));
         CfnStackWaits.deleteStack(stack, CFN_AUTH);
     }
 

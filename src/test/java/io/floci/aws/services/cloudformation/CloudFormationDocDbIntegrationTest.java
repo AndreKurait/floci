@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.DualStackSubnets;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -29,6 +30,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -82,6 +84,49 @@ class CloudFormationDocDbIntegrationTest {
         assertThrows(DocDbException.class, () -> instance(output(created, "Instance")));
         assertThrows(DocDbException.class, () -> subnets(output(created, "Subnets")));
         assertThrows(DocDbException.class, () -> parameters(output(created, "Parameters")));
+    }
+
+    /** Each is changed in place, and a rollback puts back what the resource had, also where that was nothing. */
+    @Test
+    void theNetworkStorageCapacityAndInstanceSettingsFollowTheTemplate() {
+        stack.create(dualStack("", "", ""));
+        assertSettings("IPV4", null, null, "rds-ca-rsa2048-g1", false);
+        String clusterSettings = """
+                , "NetworkType": "DUAL", "StorageType": "iopt1",
+                "ServerlessV2ScalingConfiguration": {"MinCapacity": 0.5, "MaxCapacity": %s}""";
+        String instanceSettings = """
+                , "CACertificateIdentifier": "rds-ca-rsa4096-g1", "EnablePerformanceInsights": true""";
+
+        stack.update(dualStack(clusterSettings.formatted("16"), instanceSettings,
+                CfnStackWaits.failingResourceAfter("Instance")), "UPDATE_ROLLBACK_COMPLETE");
+        assertSettings("IPV4", null, null, "rds-ca-rsa2048-g1", false);
+
+        String version = """
+                "Outputs": {"Version": {"Value": {"Fn::GetAtt": ["Cluster", "ServerlessV2PlatformVersion"]}},""";
+        Stack updated = stack.update(dualStack(clusterSettings.formatted("16"), instanceSettings, "")
+                .replace("\"Outputs\": {", version), "UPDATE_COMPLETE");
+        assertEquals("4", output(updated, "Version"));
+        assertSettings("DUAL", "iopt1", 16.0, "rds-ca-rsa4096-g1", true);
+
+        stack.update(dualStack(clusterSettings.formatted("32"), "", CfnStackWaits.failingResourceAfter("Instance")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertSettings("DUAL", "iopt1", 16.0, "rds-ca-rsa4096-g1", true);
+
+        stack.update(dualStack("", "", ""), "UPDATE_COMPLETE");
+        assertSettings("DUAL", "iopt1", 16.0, "rds-ca-rsa4096-g1", true);
+    }
+
+    @Test
+    void aCapacityRangeOrCertificateThatThereIsNotFailsTheUpdate() {
+        stack.create(dualStack("", "", ""));
+
+        stack.update(dualStack(", \"ServerlessV2ScalingConfiguration\": {\"MinCapacity\": 8, \"MaxCapacity\": 4}", "",
+                ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()),
+                containsString("minimum capacity must be less than or equal to maximum capacity"));
+        stack.update(dualStack("", ", \"CACertificateIdentifier\": \"rds-ca-1999\"", ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("rds-ca-1999 not found"));
+        assertSettings("IPV4", null, null, "rds-ca-rsa2048-g1", false);
     }
 
     /** Another master user replaces the cluster, which takes its instance with it. */
@@ -174,6 +219,41 @@ class CloudFormationDocDbIntegrationTest {
         assertEquals(stage, tags(subnets.dbSubnetGroupArn()).get("stage"));
         assertEquals(old ? Map.of("tls", "enabled", "audit_logs", "enabled")
                 : Map.of("tls", "disabled", "ttl_monitor", "disabled"), parameters(cluster.dbClusterParameterGroup()));
+    }
+
+    private void assertSettings(String networkType, String storageType, Double maxCapacity, String certificate,
+                                boolean insights) {
+        DBCluster cluster = cluster();
+        assertEquals(networkType, cluster.networkType());
+        assertEquals(storageType, cluster.storageType());
+        if (maxCapacity == null) {
+            assertNull(cluster.serverlessV2ScalingConfiguration());
+            assertNull(cluster.serverlessV2PlatformVersion());
+        } else {
+            assertEquals(0.5, cluster.serverlessV2ScalingConfiguration().minCapacity());
+            assertEquals(maxCapacity, cluster.serverlessV2ScalingConfiguration().maxCapacity());
+            assertEquals("4", cluster.serverlessV2PlatformVersion());
+        }
+        DBInstance instance = instance(cluster.dbClusterMembers().getFirst().dbInstanceIdentifier());
+        assertEquals(certificate, instance.caCertificateIdentifier());
+        assertEquals(certificate, instance.certificateDetails().caIdentifier());
+        assertEquals(insights, instance.performanceInsightsEnabled());
+        assertEquals(insights, instance.performanceInsightsKMSKeyId() != null);
+    }
+
+    /** A cluster and its instance in two subnets with IPv6. */
+    private String dualStack(String clusterSettings, String instanceSettings, String more) {
+        return """
+                {"Resources": {%s,
+                  "Subnets": {"Type": "AWS::DocDB::DBSubnetGroup", "Properties": {"DBSubnetGroupDescription": "dual",
+                    "SubnetIds": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}]}},
+                  "Cluster": {"Type": "AWS::DocDB::DBCluster", "Properties": {"DBClusterIdentifier": "%s", %s,
+                    "DBSubnetGroupName": {"Ref": "Subnets"}%s}},
+                  "Instance": {"Type": "AWS::DocDB::DBInstance", "Properties": {
+                    "DBClusterIdentifier": {"Ref": "Cluster"}, "DBInstanceClass": "db.r5.large"%s}}%s},
+                 "Outputs": {"Instance": {"Value": {"Ref": "Instance"}}}}
+                """.formatted(DualStackSubnets.resources(), stack.name(), CREDENTIALS, clusterSettings,
+                instanceSettings, more);
     }
 
     private String template(String stage, String settings, String more) {

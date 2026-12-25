@@ -1166,6 +1166,27 @@ class RedshiftQueryHandlerTest {
         assertTrue(xml.contains("<PubliclyAccessible>true</PubliclyAccessible>"), xml);
     }
 
+    // Catches: a cluster restored into the default VPC, behind that one's default group, whatever its request names.
+    @Test
+    void restoreFromClusterSnapshotPlacesTheClusterInItsSubnetGroupAndSecurityGroups() {
+        when(regionResolver.resolveRegionFromAuth(any())).thenReturn("us-east-1");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "restored");
+        params.putSingle("SnapshotIdentifier", "snap");
+        params.putSingle("ClusterSubnetGroupName", "placed");
+        params.putSingle("VpcSecurityGroupIds.VpcSecurityGroupId.1", "sg-1");
+        when(service.restoreFromClusterSnapshot("restored", "snap", null, null, null, "placed", false, null,
+                "us-east-1", null)).thenReturn(availableCluster("restored"));
+        Cluster guarded = availableCluster("restored");
+        guarded.setVpcSecurityGroupIds(List.of("sg-1"));
+        when(service.modifyCluster("restored", null, null, null, null, List.of("sg-1"), null, null, null))
+                .thenReturn(guarded);
+
+        String xml = (String) handler.handle("RestoreFromClusterSnapshot", params).getEntity();
+
+        assertTrue(xml.contains("<VpcSecurityGroupId>sg-1</VpcSecurityGroupId>"), xml);
+    }
+
     @Test
     void restoreFromClusterSnapshotThatCannotRecordTheSettingLeavesNoCluster() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();

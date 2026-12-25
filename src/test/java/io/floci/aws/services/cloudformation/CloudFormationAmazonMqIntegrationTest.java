@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -121,7 +122,7 @@ class CloudFormationAmazonMqIntegrationTest {
         assertEquals(true, broker.autoMinorVersionUpgrade());
         assertEquals(configuration, broker.configurations().current().id());
         assertEquals("old".equals(stage) ? 2 : 3, broker.configurations().current().revision());
-        assertEquals(Map.of("stage", stage, "kept", "1"), broker.tags());
+        assertEquals(Map.of("stage", stage, "kept", "1"), StackTags.others(broker.tags()));
         assertEquals(List.of(), broker.users());
         assertNull(broker.maintenanceWindowStartTime());
     }
@@ -130,7 +131,7 @@ class CloudFormationAmazonMqIntegrationTest {
         DescribeConfigurationResponse configuration = mq.describeConfiguration(r -> r.configurationId(id));
         assertEquals(revision, configuration.latestRevision().revision());
         assertEquals(stage, configuration.latestRevision().description());
-        assertEquals(Map.of("stage", stage, "kept", "1"), configuration.tags());
+        assertEquals(Map.of("stage", stage, "kept", "1"), StackTags.others(configuration.tags()));
         assertEquals(data(stage), mq.describeConfigurationRevision(r -> r.configurationId(id)
                 .configurationRevision(String.valueOf(revision))).data());
     }

@@ -276,6 +276,25 @@ class DocDbClusterSnapshotServiceTest {
         assertFalse(notAsked.isCopyTagsToSnapshot());
     }
 
+    /** "Default value is standard" for the storage type of a restore, whatever the source has. */
+    @Test
+    void aRestoredClusterHasTheStorageTypeAndCapacityTheRestoreAsksFor() {
+        DocDbClusterSettings serverless = new DocDbClusterSettings(null, null, null, null, null, null, null, null, null,
+                null, null, null, "iopt1", 0.5, 8.0);
+        source(serverless);
+        docDbService.createDbClusterSnapshot("snap", "source", Map.of());
+
+        DocDbCluster asked = docDbService.restoreDbClusterFromSnapshot("asked", "snap", null, serverless, Map.of());
+        DocDbCluster notAsked = docDbService.restoreDbClusterToPointInTime("not-asked", "source",
+                DocDbClusterSettings.defaults(), Map.of());
+
+        assertEquals("iopt1", asked.getStorageType());
+        assertEquals(0.5, asked.getServerlessV2MinCapacity());
+        assertEquals(8.0, asked.getServerlessV2MaxCapacity());
+        assertEquals("standard", notAsked.getStorageType());
+        assertNull(notAsked.getServerlessV2MaxCapacity());
+    }
+
     @Test
     void snapshotsAndRestoresReportTheRegionsZonesWhateverTheRestoreNames() {
         List<String> regionZones = List.of("us-east-1a", "us-east-1b", "us-east-1c");

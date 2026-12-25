@@ -24,6 +24,9 @@ name; a resource stored before keeps the ARN it was made with.
 An instance or static IP gets a public address no other one of its account and Region has, from
 `203.0.113.0/24` and, once those are held, `100.64.0.0/10`. The address is only shown: nothing answers there.
 
+A disk has a `path` only while it is attached, as in
+[AWS's example of `get-disks`](https://docs.aws.amazon.com/cli/latest/reference/lightsail/get-disks.html).
+
 Read-only list operations for cloud-side Lightsail resource families that are not locally implemented yet return empty AWS-shaped lists. Cloud-only provisioning workflows such as container services, distributions, managed databases, load balancers, buckets, and snapshots are recognized from the AWS Lightsail API model and return an explicit `UnsupportedOperation` error instead of a custom endpoint or non-AWS response shape.
 
 ## CloudFormation

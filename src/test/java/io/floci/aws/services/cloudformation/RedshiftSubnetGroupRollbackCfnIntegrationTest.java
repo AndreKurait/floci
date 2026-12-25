@@ -43,7 +43,8 @@ class RedshiftSubnetGroupRollbackCfnIntegrationTest {
                 .clusterSubnetGroups().getFirst();
         assertEquals("before", restored.description());
         assertEquals(List.of("subnet-12345678"), restored.subnets().stream().map(Subnet::subnetIdentifier).toList());
-        assertEquals(List.of("blue"), restored.tags().stream().map(Tag::value).toList());
+        assertEquals(List.of("blue"), restored.tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:")).map(Tag::value).toList());
     }
 
     // Catches: a failed update that renamed the group left the group under the new name behind, with the

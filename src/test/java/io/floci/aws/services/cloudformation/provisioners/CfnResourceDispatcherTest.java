@@ -54,6 +54,7 @@ class CfnResourceDispatcherTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudFormationResourceRegistry registry = mock(CloudFormationResourceRegistry.class);
     private final CfnDynamicReferences dynamicReferences = mock(CfnDynamicReferences.class);
+    private final CloudFormationTemplateEngine templates = mock(CloudFormationTemplateEngine.class);
     private final CfnResourceDispatcher dispatcher =
             new CfnResourceDispatcher(mapper, registry, dynamicReferences, null, CfnResourceAccesses.unchecked());
 
@@ -249,7 +250,7 @@ class CfnResourceDispatcherTest {
             seenAttributes.set(Map.copyOf(resource.getAttributes()));
         })));
 
-        StackResource resource = dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack", "thing-prior", Map.of("Arn", "arn-prior"));
 
         assertEquals("thing-prior", seenContext.get().priorPhysicalId());
@@ -265,7 +266,7 @@ class CfnResourceDispatcherTest {
         when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) -> seenContext.set(ctx))));
         JsonNode prior = mapper.createObjectNode().put("Removed", "value");
 
-        dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), null, "us-east-1", "000000000000",
+        dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), templates, "us-east-1", "000000000000",
                 "my-stack", "thing-prior", Map.of(), event -> { }, prior);
 
         assertEquals(prior, seenContext.get().priorProperties());
@@ -303,7 +304,7 @@ class CfnResourceDispatcherTest {
         when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) ->
                 resource.setPhysicalId("dash-real"))));
 
-        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack", "Dash-1a2b3c4d", Map.of("Arn", "arn:aws:stub:::Dash"));
 
         assertFalse(resource.getAttributes().containsKey("Arn"),
@@ -319,7 +320,7 @@ class CfnResourceDispatcherTest {
             resource.getAttributes().put("Arn", "arn:aws:ecr:us-east-1:000000000000:repository/dash-real");
         })));
 
-        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack", "Dash-1a2b3c4d",
                 Map.of("Arn", "arn:aws:stub:::Dash", CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR, "true"));
 
@@ -333,7 +334,7 @@ class CfnResourceDispatcherTest {
         when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) ->
                 resource.getAttributes().put("FlociThingNameMode", "generated"))));
 
-        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack", "Dash-1a2b3c4d", Map.of("Arn", "arn:aws:stub:::Dash"));
 
         assertEquals(Map.of("FlociThingNameMode", "generated"), resource.getAttributes());
@@ -346,7 +347,7 @@ class CfnResourceDispatcherTest {
             resource.getAttributes().put("Arn", "arn:aws:test:us-east-1:000000000000:thing/dash-real");
         })));
 
-        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = dispatcher.provision("Dash", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack", "Dash-1a2b3c4d", Map.of("Arn", "arn:aws:stub:::Dash"));
 
         assertEquals("arn:aws:test:us-east-1:000000000000:thing/dash-real", resource.getAttributes().get("Arn"));
@@ -359,7 +360,7 @@ class CfnResourceDispatcherTest {
             throw new AwsException("ValidationError", "Thing requires Name", 400);
         })));
 
-        StackResource resource = dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack");
 
         assertEquals("CREATE_FAILED", resource.getStatus());
@@ -517,7 +518,7 @@ class CfnResourceDispatcherTest {
         CfnResourceDispatcher routed = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
                 List.of(disabled)), dynamicReferences, null, CfnResourceAccesses.unchecked());
 
-        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack");
 
         assertFalse(disabled.provisioned, "a disabled service must not be provisioned");
@@ -540,7 +541,7 @@ class CfnResourceDispatcherTest {
     void aStubbedResourceOfADisabledServiceIsMarkedSoItsMissingAttributesAreRefused() {
         CfnResourceDispatcher routed = disabledDispatcher(new DisabledServiceProvisioner(TYPE));
 
-        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack");
 
         assertEquals("true", resource.getAttributes().get(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR));
@@ -551,7 +552,7 @@ class CfnResourceDispatcherTest {
         DisabledServiceProvisioner disabled = new DisabledServiceProvisioner(TYPE);
         CfnResourceDispatcher routed = disabledDispatcher(disabled);
 
-        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack", "real-repo",
                 Map.of("Arn", "arn:aws:ecr:us-east-1:000000000000:repository/real-repo"));
 
@@ -565,7 +566,7 @@ class CfnResourceDispatcherTest {
     void updatingAStubWhileItsServiceIsDisabledStaysStubbed() {
         CfnResourceDispatcher routed = disabledDispatcher(new DisabledServiceProvisioner(TYPE));
 
-        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack", "Thing-1a2b3c4d",
                 Map.of("Arn", "arn:aws:stub:::Thing", CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR, "true"));
 
@@ -592,7 +593,7 @@ class CfnResourceDispatcherTest {
     @ParameterizedTest
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void aStubInANonCommercialRegionCarriesThatRegionsPartition(PartitionMatrix.PartitionCase partitionCase) {
-        StackResource resource = dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = dispatcher.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 partitionCase.region(), PartitionMatrix.ACCOUNT, "my-stack");
 
         assertEquals("CREATE_COMPLETE", resource.getStatus());
@@ -637,7 +638,7 @@ class CfnResourceDispatcherTest {
     void aStubbedResourceOfADisabledServiceSaysTheServiceIsDisabledAndNamesItsFlag() {
         CfnResourceDispatcher routed = disabledDispatcher(new DisabledServiceProvisioner(TYPE));
 
-        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack");
 
         assertEquals("Resource type " + TYPE + " is not provisioned because its Floci service is disabled. "
@@ -653,7 +654,7 @@ class CfnResourceDispatcherTest {
                 List.of(new DisabledServiceProvisioner(TYPE))), dynamicReferences, config,
                 CfnResourceAccesses.unchecked());
 
-        StackResource resource = strict.provision("Thing", TYPE, mapper.createObjectNode(), null,
+        StackResource resource = strict.provision("Thing", TYPE, mapper.createObjectNode(), templates,
                 "us-east-1", "000000000000", "my-stack");
 
         assertEquals("CREATE_FAILED", resource.getStatus());

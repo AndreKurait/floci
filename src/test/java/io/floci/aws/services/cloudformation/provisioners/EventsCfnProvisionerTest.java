@@ -1211,7 +1211,7 @@ class EventsCfnProvisionerTest {
         StackResource attempted = priorRule(true);
 
         assertThrows(AwsException.class,
-                () -> provisioner.provision(attempted, ruleProps("keep"), ctx(previous.getPhysicalId())));
+                () -> provisioner.provision(attempted, samePriorRule("keep"), ctx(previous.getPhysicalId())));
         String currentSnapshot = attempted.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR);
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
         assertEquals(currentSnapshot, previous.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR));
@@ -1231,7 +1231,7 @@ class EventsCfnProvisionerTest {
                 .when(events).putTargets(anyString(), any(), any(), anyString());
         StackResource r = priorRule(true);
 
-        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, ruleProps("keep"), ctx(r.getPhysicalId()),
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, samePriorRule("keep"), ctx(r.getPhysicalId()),
                 calls -> verify(events, calls).restoreAcceptedTargets(anyString(), any(), any(), anyString()));
     }
 
@@ -1461,15 +1461,8 @@ class EventsCfnProvisionerTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void aRuleThisResourceStillOwesADeleteIsTakenBack(boolean rollback) {
-        stubPutRule();
-        StackResource r = priorRule(true);
-        ReplacementCleanup.recordOrphan(r, "old-bus|orders", r.getResourceType(), REGION);
         String alias = "arn:aws:events:us-west-2:111122223333:event-bus/old-bus";
-        when(events.ruleExists("orders", alias, REGION)).thenReturn(true);
-        when(events.ruleExists("orders", "old-bus", REGION)).thenReturn(true);
-        when(events.ruleExists("original", "old-bus", REGION)).thenReturn(true);
-
-        provisioner.provision(r, ruleProps("keep").put("EventBusName", alias), ctx(r.getPhysicalId()));
+        StackResource r = ruleTakenBack(alias);
 
         assertEquals(alias + "|orders", r.getPhysicalId());
         verify(events).putRule(eq("orders"), eq(alias), any(), any(), any(), any(), any(), any(), eq(REGION));
@@ -1477,6 +1470,7 @@ class EventsCfnProvisionerTest {
         if (rollback) {
             assertTrue(provisioner.rollbackUpdate(r));
             assertEquals("old-bus|original", r.getPhysicalId());
+            verify(events).restoreRule(eq("orders"), eq(alias), any(), eq(REGION));
             verify(events, never()).deleteRule(anyString(), any(), anyString());
             assertTrue(provisioner.completeUpdate(r).complete());
             verify(events).deleteRule("orders", "old-bus", REGION);
@@ -1486,6 +1480,42 @@ class EventsCfnProvisionerTest {
             verify(events).deleteRule("original", "old-bus", REGION);
             verify(events, never()).deleteRule(eq("orders"), any(), eq(REGION));
         }
+    }
+
+    // Catches: the settings and targets of a rule taken back, given to one somebody has made by hand in its place.
+    @Test
+    void aRuleMadeAgainByHandDoesNotGetWhatTheOneTakenBackHad() {
+        String alias = "arn:aws:events:us-west-2:111122223333:event-bus/old-bus";
+        StackResource r = ruleTakenBack(alias);
+        Rule byHand = new Rule();
+        byHand.setCreatedAt(Instant.EPOCH.plusSeconds(1));
+        when(events.describeRule("orders", alias, REGION)).thenReturn(byHand);
+        when(events.listTargetsByRule("orders", alias, REGION)).thenReturn(List.of(storedTarget("by-hand")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("old-bus|original", r.getPhysicalId());
+        verify(events, never()).restoreRule(anyString(), any(), any(), anyString());
+        verify(events, never()).removeTargets(anyString(), any(), any(), anyString());
+        verify(events, never()).deleteRule(anyString(), any(), anyString());
+    }
+
+    /** A rule on the bus {@code alias} names that a rollback had left behind, which an update has just taken back. */
+    private StackResource ruleTakenBack(String alias) {
+        stubPutRule();
+        StackResource r = priorRule(true);
+        ReplacementCleanup.recordOrphan(r, "old-bus|orders", r.getResourceType(), REGION);
+        Rule owed = new Rule();
+        owed.setCreatedAt(Instant.EPOCH);
+        when(events.describeRule("orders", "old-bus", REGION)).thenReturn(owed);
+        when(events.describeRule("orders", alias, REGION)).thenReturn(owed);
+        ReplacementCleanup.keepIdentities(r, "111122223333",
+                new CfnEntityIdentities(null, null, null, null, null, null, null, null, events));
+        when(events.ruleExists("orders", alias, REGION)).thenReturn(true);
+        when(events.ruleExists("orders", "old-bus", REGION)).thenReturn(true);
+        when(events.ruleExists("original", "old-bus", REGION)).thenReturn(true);
+        provisioner.provision(r, ruleProps("keep").put("EventBusName", alias), ctx(r.getPhysicalId()));
+        return r;
     }
 
     // Catches: PutRule and PutTargets that write over a rule of the name which somebody else made.
@@ -1523,6 +1553,11 @@ class EventsCfnProvisionerTest {
 
         assertEquals("orders", r.getPhysicalId());
         assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    /** An update of {@link #priorRule} on its custom bus in place. */
+    private ObjectNode samePriorRule(String... targetIds) {
+        return ruleProps(targetIds).put("Name", "original").put("EventBusName", "old-bus");
     }
 
     private StackResource priorRule(boolean customBus) {

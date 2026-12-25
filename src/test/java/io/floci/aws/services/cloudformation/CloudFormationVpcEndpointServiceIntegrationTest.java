@@ -65,7 +65,7 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 assertTrue(service.acceptanceRequired());
                 assertEquals(List.of(outputs.get("NlbArn")), service.networkLoadBalancerArns());
                 assertEquals("svc.example.com", service.privateDnsName());
-                assertEquals("initial", service.tags().getFirst().value());
+                assertMarker("initial", service);
                 assertEquals(List.of("arn:aws:iam::111122223333:root"), principals(ec2, serviceId));
 
                 cfn.updateStack(r -> r.stackName(stack).templateBody(template(stack)).parameters(
@@ -74,7 +74,7 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 assertEquals(serviceId, updated.get("ServiceRef"));
                 ServiceConfiguration changed = describe(ec2, serviceId);
                 assertEquals(false, changed.acceptanceRequired());
-                assertEquals("updated", changed.tags().getFirst().value());
+                assertMarker("updated", changed);
                 assertEquals(List.of("*"), principals(ec2, serviceId));
             } finally {
                 cfn.deleteStack(r -> r.stackName(stack));
@@ -158,8 +158,9 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 fail.put("Type", "AWS::SSM::Parameter").put("DependsOn", "Permissions");
                 fail.putObject("Properties").put("Name", blocker).put("Type", "String").put("Value", "collision");
 
-                cfn.updateStack(request -> request.stackName(stack).templateBody(attempted.toString()).parameters(
-                        parameter("Acceptance", "false"), parameter("Principal", "*"), parameter("Marker", "changed")));
+                cfn.updateStack(request -> request.stackName(stack).templateBody(attempted.toString())
+                        .disableValidation(true).parameters(parameter("Acceptance", "false"),
+                                parameter("Principal", "*"), parameter("Marker", "changed")));
                 Map<String, String> restoredOutputs = outputs(
                         CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE"));
 
@@ -169,8 +170,7 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 assertEquals(true, restored.acceptanceRequired());
                 assertEquals(before.networkLoadBalancerArns(), restored.networkLoadBalancerArns());
                 assertEquals(initiallyHasDns ? "svc.example.com" : null, restored.privateDnsName());
-                assertEquals("initial", restored.tags().getFirst().value());
-                assertEquals(1, restored.tags().size());
+                assertMarker("initial", restored);
                 assertEquals(List.of(principal), principals(ec2, serviceId));
                 assertEquals("outside-stack", ssm.getParameter(request -> request.name(blocker)).parameter().value());
             } finally {
@@ -301,6 +301,11 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
             }
         }
         return root;
+    }
+
+    private static void assertMarker(String value, ServiceConfiguration service) {
+        assertEquals(List.of(value), service.tags().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .map(tag -> tag.value()).toList());
     }
 
     private static ServiceConfiguration describe(Ec2Client ec2, String serviceId) {

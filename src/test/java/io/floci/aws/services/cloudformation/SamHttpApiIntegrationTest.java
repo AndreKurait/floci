@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
@@ -173,7 +174,7 @@ class SamHttpApiIntegrationTest {
         assertEquals(List.of(origin), api.getList("corsConfiguration.allowOrigins"));
         assertEquals(number, api.getInt("corsConfiguration.maxAge"));
         assertEquals(disabled, api.getBoolean("disableExecuteApiEndpoint"));
-        assertEquals(Map.of("number", "" + number, "httpapi:createdBy", "SAM"), api.getMap("tags"));
+        assertEquals(Map.of("number", "" + number, "httpapi:createdBy", "SAM"), StackTags.others(api.getMap("tags")));
 
         JsonPath stage = get("/v2/apis/" + apiId + "/stages/live");
         assertEquals(Map.of("number", "" + number), stage.getMap("stageVariables"));

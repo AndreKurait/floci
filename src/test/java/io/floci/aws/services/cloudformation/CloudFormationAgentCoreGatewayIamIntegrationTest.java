@@ -128,7 +128,8 @@ class CloudFormationAgentCoreGatewayIamIntegrationTest extends CloudFormationEnf
                 .body("conditions[0].matchPaths.anyOf[0]", equalTo("/weather/*"));
         given().port(port()).header("Authorization", auth(account, "bedrock-agentcore"))
                 .get("/tags/{arn}", "arn:aws:bedrock-agentcore:us-east-1:" + account + ":gateway/" + gateway)
-                .then().statusCode(200).body("tags", equalTo(Map.of("stage", "old")));
+                .then().statusCode(200)
+                .body("tags.findAll { !it.key.startsWith('aws:') }", equalTo(Map.of("stage", "old")));
     }
 
     private String template(String[] properties, String more) {

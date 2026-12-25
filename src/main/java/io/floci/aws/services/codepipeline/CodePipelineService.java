@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.ZipEntryStreams;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -3418,7 +3419,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private static Map<String, String> requireTagLimit(Map<String, String> tags) {
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw new AwsException("TooManyTagsException", "A resource can have at most 50 tags", 400);
         }
         return tags;

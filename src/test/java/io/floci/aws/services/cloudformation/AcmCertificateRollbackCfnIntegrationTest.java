@@ -41,7 +41,7 @@ class AcmCertificateRollbackCfnIntegrationTest {
         CertificateDetail restored = acm.describeCertificate(request -> request.certificateArn(arn)).certificate();
         assertEquals("ENABLED", restored.options().certificateTransparencyLoggingPreferenceAsString());
         List<String> tags = acm.listTagsForCertificate(request -> request.certificateArn(arn)).tags().stream()
-                .map(Tag::value).toList();
+                .filter(tag -> !tag.key().startsWith("aws:")).map(Tag::value).toList();
         assertEquals(List.of("blue"), tags);
     }
 

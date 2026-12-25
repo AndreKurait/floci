@@ -66,6 +66,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static final String USER_GROUP = "AWS::ElastiCache::UserGroup";
     private static final String USER_GROUP_IDS = "UserGroupIds";
     private static final String NUM_CACHE_CLUSTERS = "NumCacheClusters";
+    private static final String VPC_SECURITY_GROUP_IDS = "VpcSecurityGroupIds";
+    private static final String CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR = "__FlociCacheClusterUpdateSnapshot";
     private static final String REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociReplicationGroupUpdateSnapshot";
     private static final String SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociCacheSubnetGroupUpdateSnapshot";
     private static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
@@ -85,6 +87,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     /** What {@link #warnIgnoredReplicationGroupChanges} compares with the group itself. */
     private static final Set<String> COMPARED_REPLICATION_GROUP_PROPERTIES =
             Set.of("ReplicationGroupDescription", "CacheNodeType", "EngineVersion");
+    private static final String MODIFY_CACHE_CLUSTER = "elasticache:ModifyCacheCluster";
     private static final String MODIFY_REPLICATION_GROUP = "elasticache:ModifyReplicationGroup";
     private static final String SNAPSHOT_POLICY = "Snapshot";
     private static final String CREATE_SNAPSHOT = "elasticache:CreateSnapshot";
@@ -192,6 +195,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
@@ -224,6 +228,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
+            resource.getAttributes().remove(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
@@ -240,12 +245,14 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
-        return Stream.of(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR, USER_UPDATE_SNAPSHOT_ATTR,
-                USER_GROUP_UPDATE_SNAPSHOT_ATTR).anyMatch(resource.getAttributes()::containsKey);
+        return Stream.of(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR, REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR,
+                USER_UPDATE_SNAPSHOT_ATTR, USER_GROUP_UPDATE_SNAPSHOT_ATTR)
+                .anyMatch(resource.getAttributes()::containsKey);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
@@ -257,6 +264,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     public boolean rollbackUpdate(StackResource resource) {
         boolean retagged = MovedTags.restore(resource, this::tagCalls);
         boolean restored = switch (resource.getResourceType()) {
+            case CACHE_CLUSTER -> undoClusterChange(resource);
             case REPLICATION_GROUP -> undoReplicationGroupChange(resource);
             case SUBNET_GROUP -> restore(resource, SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, SubnetGroupSnapshot.class,
                     snapshot -> elastiCacheService.modifyCacheSubnetGroup(snapshot.name(), snapshot.description(),
@@ -339,7 +347,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 cluster = createCluster(id, engine, port, props, ctx);
             } else {
                 warnIgnoredClusterChanges(id, cluster, props, ctx);
-                MovedTags.move(r, props, ctx, cluster.getArn(), this::tagCalls);
+                updateCluster(r, id, cluster, props, ctx);
             }
         } else {
             requireDisplacedSnapshot(r, ctx);
@@ -349,6 +357,49 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
         r.setPhysicalId(id);
         putEndpointAttributes(r, cluster);
+    }
+
+    /**
+     * Changes the security groups of a cache cluster and its tags. A template that drops the groups leaves it with none
+     * of its own, as one created without. The groups it had are kept on the resource, for a failed update.
+     */
+    private void updateCluster(StackResource r, String id, CacheCluster cluster, JsonNode props, ProvisionContext ctx) {
+        JsonNode written = ctx.written(CACHE_CLUSTER, props);
+        boolean dropped = ctx.changes(CACHE_CLUSTER, props).dropped().contains(VPC_SECURITY_GROUP_IDS);
+        ClusterSecurityGroups held = new ClusterSecurityGroups(id, List.copyOf(cluster.getSecurityGroupIds()));
+        List<String> groupIds = changed(held.securityGroupIds(), dropped || written.hasNonNull(VPC_SECURITY_GROUP_IDS)
+                ? ctx.resolveStringList(written, VPC_SECURITY_GROUP_IDS) : null);
+        ClusterSecurityGroups wanted = groupIds == null ? null : new ClusterSecurityGroups(id, groupIds);
+        if (wanted != null) {
+            ctx.requireUpdateCall(r, MODIFY_CACHE_CLUSTER, wanted.request());
+            ctx.undoneBy(r, MODIFY_CACHE_CLUSTER, held.request());
+        }
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoClusterChange(r), () -> {
+            if (wanted != null) {
+                r.getAttributes().put(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(held));
+                modify(wanted);
+            }
+            MovedTags.move(r, props, ctx, cluster.getArn(), this::tagCalls);
+        }, () -> wanted == null);
+    }
+
+    private void modify(ClusterSecurityGroups groups) {
+        if (elastiCacheService.findCacheClusters(groups.clusterId()).isEmpty()) {
+            memcachedService.setSecurityGroups(groups.clusterId(), groups.securityGroupIds());
+        } else {
+            elastiCacheService.setCacheClusterSecurityGroups(groups.clusterId(), groups.securityGroupIds());
+        }
+    }
+
+    /** Puts back what the update of a cache cluster replaced; false when it recorded nothing. */
+    private boolean undoClusterChange(StackResource resource) {
+        String recorded = resource.getAttributes().get(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR);
+        if (recorded == null) {
+            return false;
+        }
+        modify(MAPPER.readValue(recorded, ClusterSecurityGroups.class));
+        resource.getAttributes().remove(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR);
+        return true;
     }
 
     private static void warnUnsupportedProperties(String kind, String id, JsonNode props, List<String> names) {
@@ -415,7 +466,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private CacheCluster createCluster(String id, String engine, Integer port, JsonNode props,
                                        ProvisionContext ctx) {
         warnUnsupportedProperties("cache cluster", id, props, UNSUPPORTED_CLUSTER_PROPERTIES);
-        List<String> securityGroupIds = ctx.resolveStringList(props, "VpcSecurityGroupIds");
+        List<String> securityGroupIds = ctx.resolveStringList(props, VPC_SECURITY_GROUP_IDS);
         ElastiCacheService.CreateCacheClusterRequest request = new ElastiCacheService.CreateCacheClusterRequest(
                 id,
                 engine,
@@ -1135,6 +1186,18 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     private static Integer optionalInt(String raw) {
         return raw == null || raw.isBlank() ? null : Integer.valueOf(raw);
+    }
+
+    /** The security groups an update gives a cache cluster, or the undo of one puts back. */
+    @RegisterForReflection
+    private record ClusterSecurityGroups(String clusterId, List<String> securityGroupIds) {
+
+        /** The ModifyCacheCluster request that gives them. */
+        ObjectNode request() {
+            ObjectNode request = MAPPER.createObjectNode().put("CacheClusterId", clusterId);
+            request.set("SecurityGroupIds", MAPPER.valueToTree(securityGroupIds));
+            return request;
+        }
     }
 
     /**

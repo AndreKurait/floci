@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -116,13 +117,15 @@ class CloudFormationBedrockApplicationInferenceProfileIntegrationTest {
                 assertTrue(models.isArray(), "Models GetAtt must be an array, not a JSON string");
                 assertEquals(SOURCE_ARN, models.get(0).path("ModelArn").asString());
                 assertEquals(List.of(Tag.builder().key("team").value("infra").build()),
-                        bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags());
+                        StackTags.others(bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags(),
+                                Tag::key));
 
                 Stack tagUpdate = CfnStackWaits.updateStack(cfn, STACK,
                         template(PROFILE_NAME, "platform"), "UPDATE_COMPLETE");
                 assertEquals(id, CfnStackWaits.output(tagUpdate, "ProfileRef"));
                 assertEquals(List.of(Tag.builder().key("team").value("platform").build()),
-                        bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags());
+                        StackTags.others(bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags(),
+                                Tag::key));
 
                 String replacementName = PROFILE_NAME + "-replacement";
                 Stack replacement = CfnStackWaits.updateStack(cfn, STACK,
@@ -190,8 +193,8 @@ class CloudFormationBedrockApplicationInferenceProfileIntegrationTest {
                 assertEquals(List.of(SOURCE_ARN), profile.models().stream()
                         .map(model -> model.modelArn()).toList());
                 assertEquals(List.of(Tag.builder().key("team").value("chosen").build()),
-                        bedrock.listTagsForResource(request -> request.resourceARN(profile.inferenceProfileArn()))
-                                .tags());
+                        StackTags.others(bedrock.listTagsForResource(request -> request
+                                .resourceARN(profile.inferenceProfileArn())).tags(), Tag::key));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }
@@ -218,8 +221,8 @@ class CloudFormationBedrockApplicationInferenceProfileIntegrationTest {
                 String id = CfnStackWaits.output(created, "ProfileRef");
                 GetInferenceProfileResponse profile = bedrock.getInferenceProfile(request -> request
                         .inferenceProfileIdentifier(id));
-                assertEquals(List.of(), bedrock.listTagsForResource(request -> request
-                        .resourceARN(profile.inferenceProfileArn())).tags());
+                assertEquals(List.of(), StackTags.others(bedrock.listTagsForResource(request -> request
+                        .resourceARN(profile.inferenceProfileArn())).tags(), Tag::key));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }
@@ -276,7 +279,8 @@ class CloudFormationBedrockApplicationInferenceProfileIntegrationTest {
                 String arn = bedrock.getInferenceProfile(request -> request.inferenceProfileIdentifier(id))
                         .inferenceProfileArn();
                 assertEquals(List.of(Tag.builder().key("team").value("original").build()),
-                        bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags());
+                        StackTags.others(bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags(),
+                                Tag::key));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }
@@ -300,7 +304,7 @@ class CloudFormationBedrockApplicationInferenceProfileIntegrationTest {
                 CfnStackWaits.updateStack(cfn, stackName, template(name, "updated"), "UPDATE_COMPLETE");
 
                 List<Tag> tags = bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags();
-                assertEquals(2, tags.size());
+                assertEquals(2, StackTags.others(tags, Tag::key).size());
                 assertTrue(tags.contains(Tag.builder().key("team").value("updated").build()));
                 assertTrue(tags.contains(external));
             } finally {

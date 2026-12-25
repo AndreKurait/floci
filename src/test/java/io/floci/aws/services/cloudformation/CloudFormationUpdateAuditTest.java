@@ -180,11 +180,16 @@ class CloudFormationUpdateAuditTest {
             return new Known(parts[0], parts[1], parts[2], parts[3]);
         }
 
-        /** A field with its value is for this value alone, and one without for each that starts with it. */
+        /**
+         * A field with its value is for this value alone, also where it is all that a record has more, and one without
+         * for each that starts with it.
+         */
         boolean covers(String difference) {
             String[] parts = difference.split("\n")[0].split("\t");
+            String text = difference.strip();
             return name.equals(parts[0]) && ("both".equals(direction) || direction.equals(parts[1]))
-                    && (field.contains(" =") ? difference.strip().endsWith(field) : parts[2].startsWith(field));
+                    && (field.contains(" =") ? text.endsWith(field) || text.endsWith("[" + field + "]")
+                            : parts[2].startsWith(field));
         }
     }
 

@@ -213,7 +213,8 @@ class CloudFormationDhcpOptionsIntegrationTest {
         assertEquals(Map.of("domain-name", List.of(domain), "domain-name-servers", List.of("AmazonProvidedDNS"),
                 "ntp-servers", List.of("192.0.2.123"), "netbios-name-servers", List.of("192.0.2.124"),
                 "netbios-node-type", List.of("2"), "ipv6-address-preferred-lease-time", List.of("140")), configurations);
-        assertEquals(Map.of("Name", tag), options.tags().stream().collect(Collectors.toMap(Tag::key, Tag::value)));
+        assertEquals(Map.of("Name", tag), options.tags().stream().filter(held -> !held.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value)));
     }
 
     private List<DhcpOptions> customOptions() {

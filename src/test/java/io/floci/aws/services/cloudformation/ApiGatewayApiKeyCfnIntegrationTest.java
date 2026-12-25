@@ -175,7 +175,7 @@ class ApiGatewayApiKeyCfnIntegrationTest {
             .body("customerId", equalTo("customer-1"))
             .body("description", equalTo("original"))
             .body("enabled", equalTo(true))
-            .body("tags", equalTo(Map.of("stack", "v1")));
+            .body("tags.findAll { !it.key.startsWith('aws:') }", equalTo(Map.of("stack", "v1")));
 
         cloudFormation(ROLLBACK_STACK, "DeleteStack", null, Map.of());
         CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
@@ -216,7 +216,8 @@ class ApiGatewayApiKeyCfnIntegrationTest {
         describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
         getApiKey(keyId)
             .statusCode(200)
-            .body("tags", equalTo(Map.of("_custom_id_", "pinned", "stack", "v1")));
+            .body("tags.findAll { !it.key.startsWith('aws:') }",
+                    equalTo(Map.of("_custom_id_", "pinned", "stack", "v1")));
 
         cloudFormation(stack, "DeleteStack", null, Map.of());
         CfnStackWaits.awaitStackDeleted(stack);

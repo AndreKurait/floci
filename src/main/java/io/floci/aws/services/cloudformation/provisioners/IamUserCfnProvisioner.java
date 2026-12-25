@@ -269,7 +269,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             // Last, so the one write that can be refused for the password alone (the account's password
             // policy) leaves every earlier change to be rolled back by the handler below.
-            loginProfileChange = applyLoginProfile(resolvedUserName, loginProfile, loginProfileDropped);
+            // A user made again, as the one the stack knew is gone, has no password yet.
+            if (createdUser || !ctx.leaves("AWS::IAM::User", props, "LoginProfile")) {
+                loginProfileChange = applyLoginProfile(resolvedUserName, loginProfile, loginProfileDropped);
+            }
         } catch (RuntimeException failure) {
             recordChanges(snapshot, inlineChanges, attachedByThisAttempt, detachedByThisAttempt,
                     groupsAddedByThisAttempt, groupsRemovedByThisAttempt, tagsBefore, tagChanges);

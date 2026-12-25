@@ -16,6 +16,7 @@ import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.StackTags;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -145,7 +146,7 @@ class CloudFormationAppConfigLifecycleTest {
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("retried").getStatus(), stack("retried").getStatusReason());
         Application restored = appConfig.getApplication(app);
         assertEquals("second", restored.getName());
-        assertEquals(Map.of("stage", "2"), restored.getTags());
+        assertEquals(Map.of("stage", "2"), StackTags.others(restored.getTags()));
     }
 
     /**

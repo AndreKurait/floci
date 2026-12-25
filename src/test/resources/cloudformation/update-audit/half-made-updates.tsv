@@ -8,6 +8,7 @@ AWS::CodePipeline::Pipeline	codepipeline-pipelines.declaration.version	each upda
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.transitions.Gate.lastChanged	a transition that is enabled again says when and by whom, https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_TransitionState.html
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.version	each update counts, the one that puts the pipeline back, too, https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_UpdatePipeline.html
 AWS::DynamoDB::GlobalTable	dynamodb-tables.ttl	the attribute and the time of a time to live that is off again
+AWS::DynamoDB::Table	dynamodb-tables.contributorInsights	the time of the last change of the status stays, https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_DescribeContributorInsights.html
 AWS::DynamoDB::Table	dynamodb-tables.stream	the ARN and the time of a stream that is off again, https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html
 AWS::DynamoDB::Table	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 AWS::DynamoDB::Table	dynamodb-tables.ttl	the attribute and the time of a time to live that is off again
@@ -21,10 +22,11 @@ AWS::ECS::CapacityProvider	ecs-capacity-providers.updateStatus = CREATE_COMPLETE
 AWS::ECS::CapacityProvider	ecs-capacity-providers.updateStatus = UPDATE_COMPLETE	names the last change, which puts the provider back, https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CapacityProvider.html
 AWS::ECS::Cluster	cwlogs-groups >>	the service makes the log group of Container Insights and leaves it, https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContainerInsights.html
 AWS::EFS::FileSystem	efs-lifecycle >>	an empty list for none
-AWS::EKS::Cluster	eks-access-entries >>	the service makes the access entry of a node role and leaves it
 AWS::EKS::Cluster	eks-clusters.k3sVersion	Floci's own note of the k3s that runs, which no API answers
 AWS::EKS::Cluster	eks-clusters.version	a stack's rollback does not lower the version of a cluster, https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html
-AWS::EMR::Studio	emr-studios.subnetIds	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html
+AWS::EMR::Studio	emr-studios.subnetIds[] = <id>	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html
+AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-emrserverless/blob/2daba8e3f8d003bfcaf6f3f3f7b4ef36fd906184/aws-emrserverless-application/src/main/java/software/amazon/emrserverless/application/Translator.java#L603-L623
+AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-emrserverless/blob/2daba8e3f8d003bfcaf6f3f3f7b4ef36fd906184/aws-emrserverless-application/src/main/java/software/amazon/emrserverless/application/Translator.java#L603-L623
 AWS::ElasticLoadBalancingV2::LoadBalancer	elbv2-load-balancers.<R>.attributes	written out as the default a resource has that never named it
 AWS::ElasticLoadBalancingV2::TargetGroup	elbv2-target-groups.<R>.attributes	written out as the default a resource has that never named it
 AWS::IAM::ManagedPolicy	iam-policies.versions	the update and its undo each give a policy its next version, https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreatePolicyVersion.html
@@ -35,10 +37,10 @@ AWS::Lambda::MicrovmImage	lambda-microvm-images.state = CREATED	names the last c
 AWS::Lambda::MicrovmImage	lambda-microvm-images.state = UPDATED	names the last change, which puts the image back, https://docs.aws.amazon.com/lambda/latest/microvm-api/API_UpdateMicrovmImage.html
 AWS::Lambda::MicrovmImage	lambda-microvm-images.versions	the update and the one that puts the image back each make a new version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html
 AWS::Lambda::NetworkConnector	lambda-network-connectors.latestVersion	the update and its undo each give a connector its next version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
+AWS::Lambda::NetworkConnector	lambda-network-connectors.stateReason	the undo gives a connector its next version, whose reason is an update, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
 AWS::Lambda::NetworkConnector	lambda-network-connectors.versions	the update and its undo each give a connector its next version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
 AWS::Logs::Destination	kinesis-streams >>	the message that tries a destination out stays in its stream, https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html
 AWS::Organizations::Policy	organizations-policies.description	an empty text for none, which the API answers alike
-AWS::RAM::ResourceShare	ram-resource-share-invitations >>	the invitation of a principal outlives its place in the share
 AWS::RDS::DBCluster	rds-clusters.iamDatabaseAuthenticationEnabled	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
 AWS::RDS::DBCluster	rds-clusters.preferredBackupWindow	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
 AWS::RDS::DBCluster	rds-clusters.preferredMaintenanceWindow	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420

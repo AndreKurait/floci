@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.core.storage.StorageBackend;
@@ -538,7 +539,7 @@ public class NetworkFirewallService {
     private static void checkCreateTags(JsonNode request) {
         if (request.hasNonNull("Tags")) {
             checkTags(request.get("Tags"));
-            checkTagLimit(request.get("Tags").size());
+            checkTagLimit(SystemTags.counted(request.get("Tags")));
         } else if (request instanceof ObjectNode object) {
             object.remove("Tags"); // a JSON null means no tags, so it must not be stored as a null member
         }
@@ -552,7 +553,7 @@ public class NetworkFirewallService {
     }
 
     private static void checkTags(JsonNode tags) {
-        if (tags == null || !tags.isArray() || tags.isEmpty() || tags.size() > 200) {
+        if (tags == null || !tags.isArray() || tags.isEmpty() || SystemTags.counted(tags) > 200) {
             throw new AwsException("InvalidRequestException", "Tags is required, with 1 to 200 entries.", 400);
         }
         for (JsonNode tag : tags) {
@@ -682,7 +683,7 @@ public class NetworkFirewallService {
                 // edit a copy: in-memory storage returns the live node, and a refused write must leave it untouched
                 ArrayNode tags = holder.withArray("Tags").deepCopy();
                 change.accept(tags);
-                checkTagLimit(tags.size());
+                checkTagLimit(SystemTags.counted(tags));
                 holder.set("Tags", tags);
                 store.put(arn, stored);
                 return objectMapper.createObjectNode();

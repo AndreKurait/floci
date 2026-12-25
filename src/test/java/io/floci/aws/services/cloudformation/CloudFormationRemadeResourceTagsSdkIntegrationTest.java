@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,7 +46,8 @@ class CloudFormationRemadeResourceTagsSdkIntegrationTest {
         MetricAlarm made = cloudWatch.describeAlarms(request -> request.alarmNames(next)).metricAlarms().getFirst();
         assertEquals(6, made.threshold());
         assertEquals(List.of(teamTag()),
-                cloudWatch.listTagsForResource(request -> request.resourceARN(made.alarmArn())).tags());
+                StackTags.others(cloudWatch.listTagsForResource(request -> request.resourceARN(made.alarmArn())).tags(),
+                        Tag::key));
     }
 
     @ParameterizedTest
@@ -63,8 +65,8 @@ class CloudFormationRemadeResourceTagsSdkIntegrationTest {
 
         assertEquals(List.of("DISABLED"), cloudWatch.describeInsightRules(request -> { }).insightRules().stream()
                 .filter(rule -> next.equals(rule.name())).map(InsightRule::state).toList());
-        assertEquals(List.of(teamTag()), cloudWatch.listTagsForResource(
-                request -> request.resourceARN(arn.replace(name, next))).tags());
+        assertEquals(List.of(teamTag()), StackTags.others(cloudWatch.listTagsForResource(
+                request -> request.resourceARN(arn.replace(name, next))).tags(), Tag::key));
     }
 
     @ParameterizedTest
@@ -84,8 +86,8 @@ class CloudFormationRemadeResourceTagsSdkIntegrationTest {
         ScalableTarget made = scaling.describeScalableTargets(request -> request.serviceNamespace("ecs")
                 .resourceIds(next)).scalableTargets().getFirst();
         assertEquals(5, made.maxCapacity());
-        assertEquals(Map.of("team", "kept"), scaling.listTagsForResource(
-                request -> request.resourceARN(made.scalableTargetARN())).tags());
+        assertEquals(Map.of("team", "kept"), StackTags.others(scaling.listTagsForResource(
+                request -> request.resourceARN(made.scalableTargetARN())).tags()));
     }
 
     private static Tag teamTag() {

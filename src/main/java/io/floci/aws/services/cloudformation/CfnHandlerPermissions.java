@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 
@@ -43,7 +44,20 @@ public final class CfnHandlerPermissions {
     public record Tagging(String property, List<String> permissions) {
     }
 
-    private record ResourceType(Map<Handler, List<String>> handlers, Tagging tagging) {
+    /** How the property that holds the tags of a resource has them. */
+    enum TagForm { LIST, LAUNCH_LIST, MAP, OTHER }
+
+    /**
+     * How a resource of a type is given tags.
+     *
+     * @param property the JSON pointer of the property holding them, such as {@code /properties/Tags}
+     * @param update   whether a resource that exists can be given other ones
+     * @param system   whether CloudFormation gives it tags of its own, such as {@code aws:cloudformation:stack-name}
+     */
+    record Tags(String property, TagForm form, boolean update, boolean system) {
+    }
+
+    private record ResourceType(Map<Handler, List<String>> handlers, Tagging tagging, Tags tags) {
     }
 
     private static final class Holder {
@@ -72,6 +86,11 @@ public final class CfnHandlerPermissions {
         return Optional.ofNullable(Holder.TYPES.get(resourceType)).map(ResourceType::tagging);
     }
 
+    /** How a resource of {@code resourceType} is given tags, or empty when its schema names no property for them. */
+    static Optional<Tags> tags(String resourceType) {
+        return Optional.ofNullable(Holder.TYPES.get(resourceType)).map(ResourceType::tags);
+    }
+
     static Map<String, ResourceType> vendored(InputStream in) {
         JsonNode types = JacksonConfig.jsonMapper().readTree(in).path("types");
         if (!types.isObject() || types.isEmpty()) {
@@ -91,7 +110,8 @@ public final class CfnHandlerPermissions {
             JsonNode tagging = type.getValue().path("tagging");
             found.put(type.getKey(), new ResourceType(handlers, tagging.isMissingNode() ? null
                     : new Tagging(tagProperty(type.getKey(), tagging.path("property")),
-                            actions(type.getKey(), tagging.path("permissions")))));
+                            actions(type.getKey(), tagging.path("permissions"))),
+                    tags(type.getKey(), type.getValue().path("tags"))));
         }
         return Map.copyOf(found);
     }
@@ -103,6 +123,21 @@ public final class CfnHandlerPermissions {
             }
         }
         throw new IllegalStateException(RESOURCE_NAME + " gives " + resourceType + " the unknown handler " + name);
+    }
+
+    private static Tags tags(String resourceType, JsonNode declared) {
+        if (declared.isMissingNode()) {
+            return null;
+        }
+        String form = JsonNodes.asText(declared.path("form"), "");
+        String property = tagProperty(resourceType, declared.path("property"));
+        for (TagForm known : TagForm.values()) {
+            if (property != null && known.name().toLowerCase(Locale.ROOT).replace('_', '-').equals(form)) {
+                return new Tags(property, known, !declared.has("update"), !declared.has("system"));
+            }
+        }
+        throw new IllegalStateException(RESOURCE_NAME + " gives " + resourceType + " tags without a property or a known"
+                + " form: " + declared);
     }
 
     private static String tagProperty(String resourceType, JsonNode property) {

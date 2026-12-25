@@ -236,6 +236,7 @@ class Ec2VpcGatewayAttachmentCfnProvisionerTest {
         failToAttachTheOldPair();
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
         verify(ec2).detachInternetGateway(REGION, "igw-new", "vpc-new");
+        assertNull(ReplacementCleanup.undeletedByRollback(r));
         reset(ec2);
 
         UpdateCleanupResult result = provisioner.completeUpdate(r);
@@ -255,6 +256,7 @@ class Ec2VpcGatewayAttachmentCfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 
         verify(ec2, never()).attachInternetGateway(REGION, "igw-old", "vpc-old");
+        assertNull(ReplacementCleanup.undeletedByRollback(r), "without the prior pair the rollback is not done");
         reset(ec2);
         UpdateCleanupResult result = provisioner.completeUpdate(r);
         verify(ec2).detachInternetGateway(REGION, "igw-new", "vpc-new");

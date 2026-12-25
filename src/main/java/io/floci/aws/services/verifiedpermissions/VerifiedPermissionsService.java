@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cognito.CognitoResourceType;
@@ -149,6 +150,13 @@ public class VerifiedPermissionsService implements Resettable {
         PolicyStore updated = current.withSettings(mode, deletionProtection, description, Instant.now());
         policyStores.put(storeKey(region, updated.policyStoreId()), updated);
         return updated;
+    }
+
+    /** Takes a policy store's description away, for the undo of an update that added it. */
+    public synchronized void clearDescription(String policyStoreId, String region) {
+        PolicyStore current = getPolicyStore(policyStoreId, region);
+        policyStores.put(storeKey(region, current.policyStoreId()), current.withSettings(current.validationMode(),
+                current.deletionProtection(), null, Instant.now()));
     }
 
     public synchronized void deletePolicyStore(String identifier, String region) {
@@ -1232,7 +1240,7 @@ public class VerifiedPermissionsService implements Resettable {
     }
 
     private static void validateTags(Map<String, String> tags) {
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw validation("A resource can have at most 200 tags.");
         }
         for (Map.Entry<String, String> tag : tags.entrySet()) {

@@ -577,6 +577,31 @@ class EksCfnProvisionerTest {
     }
 
     @Test
+    void aRollbackTakesBackTheNodeRolesAccessEntryOnlyWhenTheRoleHadNoneBeforeTheUpdate() throws Exception {
+        Cluster created = activeCluster();
+        created.setName("prod");
+        created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any(), any())).thenReturn(created);
+        when(eks.describeCluster("prod")).thenReturn(created);
+        JsonNode before = props(PROD_ROLE + "\"Tags\": []}");
+        JsonNode after = props(PROD_ROLE + "\"Tags\": [], " + AUTO_MODE + "}");
+        for (boolean hadOne : new boolean[]{false, true}) {
+            clearInvocations(eks);
+            when(eks.hasAccessEntry("prod", NODE_ROLE)).thenReturn(hadOne);
+            StackResource r = resource("AWS::EKS::Cluster", "Control");
+            provisioner.provision(r, before, ctx());
+            provisioner.provision(r, after, update(before, after));
+            assertTrue(provisioner.rollbackUpdate(r));
+
+            InOrder order = inOrder(eks);
+            order.verify(eks).hasAccessEntry("prod", NODE_ROLE);
+            order.verify(eks).updateClusterConfig(eq("prod"), any());
+            order.verify(eks).restoreAutoMode("prod", null, null, null);
+            order.verify(eks, hadOne ? never() : times(1)).undoAutoModeNodeEntry("prod", NODE_ROLE);
+        }
+    }
+
+    @Test
     void anUpdateThatOnlyLeavesOutTheNodeRoleChangesNoAutoMode() throws Exception {
         StackResource r = autoModeCluster();
         JsonNode before = props(PROD_ROLE + AUTO_MODE + "}");

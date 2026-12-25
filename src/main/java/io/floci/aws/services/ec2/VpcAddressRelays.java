@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.EndpointRelays;
 import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.SocatProxyPreface;
@@ -52,7 +53,7 @@ import java.util.stream.Stream;
  * again ({@link #recoverAll}). A relay Docker does not confirm removed is stopped, so that it forwards nothing while
  * it stays.
  */
-public final class VpcAddressRelays {
+public final class VpcAddressRelays implements EndpointRelays {
 
     private static final Logger LOG = Logger.getLogger(VpcAddressRelays.class);
     private static final int LOCK_STRIPES = 64;
@@ -652,11 +653,19 @@ public final class VpcAddressRelays {
                 .anyMatch(forward -> forward.targetPort() == port);
     }
 
+    /** Whether a relay this Floci started forwards to {@code port}. */
+    @Override
+    public boolean anyTo(int port) {
+        return started.values().stream().flatMap(placement -> placement.relay().forwards().stream())
+                .anyMatch(forward -> forward.targetPort() == port);
+    }
+
     /**
      * Whether the container is a relay that this Floci started to forward to {@code port} and that names its clients
      * there: what a server on the port may believe a PROXY preface from. True from just before the relay starts, so its
      * first connection is taken, until it is removed.
      */
+    @Override
     public boolean namesClientsTo(String containerId, int port) {
         Placement placement = started.get(containerId);
         return placement != null && namesClientsTo(placement.relay(), port);

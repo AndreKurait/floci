@@ -119,7 +119,6 @@ LambdaNetworkConnector	both	lambda-network-connectors.versions	an update makes a
 LaunchTemplate	both	ec2-launch-templates.versions	an update makes a new version
 LaunchTemplate	both	ec2-launch-templates.versionDescriptions	an update makes a new version
 LightsailInstance	both	lightsail-resources.publicIpAddress	Floci derives the address from the name
-LightsailInstance	ba	lightsail-resources.path	a detached disk keeps the path it was attached at
 LightsailKeyPair	both	lightsail-resources.fingerprint	Floci derives the key from the name
 LightsailKeyPair	both	lightsail-resources.publicKeyBase64	Floci derives the key from the name
 LightsailStaticIp	both	lightsail-resources.ipAddress	Floci derives the address from the name
@@ -157,7 +156,6 @@ RDSEventSubscription	ba	rds-event-subscriptions.sourceType	open: no AWS page say
 RDSIntegration	ba	rds-integrations.Description	open: no AWS page says what dropping it does
 RedshiftClusterParameterGroup	ba	redshift-events	the event of the change
 ResolverConfig	both	route53resolver-resolver-configs	the VPC whose rules are on again stays a configured one
-ResourceShare	both	ram-resource-share-invitations	the invitation of a principal taken off the share stays, as after DisassociateResourceShare
 RestApi	ba	apigateway-apis.apiKeySource	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.binaryMediaTypes	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.disableExecuteApiEndpoint	open: no AWS page says what dropping it does

@@ -75,6 +75,17 @@ class TaggingApiActionsTest {
         assertNeeds(connection, Side.TAG, List.of("glue:TagResource"), List.of());
     }
 
+    /**
+     * As the FailureInfo page says: "to tag a Amazon CloudWatch alarm resource, you need permission to call both
+     * TagResources and TagResource in the CloudWatch API".
+     */
+    @Test
+    void anAlarmNeedsCloudWatchsTagResourceOrUntagResource() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:a1";
+        assertNeeds(alarm, Side.TAG, List.of("cloudwatch:TagResource"), List.of());
+        assertNeeds(alarm, Side.UNTAG, List.of("cloudwatch:UntagResource"), List.of());
+    }
+
     @Test
     void anObjectAndAScheduleAreNotTaggableAndAnUnknownNamespaceIsUnknown() {
         assertEquals(Refusal.NOT_TAGGABLE, TaggingApiActions.needed("arn:aws:s3:::my-bucket/key.txt", Side.TAG)

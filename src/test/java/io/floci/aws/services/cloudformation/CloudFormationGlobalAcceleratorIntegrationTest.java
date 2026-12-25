@@ -164,7 +164,8 @@ class CloudFormationGlobalAcceleratorIntegrationTest {
 
     private Map<String, String> tags(Stack from) {
         return client().listTagsForResource(request -> request.resourceArn(output(from, "Accelerator"))).tags()
-                .stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private Listener listener(Stack from) {

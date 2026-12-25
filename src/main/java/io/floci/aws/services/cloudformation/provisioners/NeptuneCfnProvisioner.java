@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
@@ -12,6 +13,7 @@ import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +30,9 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String DB_CLUSTER = "AWS::Neptune::DBCluster";
     private static final String DB_INSTANCE = "AWS::Neptune::DBInstance";
+    private static final String INSTANCE_GROUP = "DBInstanceParameterGroupName";
+    /** What an undo gives the instances of a cluster back that an upgrade gave another parameter group. */
+    private static final String INSTANCE_GROUPS = "instanceParameterGroups";
     private static final int NAME_MAX = 63;
 
     private final NeptuneService neptune;
@@ -92,8 +97,12 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
             List<String> heldRoles = List.copyOf(cluster.getAssociatedRoleArns());
             change(r, cluster.getDbClusterArn(), tags, ctx, () -> {
                 if (modifies) {
+                    String instanceGroup = text(values, INSTANCE_GROUP);
+                    if (instanceGroup != null) {
+                        rememberForUndo(r, INSTANCE_GROUPS, MAPPER.valueToTree(neptune.instanceParameterGroups(id)));
+                    }
                     neptune.modifyDbCluster(id, text(values, "EngineVersion"), flag(values, "IamAuthEnabled"),
-                            clusterSettings(values, false, desiredLogs, droppedLogs));
+                            clusterSettings(values, false, desiredLogs, droppedLogs), instanceGroup);
                 }
                 if (setsRoles) {
                     missing(heldRoles, roles).forEach(role -> neptune.removeRoleFromDbCluster(id, role));
@@ -204,7 +213,8 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
                 flag(values, "DeletionProtection"),
                 flag(values, "CopyTagsToSnapshot"),
                 enabledLogs, disabledLogs, null,
-                capacity(scaling, "MinCapacity"), capacity(scaling, "MaxCapacity"));
+                capacity(scaling, "MinCapacity"), capacity(scaling, "MaxCapacity"),
+                text(values, "NetworkType"));
     }
 
     private static Double capacity(JsonNode scaling, String name) {
@@ -264,8 +274,14 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         if (DB_INSTANCE.equals(resourceType)) {
             neptune.restoreSettings(MAPPER.convertValue(held, NeptuneInstance.class));
-        } else {
-            neptune.restoreSettings(MAPPER.convertValue(held, NeptuneCluster.class));
+            return;
+        }
+        ObjectNode cluster = held.deepCopy().asObject();
+        JsonNode groups = cluster.remove(INSTANCE_GROUPS);
+        neptune.restoreSettings(MAPPER.convertValue(cluster, NeptuneCluster.class));
+        if (groups != null) {
+            groups.properties().forEach(group ->
+                    neptune.setInstanceParameterGroup(group.getKey(), JsonNodes.asText(group.getValue(), null)));
         }
     }
 

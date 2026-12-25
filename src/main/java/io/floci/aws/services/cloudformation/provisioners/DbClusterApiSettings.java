@@ -64,6 +64,40 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
         return retentionAndLogs(DEFAULT_BACKUP_RETENTION_PERIOD, others);
     }
 
+    /**
+     * What {@code cluster} has of the settings that these change, for a rollback that cannot read them in the previous
+     * template any more.
+     */
+    DbClusterApiSettings heldBy(DbCluster cluster) {
+        DbClusterEngineSettings engine = engineSettings;
+        return new DbClusterApiSettings(
+                heldIf(backupRetentionPeriod, cluster.getBackupRetentionPeriod()),
+                heldIf(copyTagsToSnapshot, cluster.isCopyTagsToSnapshot()),
+                heldIf(logExports, List.copyOf(cluster.getEnabledCloudwatchLogsExports())),
+                heldIf(performanceInsightsEnabled, cluster.isPerformanceInsightsEnabled()),
+                // an update that turns Performance Insights off ends the period without naming it
+                heldIf(performanceInsightsRetentionPeriod != null
+                        ? performanceInsightsRetentionPeriod : performanceInsightsEnabled,
+                        cluster.getPerformanceInsightsRetentionPeriod()),
+                heldIf(databaseInsightsMode, cluster.getDatabaseInsightsMode()),
+                new DbClusterEngineSettings(
+                        heldIf(engine.storageType(), cluster.getStorageType()),
+                        heldIf(engine.networkType(), cluster.getNetworkType()),
+                        heldIf(engine.engineLifecycleSupport(), cluster.getEngineLifecycleSupport()),
+                        heldIf(engine.autoMinorVersionUpgrade(), cluster.getAutoMinorVersionUpgrade()),
+                        heldIf(engine.backtrackWindow(), cluster.getBacktrackWindow()),
+                        heldIf(engine.allocatedStorage(), cluster.getAllocatedStorage()),
+                        heldIf(engine.iops(), cluster.getIops()),
+                        heldIf(engine.dbClusterInstanceClass(), cluster.getDbClusterInstanceClass())),
+                heldIf(monitoringInterval, cluster.getMonitoringInterval()),
+                heldIf(monitoringRoleArn, cluster.getMonitoringRoleArn()),
+                heldIf(performanceInsightsKmsKeyId, cluster.getPerformanceInsightsKmsKeyId()));
+    }
+
+    private static <T> T heldIf(Object change, T held) {
+        return change == null ? null : held;
+    }
+
     private static DbClusterApiSettings retentionAndLogs(int backupRetentionPeriod, List<String> logExports) {
         return new DbClusterApiSettings(backupRetentionPeriod, null, logExports, null, null, null,
                 DbClusterEngineSettings.NONE, null, null, null);

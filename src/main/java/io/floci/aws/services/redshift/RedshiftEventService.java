@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -528,16 +529,20 @@ public class RedshiftEventService {
                 .contains(error.getErrorCode());
     }
 
+    private static void requireTagCount(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw new AwsException("TagLimitExceededFault", "You have exceeded the number of tags allowed.", 400);
+        }
+    }
+
     private static void validateTags(Map<String, String> tags) {
         if (tags == null) {
             return;
         }
-        if (tags.size() > MAX_TAGS) {
-            throw new AwsException("TagLimitExceededFault", "You have exceeded the number of tags allowed.", 400);
-        }
+        requireTagCount(tags);
         for (Map.Entry<String, String> tag : tags.entrySet()) {
             if (tag.getKey() == null || tag.getKey().isBlank() || tag.getKey().length() > 128
-                    || tag.getKey().toLowerCase(Locale.ROOT).startsWith("aws:")
+                    || tag.getKey().toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(tag.getKey())
                     || tag.getValue() == null || tag.getValue().length() > 256) {
                 throw new AwsException("InvalidTagFault", "Invalid event subscription tag.", 400);
             }
@@ -546,14 +551,16 @@ public class RedshiftEventService {
 
     public synchronized void addSubscriptionTags(String name, Map<String, String> tags) {
         Map<String, String> updated = new LinkedHashMap<>(requireSubscription(name).getTags());
+        validateTags(tags);
         updated.putAll(tags);
-        replaceSubscriptionTags(name, updated);
+        requireTagCount(updated);
+        storeTags(name, updated);
     }
 
     public synchronized void deleteSubscriptionTags(String name, Collection<String> keys) {
         Map<String, String> updated = new LinkedHashMap<>(requireSubscription(name).getTags());
         keys.forEach(updated::remove);
-        replaceSubscriptionTags(name, updated);
+        storeTags(name, updated);
     }
 
     public synchronized EventSubscription reconcileSubscription(String name, String snsTopicArn, String sourceType,
@@ -574,8 +581,13 @@ public class RedshiftEventService {
     }
 
     public synchronized void replaceSubscriptionTags(String name, Map<String, String> tags) {
-        EventSubscription subscription = requireSubscription(name);
+        requireSubscription(name);
         validateTags(tags);
+        storeTags(name, tags);
+    }
+
+    private void storeTags(String name, Map<String, String> tags) {
+        EventSubscription subscription = requireSubscription(name);
         subscription.setTags(new LinkedHashMap<>(tags));
         subscriptions.put(key(name), subscription);
         subscriptions.flush();

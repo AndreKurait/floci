@@ -300,6 +300,25 @@ class KmsCfnProvisionerTest {
     }
 
     @Test
+    void aRenamedAliasThatCannotBeDeletedInTheRollbackIsLeftToTheCleanup() {
+        // Catches: the stack's alias staying under its new name, or the new one forgotten, because KMS would not
+        // delete that one just then.
+        StackResource alias = aliasResource("alias/old");
+        ProvisionContext update = aliasUpdate("alias/old");
+        provisioner.provision(alias, aliasProps("alias/new", "key-b"), update);
+        ReplacementCleanup.record(alias, update, Map.of());
+        doThrow(new AwsException("KMSInternalException", "unavailable", 500))
+                .when(kms).deleteAlias("alias/new", REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(alias));
+
+        assertEquals("alias/old", alias.getPhysicalId());
+        assertEquals("alias/new", ReplacementCleanup.undeletedByRollback(alias));
+        ProvisionContexts.assertLeftToTheCleanup(alias, "alias/new");
+        verify(kms, never()).deleteAlias("alias/old", REGION);
+    }
+
+    @Test
     void aCommittedRenameDeletesTheOldAliasAndOnlyThatOne() {
         // Catches: a renamed alias leaving its old name on the key after the update committed, or the cleanup
         // removing the alias the stack holds now.

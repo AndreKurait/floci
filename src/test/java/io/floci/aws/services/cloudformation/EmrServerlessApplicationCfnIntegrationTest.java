@@ -59,7 +59,7 @@ class EmrServerlessApplicationCfnIntegrationTest {
             .body("application.monitoringConfiguration.cloudWatchLoggingConfiguration.logTypes.SPARK_DRIVER[0]",
                     equalTo("STDOUT"))
             .body("application.runtimeConfiguration[0].properties", hasEntry("spark.driver.cores", "2"))
-            .body("application.tags", aMapWithSize(1))
+            .body("application.tags.findAll { !it.key.startsWith('aws:') }", aMapWithSize(1))
             .body("application.tags.stage", equalTo("v1"));
 
         // The update drops InitialCapacity, which clears it, and changes the idle timeout and the tag in place.

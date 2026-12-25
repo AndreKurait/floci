@@ -1,10 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambdamicrovms.LambdaMicrovmRequestShapes;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
+import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.RuntimeSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -39,6 +42,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final String IMAGE = "AWS::Lambda::MicrovmImage";
     private static final String NETWORK_CONNECTOR = "AWS::Lambda::NetworkConnector";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The shape {@link ProvisionContext#generatePhysicalName} gives a name: a stack-and-id prefix, a hex token. */
@@ -53,7 +57,7 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::Lambda::MicrovmImage", "AWS::Lambda::NetworkConnector");
+        return Set.of(IMAGE, NETWORK_CONNECTOR);
     }
 
     @Override
@@ -148,13 +152,6 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
     private void provisionImage(StackResource r, JsonNode props, ProvisionContext ctx) {
         String priorName = r.getAttributes().get("Name");
         String name = nameOrPrior(ctx.resolveOptional(props, "Name"), priorName, r, ctx);
-        String codeArtifactUri = null;
-        if (props != null && props.has("CodeArtifact") && props.get("CodeArtifact").has("Uri")) {
-            codeArtifactUri = ctx.engine().resolve(props.get("CodeArtifact").get("Uri"));
-        }
-        String baseImageArn = ctx.resolveOptional(props, "BaseImageArn");
-        String buildRoleArn = ctx.resolveOptional(props, "BuildRoleArn");
-        String description = ctx.resolveOptional(props, "Description");
         // provision is also the update path. With the name stable, the second UpdateStack reaches
         // the service with an image that exists; the registry schema's update handler is
         // UpdateMicrovmImage, so reconcile through updateImage: createImage refuses a name that is
@@ -164,12 +161,24 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         if (!reused) {
             ctx.requireCreate(r, props);
         }
+        ObjectNode request = imageRequest(props, ctx);
+        if (!reused) {
+            request.put("name", name);
+        }
+        LambdaMicrovmRequestShapes.check(reused ? "UpdateMicrovmImage" : "CreateMicrovmImage", request);
+        String baseImageArn = text(request, "baseImageArn");
+        String buildRoleArn = text(request, "buildRoleArn");
+        String codeArtifactUri = text(request.path("codeArtifact"), "uri");
+        String description = text(request, "description");
+        String baseImageVersion = text(request, "baseImageVersion");
+        String kmsKeyIdentifier = text(request, "kmsKeyIdentifier");
+        RuntimeSettings settings = RuntimeSettings.of(request);
         LambdaMicrovmsService.MicrovmImage image = reused
-                ? microvmsService.updateImage(ctx.region(), name, baseImageArn, buildRoleArn,
-                        codeArtifactUri, description)
-                : microvmsService.createImage(ctx.region(), ctx.accountId(), name, baseImageArn,
-                        buildRoleArn, codeArtifactUri, description, null,
-                        LambdaMicrovmsService.RuntimeSettings.defaults(), ctx.resolveTags(props, "Tags"));
+                ? microvmsService.updateImage(ctx.region(), name, baseImageArn, buildRoleArn, codeArtifactUri,
+                        description, baseImageVersion, settings, kmsKeyIdentifier)
+                : microvmsService.createImage(ctx.region(), ctx.accountId(), name, baseImageArn, buildRoleArn,
+                        codeArtifactUri, description, baseImageVersion, settings, ctx.resolveTags(props, "Tags"),
+                        kmsKeyIdentifier);
         if (reused) {
             // UpdateMicrovmImage takes no tags.
             MovedTags.move(r, props, ctx, image.imageArn, this::tagCalls);
@@ -179,6 +188,41 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Arn", image.imageArn);
         r.getAttributes().put("Name", image.name);
         r.getAttributes().put("LatestActiveImageVersion", image.latestActiveImageVersion);
+        r.getAttributes().put("State", image.state);
+    }
+
+    /**
+     * What {@code props} declare of an image as the API's request, without its name and tags. An update request
+     * replaces every setting, so what the template leaves out goes back to the default.
+     */
+    private static ObjectNode imageRequest(JsonNode props, ProvisionContext ctx) {
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
+        ObjectNode declared = MAPPER.createObjectNode();
+        for (String property : List.of("AdditionalOsCapabilities", "BaseImageArn", "BaseImageVersion", "BuildRoleArn",
+                "CodeArtifact", "CpuConfigurations", "Description", "EgressNetworkConnectors", "Hooks",
+                "KmsKeyIdentifier", "Logging", "Resources")) {
+            JsonNode value = types.readProperty(IMAGE, props, property);
+            if (value != null) {
+                declared.set(property, value);
+            }
+        }
+        JsonNode variables = types.readProperty(IMAGE, props, "EnvironmentVariables");
+        types.finish();
+        ObjectNode request = (ObjectNode) ApiShapeConverter.convert(declared, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+        if (variables != null) {
+            ObjectNode environment = request.putObject("environmentVariables");
+            variables.forEach(variable -> environment.put(text(variable, "Key"), text(variable, "Value")));
+        }
+        // The request turns logging off with an empty structure, the property with a boolean.
+        if (request.get("logging") instanceof ObjectNode logging && logging.has("disabled")
+                && logging.remove("disabled").booleanValue()) {
+            logging.putObject("disabled");
+        }
+        return request;
+    }
+
+    private static String text(JsonNode node, String name) {
+        return JsonNodes.asText(node.path(name), null);
     }
 
     private void provisionConnector(StackResource r, JsonNode props, ProvisionContext ctx) {

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -376,7 +377,7 @@ class RedshiftClusterCfnIntegrationTest {
         .when().post("/").then()
             .statusCode(200)
             .extract().asString();
-        return XmlParser.extractPairs(xml, "TaggedResources", "Key", "Value");
+        return StackTags.others(XmlParser.extractPairs(xml, "TaggedResources", "Key", "Value"));
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
@@ -209,8 +210,8 @@ class CloudFormationBackupRestoreTestingIntegrationTest extends CloudFormationEn
     }
 
     private Map<String, String> tags(String arn) {
-        return given().header("Authorization", auth(account, "backup")).get("/tags/{arn}/", arn).then()
-                .statusCode(200).extract().jsonPath().getMap("Tags");
+        return StackTags.others(given().header("Authorization", auth(account, "backup")).get("/tags/{arn}/", arn).then()
+                .statusCode(200).extract().jsonPath().getMap("Tags"));
     }
 
     private List<String> outputs() {

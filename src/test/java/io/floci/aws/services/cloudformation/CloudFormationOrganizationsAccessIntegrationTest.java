@@ -342,7 +342,8 @@ class CloudFormationOrganizationsAccessIntegrationTest {
 
     private List<String> tags(String id) {
         return organizations.request(ACCOUNT, "ListTagsForResource", "{\"ResourceId\":\"" + id + "\"}").post("/")
-                .then().statusCode(200).extract().jsonPath().getList("Tags.Key", String.class);
+                .then().statusCode(200).extract().jsonPath()
+                .getList("Tags.findAll { !it.Key.startsWith('aws:') }.Key", String.class);
     }
 
     private String describePolicy() {

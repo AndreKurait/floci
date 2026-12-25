@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Tags;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -39,7 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * An update that changes only the tags of a resource leaves it the tags of the template: it gives the ones that are
  * new or changed and takes away the ones that are gone, all of them where the template has no tags left. The rollback
- * of such an update gives them back. The tags of the stack stay throughout.
+ * of such an update gives them back. The tag of the stack stays throughout, and an update that changes it alone, or the
+ * rollback of one, does the same to it. The tags CloudFormation gives of its own stay too, on the types that get them.
  *
  * <p>Every resource type whose schema has tags goes through it. The first case with tags that
  * {@code update-audit/cases.json} has for a type makes the resource, and {@code update-tags/cases.json} has a case for
@@ -67,6 +69,11 @@ class CloudFormationTagUpdateTest {
      */
     private static final Pattern MADE_WITH = Pattern.compile("(cloudfront-distributions|ec2-vpc-peering-connections|"
             + "ssoadmin-(instances|applications|application-update-overrides|permission-sets)) .* tags .*");
+    /**
+     * What ssoadmin keeps of a resource once it is changed, beside the record it was made with. The resource is counted
+     * by that record, and one less where the change lost the tags.
+     */
+    private static final Pattern CHANGED = Pattern.compile("ssoadmin-(resource-tag|application-update)-overrides");
     /** What a resource remembers of the request that made it, to tell a retry from another request. */
     private static final Pattern OF_REQUEST = Pattern.compile("request(Tags|Parameters)|creation(Tags|Parameters)|"
             + "createRequest");
@@ -102,8 +109,11 @@ class CloudFormationTagUpdateTest {
         }
     }
 
-    /** What the storage holds of one case: which of its tag values and where, and how often a stack's own tag. */
-    private record Held(Map<String, Set<String>> values, int systemTags) { }
+    /**
+     * What the storage holds of one case: which of its tag values and where, how often a stack's own tag, and whether
+     * the resource of the case has those of its stack.
+     */
+    private record Held(Map<String, Set<String>> values, int systemTags, boolean own) { }
 
     static IntStream parts() {
         return IntStream.range(0, PARTS);
@@ -198,38 +208,64 @@ class CloudFormationTagUpdateTest {
         Map<String, String> first = tags("Kept", value + "kept", "Changed", value + "old",
                 "Dropped", value + "dropped");
         Map<String, String> second = tags("Kept", value + "kept", "Changed", value + "new", "Added", value + "added");
+        String stackTag = value + "stack";
         String step = "create";
         try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
             try {
                 String template = template(type, one, stack, step, first, false);
                 int before = held(value).systemTags();
                 client.createStack(request -> request.stackName(stack).templateBody(template)
-                        .tags(tag -> tag.key("Stack").value(value + "stack")));
+                        .tags(tag -> tag.key("Stack").value(stackTag)));
                 CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
                 Held created = held(value);
-                compare(type, step, first, created, created, 0, found);
+                compare(type, step, first, stackTag, created, created, 0, found);
                 String resource = resource(client, stack);
                 step = "change";
                 CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, second, false), "UPDATE_COMPLETE");
-                compare(type, step, second, held(value), created, created.systemTags() - before, found);
+                compare(type, step, second, stackTag, held(value), created, created.systemTags() - before, found);
                 if (!resource.equals(resource(client, stack)) && !tagsReplace(type)) {
                     found.add(new Gap(type, step, "replaced", ""));
                 }
-                if (!rollbackPolicies().getOrDefault(type, "").startsWith("none")) {
+                boolean rollsBack = !rollbackPolicies().getOrDefault(type, "").startsWith("none");
+                if (rollsBack) {
                     step = "rollback";
                     CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, Map.of(), true),
                             "UPDATE_ROLLBACK_COMPLETE");
-                    compare(type, step, second, held(value), created, created.systemTags() - before, found);
+                    compare(type, step, second, stackTag, held(value), created, created.systemTags() - before, found);
                 }
                 step = "drop";
                 CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, Map.of(), false),
                         "UPDATE_COMPLETE");
-                compare(type, step, Map.of(), held(value), created, created.systemTags() - before, found);
+                compare(type, step, Map.of(), stackTag, held(value), created, created.systemTags() - before, found);
+
+                resource = resource(client, stack);
+                step = "stack tag";
+                updateTheTagOfTheStack(client, stack, template(type, one, stack, "drop", Map.of(), false),
+                        value + "next", "UPDATE_COMPLETE");
+                String next = CfnHandlerPermissions.tags(type).filter(Tags::update).isPresent()
+                        ? value + "next" : stackTag;
+                compare(type, step, Map.of(), next, held(value), created, created.systemTags() - before, found);
+                if (rollsBack) {
+                    step = "stack tag rollback";
+                    updateTheTagOfTheStack(client, stack, template(type, one, stack, "drop", Map.of(), true),
+                            value + "failed", "UPDATE_ROLLBACK_COMPLETE");
+                    compare(type, step, Map.of(), next, held(value), created, created.systemTags() - before, found);
+                }
+                if (!resource.equals(resource(client, stack))) {
+                    found.add(new Gap(type, step, "replaced", ""));
+                }
             } catch (RuntimeException | AssertionError failure) {
                 found.add(new Gap(type, step, "failed: " + failure.getMessage().replaceAll("\\s+", " ")
                         + failures(client, stack), ""));
             }
         }
+    }
+
+    private static void updateTheTagOfTheStack(CloudFormationClient client, String stack, String template, String value,
+                                               String expectedStatus) {
+        client.updateStack(request -> request.stackName(stack).templateBody(template)
+                .tags(tag -> tag.key("Stack").value(value)));
+        CfnStackWaits.awaitStatus(client, stack, expectedStatus);
     }
 
     private static String resource(CloudFormationClient client, String stack) {
@@ -275,15 +311,21 @@ class CloudFormationTagUpdateTest {
         return tags;
     }
 
-    /** Adds what {@code held} has too much and too little of {@code wanted}, and of what the stack gave of its own. */
-    private static void compare(String type, String step, Map<String, String> wanted, Held held, Held created,
-                                int systemTags, List<Gap> found) {
+    /**
+     * Adds what {@code held} has too much and too little of {@code wanted}, of the tag with the value {@code stackTag}
+     * and of what the stack gave of its own.
+     */
+    private static void compare(String type, String step, Map<String, String> wanted, String stackTag, Held held,
+                                Held created, int systemTags, List<Gap> found) {
         Map<String, Set<String>> values = new TreeMap<>(held.values());
-        Set<String> ofStack = values.remove("stack");
-        if (ofStack == null && created.values().containsKey("stack")) {
-            found.add(new Gap(type, step, "missing: stack", ""));
+        List<String> given = new ArrayList<>(wanted.values());
+        if (CfnStackTags.reaches(type)) {
+            given.add(stackTag);
+        } else {
+            // The resources a case makes beside it may have the tag.
+            values.remove(stackTag.replaceFirst("^v\\d+", ""));
         }
-        for (String value : wanted.values()) {
+        for (String value : given) {
             String name = value.replaceFirst("^v\\d+", "");
             if (values.remove(name) == null) {
                 found.add(new Gap(type, step, "missing: " + name, ""));
@@ -295,6 +337,9 @@ class CloudFormationTagUpdateTest {
                 found.add(new Gap(type, step, "left: " + name + " in " + places, ""));
             }
         });
+        if (held.own() != CfnStackTags.hasOwn(type)) {
+            found.add(new Gap(type, step, held.own() ? "own tags of the stack" : "no own tags of the stack", ""));
+        }
         if (held.systemTags() - created.systemTags() != 0) {
             found.add(new Gap(type, step, "system tags: " + systemTags + " after the create, "
                     + (systemTags + held.systemTags() - created.systemTags()) + " now", ""));
@@ -358,10 +403,12 @@ class CloudFormationTagUpdateTest {
         return list;
     }
 
+    /** What the storage holds of the case whose tag values begin with {@code value}, "v" and its number. */
     private Held held(String value) throws IOException {
-        Pattern values = Pattern.compile("\\b" + value + "(kept|old|dropped|new|added|stack)\\b");
+        Pattern values = Pattern.compile("\\b" + value + "(kept|old|dropped|new|added|stack|next|failed)\\b");
         Map<String, Set<String>> held = new TreeMap<>();
         int systemTags = 0;
+        boolean own = false;
         Path folder = Path.of(storage);
         for (Path path : CloudFormationUpdateAuditTest.storedFiles(folder)) {
             String store = CloudFormationUpdateAuditTest.storeName(folder.relativize(path));
@@ -374,12 +421,26 @@ class CloudFormationTagUpdateTest {
             } catch (NoSuchFileException gone) {
                 continue;
             }
-            systemTags += text.split(Pattern.quote(SYSTEM_TAG), -1).length - 1;
+            int inStore = text.split(Pattern.quote(SYSTEM_TAG), -1).length - 1;
+            systemTags += CHANGED.matcher(store).matches() ? inStore - MAPPER.readTree(text).size() : inStore;
+            own = own || inStore > 0 && hasOwn(MAPPER.readTree(text), "tags" + value.substring(1));
             if (values.matcher(text).find()) {
                 collect(MAPPER.readTree(text), store, values, held);
             }
         }
-        return new Held(held, systemTags);
+        return new Held(held, systemTags, own);
+    }
+
+    /** Whether the tags of the resource R of {@code stack} are in {@code node}, as a map or as a list of pairs. */
+    private static boolean hasOwn(JsonNode node, String stack) {
+        return has(node, SYSTEM_TAG, stack) && has(node, "aws:cloudformation:logical-id", "R")
+                || node.valueStream().anyMatch(value -> value.isContainer() && hasOwn(value, stack));
+    }
+
+    private static boolean has(JsonNode tags, String key, String value) {
+        return tags.isObject() ? value.equals(tags.path(key).asString(""))
+                : tags.valueStream().anyMatch(tag -> tag.isObject() && tag.valueStream()
+                        .map(member -> member.asString("")).collect(Collectors.toSet()).containsAll(Set.of(key, value)));
     }
 
     /** Adds to {@code held} where the texts in {@code node} have one of {@code values}. */

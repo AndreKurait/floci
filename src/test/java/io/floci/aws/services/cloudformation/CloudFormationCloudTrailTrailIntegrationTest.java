@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudtrail.model.InsightSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
@@ -126,13 +127,13 @@ class CloudFormationCloudTrailTrailIntegrationTest {
         assertEquals("alias/trail-key", created.kmsKeyId());
         assertEquals(logGroup, created.cloudWatchLogsLogGroupArn());
         assertEquals(role, created.cloudWatchLogsRoleArn());
-        assertEquals(Map.of("team", "a", "env", "dev"), trails.listTags(created.trailArn()));
+        assertEquals(Map.of("team", "a", "env", "dev"), StackTags.others(trails.listTags(created.trailArn())));
 
         deploy("UpdateStack", name, trailTemplate(name, "bucket-a", settings.replace("alias/trail-key", "alias/other-key")
                 .replace("\"dev\"", "\"prod\"")), "UPDATE_COMPLETE");
         Trail changed = trails.getTrail(REGION, name);
         assertEquals("alias/other-key", changed.kmsKeyId());
-        assertEquals(Map.of("team", "a", "env", "prod"), trails.listTags(changed.trailArn()));
+        assertEquals(Map.of("team", "a", "env", "prod"), StackTags.others(trails.listTags(changed.trailArn())));
 
         deploy("UpdateStack", name, trailTemplate(name, "bucket-a", ""), "UPDATE_COMPLETE");
         Trail cleared = trails.getTrail(REGION, name);

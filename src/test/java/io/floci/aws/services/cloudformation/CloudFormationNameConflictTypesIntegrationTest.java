@@ -8,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Capability;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -15,7 +16,10 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** Every type whose names are looked up before a stack is provisioned finds the one an earlier stack made. */
+/**
+ * Every type whose names are looked up before a stack is provisioned finds the one an earlier stack made, and its
+ * service refuses that name where the lookup is off.
+ */
 @QuarkusTest
 class CloudFormationNameConflictTypesIntegrationTest {
 
@@ -122,7 +126,7 @@ class CloudFormationNameConflictTypesIntegrationTest {
                 new Named("AWS::ElastiCache::User", "{S}", "'UserId': '{S}', 'UserName': 'app', 'Engine': 'redis',"
                         + " 'AccessString': 'off -@all', 'NoPasswordRequired': true"),
                 new Named("AWS::ElastiCache::UserGroup", "{S}", "'UserGroupId': '{S}', 'Engine': 'redis', 'UserIds':"
-                        + " [{'Ref': 'User'}]", "'User': {'Type': 'AWS::ElastiCache::User', 'Properties': {'UserId':"
+                        + " ['{S}-default']", "'User': {'Type': 'AWS::ElastiCache::User', 'Properties': {'UserId':"
                         + " '{S}-default', 'UserName': 'default', 'Engine': 'redis', 'AccessString': 'off -@all',"
                         + " 'NoPasswordRequired': true}}"),
                 new Named("AWS::ElastiCache::SubnetGroup", "{S}", "'CacheSubnetGroupName': '{S}', 'Description': 'd',"
@@ -147,16 +151,19 @@ class CloudFormationNameConflictTypesIntegrationTest {
     void aSecondStackOfTheTemplateIsRefused(Named named) {
         CloudFormationClient cfn = fixture.client(CloudFormationClient.builder());
         String name = fixture.name();
-        String needed = Stream.of(named.needed()).map(one -> one + ", ").collect(Collectors.joining());
-        String after = Stream.of(named.needed()).map(one -> one.substring(0, one.indexOf(':')))
-                .collect(Collectors.joining(", "));
-        String template = ("{'Resources': {" + needed + "'Named': {'Type': '" + named.type() + "', 'DependsOn': ["
-                + after + "], 'Properties': {" + named.properties() + "}}}}")
-                .replace("{S}", name).replace('\'', '"');
+        String template = template(named, name, List.of(named.needed()));
         String second = name + "-second";
+        String unvalidated = name + "-unvalidated";
         try {
-            create(cfn, name, template, "CREATE_COMPLETE");
-            create(cfn, second, template, "ROLLBACK_COMPLETE");
+            create(cfn, name, template, false, "CREATE_COMPLETE");
+            create(cfn, unvalidated, template(named, name, Stream.of(named.needed())
+                    .filter(one -> !one.contains("{S}")).toList()), true, "ROLLBACK_COMPLETE");
+            assertEquals(List.of("Named"), cfn.describeStackEvents(request -> request.stackName(unvalidated))
+                    .stackEvents().stream().filter(event -> "CREATE_FAILED".equals(event.resourceStatusAsString()))
+                    .map(StackEvent::logicalResourceId).toList());
+            // Its rollback and its delete leave what the first stack made, which the second one still finds.
+            CfnStackWaits.deleteStack(unvalidated);
+            create(cfn, second, template, false, "ROLLBACK_COMPLETE");
 
             assertEquals(List.of("Named NAME_CONFLICT_VALIDATION Resource of type '" + named.type()
                             + "' with identifier '" + named.identifier().replace("{S}", name) + "' already exists."),
@@ -166,13 +173,22 @@ class CloudFormationNameConflictTypesIntegrationTest {
                             .map(event -> event.logicalResourceId() + " " + event.validationName() + " "
                                     + event.validationStatusReason()).toList());
         } finally {
+            CfnStackWaits.deleteStack(unvalidated);
             CfnStackWaits.deleteStack(second);
             CfnStackWaits.deleteStack(name);
         }
     }
 
-    private static void create(CloudFormationClient cfn, String stack, String template, String status) {
-        cfn.createStack(request -> request.stackName(stack).templateBody(template)
+    private static String template(Named named, String name, List<String> needed) {
+        String first = needed.stream().map(one -> one + ", ").collect(Collectors.joining());
+        String after = needed.stream().map(one -> one.substring(0, one.indexOf(':'))).collect(Collectors.joining(", "));
+        return ("{'Resources': {" + first + "'Named': {'Type': '" + named.type() + "', 'DependsOn': [" + after
+                + "], 'Properties': {" + named.properties() + "}}}}").replace("{S}", name).replace('\'', '"');
+    }
+
+    private static void create(CloudFormationClient cfn, String stack, String template, boolean unvalidated,
+                               String status) {
+        cfn.createStack(request -> request.stackName(stack).templateBody(template).disableValidation(unvalidated)
                 .capabilities(Capability.CAPABILITY_NAMED_IAM));
         CfnStackWaits.awaitStatus(cfn, stack, status);
     }

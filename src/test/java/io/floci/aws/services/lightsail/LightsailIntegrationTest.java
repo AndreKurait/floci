@@ -9,6 +9,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
@@ -142,6 +143,7 @@ class LightsailIntegrationTest {
                 .statusCode(200)
                 .body("disk.name", equalTo("web-data"))
                 .body("disk.attachedTo", equalTo("web-a"))
+                .body("disk.path", equalTo("/dev/xvdf"))
                 .body("disk.isAttached", equalTo(true));
 
         given()
@@ -197,6 +199,19 @@ class LightsailIntegrationTest {
                 .statusCode(200)
                 .body("operations", hasSize(2))
                 .body("operations[0].id", notNullValue());
+    }
+
+    private static void assertDiskHasNoPath(String disk) {
+        given()
+                .header("X-Amz-Target", TARGET_PREFIX + "GetDisk")
+                .contentType(CONTENT_TYPE)
+                .body("{\"diskName\": \"" + disk + "\"}")
+        .when()
+                .post("/")
+        .then()
+                .statusCode(200)
+                .body("disk.isAttached", equalTo(false))
+                .body("disk", not(hasKey("path")));
     }
 
     @Test
@@ -365,6 +380,7 @@ class LightsailIntegrationTest {
                 .post("/")
         .then()
                 .statusCode(200);
+        assertDiskHasNoPath("review-data");
 
         given()
                 .header("X-Amz-Target", TARGET_PREFIX + "AttachDisk")
@@ -417,6 +433,7 @@ class LightsailIntegrationTest {
                 .post("/")
         .then()
                 .statusCode(200);
+        assertDiskHasNoPath("review-data");
 
         given()
                 .header("X-Amz-Target", TARGET_PREFIX + "DetachDisk")

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -108,7 +109,7 @@ class CloudFormationVpcEndpointIntegrationTest {
             assertEquals("dualstack", changed.dnsOptions().dnsRecordIpTypeAsString());
             assertTrue(changed.policyDocument().contains("Deny"), changed.policyDocument());
             assertFalse(changed.privateDnsEnabled());
-            assertEquals(2, changed.tags().size(), changed.tags()::toString);
+            assertEquals(2, StackTags.others(changed.tags(), Tag::key).size(), changed.tags()::toString);
 
             CfnStackWaits.updateStack(cfn, stack, inPlace(bare, ""), "UPDATE_COMPLETE");
             VpcEndpoint back = endpoint(cfn, ec2, stack);

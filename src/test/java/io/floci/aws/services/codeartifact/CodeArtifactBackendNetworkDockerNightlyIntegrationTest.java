@@ -10,9 +10,11 @@ import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.core.docker.ContainerDetector;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -65,8 +68,15 @@ class CodeArtifactBackendNetworkDockerNightlyIntegrationTest {
     @ConfigProperty(name = "floci.services.codeartifact.pypi-image")
     String image;
 
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private int previousPort;
+
+    @TestHTTPResource("/")
+    URI baseUri;
+
     @BeforeAll
     void startTheSidecarThroughFloci() {
+        previousPort = ClassFixturePort.pin(baseUri);
         SidecarContainersProfile.requireDockerAndImage("floci.services.codeartifact.pypi-image");
         // In a container the network is internal and publishes nothing; the nightly runner runs Floci natively.
         assumeFalse(containerDetector.isRunningInContainer(), "checks the native layout");
@@ -87,8 +97,12 @@ class CodeArtifactBackendNetworkDockerNightlyIntegrationTest {
 
     @AfterAll
     void deleteRepositoryAndDomain() {
-        given().header("Authorization", AUTH).delete("/v1/repository?domain=" + DOMAIN + "&repository=" + REPO);
-        given().header("Authorization", AUTH).delete("/v1/domain?domain=" + DOMAIN);
+        try {
+            given().header("Authorization", AUTH).delete("/v1/repository?domain=" + DOMAIN + "&repository=" + REPO);
+            given().header("Authorization", AUTH).delete("/v1/domain?domain=" + DOMAIN);
+        } finally {
+            ClassFixturePort.restore(previousPort);
+        }
     }
 
     @Test

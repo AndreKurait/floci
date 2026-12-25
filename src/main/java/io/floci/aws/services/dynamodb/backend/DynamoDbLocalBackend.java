@@ -645,23 +645,17 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 text(description, "AttributeName"));
     }
 
+    // DynamoDB Local has no continuous backups, so recovery is always off here.
     @Override
     public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
-        JsonNode description = call(scope, "DescribeContinuousBackups", body(tableName))
-                .path("ContinuousBackupsDescription").path("PointInTimeRecoveryDescription");
-        boolean enabled = "ENABLED".equals(text(description, "PointInTimeRecoveryStatus"));
-        JsonNode period = description.path("RecoveryPeriodInDays");
-        return new PointInTimeRecovery(enabled, enabled && period.isNumber() ? period.asInt() : null);
+        return new PointInTimeRecovery(false, null);
     }
 
     @Override
     public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays) {
-        ObjectNode body = body(tableName);
-        ObjectNode spec = body.putObject("PointInTimeRecoverySpecification").put("PointInTimeRecoveryEnabled", enabled);
-        if (enabled && recoveryPeriodInDays != null) {
-            spec.put("RecoveryPeriodInDays", recoveryPeriodInDays);
+        if (enabled) {
+            LOG.warnv("DynamoDB Local has no point-in-time recovery, leaving it off for table {0}", tableName);
         }
-        call(scope, "UpdateContinuousBackups", body);
     }
 
     @Override

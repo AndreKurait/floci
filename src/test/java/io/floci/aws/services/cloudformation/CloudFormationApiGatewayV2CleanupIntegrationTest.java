@@ -13,9 +13,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -62,8 +63,9 @@ class CloudFormationApiGatewayV2CleanupIntegrationTest {
         }
     }
 
+    /** The API is back as it was only without the route, which would go on serving requests. */
     @Test
-    void failedUpdatePersistsOwnershipOfAReplacementThatCleanupCouldNotDelete() {
+    void theRollbackFailsUntilARouteOfTheFailedUpdateIsGoneAsItStillServes() {
         String suffix = Long.toString(System.nanoTime(), 36);
         stackName = "http-api-cleanup-" + suffix;
         String apiName = "http-api-cleanup-" + suffix;
@@ -74,6 +76,7 @@ class CloudFormationApiGatewayV2CleanupIntegrationTest {
         String oldRouteId = apiGatewayV2Service.findRouteByKey(REGION, apiId, "GET /before").getRouteId();
 
         AtomicReference<String> survivingRouteId = new AtomicReference<>();
+        AtomicBoolean deletable = new AtomicBoolean();
         doAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = invocation.getArgument(2);
@@ -88,20 +91,31 @@ class CloudFormationApiGatewayV2CleanupIntegrationTest {
         }).when(apiGatewayV2Service).createRoute(eq(REGION), eq(apiId), anyMap());
         doAnswer(invocation -> {
             String routeId = invocation.getArgument(2);
-            if (routeId.equals(survivingRouteId.get())) {
+            if (routeId.equals(survivingRouteId.get()) && !deletable.get()) {
                 throw new AwsException("InternalFailure", "simulated cleanup failure", 500);
             }
             return invocation.callRealMethod();
         }).when(apiGatewayV2Service).deleteRoute(eq(REGION), eq(apiId), anyString());
 
         updateStack(httpApiTemplate(apiName, List.of("/survivor", "/fail")));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
 
-        StackResource persisted = cloudFormationService.describeStacks(stackName, REGION)
-                .getFirst().getResources().get("HttpApi");
-        assertEquals("CREATE_COMPLETE", persisted.getStatus());
-        assertTrue(Arrays.asList(persisted.getAttributes().get(ROUTE_IDS_ATTR).split(","))
-                .containsAll(List.of(oldRouteId, survivingRouteId.get())));
+        StackResource api = api();
+        assertEquals("UPDATE_FAILED", api.getStatus());
+        assertTrue(api.getStatusReason().contains("simulated cleanup failure"), api.getStatusReason());
+        assertTrue(bodyRouteIds(api).containsAll(List.of(oldRouteId, survivingRouteId.get())));
+        assertEquals(Set.of("GET /before", "GET /survivor"), routeKeys(apiId));
+
+        continueUpdateRollback();
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
+        assertEquals(Set.of("GET /before", "GET /survivor"), routeKeys(apiId));
+
+        deletable.set(true);
+        continueUpdateRollback();
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of("GET /before"), routeKeys(apiId));
+        assertEquals(oldRouteId, apiGatewayV2Service.findRouteByKey(REGION, apiId, "GET /before").getRouteId());
+        assertEquals(List.of(oldRouteId), bodyRouteIds(api()));
     }
 
     @Test
@@ -138,17 +152,9 @@ class CloudFormationApiGatewayV2CleanupIntegrationTest {
 
         // With the other route out of the way the next rollback puts the first one back.
         apiGatewayV2Service.deleteRoute(REGION, apiId, independentRouteId.get());
-        given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "ContinueUpdateRollback")
-                .formParam("StackName", stackName)
-        .when()
-                .post("/")
-        .then()
-                .statusCode(200);
+        continueUpdateRollback();
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-        assertEquals(List.of("GET /before"), apiGatewayV2Service.getRoutes(REGION, apiId).stream()
-                .map(Route::getRouteKey).toList());
+        assertEquals(Set.of("GET /before"), routeKeys(apiId));
         assertEquals(oldRouteId, apiGatewayV2Service.findRouteByKey(REGION, apiId, "GET /before").getRouteId());
     }
 
@@ -174,6 +180,30 @@ class CloudFormationApiGatewayV2CleanupIntegrationTest {
                 .post("/")
         .then()
                 .statusCode(200);
+    }
+
+    private void continueUpdateRollback() {
+        given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ContinueUpdateRollback")
+                .formParam("StackName", stackName)
+        .when()
+                .post("/")
+        .then()
+                .statusCode(200);
+    }
+
+    private StackResource api() {
+        return cloudFormationService.describeStacks(stackName, REGION).getFirst().getResources().get("HttpApi");
+    }
+
+    private static List<String> bodyRouteIds(StackResource api) {
+        return List.of(api.getAttributes().get(ROUTE_IDS_ATTR).split(","));
+    }
+
+    private Set<String> routeKeys(String apiId) {
+        return apiGatewayV2Service.getRoutes(REGION, apiId).stream().map(Route::getRouteKey)
+                .collect(Collectors.toSet());
     }
 
     private static String apiIdForName(String apiName) {

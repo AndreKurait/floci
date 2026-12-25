@@ -190,6 +190,45 @@ class LambdaResourcePolicyCfnProvisionerTest {
         verify(lambda, times(0)).deleteResourcePolicy(REGION, OTHER_FN_ARN);
     }
 
+    /** The other function's own policy is not back then, which is more than a new policy that stays. */
+    @Test
+    void aPolicyThatIsNotPutBackOnTheNewTargetFailsTheRollback() {
+        when(lambda.getPolicy(REGION, OTHER_FN_ARN, null)).thenReturn(Map.of("policy", policyDoc("Existing")));
+        when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN)
+                .thenThrow(new AwsException("ServiceException", "boom", 500));
+        StackResource resource = movedToTheOtherFunction();
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+
+        assertNull(ReplacementCleanup.undeletedByRollback(resource));
+        verify(lambda, never()).deleteResourcePolicy(REGION, OTHER_FN_ARN);
+    }
+
+    @Test
+    void aNewPolicyThatCannotBeDeletedIsLeftToTheCleanup() {
+        when(lambda.getPolicy(REGION, OTHER_FN_ARN, null))
+                .thenThrow(new AwsException("ResourceNotFoundException", "none", 404));
+        when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN);
+        doThrow(new AwsException("ServiceException", "boom", 500))
+                .when(lambda).deleteResourcePolicy(REGION, OTHER_FN_ARN);
+        StackResource resource = movedToTheOtherFunction();
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+
+        assertEquals(OTHER_FN_ARN, ReplacementCleanup.undeletedByRollback(resource));
+        assertEquals(FN_ARN, resource.getPhysicalId());
+        ProvisionContexts.assertLeftToTheCleanup(resource, OTHER_FN_ARN);
+    }
+
+    private StackResource movedToTheOtherFunction() {
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ProvisionContext ctx = updateCtx(FN_ARN, props(FN_ARN, policyDoc("Stmt1")));
+        provisioner.provision(resource, props(OTHER_FN_ARN, policyDoc("Replaced", OTHER_FN_ARN)), ctx);
+        ReplacementCleanup.record(resource, ctx, Map.of());
+        return resource;
+    }
+
     /** A target deleted outside the stack does not fail the delete (measured on AWS: D2). */
     @Test
     void deleteToleratesNotFoundAndPropagatesOtherErrors() {

@@ -99,6 +99,10 @@ public interface DynamoDbTableAccess {
     /** A table's point-in-time recovery, as DescribeContinuousBackups reports it; the period is null while it is off. */
     PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName);
 
+    /**
+     * Turns point-in-time recovery on or off, as UpdateContinuousBackups does. A null
+     * {@code recoveryPeriodInDays} keeps the period of a table that already has recovery on.
+     */
     void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays);
 
     /** The resource-based policy attached to the table, empty when it has none. */

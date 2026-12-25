@@ -1631,9 +1631,14 @@ public class AutoScalingService implements PassedRoleLookup {
         });
     }
 
+    /**
+     * The grace period covers members in service. One in standby still has the time it last came into service, and a
+     * mark set there waits for its return. A member stored without that time counts as past the period.
+     */
     private boolean inGracePeriod(AutoScalingGroup asg, AsgInstance instance) {
         Instant since = instance.getInServiceSince();
-        return since != null && clock.instant().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
+        return "InService".equals(instance.getLifecycleState()) && since != null
+                && clock.instant().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
     }
 
     /**

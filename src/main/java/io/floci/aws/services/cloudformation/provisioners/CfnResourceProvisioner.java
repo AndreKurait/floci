@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
@@ -253,6 +254,14 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Whether two resources of one type and physical ID are one entity. The default takes them for two where their
+     * templates name another parent, such as the user pool of a group.
+     */
+    default boolean isSameEntity(StackResource one, StackResource other) {
+        return CfnHandlerAccess.mayNameOneEntity(one, other);
+    }
+
+    /**
      * Whether another of {@code stackResources}, the stack's resources as they are now, still
      * declares what this one made. The stack then drops the resource without deleting anything.
      * Asked for each resource a stack deletes, so only a type that looks at the others has them copied.
@@ -302,6 +311,11 @@ public interface CfnResourceProvisioner {
      */
     default boolean undoTakeover(StackResource resource, String region) {
         return false;
+    }
+
+    /** The attribute that has what a create found and changed, until its rollback puts that back. */
+    default String takeoverRecord() {
+        return CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR;
     }
 
     /**

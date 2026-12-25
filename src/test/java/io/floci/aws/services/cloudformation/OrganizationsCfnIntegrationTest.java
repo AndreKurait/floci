@@ -344,8 +344,8 @@ class OrganizationsCfnIntegrationTest {
         // Tags on the OU came through the template.
         organizations("ListTagsForResource", "{\"ResourceId\":\"" + ouId + "\"}")
                 .then().statusCode(200)
-                .body("Tags[0].Key", equalTo("env"))
-                .body("Tags[0].Value", equalTo("test"));
+                .body("Tags.find { !it.Key.startsWith('aws:') }.Key", equalTo("env"))
+                .body("Tags.find { !it.Key.startsWith('aws:') }.Value", equalTo("test"));
 
         organizations("DescribeResourcePolicy", "{}")
                 .then().statusCode(200)
@@ -386,9 +386,9 @@ class OrganizationsCfnIntegrationTest {
         organizations("ListTagsForResource",
                 "{\"ResourceId\":\"" + output(describeStacks(), "ResourcePolicyId") + "\"}")
                 .then().statusCode(200)
-                .body("Tags", hasSize(1))
-                .body("Tags[0].Key", equalTo("owner"))
-                .body("Tags[0].Value", equalTo("platform"));
+                .body("Tags.findAll { !it.Key.startsWith('aws:') }", hasSize(1))
+                .body("Tags.find { !it.Key.startsWith('aws:') }.Key", equalTo("owner"))
+                .body("Tags.find { !it.Key.startsWith('aws:') }.Value", equalTo("platform"));
     }
 
     @Test

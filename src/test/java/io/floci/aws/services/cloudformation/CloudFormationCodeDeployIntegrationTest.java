@@ -154,8 +154,7 @@ class CloudFormationCodeDeployIntegrationTest {
         assertEquals(null, after.ec2TagSet());
         assertEquals("CodeDeployDefault.HalfAtATime", after.deploymentConfigName());
         assertEquals("IGNORE", after.outdatedInstancesStrategyAsString());
-        assertTrue(deployments.listTagsForResource(request -> request.resourceArn(groupArn(original)))
-                .tags().isEmpty());
+        assertEquals(List.of(), tagValues(deployments, groupArn(original)));
     }
 
     @Test
@@ -174,11 +173,9 @@ class CloudFormationCodeDeployIntegrationTest {
         DeploymentGroupInfo restored = group(deployments, original);
         assertEquals(groupId, restored.deploymentGroupId());
         assertEquals("CodeDeployDefault.AllAtOnce", restored.deploymentConfigName());
-        assertEquals("before", deployments.listTagsForResource(request -> request
-                .resourceArn(groupArn(original))).tags().getFirst().value());
-        assertEquals("before", deployments.listTagsForResource(request -> request.resourceArn(
-                "arn:aws:codedeploy:us-east-1:" + account + ":application:" + original.get("Application")))
-                .tags().getFirst().value());
+        assertEquals(List.of("before"), tagValues(deployments, groupArn(original)));
+        assertEquals(List.of("before"), tagValues(deployments,
+                "arn:aws:codedeploy:us-east-1:" + account + ":application:" + original.get("Application")));
     }
 
     @Test
@@ -319,9 +316,14 @@ class CloudFormationCodeDeployIntegrationTest {
         create(template);
         Map<String, String> current = outputs(cfn);
         assertNotEquals(originalGroup, group(deployments, current).deploymentGroupId());
-        assertTrue(deployments.listTagsForResource(request -> request.resourceArn(groupArn(current))).tags().isEmpty());
-        assertTrue(deployments.listTagsForResource(request -> request.resourceArn(
-                "arn:aws:codedeploy:us-east-1:" + account + ":application:" + stack)).tags().isEmpty());
+        assertEquals(List.of(), tagValues(deployments, groupArn(current)));
+        assertEquals(List.of(), tagValues(deployments,
+                "arn:aws:codedeploy:us-east-1:" + account + ":application:" + stack));
+    }
+
+    private static List<String> tagValues(CodeDeployClient deployments, String arn) {
+        return deployments.listTagsForResource(request -> request.resourceArn(arn)).tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:")).map(tag -> tag.value()).toList();
     }
 
     private ObjectNode template() throws JacksonException {

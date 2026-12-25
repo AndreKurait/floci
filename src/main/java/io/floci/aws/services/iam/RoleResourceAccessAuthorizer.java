@@ -397,7 +397,7 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * The {@code iam:PassRole} check of each role the request passes, for a call whose own action is not checked
+     * The check of each role and network connector the request passes, for a call whose own action is not checked
      * ({@link RequestChecks#ofPassedRoles}), to decide with {@link #passedRolesRefusalAs}.
      */
     public List<RequestChecks.Check> passedRoles(String operation, SentRequest request, String partition,

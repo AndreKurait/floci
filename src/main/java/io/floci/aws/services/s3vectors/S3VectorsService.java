@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
@@ -606,7 +607,7 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     private void validateTagCount(Map<String, String> tags) {
-        String violation = SmithyValidationErrors.sizeOutOfRange("tags", tags.size(), 0, 50);
+        String violation = SmithyValidationErrors.sizeOutOfRange("tags", SystemTags.counted(tags), 0, 50);
         if (violation != null) {
             throw SmithyValidationErrors.validationException(violation);
         }
@@ -629,7 +630,7 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     private static Optional<String> reservedTagKeyViolation(String key, String path) {
-        if (!ReservedTagKeys.isReserved(key)) {
+        if (!ReservedTagKeys.isReserved(key) || SystemTags.given(key)) {
             return Optional.empty();
         }
         return Optional.of(SmithyValidationErrors.Violations.QUOTED

@@ -595,7 +595,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
-    void restApiUpdateListsARecreatedApiItCannotDeleteAndReportsTheRollbackFailure() throws Exception {
+    void restApiUpdateLeavesARecreatedApiThatItCannotDeleteToTheCleanup() throws Exception {
         when(api.getRestApi("us-east-1", "api-1"))
                 .thenThrow(new AwsException("NotFoundException", "Invalid API id specified", 404));
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-2", "shop", null, "REGIONAL"));
@@ -613,9 +613,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertEquals("BadRequestException", failure.getErrorCode());
         assertEquals(1, failure.getSuppressed().length);
-        assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "").contains("api-2"));
-        // Listed for the next cleanup, which the resource the engine restores inherits.
-        assertTrue(r.getAttributes().getOrDefault(CfnRollback.REPLACEMENT_CLEANUP_ATTR, "").contains("\"api-2\""));
+        ProvisionContexts.assertLeftToTheCleanup(r, "api-2");
     }
 
     @Test

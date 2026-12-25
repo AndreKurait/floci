@@ -20,15 +20,14 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
 
 /**
- * A nested stack the template no longer names, left by a rollback that skipped it, still holds a
- * subnet its child created in a VPC the parent passed it, so DeleteStack has to delete it before
- * that VPC, though only the parameters it passed its child say what it uses.
+ * A nested stack the template no longer names, left by a rollback that could not delete it, still
+ * holds a subnet its child created in a VPC the parent passed it, so DeleteStack has to delete it
+ * before that VPC, though only the parameters it passed its child say what it uses.
  */
 @QuarkusTest
 class CloudFormationNestedStackLeftoverIntegrationTest {
@@ -60,7 +59,7 @@ class CloudFormationNestedStackLeftoverIntegrationTest {
     }
 
     @Test
-    void deleteStackDeletesASkippedNestedStackBeforeTheVpcItPassedItsChild() {
+    void deleteStackDeletesALeftNestedStackBeforeTheVpcItPassedItsChild() {
         String stack = "nested-leftover-" + Long.toString(System.nanoTime(), 36);
         String bucket = stack + "-templates";
         given().when().put("/" + bucket).then().statusCode(200);
@@ -86,15 +85,13 @@ class CloudFormationNestedStackLeftoverIntegrationTest {
                                                  "GenerateSecretString": {"PasswordLength": 32}}}"""
                     .formatted(bucket, stack);
             request("UpdateStack", "StackName", stack, "TemplateBody", template(network)).statusCode(200);
-            String reason = CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED").reason();
-            assertTrue(reason.contains("Network"), reason);
-            failSubnetDeletes.set(false);
-
-            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH, "Network");
             CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+            failSubnetDeletes.set(false);
+            request("DescribeStackResource", "StackName", stack, "LogicalResourceId", "Network").statusCode(200)
+                    .body(containsString("<ResourceStatus>DELETE_FAILED</ResourceStatus>"));
             assertEquals(1, XmlParser.extractAll(ec2("DescribeSubnets", "Filter.1.Name", "vpc-id",
                     "Filter.1.Value.1", created.get("Vpc")).statusCode(200).extract().asString(), "subnetId")
-                    .size(), "the skipped nested stack's subnet is left in place");
+                    .size(), "the nested stack's subnet is left in place");
             // The VPC its definition named is kept for the leftover; the literal label names nothing.
             Map<String, String> kept = cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
                     .getResources().get("Network").getAttributes();

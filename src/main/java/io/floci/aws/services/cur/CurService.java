@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3DestinationValidation;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cur.model.ReportDefinition;
@@ -235,7 +236,7 @@ public class CurService {
     }
 
     private static void requireTagLimit(Map<String, String> tags) {
-        if (tags.size() > MAX_TAGS_PER_REPORT) {
+        if (SystemTags.counted(tags) > MAX_TAGS_PER_REPORT) {
             throw new AwsException("ValidationException",
                     "A report definition can have up to " + MAX_TAGS_PER_REPORT + " tags.", 400);
         }

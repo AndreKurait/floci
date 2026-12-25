@@ -49,6 +49,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -854,6 +855,29 @@ class BatchServiceTest {
                 {"computeEnvironment":"attached-ce"}
                 """)));
         assertEquals("ClientException", e.getErrorCode());
+    }
+
+    @Test
+    void restoreComputeEnvironmentTakesAwayWhatAnUpdateAdded() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        service.createComputeEnvironment(json("""
+                {"computeEnvironmentName":"restored","type":"MANAGED","context":"first",
+                 "computeResources":{"type":"EC2","maxvCpus":4}}
+                """), REGION);
+        JsonNode names = json("""
+                {"computeEnvironments":["restored"]}
+                """);
+        JsonNode before = service.describeComputeEnvironments(names).path("computeEnvironments").get(0);
+
+        service.updateComputeEnvironment(json("""
+                {"computeEnvironment":"restored","state":"DISABLED","serviceRole":"arn:aws:iam::000000000000:role/batch",
+                 "context":"second","unmanagedvCpus":4,"updatePolicy":{"terminateJobsOnUpdate":true},
+                 "ecsSettings":{"containerInsights":"ENABLED"},"computeResources":{"maxvCpus":8,"minvCpus":1}}
+                """));
+        assertNotEquals(before, service.describeComputeEnvironments(names).path("computeEnvironments").get(0));
+        service.restoreComputeEnvironment("restored", before);
+
+        assertEquals(before, service.describeComputeEnvironments(names).path("computeEnvironments").get(0));
     }
 
     @Test

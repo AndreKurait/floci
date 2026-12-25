@@ -67,13 +67,14 @@ class BedrockAgentCoreEndpointCfnUpdateRollbackRetryIntegrationTest {
             stackAction(stack, "UpdateStack", TEMPLATE.formatted("owner", "ml"));
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack);
             assertEquals("UPDATE_ROLLBACK_FAILED", state.status(), state.reason());
-            given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags", anEmptyMap());
+            given().when().get("/tags/{arn}", endpointArn).then().statusCode(200)
+                    .body("tags.findAll { !it.key.startsWith('aws:') }", anEmptyMap());
 
             CfnStackWaits.continueUpdateRollback(stack, null);
             state = CfnStackWaits.awaitTerminal(stack);
             assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
             given().when().get("/tags/{arn}", endpointArn).then().statusCode(200)
-                    .body("tags.size()", equalTo(1))
+                    .body("tags.findAll { !it.key.startsWith('aws:') }.size()", equalTo(1))
                     .body("tags.team", equalTo("agents"));
         } finally {
             deleteStack(stack);

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
@@ -14,6 +15,7 @@ import software.amazon.awssdk.services.ecr.model.Repository;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.StreamDescription;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import software.amazon.awssdk.services.secretsmanager.model.Tag;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
@@ -125,7 +127,8 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
         String described = template.replace("\"old\"", "\"new\"");
         deploy("UpdateStack", caller(STACKS_ONLY, allow("secretsmanager:UpdateSecret")), described, "UPDATE_COMPLETE");
         assertEquals("new", secrets.describeSecret(request -> request.secretId(name)).description());
-        assertEquals("blue", secrets.describeSecret(request -> request.secretId(name)).tags().getFirst().value());
+        assertEquals(List.of(Tag.builder().key("team").value("blue").build()), StackTags.others(
+                secrets.describeSecret(request -> request.secretId(name)).tags(), Tag::key));
         assertEquals("rotated", secrets.getSecretValue(request -> request.secretId(name)).secretString());
 
         secrets.updateSecret(request -> request.secretId(name).description("outside"));
@@ -174,7 +177,7 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
         String retagged = template.replace("\"red\"", "\"blue\"");
         deploy("UpdateStack", caller(STACKS_ONLY, allow("dsql:TagResource")), retagged, "UPDATE_COMPLETE");
         dsql().get(path).then().statusCode(200).body("deletionProtectionEnabled", equalTo(false))
-                .body("tags", equalTo(Map.of("team", "blue")));
+                .body("tags.findAll { !it.key.startsWith('aws:') }", equalTo(Map.of("team", "blue")));
         keepsItsPolicy(path);
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow("dsql:UpdateCluster")),

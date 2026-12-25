@@ -140,6 +140,7 @@ class CloudFormationFlowLogTagsIntegrationTest {
         Map<String, String> tags = new TreeMap<>();
         ec2.describeFlowLogs(request -> request.flowLogIds(flowLogId)).flowLogs().getFirst().tags()
                 .forEach(tag -> tags.put(tag.key(), tag.value()));
+        tags.keySet().removeIf(key -> key.startsWith("aws:"));
         return tags;
     }
 }
