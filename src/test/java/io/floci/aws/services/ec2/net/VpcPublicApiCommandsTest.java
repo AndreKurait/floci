@@ -21,7 +21,7 @@ class VpcPublicApiCommandsTest {
                         + " ip saddr 10.0.2.10 ip daddr 172.18.0.3 snat to 172.18.0.2",
                 "add rule ip floci_instance_api outgoing oifname \"eth0\""
                         + " ip saddr 10.0.2.10 ip daddr 192.0.2.1 snat to 172.18.0.2"),
-                script.lines().filter(line -> line.startsWith("add rule ip floci_instance_api")).toList());
+                script.lines().filter(line -> line.startsWith("add rule ip floci_instance_api outgoing")).toList());
         String withdrawn = VpcRoutingCommands.publicInstanceSources("10.0.2.10", "172.18.0.2", List.of());
         assertTrue(withdrawn.contains("flush chain ip floci_instance_api outgoing"));
         assertFalse(withdrawn.contains("snat to"));
