@@ -127,7 +127,7 @@
   },
   "LogGroup": {
     "type": "AWS::Logs::LogGroup",
-    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "a": {"DataProtectionPolicy": {"Name": "p", "Version": "2021-06-01", "Statement": [{"Sid": "a", "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/IpAddress"], "Operation": {"Audit": {"FindingsDestination": {}}}}, {"Sid": "r", "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/IpAddress"], "Operation": {"Deidentify": {"MaskConfig": {}}}}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"RetentionInDays": 7, "KmsKeyId": "@{KeyAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeletionProtectionEnabled": false, "FieldIndexPolicies": [{"Fields": ["RequestId"]}], "ResourcePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "delivery.logs.amazonaws.com"}, "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "*"}]}, "DataProtectionPolicy": {"Name": "p", "Version": "2021-06-01", "Statement": [{"Sid": "a", "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/EmailAddress"], "Operation": {"Audit": {"FindingsDestination": {}}}}, {"Sid": "r", "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/EmailAddress"], "Operation": {"Deidentify": {"MaskConfig": {}}}}]}}
   },
   "TaskDefinition": {

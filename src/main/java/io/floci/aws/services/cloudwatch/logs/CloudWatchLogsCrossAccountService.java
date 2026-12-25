@@ -40,8 +40,9 @@ public class CloudWatchLogsCrossAccountService {
             Pattern.DOTALL);
     private static final Pattern QUOTED_SELECTION_VALUE = Pattern.compile(
             "'(?:\\\\.|[^'\\\\])*'|\"(?:\\\\.|[^\"\\\\])*\"");
+    private static final String DATA_PROTECTION = "DATA_PROTECTION_POLICY";
     private static final Set<String> POLICY_TYPES = Set.of(
-            "DATA_PROTECTION_POLICY", "SUBSCRIPTION_FILTER_POLICY", "FIELD_INDEX_POLICY",
+            DATA_PROTECTION, "SUBSCRIPTION_FILTER_POLICY", "FIELD_INDEX_POLICY",
             "TRANSFORMER_POLICY", "METRIC_EXTRACTION_POLICY");
     private static final int DESTINATION_POLICY_MAX_BYTES = 5120;
     private static final int ACCOUNT_POLICY_MAX_CHARS = 30_720;
@@ -338,6 +339,16 @@ public class CloudWatchLogsCrossAccountService {
         return policy;
     }
 
+    /**
+     * The documents of the account's data protection policies in {@code region}, at most one, which every log group
+     * there has beside its own; {@code accountId} null is the calling account.
+     */
+    List<String> dataProtectionPolicies(String accountId, String region) {
+        String prefix = policyKey(region, DATA_PROTECTION, "");
+        return AccountAwareStorageBackend.scanInAccount(accountPolicies, accountId, key -> key.startsWith(prefix))
+                .stream().map(AccountPolicy::getPolicyDocument).toList();
+    }
+
     public synchronized void deleteAccountPolicy(String policyName, String policyType, String region) {
         deleteAccountPolicy(policyName, policyType, false, region);
     }
@@ -531,6 +542,10 @@ public class CloudWatchLogsCrossAccountService {
     }
 
     private void requirePolicyDocument(String value, String policyType) {
+        if (DATA_PROTECTION.equals(policyType)) {
+            DataProtectionPolicyDocument.requested(value);
+            return;
+        }
         JsonNode document = parseJson(value, "policyDocument", ACCOUNT_POLICY_MAX_CHARS, false);
         if ("TRANSFORMER_POLICY".equals(policyType)) {
             if (!document.isArray() && !document.isObject()) {

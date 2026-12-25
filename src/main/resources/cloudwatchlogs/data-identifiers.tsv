@@ -1,0 +1,112 @@
+# The managed data identifiers of a CloudWatch Logs data protection policy, by ID: one row for each form of the data.
+# <ID> <TAB> <check> <TAB> <RE2 expression> <TAB> <keywords, one of which has to be near the data, separated by ;>
+# IDs and keywords are those of the CloudWatch Logs User Guide, "Types of data that you can protect"; AWS publishes no
+# expressions, so these are Floci's. A - is no check or no keyword. A row of an ID alone is an identifier a policy may
+# name and Floci detects nothing for.
+Address
+AwsSecretKey	-	[A-Za-z0-9/+]{40}	aws_secret_access_key;credentials;secret access key;secret key;set-awscredential
+BankAccountNumber-DE	iban	DE[0-9]{2}(?: ?[0-9]{4}){4} ?[0-9]{2}	account code;account number;accountno#;accountnumber#;bban;customer account id;customer account number;customer bank account id;iban;bankleitzahl;geheimzahl;kartennummer;kontonummer;kreditkartennummer;sepa
+BankAccountNumber-ES	iban	ES[0-9]{2}(?: ?[0-9]{4}){5}	account code;account number;accountno#;accountnumber#;bban;customer account id;customer account number;customer bank account id;iban;código cuenta;código cuenta bancaria;cuenta cliente id;número cuenta bancaria cliente;número cuenta cliente
+BankAccountNumber-FR	iban	FR[0-9]{2}(?: ?[0-9A-Z]{4}){5} ?[0-9A-Z]{3}	account code;account number;accountno#;accountnumber#;bban;customer account id;customer account number;customer bank account id;iban;code bancaire;compte bancaire;numéro de compte
+BankAccountNumber-GB	iban	GB[0-9]{2} ?[A-Z]{4}(?: ?[0-9]{4}){3} ?[0-9]{2}	account code;account number;accountno#;accountnumber#;bban;customer account id;customer account number;customer bank account id;iban;sepa
+BankAccountNumber-IT	iban	IT[0-9]{2} ?[A-Z][0-9]{3}(?: ?[0-9A-Z]{4}){5} ?[0-9A-Z]{3}	account code;account number;accountno#;accountnumber#;bban;customer account id;customer account number;customer bank account id;iban;codice bancario;conto bancario;numero di conto
+BankAccountNumber-US	-	[0-9]{6,17}	bank account;bank acct;checking account;checking acct;deposit account;deposit acct;savings account;savings acct;chequing account;chequing acct
+CepCode-BR	-	[0-9]{5}-?[0-9]{3}	cep;código de endereçamento postal;codigo de endereçamento postal
+Cnpj-BR	-	[0-9]{2}\.?[0-9]{3}\.?[0-9]{3}/?[0-9]{4}-?[0-9]{2}	cadastro nacional da pessoa jurídica;cadastro nacional da pessoa juridica;cnpj
+CpfCode-BR	-	[0-9]{3}\.?[0-9]{3}\.?[0-9]{3}-?[0-9]{2}	cadastro de pessoas fisicas;cadastro de pessoas físicas;cadastro de pessoa física;cadastro de pessoa fisica;cpf
+CreditCardExpiration	-	(?:0?[1-9]|1[0-2]) ?[/-] ?(?:20)?[0-9]{2}|20[0-9]{2}[/-](?:0[1-9]|1[0-2])	exp d;exp m;exp y;expiration;expiry
+CreditCardNumber	card	[0-9]{13,19}|[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}(?:[ -][0-9]{1,3})?|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}	account number;american express;amex;bank card;card;card number;card num;cc #;ccn;check card;credit;credit card#;dankort;debit;debit card;diners club;discover;electron;japanese card bureau;jcb;mastercard;mc;pan;payment account number;payment card number;pcn;union pay;visa
+CreditCardSecurityCode	-	[0-9]{3,4}	card id;card identification code;card identification number;card security code;card validation code;card validation number;card verification data;card verification value;cvc;cvc2;cvv;cvv2;elo verification code
+DateOfBirth	-	(?:19|20)[0-9]{2}[/ -](?:0?[1-9]|1[0-2])[/ -](?:0?[1-9]|[12][0-9]|3[01])|(?:0?[1-9]|[12][0-9]|3[01])[/ -](?:0?[1-9]|[12][0-9]|3[01])[/ -](?:(?:19|20)[0-9]{2}|[0-9]{2})|(?i:(?:[0-9]{1,2}[ -])?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\.?[ -](?:[0-9]{1,2}(?:st|nd|rd|th)?,?[ -])?[0-9]{4})|[0-9]{8}	dob;date of birth;birthdate;birth date;birthday;b-day;bday
+DriversLicense-AT
+DriversLicense-AU
+DriversLicense-BE
+DriversLicense-BG
+DriversLicense-CA
+DriversLicense-CY
+DriversLicense-CZ
+DriversLicense-DE
+DriversLicense-DK
+DriversLicense-EE
+DriversLicense-ES
+DriversLicense-FI
+DriversLicense-FR
+DriversLicense-GB
+DriversLicense-GR
+DriversLicense-HR
+DriversLicense-HU
+DriversLicense-IE
+DriversLicense-IT
+DriversLicense-LT
+DriversLicense-LU
+DriversLicense-LV
+DriversLicense-MT
+DriversLicense-NL
+DriversLicense-PL
+DriversLicense-PT
+DriversLicense-RO
+DriversLicense-SE
+DriversLicense-SI
+DriversLicense-SK
+DriversLicense-US	-	[A-Z]{0,3}[ -]?[0-9]{5,14}|[A-Z][0-9]{3}(?:-[0-9]{3,4}){2,3}(?:-[0-9]{1,2})?|[0-9]{2,4}(?:-[0-9]{2,4}){2,3}	dl#;dl:;dlno#;driver licence;driver licences;driver license;driver licenses;driver permit;drivers lic.;drivers licence;driver's licence;drivers licences;driver's licences;drivers license;driver's license;drivers licenses;driver's licenses;drivers permit;driver's permit;drivers permit number;driving licence;driving license;driving permit
+DrugEnforcementAgencyNumber-US	-	[A-Z][A-Z9][0-9]{7}	dea number;dea registration
+ElectoralRollNumber-GB
+EmailAddress	-	[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}	-
+HealthInsuranceCardNumber-EU	-	80[0-9]{18}	assicurazione sanitaria numero;carta assicurazione numero;carte d'assurance maladie;carte européenne d'assurance maladie;ceam;ehic;ehic#;finlandehicnumber#;gesundheitskarte;hälsokort;health card;health card number;health insurance card;health insurance number;insurance card number;krankenversicherungskarte;krankenversicherungsnummer;medical account number;numero conto medico;numéro d'assurance maladie;numéro de carte d'assurance;numéro de compte medical;número de cuenta médica;número de seguro de salud;número de tarjeta de seguro;sairaanhoitokortin;sairausvakuutuskortti;sairausvakuutusnumero;sjukförsäkring nummer;sjukförsäkringskort;suomi ehic-numero;tarjeta de salud;terveyskortti;tessera sanitaria assicurazione numero;versicherungsnummer
+HealthInsuranceClaimNumber-US	-	[0-9]{3}-?[0-9]{2}-?[0-9]{4}-?[A-Z][0-9A-Z]?	health insurance claim number;hic no;hic no.;hic number;hic#;hicn;hicn#;hicno#
+HealthInsuranceNumber-FR	-	[12] ?[0-9]{2} ?(?:0[1-9]|1[0-2]|[2-9][0-9]) ?(?:[0-9]{2}|2[AB]) ?[0-9]{3} ?[0-9]{3}(?: ?[0-9]{2})?	carte d'assuré social;carte vitale;insurance card
+HealthcareProcedureCode-US	-	[A-V][0-9]{4}|[0-9]{4}[0-9FTU]	current procedural terminology;hcpcs;healthcare common procedure coding system
+IndividualTaxIdentificationNumber-US	-	9[0-9]{2}[ -]?[5-9][0-9][ -]?[0-9]{4}	individual taxpayer identification number;itin;i.t.i.n.
+InseeCode-FR	-	[12] ?[0-9]{2} ?(?:0[1-9]|1[0-2]|[2-9][0-9]) ?(?:[0-9]{2}|2[AB]) ?[0-9]{3} ?[0-9]{3}(?: ?[0-9]{2})?	assurance sociale;code sécurité sociale;french social security number;fssn#;insee;insurance number;national id number;nationalid#;numéro d'assurance;sécurité sociale;sécurité sociale non.;sécurité sociale numéro;social;social security;social security number;socialsecuritynumber;ss#;ssn;ssn#
+IpAddress	-	(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])	-
+IpAddress	-	(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?|::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){1,6}|::1	-
+LatLong	-	[+-]?(?:90(?:\.0+)?|[1-8]?[0-9]\.[0-9]+)\s*,\s*[+-]?(?:180(?:\.0+)?|(?:1[0-7][0-9]|[1-9]?[0-9])\.[0-9]+)	coordinate;coordinates;lat long;latitude longitude;location;position
+MedicareBeneficiaryNumber-US	-	[1-9][AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y][0-9]-?[AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y][0-9]-?[AC-HJKMNP-RT-Y]{2}[0-9]{2}	mbi;medicare beneficiary
+Name
+NationalDrugCode-US	-	[0-9]{4}-[0-9]{4}-[0-9]{2}|[0-9]{5}-[0-9]{3}-[0-9]{2}|[0-9]{5}-[0-9]{4}-[0-9]{1,2}	national drug code;ndc
+NationalIdentificationNumber-DE	-	[CFGHJKLMNPRTVWXYZ][0-9CFGHJKLMNPRTVWXYZ]{8}[0-9]?	ausweisnummer;id number;identification number;identity number;insurance number;personal id;personalausweis
+NationalIdentificationNumber-ES	-	[0-9]{8}[ -]?[A-Z]	dni;dni#;dninúmero#;documento nacional de identidad;identidad único;identidadúnico#;insurance number;national identification number;national identity;nationalid#;nationalidno#;número nacional identidad;personal identification number;personal identity no;unique identity number;uniqueid#
+NationalIdentificationNumber-IT	-	[A-Z]{6}[0-9]{2}[A-EHLMPRST][0-9]{2}[A-Z][0-9]{3}[A-Z]	codice fiscal;codice fiscale;dati anagrafici;ehic;health card;health insurance card;p. iva;partita i.v.a.;personal data;tax code;tessera sanitaria
+NationalInsuranceNumber-GB	-	[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?[0-9]{2} ?[0-9]{2} ?[0-9]{2} ?[A-D]	insurance no.;insurance number;insurance#;national insurance number;nationalinsurance#;nationalinsurancenumber;nin;nino
+NationalProviderId-US	-	[12][0-9]{9}	hipaa;n.p.i.;national provider;npi
+NhsNumber-GB	-	[0-9]{3}[ -]?[0-9]{3}[ -]?[0-9]{4}	national health service;nhs
+NieNumber-ES	-	[XYZ]-?[0-9]{7}-?[A-Z]	cif;cif número;cifnúmero#;nie;nif;número de contribuyente;número de identidad de extranjero;número de identificación fiscal;número de impuesto corporativo;personal tax number;tax id;tax identification number;tax number;tin;tin#
+NifNumber-ES	-	[0-9]{8}[ -]?[A-Z]|[KLM]-?[0-9]{7}-?[A-Z]	cif;cif número;cifnúmero#;nie;nif;número de contribuyente;número de identidad de extranjero;número de identificación fiscal;número de impuesto corporativo;personal tax number;tax id;tax identification number;tax number;tin;tin#
+OpenSshPrivateKey	-	-----BEGIN OPENSSH PRIVATE KEY-----(?:[A-Za-z0-9+/=\\\s:,.-]*?-----END OPENSSH PRIVATE KEY-----|[A-Za-z0-9+/=\\\s:,.-]*)	-
+PassportNumber-CA	-	[A-Z]{2}[0-9]{6}|[A-Z][0-9]{6}[A-Z]{2}	passeport;passeport#;passport;passport#;passportno;passportno#
+PassportNumber-DE	-	[CFGHJKLMNPRTVWXYZ][0-9CFGHJKLMNPRTVWXYZ]{8}[0-9]?	ausstellungsdatum;ausstellungsort;geburtsdatum;passport;passports;reisepass;reisepass-nr;reisepassnummer
+PassportNumber-ES	-	[A-Z]{2,3}[0-9]{6}[A-Z]?	españa pasaporte;libreta pasaporte;número pasaporte;pasaporte;passport;passport book;passport no;passport number;spain passport
+PassportNumber-FR	-	[0-9]{2}[A-Z]{2}[0-9]{5}	numéro de passeport;passeport;passeport#;passeport #;passeportn °;passeport n °;passeportnon;passeport non
+PassportNumber-GB	-	[0-9]{9}	passeport #;passeport n °;passeportnon;passeport non;passeportn °;passport #;passport no;passport number;passport#;passportid
+PassportNumber-IT	-	[A-Z]{2}[0-9]{7}	italian passport number;numéro passeport;numéro passeport italien;passaporto;passaporto italiana;passaporto numero;passport number;repubblica italiana passaporto
+PassportNumber-US	-	[A-Z][0-9]{8}|[0-9]{9}	passport;travel document
+PermanentResidenceNumber-CA	-	[A-Z]{2}[0-9]{7}(?:[0-9]{3})?	carte résident permanent;numéro carte résident permanent;numéro résident permanent;permanent resident card;permanent resident card number;permanent resident no;permanent resident no.;permanent resident number;pr no;pr no.;pr non;pr number;résident permanent no.;résident permanent non
+PersonalHealthNumber-CA	-	[0-9]{4}[ -]?[0-9]{3}[ -]?[0-9]{3}	canada healthcare number;msp number;care number;phn;soins de santé
+PgpPrivateKey	-	-----BEGIN PGP PRIVATE KEY BLOCK-----(?:[A-Za-z0-9+/=\\\s:,.-]*?-----END PGP PRIVATE KEY BLOCK-----|[A-Za-z0-9+/=\\\s:,.-]*)	-
+PhoneNumber-BR	-	\+55[ .-]?(?:\(0\) ?)?\(?[1-9][0-9]\)?[ .-]?9?[0-9]{4}[ .-]?[0-9]{4}	-
+PhoneNumber-BR	-	0?\(?[1-9][0-9]\)?[ .-]?9?[0-9]{4}[ .-]?[0-9]{4}	cell;contact;fax;fax number;mobile;phone;phone number;tel;telephone;telephone number;cel;celular;fone;móvel;número residencial;numero residencial;telefone
+PhoneNumber-DE	-	\+49[ .-]?(?:\(0\) ?)?\(?[1-9][0-9]{1,4}\)?[ ./-]?[0-9]{3,5}(?:[ .-]?[0-9]{1,5})?	-
+PhoneNumber-DE	-	\(?0\(?[1-9][0-9]{1,4}\)?[ ./-]?[0-9]{3,5}(?:[ .-]?[0-9]{1,5})?	cell;contact;fax;fax number;mobile;phone;phone number;tel;telephone;telephone number
+PhoneNumber-ES	-	\+34[ .-]?(?:\(0\) ?)?[6-9][0-9]{2}(?:[ .-]?[0-9]{3}[ .-]?[0-9]{3}|(?:[ .-]?[0-9]{2}){3})	-
+PhoneNumber-ES	-	[6-9][0-9]{2}(?:[ .-]?[0-9]{3}[ .-]?[0-9]{3}|(?:[ .-]?[0-9]{2}){3})	cell;contact;fax;fax number;mobile;phone;phone number;tel;telephone;telephone number
+PhoneNumber-FR	-	\+33[ .-]?(?:\(0\) ?)?[1-9](?:[ .-]?[0-9]{2}){4}	-
+PhoneNumber-FR	-	0[1-9](?:[ .-]?[0-9]{2}){4}	cell;contact;fax;fax number;mobile;phone;phone number;tel;telephone;telephone number
+PhoneNumber-GB	-	\+44[ .-]?(?:\(0\) ?)?\(?[1-9][0-9]{1,4}\)?[ .-]?[0-9]{3,4}[ .-]?[0-9]{3,4}	-
+PhoneNumber-GB	-	\(?0\(?[1-9][0-9]{1,4}\)?[ .-]?[0-9]{3,4}[ .-]?[0-9]{3,4}	cell;contact;fax;fax number;mobile;phone;phone number;tel;telephone;telephone number
+PhoneNumber-IT	-	\+39[ .-]?(?:\(0\) ?)?[03][0-9]{1,3}[ .-]?[0-9]{3,4}[ .-]?[0-9]{3,4}	-
+PhoneNumber-IT	-	[03][0-9]{1,3}[ .-]?[0-9]{3,4}[ .-]?[0-9]{3,4}	cell;contact;fax;fax number;mobile;phone;phone number;tel;telephone;telephone number
+PhoneNumber-US	-	\+1[ .-]?(?:\(0\) ?)?\(?[2-9][0-9]{2}\)?[ .-]?[2-9][0-9]{2}[ .-]?[0-9]{4}	-
+PhoneNumber-US	-	(?:1[ .-]?)?\(?[2-9][0-9]{2}\)?[ .-]?[2-9][0-9]{2}[ .-]?[0-9]{4}	cell;contact;fax;fax number;mobile;phone;phone number;tel;telephone;telephone number
+PkcsPrivateKey	-	-----BEGIN (?:RSA |DSA |EC |ENCRYPTED )?PRIVATE KEY-----(?:[A-Za-z0-9+/=\\\s:,.-]*?-----END (?:RSA |DSA |EC |ENCRYPTED )?PRIVATE KEY-----|[A-Za-z0-9+/=\\\s:,.-]*)	-
+PostalCode-CA	-	[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z][ -]?[0-9][ABCEGHJ-NPRSTV-Z][0-9]	-
+PuttyPrivateKey	-	PuTTY-User-Key-File-[0-9]: [\s\S]*?Private-MAC: [0-9A-Fa-f]+	-
+RgNumber-BR	-	[0-9]{1,2}\.?[0-9]{3}\.?[0-9]{3}-?[0-9Xx]	registro geral;rg
+SocialInsuranceNumber-CA	-	[0-9]{3}[ -]?[0-9]{3}[ -]?[0-9]{3}	canadian id;numéro d'assurance sociale;social insurance number;sin
+Ssn-ES	-	[0-9]{2}[ /-]?[0-9]{8}[ /-]?[0-9]{2}	número de la seguridad social;social security no.;social security number;socialsecurityno#;ssn;ssn#
+Ssn-US	-	[0-9]{3}[ -]?[0-9]{2}[ -]?[0-9]{4}	social security;ss#;ssn
+TaxId-DE	-	[1-9][0-9] ?[0-9]{3} ?[0-9]{3} ?[0-9]{3}	identifikationsnummer;steuer id;steueridentifikationsnummer;steuernummer;tax id;tax identification number;tax number
+TaxId-ES	-	[A-HJNP-SUVW]-?[0-9]{7}-?[0-9A-J]	cif;cif número;cifnúmero#;nie;nif;número de contribuyente;número de identidad de extranjero;número de identificación fiscal;número de impuesto corporativo;personal tax number;tax id;tax identification number;tax number;tin;tin#
+TaxId-FR	-	[0-3][0-9] ?[0-9]{2} ?[0-9]{3} ?[0-9]{3} ?[0-9]{3}	numéro d'identification fiscale;tax id;tax identification number;tax number;tin;tin#
+TaxId-GB	-	[0-9]{5} ?[0-9]{5}K?	paye;tax id;tax id no.;tax id number;tax identification;tax identification#;tax no.;tax number;tax reference;tax#;taxid#;temporary reference number;tin;trn;unique tax reference;unique taxpayer reference;utr
+VehicleIdentificationNumber	-	[0-9A-HJ-NPR-Z]{17}	fahrgestellnummer;niv;numarul de identificare;numarul seriei de sasiu;serie sasiu;numer vin;número de identificação do veículo;número de identificación de automóviles;numéro d'identification du véhicule;vehicle identification number;vin;vin numeris
+ZipCode-US	-	[0-9]{5}(?:-[0-9]{4})?	zip code;zip+4

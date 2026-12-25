@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.DataProtectionPolicies;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LogsAuthorizationFixtures;
 import io.floci.aws.testing.PartitionCleanup;
@@ -139,7 +140,9 @@ class CloudWatchLogsAccountPolicyIamEnforcementIntegrationTest {
     private ValidatableResponse putAccountPolicy(String caller, String region, String policyName,
                                                  String policyType) {
         return LogsAuthorizationFixtures.call(endpoint.getPort(), caller, region, "PutAccountPolicy",
-                Map.of("policyName", policyName, "policyType", policyType, "policyDocument", "{}")).then();
+                Map.of("policyName", policyName, "policyType", policyType, "policyDocument",
+                        "DATA_PROTECTION_POLICY".equals(policyType)
+                                ? DataProtectionPolicies.masking("EmailAddress") : "{}")).then();
     }
 
     private ValidatableResponse describeAccountPolicy(String region, String policyName, String policyType) {

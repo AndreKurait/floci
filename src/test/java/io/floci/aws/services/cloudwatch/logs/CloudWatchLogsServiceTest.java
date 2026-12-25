@@ -1072,10 +1072,10 @@ class CloudWatchLogsServiceTest {
                 (group, keys) -> read.add(keys)).events();
         assertEquals(Arrays.asList(null, KEY_ARN, null, KEY_ARN), events.stream().map(LogEvent::getKmsKeyId).toList());
         service.getLogEvents("/app/logs", "s", null, null, 1, true, null, REGION, (group, keys) -> read.add(keys));
-        service.filterLogEvents("/app/logs", null, null, null, null, "nothing", 0, null, REGION,
+        service.filterLogEvents("/app/logs", null, null, null, null, "nothing", 0, null, REGION, false,
                 (group, keys) -> read.add(keys));
         service.startQuery(List.of("/app/logs"), 0, 1, "fields @message", null, REGION,
-                (group, keys) -> read.add(keys));
+                (group, keys) -> read.add(keys), group -> { });
         assertEquals(List.of(Set.of(KEY_ARN), Set.of(), Set.of(KEY_ARN), Set.of(KEY_ARN)), read);
     }
 

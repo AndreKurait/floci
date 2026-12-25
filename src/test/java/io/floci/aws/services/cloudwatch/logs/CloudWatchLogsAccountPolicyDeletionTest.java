@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
+import io.floci.aws.testing.DataProtectionPolicies;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
@@ -293,6 +294,9 @@ class CloudWatchLogsAccountPolicyDeletionTest {
     private static String document(String type) {
         if (TRANSFORMER.equals(type)) {
             return "[{\"parseJSON\":{\"destination\":\"parsed\"}}]";
+        }
+        if ("DATA_PROTECTION_POLICY".equals(type)) {
+            return DataProtectionPolicies.masking("EmailAddress");
         }
         return FIELD_INDEX.equals(type) ? "{\"Fields\":[\"requestId\"]}" : "{}";
     }

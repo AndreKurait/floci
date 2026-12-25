@@ -3581,7 +3581,8 @@ need `rds:EnableVpcNetworking` or `rds:EnableInternetAccessGateway` on the clust
 `GetDashboardForJobRun` setting `?accessSystemProfileLogs` needs `emr-serverless:AccessSystemProfileLogs` on the job
 run. An action of no resource type is checked on `*` (Step Functions' `TestState` setting `revealSecrets` needs
 `states:RevealSecrets`). One whose types the operation's own action does not act on is not checked, as nothing the
-request names is of them: `GetLogEvents` names a log stream, and `logs:Unmask` acts on a log group. A boolean named
+request names is of them: `GetLogEvents` names a log stream, and `logs:Unmask` acts on a log group. There CloudWatch
+Logs itself asks for it [on the stream's group](cloudwatch.md#data-protection). A boolean named
 after the action's plural calls for it on each thing of the action's type the operation's resource holds, as botocore
 describes that resource in the operation's response: RDS's `DeleteDBCluster` setting `DeleteDBInstances` needs
 `rds:DeleteDBInstance` on each DB instance its cluster's `DBClusterMembers` name, as the Amazon RDS user guide says

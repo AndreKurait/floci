@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
+import io.floci.aws.testing.DataProtectionPolicies;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class CloudWatchLogsCrossAccountServiceTest {
     private static final String REGION = "us-east-1";
     private static final String DOCUMENT = "{}";
+    private static final String DATA_PROTECTION = DataProtectionPolicies.masking("EmailAddress");
 
     private final CloudWatchLogsCrossAccountService service = new CloudWatchLogsCrossAccountService(
             new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -104,7 +106,7 @@ class CloudWatchLogsCrossAccountServiceTest {
                 "LogGroupNamePrefix = 'aws/'", "ALL", REGION);
         service.putAccountPolicy("kept", "[{\"parseJSON\":{}}]", "TRANSFORMER_POLICY",
                 "LogGroupNamePrefix = 'app/'", "ALL", REGION);
-        service.putAccountPolicy("doomed", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
+        service.putAccountPolicy("doomed", DATA_PROTECTION, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
 
         service.deleteAccountPolicy("doomed", "TRANSFORMER_POLICY", false, REGION);
 
@@ -125,7 +127,7 @@ class CloudWatchLogsCrossAccountServiceTest {
 
     @Test
     void deleteAccountPolicyOfAMissingPolicyIsNotFound() {
-        service.putAccountPolicy("elsewhere", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", "us-west-2");
+        service.putAccountPolicy("elsewhere", DATA_PROTECTION, "DATA_PROTECTION_POLICY", null, "ALL", "us-west-2");
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.deleteAccountPolicy("elsewhere", "DATA_PROTECTION_POLICY", false, REGION));
@@ -151,7 +153,7 @@ class CloudWatchLogsCrossAccountServiceTest {
 
     @Test
     void deleteAccountPolicyRefusesADryRunAndKeepsThePolicy() {
-        service.putAccountPolicy("previewed", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
+        service.putAccountPolicy("previewed", DATA_PROTECTION, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.deleteAccountPolicy("previewed", "DATA_PROTECTION_POLICY", true, REGION));

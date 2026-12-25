@@ -1012,10 +1012,17 @@ changed, and a group whose policy is refused on create is removed again. Only a 
 stack's caller needs `logs:PutIndexPolicy` for a policy that is put and `logs:DeleteIndexPolicy` for one that is taken
 away, besides what the group itself needs.
 
+`DataProtectionPolicy` is the group's [data protection policy](cloudwatch.md#data-protection). It is put when the
+group is made, and by an update that changes it. A document the service would refuse fails the resource before the
+group is made or changed. A policy that the template drops stays on the group: the permissions that
+[AWS's resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html)
+lists for an update of the type hold none to delete one. The stack's caller needs `logs:PutDataProtectionPolicy`.
+
 When a stack update fails after it changed a log group in place, the rollback puts back the retention and the
-tags, and, when the update wrote or dropped them, the key, the deletion protection, the `ResourcePolicyDocument` and
-the field index policy the group held before. A policy, key or protection the update never touched stays as the group holds it. A group
-the update created again because the one it started from was gone is deleted by the rollback.
+tags, and, when the update wrote or dropped them, the key, the deletion protection, the `ResourcePolicyDocument`, the
+field index policy and the data protection policy the group held before. A policy, key or protection the update never
+touched stays as the group holds it. A group the update created again because the one it started from was gone is
+deleted by the rollback.
 
 ## CloudWatch Logs log streams
 

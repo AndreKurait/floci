@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.HashMap;
@@ -18,6 +19,10 @@ public class LogGroup {
     private String kmsKeyId;
     private String fieldIndexPolicy;
     private long fieldIndexPolicyUpdated;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String dataProtectionPolicy;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long dataProtectionPolicyUpdated;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public LogGroup() {}
@@ -49,6 +54,18 @@ public class LogGroup {
     public long getFieldIndexPolicyUpdated() { return fieldIndexPolicyUpdated; }
     public void setFieldIndexPolicyUpdated(long fieldIndexPolicyUpdated) {
         this.fieldIndexPolicyUpdated = fieldIndexPolicyUpdated;
+    }
+
+    /** The group's own data protection policy as {@code PutDataProtectionPolicy} was given it, or null for none. */
+    public String getDataProtectionPolicy() { return dataProtectionPolicy; }
+    public void setDataProtectionPolicy(String dataProtectionPolicy) {
+        this.dataProtectionPolicy = dataProtectionPolicy;
+    }
+
+    /** When that policy was last put or taken away, null for a group that never had one. */
+    public Long getDataProtectionPolicyUpdated() { return dataProtectionPolicyUpdated; }
+    public void setDataProtectionPolicyUpdated(Long dataProtectionPolicyUpdated) {
+        this.dataProtectionPolicyUpdated = dataProtectionPolicyUpdated;
     }
 
     public Map<String, String> getTags() { return tags; }

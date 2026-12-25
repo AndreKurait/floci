@@ -52,6 +52,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -99,6 +100,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      */
     private final Event<LogEventsIngested> logEventsIngested;
     private final Event<LogGroupDeleted> logGroupDeleted;
+    /** The account's policies, null when built by the test constructors. */
+    @Inject
+    CloudWatchLogsCrossAccountService accountPolicies;
     private final int maxEventsPerQuery;
     /** Ceiling on stored events across every group in an account; the oldest are evicted first once exceeded. */
     private final int maxStoredEvents;
@@ -532,6 +536,75 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     private IndexPolicy indexPolicyOf(LogGroup group, String region) {
         return new IndexPolicy(buildArn(group.getLogGroupName(), region), group.getFieldIndexPolicyUpdated(),
                 group.getFieldIndexPolicy());
+    }
+
+    /** A log group's own data protection policy: its document and when it was last put. */
+    public record DataProtectionPolicy(String policyDocument, long lastUpdatedTime) { }
+
+    /** Refuses a {@code policyDocument} that {@code PutDataProtectionPolicy} would, without a group to put it on. */
+    public static void requireDataProtectionPolicyDocument(String document) {
+        DataProtectionPolicyDocument.requested(document);
+    }
+
+    /**
+     * Sets the group's own data protection policy, replacing the one it holds: "log events ingested into the log group
+     * before that time are not masked".
+     */
+    public DataProtectionPolicy putDataProtectionPolicy(String identifier, String document, String region) {
+        DataProtectionPolicyDocument policy = DataProtectionPolicyDocument.requested(document);
+        List<String> undetected = policy.identifiers().stream()
+                .filter(id -> ManagedDataIdentifiers.contains(id) && ManagedDataIdentifiers.patterns(id).isEmpty())
+                .sorted().toList();
+        if (!undetected.isEmpty()) {
+            LOG.warnv("Floci does not detect, and so does not mask, the data of {0} in log group {1}", undetected,
+                    identifier);
+        }
+        synchronized (metricFilterStore) {
+            String name = transformerGroupName(identifier, region);
+            LogGroup group = requireNamedLogGroup(region, name);
+            group.setDataProtectionPolicy(document);
+            group.setDataProtectionPolicyUpdated(clock.getAsLong());
+            groupStore.put(groupKey(region, name), group);
+            return new DataProtectionPolicy(document, group.getDataProtectionPolicyUpdated());
+        }
+    }
+
+    /** The group's own data protection policy, null when it has none. */
+    public DataProtectionPolicy getDataProtectionPolicy(String identifier, String region) {
+        synchronized (metricFilterStore) {
+            LogGroup group = requireNamedLogGroup(region, transformerGroupName(identifier, region));
+            return group.getDataProtectionPolicy() == null ? null : new DataProtectionPolicy(
+                    group.getDataProtectionPolicy(), group.getDataProtectionPolicyUpdated());
+        }
+    }
+
+    /** Removes the group's own data protection policy; what was masked under it stays masked. */
+    public void deleteDataProtectionPolicy(String identifier, String region) {
+        synchronized (metricFilterStore) {
+            String name = transformerGroupName(identifier, region);
+            LogGroup group = requireNamedLogGroup(region, name);
+            if (group.getDataProtectionPolicy() != null) {
+                group.setDataProtectionPolicy(null);
+                group.setDataProtectionPolicyUpdated(clock.getAsLong());
+                groupStore.put(groupKey(region, name), group);
+            }
+        }
+    }
+
+    /** Whether an account policy protects the data of every log group of the calling account in {@code region}. */
+    boolean hasAccountDataProtection(String region) {
+        return !accountDataProtection(null, region).isEmpty();
+    }
+
+    private List<String> accountDataProtection(String accountId, String region) {
+        return accountPolicies == null ? List.of() : accountPolicies.dataProtectionPolicies(accountId, region);
+    }
+
+    /** The masker of the log group's own data protection policy and its account's. */
+    private SensitiveDataMasker masker(String accountId, String region, String groupName) {
+        LogGroup group = requireLogGroupForAccount(accountId, region, groupName);
+        return SensitiveDataMasker.of(Stream.concat(Stream.ofNullable(group.getDataProtectionPolicy()),
+                accountDataProtection(accountId, region).stream()).toList());
     }
 
     String transformerGroupArn(String identifier, String region) {
@@ -1079,10 +1152,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     private String putLogEvents(String accountId, String groupName, String streamName,
                                 List<Map<String, Object>> events, Function<LogGroup, String> encryptedWith,
                                 String region) {
+        // Before the monitor every log group's writes wait for, since it reads each event for each identifier.
+        SensitiveDataMasker masker = masker(accountId, region, groupName);
+        List<String> messages = events.stream().map(event -> masker.mask(messageOf(event))).toList();
         IngestedBatch batch;
         List<SubscriptionFilter> filters;
         synchronized (metricFilterStore) {
-            batch = putLogEventsBatch(accountId, groupName, streamName, events, encryptedWith, region);
+            batch = putLogEventsBatch(accountId, groupName, streamName, events, messages, masker, encryptedWith,
+                    region);
             filters = logEventsIngested == null || batch.events().isEmpty() ? List.of()
                     : subscriptionSnapshot(accountId, region, groupName);
         }
@@ -1093,6 +1170,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     }
 
     private record IngestedBatch(String nextToken, List<LogEvent> events) {}
+
+    private static String messageOf(Map<String, Object> event) {
+        return (String) event.getOrDefault("message", "");
+    }
 
     private List<SubscriptionFilter> subscriptionSnapshot(String accountId, String region, String groupName) {
         try {
@@ -1114,10 +1195,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         }
     }
 
-    /** Uses the same metadata-then-event-index lock order as group deletion. */
+    /**
+     * Uses the same metadata-then-event-index lock order as group deletion. {@code messages} are the events' texts as
+     * {@code masker} masked them.
+     */
     private IngestedBatch putLogEventsBatch(
             String accountId, String groupName, String streamName,
-            List<Map<String, Object>> events, Function<LogGroup, String> encryptedWith, String region) {
+            List<Map<String, Object>> events, List<String> messages, SensitiveDataMasker masker,
+            Function<LogGroup, String> encryptedWith, String region) {
         String kmsKeyId = encryptedWith.apply(requireLogGroupForAccount(accountId, region, groupName));
         LogTransformer transformer = getForAccount(transformerStore, accountId, groupKey(region, groupName)).orElse(null);
         String streamKey = streamKey(region, groupName, streamName);
@@ -1133,15 +1218,19 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
 
         for (Map<String, Object> evt : events) {
             long ts = toLong(evt.get("timestamp"), now);
-            String msg = (String) evt.getOrDefault("message", "");
+            String msg = messageOf(evt);
+            String masked = messages.get(stored.size());
 
             LogEvent logEvent = new LogEvent();
             logEvent.setEventId(UUID.randomUUID().toString());
             logEvent.setTimestamp(ts);
-            logEvent.setMessage(msg);
+            logEvent.setMessage(masked);
+            if (!masked.equals(msg)) {
+                logEvent.setUnmaskedMessage(msg);
+            }
             if (transformer != null) {
                 ParseJsonTransformer.Outcome transformed = ParseJsonTransformer.transform(msg, transformer);
-                logEvent.setTransformedMessage(transformed.message());
+                logEvent.setTransformedMessage(masker.mask(transformed.message()));
                 logEvent.setTransformationError(transformed.error());
             }
             logEvent.setIngestionTime(now);
@@ -1421,13 +1510,17 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
                                                     String filterPattern, int limit,
                                                     String nextToken, String region) {
         return filterLogEvents(groupName, streamNames, streamNamePrefix, startTime, endTime, filterPattern, limit,
-                nextToken, region, UNCHECKED);
+                nextToken, region, false, UNCHECKED);
     }
 
-    /** As above for a caller, whom {@code reading} refuses the events it may not have decrypted to filter them. */
+    /**
+     * As above for a caller, whom {@code reading} refuses the events it may not have decrypted to filter them. The
+     * pattern is matched with what the caller is shown, so that it tells no one who may not {@code unmask} the events
+     * what is masked in them.
+     */
     FilteredLogEventsResult filterLogEvents(String groupName, List<String> streamNames, String streamNamePrefix,
                                             Long startTime, Long endTime, String filterPattern, int limit,
-                                            String nextToken, String region, KeyCheck reading) {
+                                            String nextToken, String region, boolean unmask, KeyCheck reading) {
         LogGroup group = requireNamedLogGroup(region, groupName);
 
         int maxEvents = Math.min(limit > 0 ? limit : Integer.MAX_VALUE,
@@ -1468,7 +1561,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
                 .toList();
         reading.require(groupName, keysOf(group, searched.stream().map(FilteredEvent::event)));
         List<FilteredEvent> matches = searched.stream()
-                .filter(f -> pattern == null || pattern.match(f.event().getMessage()).matched())
+                .filter(f -> pattern == null || pattern.match(
+                        unmask ? f.event().messageAsSent() : f.event().getMessage()).matched())
                 .sorted(Comparator.comparing(FilteredEvent::event, EVENT_ORDER))
                 .toList();
 
@@ -1545,27 +1639,29 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         private final long recordsMatched;
         private final long completeAtMs;
         private final String failureReason;
+        private final boolean unmasks;
         private boolean cancelled;
 
         QueryRecord(List<String> logGroupNames, List<LinkedHashMap<String, String>> rows, long recordsScanned,
-                    long recordsMatched, long completeAtMs) {
-            this(logGroupNames, rows, recordsScanned, recordsMatched, completeAtMs, null);
+                    long recordsMatched, long completeAtMs, boolean unmasks) {
+            this(logGroupNames, rows, recordsScanned, recordsMatched, completeAtMs, null, unmasks);
         }
 
         private QueryRecord(List<String> logGroupNames, List<LinkedHashMap<String, String>> rows, long recordsScanned,
-                            long recordsMatched, long completeAtMs, String failureReason) {
+                            long recordsMatched, long completeAtMs, String failureReason, boolean unmasks) {
             this.logGroupNames = logGroupNames;
             this.rows = rows;
             this.recordsScanned = recordsScanned;
             this.recordsMatched = recordsMatched;
             this.completeAtMs = completeAtMs;
             this.failureReason = failureReason;
+            this.unmasks = unmasks;
         }
 
         /** A query whose string could not be fully evaluated: it never produces rows and ends up {@code Failed}. */
         static QueryRecord failed(List<String> logGroupNames, long recordsScanned, long completeAtMs,
                                   String failureReason) {
-            return new QueryRecord(logGroupNames, List.of(), recordsScanned, 0, completeAtMs, failureReason);
+            return new QueryRecord(logGroupNames, List.of(), recordsScanned, 0, completeAtMs, failureReason, false);
         }
 
         private InsightsQueryStatus status(long nowMs) {
@@ -1614,12 +1710,16 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      */
     public String startQuery(List<String> logGroupNames, long startTimeSeconds, long endTimeSeconds,
                              String queryString, Integer limit, String region) {
-        return startQuery(logGroupNames, startTimeSeconds, endTimeSeconds, queryString, limit, region, UNCHECKED);
+        return startQuery(logGroupNames, startTimeSeconds, endTimeSeconds, queryString, limit, region, UNCHECKED,
+                name -> { });
     }
 
-    /** As above for a caller, whom {@code reading} refuses the log groups whose events it may not have decrypted. */
+    /**
+     * As above for a caller, whom {@code reading} refuses the log groups whose events it may not have decrypted, and
+     * {@code unmasking}, for a query that unmasks events, those whose masked data it may not see.
+     */
     String startQuery(List<String> logGroupNames, long startTimeSeconds, long endTimeSeconds, String queryString,
-                      Integer limit, String region, KeyCheck reading) {
+                      Integer limit, String region, KeyCheck reading, Consumer<String> unmasking) {
         String tooLong = SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(
                 "queryString", queryString, 0, 10_000);
         if (tooLong != null) {
@@ -1641,6 +1741,11 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
                     "StartQuery must specify at least one log group.", 400);
         }
 
+        LogsInsightsQuery parsedQuery = LogsInsightsQuery.parse(queryString);
+        if (parsedQuery.unmasks()) {
+            distinctGroups.forEach(unmasking);
+        }
+
         List<LogEvent> gathered = new ArrayList<>();
         for (String groupName : distinctGroups) {
             // Real AWS StartQuery returns ResourceNotFoundException for a log group that does not exist,
@@ -1654,7 +1759,6 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             gathered.addAll(held);
         }
 
-        LogsInsightsQuery parsedQuery = LogsInsightsQuery.parse(queryString);
         String queryId = UUID.randomUUID().toString();
         long completeAtMs = clock.getAsLong() + queryCompletionDelayMs;
 
@@ -1673,7 +1777,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         List<LinkedHashMap<String, String>> rows = evaluation.rows();
 
         startedQueries(region).put(queryId, new QueryRecord(
-                distinctGroups, rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
+                distinctGroups, rows, gathered.size(), evaluation.recordsMatched(), completeAtMs,
+                parsedQuery.unmasks()));
         LOG.infov("Logs Insights query {0}: scanned {1} event(s) across {2} group(s) -> {3} row(s)",
                 queryId, gathered.size(), distinctGroups.size(), rows.size());
         return queryId;
@@ -1690,6 +1795,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      */
     public QueryState getQueryResults(String queryId, String region) {
         return requireQuery(queryId, region).snapshot(clock.getAsLong());
+    }
+
+    /** The log groups whose masked data the results of this query show, none for one that unmasks nothing. */
+    List<String> unmaskedLogGroups(String queryId, String region) {
+        QueryRecord query = requireQuery(queryId, region);
+        return query.unmasks ? query.logGroupNames : List.of();
     }
 
     /** The queries the calling account started in {@code region}, created empty when it has started none yet. */

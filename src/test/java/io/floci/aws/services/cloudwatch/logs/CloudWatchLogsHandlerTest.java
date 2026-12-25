@@ -175,14 +175,12 @@ class CloudWatchLogsHandlerTest {
     }
 
     @Test
-    void getDataProtectionPolicyByNameAlsoSucceeds() {
+    void getDataProtectionPolicyNeedsALogGroupIdentifier() {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("logGroupName", GROUP);
 
-        Response response = handler.handle("GetDataProtectionPolicy", request, REGION);
-
-        assertEquals(200, response.getStatus());
-        assertEquals(GROUP, ((JsonNode) response.getEntity()).path("logGroupIdentifier").asString());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> handler.handle("GetDataProtectionPolicy", request, REGION)).getErrorCode());
     }
 
     @Test

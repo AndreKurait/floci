@@ -117,6 +117,7 @@ quarkus:
         - draft-04/schema
         - elb/*.json
         - cloudformation/*.tsv
+        - cloudwatchlogs/*.tsv
         - mwaa/*.tsv
         - mwaa/*.py
         - redshift/*.sql

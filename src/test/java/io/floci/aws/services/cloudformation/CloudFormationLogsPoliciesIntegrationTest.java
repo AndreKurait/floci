@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.DataProtectionPolicies;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -155,12 +156,14 @@ class CloudFormationLogsPoliciesIntegrationTest extends CloudFormationEnforcemen
     }
 
     private String accountPolicy(String end, String description, String more) {
+        String policy = DataProtectionPolicies.masking("EmailAddress")
+                .replace("\"Description\":\"\"", "\"Description\":\"" + description + "\"");
         return """
                 {"Resources": {"It": {"Type": "AWS::Logs::AccountPolicy", "Properties": {"PolicyName": "%s",
                     "PolicyType": "DATA_PROTECTION_POLICY",
-                    "PolicyDocument": "{\\"Name\\":\\"data\\",\\"Description\\":\\"%s\\",\\"Statement\\":[]}"}}%s},
+                    "PolicyDocument": "%s"}}%s},
                  "Outputs": {"Ref": {"Value": {"Ref": "It"}},
                   "Account": {"Value": {"Fn::GetAtt": ["It", "AccountId"]}}}}"""
-                .formatted(name + end, description, more);
+                .formatted(name + end, policy.replace("\"", "\\\""), more);
     }
 }

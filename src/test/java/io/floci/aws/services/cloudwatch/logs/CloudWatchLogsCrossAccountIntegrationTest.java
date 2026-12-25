@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DataProtectionPolicies;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -384,7 +385,8 @@ class CloudWatchLogsCrossAccountIntegrationTest {
                     request -> request.policyName(name).policyType(PolicyType.DATA_PROTECTION_POLICY))));
             boolean created = false;
             try {
-            client.putAccountPolicy(request -> request.policyName(name).policyDocument("{}")
+            client.putAccountPolicy(request -> request.policyName(name)
+                    .policyDocument(DataProtectionPolicies.masking("EmailAddress"))
                     .policyType(PolicyType.DATA_PROTECTION_POLICY).scope(Scope.ALL));
                 created = true;
 

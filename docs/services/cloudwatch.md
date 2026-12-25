@@ -72,7 +72,9 @@ retain their separate authorization path.
 | `PutAccountPolicy` | Create or update an account-level Logs policy |
 | `DescribeAccountPolicies` | List account-level Logs policies by type and optional name |
 | `DeleteAccountPolicy` | Delete an account-level Logs policy by name and type. `dryRun` applies only to retention policies, which Floci does not store, so `dryRun: true` answers `InvalidParameterException` |
-| `GetDataProtectionPolicy` | Return the resolved log group identifier (see note below) |
+| `PutDataProtectionPolicy` | Create or replace a log group's [data protection policy](#data-protection) |
+| `GetDataProtectionPolicy` | Return a log group's own data protection policy and when it was last put; a group without one answers with its identifier alone |
+| `DeleteDataProtectionPolicy` | Delete a log group's data protection policy |
 | `StartQuery` | Start a Logs Insights query (see [Logs Insights](#logs-insights)) |
 | `GetQueryResults` | Get the status and results of a Logs Insights query |
 | `StopQuery` | Stop a query that has not completed yet |
@@ -170,12 +172,6 @@ delivery behavior, or the features available on a group.
 Log group deletion protection defaults to disabled and is persisted with the log group. When it is
 enabled, `DeleteLogGroup` returns `ValidationException` until protection is explicitly disabled
 with `PutLogGroupDeletionProtection`.
-
-One action is currently simplified:
-
-- **`GetDataProtectionPolicy`** does not model data-protection policies. It returns
-  HTTP 200 with the resolved `logGroupIdentifier` and no `policyDocument`, including for
-  a log group that does not exist, where real AWS returns `ResourceNotFoundException`.
 
 `FilterLogEvents` reads `filterPattern` with the filter pattern syntax described below, the one
 metric filters and subscription filters use: terms, quoted phrases, `?` alternatives, `-`
@@ -284,12 +280,47 @@ rejected before deletion. JSON null follows the existing optional-field omission
 
 Authorization requires `logs:DeleteAccountPolicy` plus the documented delete action for data
 protection, subscription filters, transformers, or field indexes. Metric extraction has no
-additional documented delete action. This operation does not extend account-policy document
-validation or delivery behavior.
+additional documented delete action. Of the account policies' documents only that of a
+[data protection policy](#data-protection) is validated.
 
 Like `DescribeAccountPolicies`, deletion sees only keys scoped to the caller's account.
 Unprefixed legacy entries remain invisible and unchanged; this operation does not migrate
 them into an account or expand existing legacy visibility.
+
+### Data protection
+
+A [data protection policy](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/mask-sensitive-log-data.html)
+masks sensitive data in log events with asterisks, one for each character. A log group has at most one of its own
+(`PutDataProtectionPolicy`, or `DataProtectionPolicy` of an
+[`AWS::Logs::LogGroup`](cloudformation.md#cloudwatch-logs-log-groups)), and an account policy of type
+`DATA_PROTECTION_POLICY` applies to every group of the Region; what either of them names is masked.
+`DescribeLogGroups` tells of the group's own policy as `dataProtectionStatus` (`ACTIVATED`, `DELETED`, or none before
+the first one) and of the account's as `inheritedProperties`.
+
+The document is the one AWS describes: two statements with the same `DataIdentifier` list, one with an `Audit`
+operation and one with `Deidentify` and an empty `MaskConfig`, of at most 30,720 characters. Any other is refused with
+`InvalidParameterException`. Up to 10 custom identifiers (`Configuration.CustomDataIdentifier`) take a `Name` and a
+`Regex`.
+
+As on AWS, data is detected when an event is ingested: events from before the policy aren't masked, and
+in Floci those masked while there was one stay so after it is deleted. `GetLogEvents`, `FilterLogEvents`, Logs
+Insights, metric filters, subscription filters and exports see masked events. What a policy masked is shown to:
+
+- `GetLogEvents` and `FilterLogEvents` with `unmask`;
+- a Logs Insights query with `unmask(@message)`. No other field can be unmasked.
+
+Under IAM enforcement each needs `logs:Unmask` on the log group, for a query from the caller of `StartQuery` and from
+that of `GetQueryResults`. The filter pattern of a `FilterLogEvents` is matched with what its caller is shown.
+
+AWS doesn't publish how it recognizes the data of its
+[managed identifiers](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL-managed-data-identifiers.html), so
+Floci's expressions are its own and can find more or less than AWS does. Where AWS's tables ask for a keyword near the
+data, Floci wants one within 30 characters of it. Card numbers and IBANs must have a valid check digit. Floci
+accepts these identifiers but finds nothing of them: `Name`, `Address`, `ElectoralRollNumber-GB`, and the
+`DriversLicense-…` ones of every country but the US.
+
+An `Audit` operation does nothing in Floci: a `FindingsDestination` isn't checked or given findings, and the
+`LogEventsWithFindings` metric isn't published.
 
 ### Group log transformers
 

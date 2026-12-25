@@ -367,6 +367,7 @@ AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored v
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	deletes the alias configuration only when the prior template declared it; omission in both preserves live configuration
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::Logs::LogGroup	DataProtectionPolicy	keep:the schema lists no DeleteDataProtectionPolicy among the update permissions
 AWS::Logs::LogGroup	DeletionProtectionEnabled	default:false	a removed property is the schema default, so the group can be deleted again
 AWS::Logs::LogGroup	FieldIndexPolicies	clear	the schema lists DeleteIndexPolicy among the update permissions, so the group holds none
 AWS::Logs::LogGroup	KmsKeyId	clear	the field reads back absent; what was stored under the key stays encrypted with it

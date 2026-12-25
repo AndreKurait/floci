@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -205,6 +206,32 @@ public class ForwardedRequestAuthorizer {
         return !iamEnforcementFilter.enforces() ? Optional.empty()
                 : roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
                         refusal(caller, check.action(), check.resource(), region, context, request.body()));
+    }
+
+    /**
+     * As {@link #requestRefusal}, of what the request needs only the permission for {@code action}, one of those it is
+     * checked for: for an operation whose own request names what that acts on in no way the tables read.
+     *
+     * @throws IllegalStateException when the request is not checked for {@code action}, which would allow it unasked
+     */
+    public Optional<String> actionRefusal(Caller caller, String action, String operation, SentRequest request,
+                                          String partition, String region, String accountId) {
+        if (!iamEnforcementFilter.enforces()) {
+            return Optional.empty();
+        }
+        AtomicBoolean asked = new AtomicBoolean();
+        Optional<String> refusal = roleAccess.requestRefusalAs(operation, request, partition, region, accountId,
+                (check, context) -> {
+                    if (!check.action().equals(action)) {
+                        return Optional.empty();
+                    }
+                    asked.set(true);
+                    return refusal(caller, action, check.resource(), region, context, request.body());
+                });
+        if (refusal.isEmpty() && !asked.get()) {
+            throw new IllegalStateException("The tables ask nothing of " + action + " for " + operation);
+        }
+        return refusal;
     }
 
     /**

@@ -10,7 +10,11 @@ public class LogEvent {
 
     private String eventId;
     private long timestamp;
+    /** The event's text, in which the data the policies of its log group protect is masked. */
     private String message;
+    /** The text as it was sent, for a reader who may unmask it; null where nothing of it is masked. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String unmaskedMessage;
     private String transformedMessage;
     private String transformationError;
     private long ingestionTime;
@@ -38,6 +42,14 @@ public class LogEvent {
 
     public String getMessage() { return message; }
     public void setMessage(String message) { this.message = message; }
+
+    public String getUnmaskedMessage() { return unmaskedMessage; }
+    public void setUnmaskedMessage(String unmaskedMessage) { this.unmaskedMessage = unmaskedMessage; }
+
+    /** The event's text with nothing masked. */
+    public String messageAsSent() {
+        return unmaskedMessage == null ? message : unmaskedMessage;
+    }
 
     public String getTransformedMessage() { return transformedMessage; }
     public void setTransformedMessage(String transformedMessage) { this.transformedMessage = transformedMessage; }

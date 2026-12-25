@@ -28,6 +28,7 @@ import java.util.regex.Pattern;
  * <p>Implements the subset of the Logs Insights query language that clients use in practice:
  * <ul>
  *   <li>{@code fields a, b, ...}: projection (defaults to {@code @timestamp, @message})</li>
+ *   <li>{@code fields unmask(@message)}: the event with the data its policies protect</li>
  *   <li>{@code filter <field> = 'v'} / {@code filter <field> != 'v'}: equality / inequality</li>
  *   <li>{@code filter ispresent(field)} and {@code filter field like /regex/}: presence and pattern matching</li>
  *   <li>{@code filter a = 'x' or b = 'y'}: any comparison matches; {@code or} in any case, with parentheses</li>
@@ -62,6 +63,8 @@ final class LogsInsightsQuery {
                     + "(?:\\s+as\\s+([@A-Za-z_]\\w*))?$"
     );
     private static final Pattern TIME_BIN = Pattern.compile("(?i)^bin\\(\\s*(\\d+)\\s*(ms|s|m|h)\\s*\\)$");
+    /** The one use of {@code unmask}, which the user guide gives for the whole event and nothing else. */
+    private static final Pattern UNMASKED_MESSAGE = Pattern.compile("(?i)unmask\\(\\s*@message\\s*\\)");
     private static final Pattern STATS_BY = Pattern.compile("(?i)\\s+by\\s+");
 
     private final List<String> fields = new ArrayList<>();
@@ -124,6 +127,11 @@ final class LogsInsightsQuery {
         return unsupportedReason != null;
     }
 
+    /** Whether the query shows the text a data protection policy masked, which its caller needs a permission for. */
+    boolean unmasks() {
+        return fields.stream().anyMatch(field -> UNMASKED_MESSAGE.matcher(field).matches());
+    }
+
     /** The first unsupported command or filter expression encountered, or {@code null} if none. */
     String getUnsupportedReason() {
         return unsupportedReason;
@@ -183,6 +191,10 @@ final class LogsInsightsQuery {
                     noteUnsupported("Fields after stats are unsupported");
                 } else {
                     splitCsv(args, fields);
+                    if (fields.stream().anyMatch(field -> field.toLowerCase(Locale.ROOT).startsWith("unmask(")
+                            && !UNMASKED_MESSAGE.matcher(field).matches())) {
+                        noteUnsupported("Only @message can be unmasked: " + args);
+                    }
                 }
             }
             case "filter", "where" -> {
@@ -539,7 +551,8 @@ final class LogsInsightsQuery {
         for (Row row : matched) {
             LinkedHashMap<String, String> projected = new LinkedHashMap<>();
             for (String field : fields) {
-                String value = resolve(row, field);
+                String value = UNMASKED_MESSAGE.matcher(field).matches()
+                        ? row.event.messageAsSent() : resolve(row, field);
                 projected.put(field, value != null ? value : "");
             }
             projected.putIfAbsent("@ptr", row.event.getEventId());
