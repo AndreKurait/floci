@@ -33,6 +33,8 @@ import java.util.Map;
  *        {@code -1} meaning unlimited
  * @param endpointSysctls settings for the interface Docker gives the container on its network, written as Docker's
  *        {@code com.docker.network.endpoint.sysctls} names them, with {@code IFNAME} for the interface
+ * @param oomScoreAdj how much sooner (up to 1000) or later (down to -1000) than others the kernel ends the container's
+ *        processes when the machine has no memory left (null = daemon default)
  */
 public record LinuxOptions(
         List<String> capAdd,
@@ -50,9 +52,13 @@ public record LinuxOptions(
         Long pidsLimit,
         boolean noNewPrivileges,
         List<Ulimit> ulimits,
-        Map<String, String> endpointSysctls
+        Map<String, String> endpointSysctls,
+        Integer oomScoreAdj
 ) {
     public LinuxOptions {
+        if (oomScoreAdj != null && Math.abs(oomScoreAdj) > 1000) {
+            throw new IllegalArgumentException("The OOM score adjustment must be between -1000 and 1000");
+        }
         storageOpts = storageOpts == null ? Map.of() : Map.copyOf(storageOpts);
         ulimits = ulimits == null ? List.of() : List.copyOf(ulimits);
         if (pidsLimit != null && pidsLimit < 1) {
@@ -73,6 +79,16 @@ public record LinuxOptions(
                 throw new IllegalArgumentException("Expected an interface sysctl naming IFNAME, and a number");
             }
         });
+    }
+
+    public LinuxOptions(List<String> capAdd, List<String> capDrop, List<Device> devices,
+                        Long shmSizeBytes, Map<String, String> tmpfs, Map<String, String> storageOpts,
+                        Long memorySwapBytes, Long memorySwappiness, Map<String, String> networkSysctls,
+                        String pidMode, String apparmorProfile, String stopSignal, Long pidsLimit,
+                        boolean noNewPrivileges, List<Ulimit> ulimits, Map<String, String> endpointSysctls) {
+        this(capAdd, capDrop, devices, shmSizeBytes, tmpfs, storageOpts, memorySwapBytes, memorySwappiness,
+                networkSysctls, pidMode, apparmorProfile, stopSignal, pidsLimit, noNewPrivileges, ulimits,
+                endpointSysctls, null);
     }
 
     public LinuxOptions(List<String> capAdd, List<String> capDrop, List<Device> devices,

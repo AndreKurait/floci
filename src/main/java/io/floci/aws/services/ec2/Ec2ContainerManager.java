@@ -1769,6 +1769,9 @@ public class Ec2ContainerManager {
         if (!image.imageRuntime()) {
             specBuilder.withCmd(image.systemd() ? SYSTEMD_INIT_COMMAND : List.of("tail", "-f", "/dev/null"));
         }
+        if (config.services().ec2().instanceOomScoreAdj() != 0) {
+            specBuilder.withOomScoreAdj(config.services().ec2().instanceOomScoreAdj());
+        }
         CatalogInstanceType limits = null;
         if (guestVmType != null) {
             if (config.services().ec2().instanceResourceLimits()) {
