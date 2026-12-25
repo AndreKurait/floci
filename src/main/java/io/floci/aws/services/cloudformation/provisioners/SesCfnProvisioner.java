@@ -136,6 +136,12 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                     resource.getAttributes().clear();
                     resource.getAttributes().putAll(attributesBefore);
                 });
+                if (ctx.isUpdate()) {
+                    // The identity before this one was never changed, so the rollback does not fail where this one could
+                    // not be deleted. The next cleanup deletes it.
+                    resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+                    ReplacementCleanup.endRollbackRetry(resource);
+                }
             }
             if (recoveredSnapshot && !resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
                 // The prior recovery already restored the live identity. Keep the attempted
