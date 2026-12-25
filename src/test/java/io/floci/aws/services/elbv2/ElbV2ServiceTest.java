@@ -15,6 +15,7 @@ import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
@@ -624,10 +625,6 @@ class ElbV2ServiceTest {
         verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
     }
 
-    /**
-     * Through the SetSubnets action with neither form: the message depends on the balancer's type, so a
-     * balancer that does not exist is reported first.
-     */
     /** Both refusals as AWS answers them; the load balancer keeps the groups it has. */
     @Test
     void setSecurityGroupsRefusesNoGroupAndANetworkLoadBalancerCreatedWithoutOne() {
@@ -650,6 +647,10 @@ class ElbV2ServiceTest {
         assertEquals(List.of(), network.getSecurityGroups());
     }
 
+    /**
+     * Through the SetSubnets action with neither form: the message depends on the balancer's type, so a
+     * balancer that does not exist is reported first.
+     */
     @Test
     void setSubnetsForAMissingBalancerReportsItBeforeMissingSubnets() {
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
@@ -2686,6 +2687,18 @@ class ElbV2ServiceTest {
         lenient().when(ec2Service.requireSubnet(REGION, "subnet-b")).thenReturn(subnetB);
         lenient().when(ec2Service.describeSubnets(eq(REGION), eq(ALB_SUBNETS), eq(Map.of())))
                 .thenReturn(List.of(subnetA, subnetB));
+        stubSecurityGroups(ec2Service, "vpc-a");
+    }
+
+    /** Every group asked for exists, in {@code vpcId}. */
+    static void stubSecurityGroups(Ec2Service ec2Service, String vpcId) {
+        lenient().when(ec2Service.describeSecurityGroups(anyString(), anyList(), anyList(), eq(Map.of())))
+                .thenAnswer(invocation -> invocation.<List<String>>getArgument(1).stream().map(id -> {
+                    SecurityGroup group = new SecurityGroup();
+                    group.setGroupId(id);
+                    group.setVpcId(vpcId);
+                    return group;
+                }).toList());
     }
 
     private static Subnet subnet(String subnetId, String availabilityZone) {

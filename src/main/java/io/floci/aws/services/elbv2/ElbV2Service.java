@@ -24,6 +24,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
@@ -89,6 +90,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
     private static final String DEFAULT_GRPC_MATCHER = "12";
     private static final Pattern GRPC_MATCHER = Pattern.compile("[0-9]{1,2}(?:-[0-9]{1,2})?(?:,[0-9]{1,2}(?:-[0-9]{1,2})?)*");
+    private static final Pattern SECURITY_GROUP_ID = Pattern.compile("sg-(?:[0-9a-f]{8}|[0-9a-f]{17})");
     /** {@code targetgroup/<name>/<id>}. */
     private static final Pattern TARGET_GROUP_RESOURCE = Pattern.compile("targetgroup/[^/]+/[^/]+");
     /**
@@ -765,6 +767,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String dnsName = loadBalancerDnsName(name, id, lbType, lbScheme, region);
         requireSubnets(region, lbType, subnets);
         String vpcId = resolveSubnetVpcId(region, lbType, subnets);
+        requireSecurityGroups(region, vpcId, securityGroups);
 
         LoadBalancer lb = new LoadBalancer();
         lb.setLoadBalancerArn(arn);
@@ -1310,7 +1313,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                             + " Load Balancer which was created without any security groups.", 400);
                 }
             }
-            updateBackendNetwork(region, lb, () -> lb.setSecurityGroups(new ArrayList<>(sgIds)), () -> lb.setSecurityGroups(previous));
+            // With EC2's references held, no group is deleted between the check and its use, as for the subnets.
+            updateBackendNetwork(region, lb, () -> ec2Service.runWithSubnetReferencesHeld(region, () -> {
+                if (!restoreSnapshot) {
+                    requireSecurityGroups(region, lb.getVpcId(), sgIds);
+                }
+                lb.setSecurityGroups(new ArrayList<>(sgIds));
+            }), () -> lb.setSecurityGroups(previous));
         }
         emulatorOriginsChanged(lb);
     }
@@ -3313,6 +3322,29 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
 
         return vpcIds.iterator().next();
+    }
+
+    /**
+     * Refuses a group that does not exist, or that the load balancer's VPC cannot use, as AWS does with the same error.
+     * An id of another form than EC2's gets the code AWS gives for it, with the text of EC2. A load balancer an
+     * earlier Floci version saved without a VPC takes any group that exists.
+     */
+    private void requireSecurityGroups(String region, String vpcId, List<String> groupIds) {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return;
+        }
+        Map<String, SecurityGroup> found = ec2Service.describeSecurityGroups(region, groupIds, List.of(), Map.of())
+                .stream().collect(Collectors.toMap(SecurityGroup::getGroupId, group -> group, (left, right) -> left));
+        for (String groupId : groupIds) {
+            if (!found.containsKey(groupId) && !SECURITY_GROUP_ID.matcher(groupId).matches()) {
+                throw new AwsException("InvalidSecurityGroup",
+                        "The security-group ID '" + groupId + "' is malformed", 400);
+            }
+        }
+        if (!groupIds.stream().map(found::get)
+                .allMatch(group -> group != null && (vpcId == null || group.usableIn(vpcId)))) {
+            throw new AwsException("InvalidConfigurationRequest", "One or more security groups are invalid", 400);
+        }
     }
 
     private Map<String, Subnet> resolveSubnetsById(String region, List<String> subnetIds) {

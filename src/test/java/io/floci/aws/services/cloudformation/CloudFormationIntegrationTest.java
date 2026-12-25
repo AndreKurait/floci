@@ -8140,7 +8140,7 @@ class CloudFormationIntegrationTest {
                     "Type": "application",
                     "Scheme": "internet-facing",
                     "Subnets": ["%s", "%s"],
-                    "SecurityGroups": ["sg-123"]
+                    "SecurityGroups": ["%s"]
                   }
                 },
                 "Tg": {
@@ -8193,6 +8193,7 @@ class CloudFormationIntegrationTest {
               }
             }
             """.formatted(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"), Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"),
+                Ec2Service.defaultSecurityGroupId("us-east-1", "000000000000"),
                 Ec2Service.defaultVpcId("us-east-1", "000000000000"));
 
         String stackName = "cfn-elbv2-stack";

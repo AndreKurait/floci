@@ -524,7 +524,12 @@ steps work in both.
 ### Security groups and PrivateLink
 
 Load-balancer security-group IDs are stored and returned by `CreateLoadBalancer`,
-`DescribeLoadBalancers`, and `SetSecurityGroups`. The ELBv2 proxy and health checker do
+`DescribeLoadBalancers`, and `SetSecurityGroups`. A group that does not exist, or that is neither
+of the load balancer's VPC nor
+[associated with it](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-assoc.html),
+is refused with `InvalidConfigurationRequest`: `One or more security groups are invalid`. An ID
+that no group can have is refused with `InvalidSecurityGroup`. Both fail a CloudFormation stack
+too. The ELBv2 proxy and health checker do
 not evaluate security-group ingress or egress rules, target security-group references,
 network ACLs, or VPC/subnet routing to targets. An `internal` load balancer refuses
 workloads in VPCs that don't reach its own ([who reaches a resource in a

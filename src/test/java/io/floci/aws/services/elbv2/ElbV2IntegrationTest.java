@@ -378,22 +378,33 @@ class ElbV2IntegrationTest {
     @Test
     @Order(9)
     void setSecurityGroupsReturnsSecurityGroupIdsAsFlatMemberList() {
+        String first = Ec2Service.defaultSecurityGroupId("us-east-1", "000000000000");
+        String second = given()
+                .formParam("Action", "CreateSecurityGroup")
+                .formParam("GroupName", "elbv2-second-group")
+                .formParam("GroupDescription", "second group")
+                .header("Authorization", AUTH.replace("/elasticloadbalancing/", "/ec2/"))
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract().path("CreateSecurityGroupResponse.groupId");
         given()
                 .formParam("Action", "SetSecurityGroups")
                 .formParam("LoadBalancerArn", lbArn)
-                .formParam("SecurityGroups.member.1", "sg-0123456789abcdef0")
-                .formParam("SecurityGroups.member.2", "sg-0fedcba9876543210")
+                .formParam("SecurityGroups.member.1", first)
+                .formParam("SecurityGroups.member.2", second)
                 .header("Authorization", AUTH)
             .when()
                 .post("/")
             .then()
                 .statusCode(200)
                 .contentType("application/xml")
-                .body(containsString("<SecurityGroupIds><member>sg-0123456789abcdef0</member>"
-                        + "<member>sg-0fedcba9876543210</member></SecurityGroupIds>"))
+                .body(containsString("<SecurityGroupIds><member>" + first + "</member>"
+                        + "<member>" + second + "</member></SecurityGroupIds>"))
                 .body(not(containsString("<member><member>")))
                 .body("SetSecurityGroupsResponse.SetSecurityGroupsResult.SecurityGroupIds.member",
-                        contains("sg-0123456789abcdef0", "sg-0fedcba9876543210"))
+                        contains(first, second))
                 .body("SetSecurityGroupsResponse.ResponseMetadata.RequestId", not(emptyOrNullString()));
 
         given()
@@ -405,7 +416,7 @@ class ElbV2IntegrationTest {
             .then()
                 .statusCode(200)
                 .body("DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancers.member.SecurityGroups.member",
-                        contains("sg-0123456789abcdef0", "sg-0fedcba9876543210"));
+                        contains(first, second));
     }
 
     @Test

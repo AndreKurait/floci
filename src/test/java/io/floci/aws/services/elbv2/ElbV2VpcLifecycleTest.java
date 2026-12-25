@@ -55,7 +55,12 @@ class ElbV2VpcLifecycleTest {
         when(networks.enabled()).thenReturn(true);
         when(ec2.supplyWithSubnetReferencesHeld(eq(REGION), any()))
                 .thenAnswer(call -> call.<Supplier<?>>getArgument(1).get());
+        doAnswer(call -> {
+            call.<Runnable>getArgument(1).run();
+            return null;
+        }).when(ec2).runWithSubnetReferencesHeld(eq(REGION), any());
         List<Subnet> subnets = List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"));
+        ElbV2ServiceTest.stubSecurityGroups(ec2, subnets.getFirst().getVpcId());
         when(ec2.describeSubnets(REGION, List.of("subnet-a", "subnet-b"), Map.of())).thenReturn(subnets);
         for (Subnet subnet : subnets) {
             when(ec2.requireSubnet(REGION, subnet.getSubnetId())).thenReturn(subnet);

@@ -119,6 +119,23 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
         assertEquals(Set.of(), stackGroups());
     }
 
+    /** The refused update has moved the balancer to its subnets before, and moves it back. */
+    @Test
+    void aGroupThatDoesNotExistFailsTheStack() {
+        String unknown = "\"sg-0123456789abcdef0\"";
+        CfnStackWaits.createStack(stacks, stack, template("application", List.of(), List.of(A, B), unknown),
+                "ROLLBACK_COMPLETE");
+        assertBalancerFailed("One or more security groups are invalid");
+        CfnStackWaits.deleteStack(stacks, stack);
+
+        created(template("application", List.of("First"), List.of(A, B), ref("First")));
+        updated(template("application", List.of("First"), List.of(A, C), unknown), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertBalancerFailed("One or more security groups are invalid");
+        assertEquals(Set.of("First"), groups());
+        assertEquals(Set.of(A, B), subnets());
+    }
+
     /** The subnets are moved first, so the refusal of the groups has to move them back. */
     @Test
     void aNetworkLoadBalancerCreatedWithoutGroupsTakesNone() {
@@ -126,10 +143,8 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
 
         updated(template("network", List.of("First"), List.of(A, B), ref("First")), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertTrue(stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
-                .anyMatch(event -> "Balancer".equals(event.logicalResourceId())
-                        && String.valueOf(event.resourceStatusReason()).contains("You cannot set security groups on a"
-                                + " Network Load Balancer which was created without any security groups.")));
+        assertBalancerFailed("You cannot set security groups on a Network Load Balancer which was created without any"
+                + " security groups.");
         assertEquals(Set.of(), groups());
         assertEquals(Set.of(A), subnets());
     }
@@ -144,6 +159,12 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
         assertEquals(Set.of("Second"), groups());
         assertEquals(Set.of(A, B), subnets());
         assertEquals(Set.of("Second"), stackGroups());
+    }
+
+    private void assertBalancerFailed(String reason) {
+        assertTrue(stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .anyMatch(event -> "Balancer".equals(event.logicalResourceId())
+                        && String.valueOf(event.resourceStatusReason()).contains(reason)), reason);
     }
 
     /** A balancer with {@code groups}, in a stack that also makes the named groups. */
