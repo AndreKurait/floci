@@ -196,44 +196,43 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
         // Registered IAM credentials always carry standard SigV4. Account-shaped credentials
         // from older Floci-generated URLs retain the custom validation path when enforcement is off.
         boolean authEnforced = s3Service.isAuthEnforced();
-        String rawCredential = queryParams.getFirst("X-Amz-Credential");
-        String scopedAccessKey = URLDecoder.decode(rawCredential, StandardCharsets.UTF_8).split("/", 2)[0];
-        boolean generatedCredential = iamService != null && iamService.presignedScope(scopedAccessKey).isPresent();
+        String credential = queryParams.getFirst("X-Amz-Credential");
+        String accessKeyId = credential.split("/", 2)[0];
+        boolean generatedCredential = iamService != null && iamService.presignedScope(accessKeyId).isPresent();
         if (authEnforced || presignGenerator.shouldValidateSignatures() || generatedCredential) {
-            String credential = queryParams.getFirst("X-Amz-Credential");
-            String decodedCredential = URLDecoder.decode(credential, StandardCharsets.UTF_8);
-            String[] credParts = decodedCredential.split("/");
-            if (credParts.length < (asymmetric ? 4 : 5)) {
-                if (authEnforced || generatedCredential) {
-                    requestContext.abortWith(errorResponse(403, "InvalidAccessKeyId",
-                            "The AWS Access Key Id you provided does not exist in our records."));
+            String fault = S3HeaderSignatureFilter.credentialFault(credential, asymmetric);
+            if (fault == null && !amzDate.startsWith(credential.split("/")[1])) {
+                fault = S3HeaderSignatureFilter.DATE_FAULT;
+            }
+            if (fault != null) {
+                requestContext.abortWith(errorResponse(
+                        S3RequestAuthorizationParser.AUTHORIZATION_QUERY_PARAMETERS_ERROR_STATUS,
+                        S3RequestAuthorizationParser.AUTHORIZATION_QUERY_PARAMETERS_ERROR_CODE,
+                        "Error parsing the X-Amz-Credential parameter; " + fault));
+                return;
+            }
+            String sessionToken = queryParams.getFirst("X-Amz-Security-Token");
+            String secretKey = resolveSecretKey(accessKeyId, sessionToken);
+            if (secretKey == null && S3PostPolicySigner.isExpiredSession(iamService, accessKeyId, sessionToken)) {
+                requestContext.abortWith(errorResponse(400, "ExpiredToken",
+                        S3PostPolicySigner.EXPIRED_TOKEN_MESSAGE));
+                return;
+            }
+            if (secretKey != null) {
+                if (!verifySigV4Signature(requestContext, signature, secretKey)) {
+                    requestContext.abortWith(errorResponse(403, "SignatureDoesNotMatch",
+                            "The request signature we calculated does not match the signature you provided."));
                     return;
                 }
-            } else {
-                String accessKeyId = credParts[0];
-                String sessionToken = queryParams.getFirst("X-Amz-Security-Token");
-                String secretKey = resolveSecretKey(accessKeyId, sessionToken);
-                if (secretKey == null && S3PostPolicySigner.isExpiredSession(iamService, accessKeyId, sessionToken)) {
-                    requestContext.abortWith(errorResponse(400, "ExpiredToken",
-                            S3PostPolicySigner.EXPIRED_TOKEN_MESSAGE));
-                    return;
-                }
-                if (secretKey != null) {
-                    if (!verifySigV4Signature(requestContext, signature, secretKey)) {
-                        requestContext.abortWith(errorResponse(403, "SignatureDoesNotMatch",
-                                "The request signature we calculated does not match the signature you provided."));
-                        return;
-                    }
 
-                    List<String> unsignedHeaders = unsignedHeadersRequiringSignature(
-                            requestContext.getHeaders().keySet(), queryParams.getFirst("X-Amz-SignedHeaders"));
-                    if (!unsignedHeaders.isEmpty()) {
-                        requestContext.abortWith(headersNotSignedResponse(unsignedHeaders));
-                    } else {
-                        requestContext.setProperty(VERIFIED_PRESIGNED_PROPERTY, new VerifiedPresigned(accessKeyId));
-                    }
-                    return;
+                List<String> unsignedHeaders = unsignedHeadersRequiringSignature(
+                        requestContext.getHeaders().keySet(), queryParams.getFirst("X-Amz-SignedHeaders"));
+                if (!unsignedHeaders.isEmpty()) {
+                    requestContext.abortWith(headersNotSignedResponse(unsignedHeaders));
+                } else {
+                    requestContext.setProperty(VERIFIED_PRESIGNED_PROPERTY, new VerifiedPresigned(accessKeyId));
                 }
+                return;
             }
 
             if (authEnforced || generatedCredential || asymmetric) {
@@ -285,12 +284,8 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
             String amzDate = queryParams.getFirst("X-Amz-Date");
             String signedHeaders = queryParams.getFirst("X-Amz-SignedHeaders");
 
-            String decodedCredential = URLDecoder.decode(credential, StandardCharsets.UTF_8);
-            String[] credParts = decodedCredential.split("/");
+            String[] credParts = credential.split("/");
             boolean asymmetric = SigV4aSignature.ALGORITHM.equals(queryParams.getFirst("X-Amz-Algorithm"));
-            if (credParts.length < (asymmetric ? 4 : 5)) {
-                return false;
-            }
             // A SigV4A scope is <akid>/<date>/<service>/aws4_request, with no region segment.
             String date = credParts[1];
             String region = asymmetric ? null : credParts[2];

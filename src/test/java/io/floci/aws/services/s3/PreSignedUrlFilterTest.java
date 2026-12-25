@@ -275,6 +275,21 @@ class PreSignedUrlFilterTest {
     }
 
     @Test
+    void aCredentialIsReadInTheFormOfItsAlgorithm() {
+        String withRegion = "AKIAIOSFODNN7EXAMPLE/20261001/us-east-1/s3/aws4_request";
+        String withoutRegion = "AKIAIOSFODNN7EXAMPLE/20261001/s3/aws4_request";
+
+        assertNull(S3HeaderSignatureFilter.credentialFault(withRegion, false));
+        assertNull(S3HeaderSignatureFilter.credentialFault(withoutRegion, true));
+        assertEquals("the Credential is mal-formed; expecting \"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".",
+                S3HeaderSignatureFilter.credentialFault(withoutRegion, false));
+        assertEquals("the Credential is mal-formed; expecting \"<YOUR-AKID>/YYYYMMDD/SERVICE/aws4_request\".",
+                S3HeaderSignatureFilter.credentialFault(withRegion, true));
+        assertEquals("incorrect service \"sqs\". This endpoint belongs to \"s3\".",
+                S3HeaderSignatureFilter.credentialFault(withoutRegion.replace("s3", "sqs"), true));
+    }
+
+    @Test
     void allowsPresignedParamWithoutAlgorithmWhenValidationDisabled() {
         PreSignedUrlFilter filter = new PreSignedUrlFilter(null, null, null, null, s3ResourceInfo());
         ContainerRequestContext ctx = mock(ContainerRequestContext.class);

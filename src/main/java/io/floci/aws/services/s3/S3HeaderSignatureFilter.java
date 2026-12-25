@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
@@ -97,6 +98,8 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
     private static final String ALGORITHM = "AWS4-HMAC-SHA256";
     private static final String SIGNING_SERVICE = "s3";
     private static final String TERMINATOR = "aws4_request";
+    static final String DATE_FAULT = "Date in Credential scope does not match YYYYMMDD from ISO-8601 version of "
+            + "date from HTTP.";
     private static final String REGION_SET_HEADER = "x-amz-region-set";
     private static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
     private static final DateTimeFormatter AMZ_DATE =
@@ -252,9 +255,7 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         }
         String amzDate = AMZ_DATE.format(requestTime);
         if (!amzDate.startsWith(signed.scopeDate())) {
-            throw malformed("The authorization header is malformed; "
-                    + "Date in Credential scope does not match YYYYMMDD from ISO-8601 version of "
-                    + "date from HTTP.");
+            throw malformed("The authorization header is malformed; " + DATE_FAULT);
         }
 
         String declaredHash = request.header("x-amz-content-sha256");
@@ -328,24 +329,30 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
                     + "the authorization header requires three components: "
                     + "Credential, SignedHeaders, and Signature.");
         }
-        // A SigV4A scope names no region: the regions the signature is good for travel in the
-        // signed x-amz-region-set header instead.
+        String fault = credentialFault(credential, asymmetric);
+        if (fault != null) {
+            throw malformed("The authorization header is malformed; " + fault);
+        }
         String[] scope = credential.split("/");
-        int terminatorIndex = asymmetric ? 3 : 4;
-        if (scope.length != terminatorIndex + 1 || !TERMINATOR.equals(scope[terminatorIndex])) {
-            throw malformed("The authorization header is malformed; "
-                    + "the Credential is mal-formed; expecting "
-                    + (asymmetric ? "\"<YOUR-AKID>/YYYYMMDD/SERVICE/aws4_request\"."
-                    : "\"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\"."));
-        }
-        String scopeService = scope[terminatorIndex - 1];
-        if (!SIGNING_SERVICE.equals(scopeService)) {
-            throw malformed("The authorization header is malformed; "
-                    + "incorrect service \"" + scopeService + "\". This endpoint belongs to \""
-                    + SIGNING_SERVICE + "\".");
-        }
         return new HeaderSignature(asymmetric, scope[0], scope[1], asymmetric ? null : scope[2],
                 signedHeaders, signature);
+    }
+
+    /**
+     * What S3 says of a credential, in a header or in a query string, that is not of the form it takes or names
+     * another service, null for one it takes. A SigV4A scope names no region: the regions the signature is good for
+     * travel in the signed region set instead.
+     */
+    static String credentialFault(String credential, boolean asymmetric) {
+        if ((asymmetric ? CredentialScope.parseSigV4a(credential) : CredentialScope.parse(credential)) == null) {
+            return "the Credential is mal-formed; expecting "
+                    + (asymmetric ? "\"<YOUR-AKID>/YYYYMMDD/SERVICE/aws4_request\"."
+                    : "\"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".");
+        }
+        String[] scope = credential.split("/");
+        String scopeService = scope[scope.length - 2];
+        return SIGNING_SERVICE.equals(scopeService) ? null
+                : "incorrect service \"" + scopeService + "\". This endpoint belongs to \"" + SIGNING_SERVICE + "\".";
     }
 
     private static AwsException malformed(String message) {

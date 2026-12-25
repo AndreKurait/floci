@@ -1,7 +1,9 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ValidateSignaturesProfile;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -11,6 +13,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -19,6 +23,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -168,6 +173,39 @@ class PreSignedUrlIntegrationTest {
         .then()
             .statusCode(200)
             .body(equalTo("uploaded via presigned PUT"));
+    }
+
+    @Test
+    @Order(5)
+    void aUrlPresignedForAnotherServiceIsRefused() throws Exception {
+        URI object = URI.create("http://localhost:" + RestAssured.port + "/" + BUCKET + "/secret-file.txt");
+        Map<String, String> hash = Map.of("X-Amz-Content-Sha256", Digests.sha256Hex(new byte[0]));
+        String own = AwsRequestSigner.signedAs("test", "test", "s3").presignedUri("GET", object, hash, new byte[0])
+                .getRawQuery();
+        given().urlEncodingEnabled(false).when().get(object.getPath() + "?" + own).then().statusCode(200);
+
+        String other = AwsRequestSigner.signedAs("test", "test", "execute-api")
+                .presignedUri("GET", object, hash, new byte[0]).getRawQuery();
+        given().urlEncodingEnabled(false).when().get(object.getPath() + "?" + other).then().statusCode(400)
+                .body("Error.Code", equalTo("AuthorizationQueryParametersError"))
+                .body("Error.Message", equalTo("Error parsing the X-Amz-Credential parameter; incorrect service "
+                        + "\"execute-api\". This endpoint belongs to \"s3\"."));
+    }
+
+    @ParameterizedTest
+    @Order(5)
+    @CsvSource(delimiter = ';', textBlock = """
+            aws4_request; aws4_request%2Fmore; the Credential is mal-formed
+            %2Faws4_request; ''; the Credential is mal-formed
+            %2F; %252F; the Credential is mal-formed
+            Credential=test%2F20; Credential=test%2F19; Date in Credential scope does not match YYYYMMDD
+            """)
+    void aPresignedCredentialThatIsNotWellFormedIsRefused(String part, String sent, String fault) throws Exception {
+        URI object = URI.create("http://localhost:" + RestAssured.port + "/" + BUCKET + "/secret-file.txt");
+        String query = S3RequestSigner.signedAs("test", "test").presignedQuery("GET", object, 60);
+        given().urlEncodingEnabled(false).when().get(object.getPath() + "?" + query.replace(part, sent))
+                .then().statusCode(400).body("Error.Code", equalTo("AuthorizationQueryParametersError"))
+                .body("Error.Message", containsString(fault));
     }
 
     @Test
