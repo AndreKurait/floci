@@ -1,6 +1,7 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.testing.FileSystemAssumptions;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -319,7 +320,7 @@ class WalStorageTest {
     }
 
     @Test
-    void aNegativeRecordLengthStopsReplayInsteadOfFailingLoad() throws IOException {
+    void aNegativeRecordLengthFailsLoadAndLeavesTheLogAlone() throws IOException {
         Path walPath = tempDir.resolve("negative.wal");
         Path snapshotPath = tempDir.resolve("negative-snapshot.json");
         try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(walPath))) {
@@ -330,11 +331,11 @@ class WalStorageTest {
 
         WalStorage<String, String> store = new WalStorage<>(snapshotPath, walPath,
                 new TypeReference<Map<String, String>>() {}, 600000);
-        assertDoesNotThrow(store::load);
-        assertEquals("data", store.get("good").orElseThrow());
-        assertEquals(1, store.keys().size());
+        byte[] log = Files.readAllBytes(walPath);
+        assertThrows(StorageException.class, store::load);
 
         store.shutdown();
+        assertArrayEquals(log, Files.readAllBytes(walPath));
     }
 
     @Test

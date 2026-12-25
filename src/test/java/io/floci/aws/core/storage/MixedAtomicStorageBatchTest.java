@@ -1,5 +1,6 @@
 package io.floci.aws.core.storage;
 
+import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -163,13 +164,28 @@ class MixedAtomicStorageBatchTest {
             byte[] malformedSecondFrame = complete.clone();
             int mapLength = ByteBuffer.wrap(complete).getInt(5);
             ByteBuffer.wrap(malformedSecondFrame).putInt(9 + mapLength, Integer.MAX_VALUE);
-            assertReplay(snapshot, malformedSecondFrame, "malformed-deletions", false);
+            assertRefused(snapshot, malformedSecondFrame, "malformed-deletions");
             byte[] invalidDeletionCbor = complete.clone();
             invalidDeletionCbor[13 + mapLength] = (byte) 0xff;
-            assertReplay(snapshot, invalidDeletionCbor, "invalid-deletion-cbor", false);
+            assertRefused(snapshot, invalidDeletionCbor, "invalid-deletion-cbor");
         } finally {
             writer.shutdown();
         }
+    }
+
+    private void assertRefused(byte[] snapshot, byte[] log, String label) throws Exception {
+        Path snapshotPath = directory.resolve(label + ".json");
+        Path logPath = directory.resolve(label + ".wal");
+        Files.write(snapshotPath, snapshot);
+        Files.write(logPath, log);
+        WalStorage<String, Integer> replay = new WalStorage<>(snapshotPath, logPath, TYPE, Long.MAX_VALUE);
+        try {
+            assertThrows(StorageException.class, replay::load, label);
+        } finally {
+            replay.shutdown();
+        }
+        assertArrayEquals(snapshot, Files.readAllBytes(snapshotPath), label);
+        assertArrayEquals(log, Files.readAllBytes(logPath), label);
     }
 
     private void assertReplay(byte[] snapshot, byte[] log, String label, boolean complete) throws Exception {

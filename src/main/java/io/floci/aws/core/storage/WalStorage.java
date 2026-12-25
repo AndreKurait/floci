@@ -1,6 +1,7 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.storage.JournalTail.UnreadableRecordException;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageJson;
@@ -388,7 +389,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                 }
             }
             if (replay) {
-                int replayed = replayWal();
+                int replayed = replayWal(!readOnly);
                 LOG.infov("Replayed {0} WAL entries from {1}", replayed, walPath);
                 if (replayed > 0) {
                     // The snapshot is behind the log; the next compaction folds the log in.
@@ -634,7 +635,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private void mergeReplacedJournal(boolean readOnly) {
         Map<K, V> file = new HashMap<>(store);
         store.clear();
-        replayWal();
+        replayWal(false);
         Map<K, V> journal = new HashMap<>(store);
         store.clear();
         store.putAll(file);
@@ -1024,64 +1025,64 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     /**
      * Replays the log on top of the snapshot and returns the number of records applied.
      * <p>
-     * Replay stops at the first record that cannot be framed or decoded: a tail torn by a crash,
-     * a length header that is negative or points past the end of the file, an unknown op byte, or
-     * a payload CBOR cannot read. The store is never failed by such a record; the bytes from that
-     * record onwards are cut off before the writer reopens, so records appended afterwards sit
-     * behind a valid record and are replayed on the next load instead of being lost behind the
-     * garbage. A read error that is not a framing problem leaves the file alone.
+     * A crash can leave a last record that ends early or, after a power failure, one that is zero from some byte on.
+     * With {@code cutTornTail} it is cut off before the writer reopens, so records appended afterwards sit behind a
+     * valid record and are replayed on the next load. Any other record that cannot be read fails the load and leaves
+     * the file alone: good records may follow it, and a store that went on without them would write a snapshot and
+     * delete them.
      */
     @SuppressWarnings("unchecked")
-    private int replayWal() {
+    private int replayWal(boolean cutTornTail) {
         int replayed = 0;
         long fileSize;
         try {
             fileSize = Files.size(walPath);
         } catch (IOException e) {
-            LOG.errorv(e, "Failed to read the size of WAL {0}", walPath);
-            return 0;
+            throw new UncheckedIOException("Failed to read the size of WAL " + walPath, e);
         }
         long consumed = 0;
-        boolean cutTail = true;
+        long recordEnd = 0;
         try (DataInputStream in = new DataInputStream(
                 new BufferedInputStream(Files.newInputStream(walPath)))) {
             while (consumed < fileSize) {
+                recordEnd = consumed + 1;
                 int op = in.readByte();
-                byte[] keyBytes = readFrame(in, fileSize - consumed - 1);
+                if (op < OP_PUT || op > OP_MIXED_BATCH) {
+                    throw new UnreadableRecordException("unknown op byte " + op);
+                }
+                byte[] keyBytes = readFrame(in, fileSize - recordEnd);
                 if (keyBytes == null) {
                     break;
                 }
-                long recordLength = 1 + 4 + keyBytes.length;
+                recordEnd += 4 + keyBytes.length;
                 if (op == OP_BATCH) {
                     Map<K, V> batch = walMapper.readValue(keyBytes, typeReference);
                     if (batch == null || batch.entrySet().stream()
                             .anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)) {
-                        LOG.warnv("Invalid WAL batch at offset {0} in {1}, stopping replay", consumed, walPath);
-                        break;
+                        throw new UnreadableRecordException("a batch holds a null");
                     }
                     store.putAll(batch);
                 } else if (op == OP_DELETE_BATCH) {
                     List<K> keys = walMapper.readValue(keyBytes, walMapper.getTypeFactory().constructCollectionType(
                             List.class, walMapper.constructType(typeReference.getType()).getKeyType()));
                     if (keys == null || keys.stream().anyMatch(key -> key == null)) {
-                        LOG.warnv("Invalid WAL deletion batch at offset {0} in {1}, stopping replay", consumed, walPath);
-                        break;
+                        throw new UnreadableRecordException("a deletion batch holds a null");
                     }
                     keys.forEach(store::remove);
                 } else if (op == OP_MIXED_BATCH) {
                     ByteBuffer payload = ByteBuffer.wrap(keyBytes);
                     if (payload.remaining() < 2 * Integer.BYTES) {
-                        break;
+                        throw new UnreadableRecordException("a mixed batch is too short");
                     }
                     int putsLength = payload.getInt();
                     if (putsLength < 1 || putsLength > payload.remaining() - Integer.BYTES) {
-                        break;
+                        throw new UnreadableRecordException("a mixed batch has a wrong length");
                     }
                     byte[] puts = new byte[putsLength];
                     payload.get(puts);
                     int removesLength = payload.getInt();
                     if (removesLength < 1 || removesLength != payload.remaining()) {
-                        break;
+                        throw new UnreadableRecordException("a mixed batch has a wrong length");
                     }
                     byte[] removes = new byte[removesLength];
                     payload.get(removes);
@@ -1091,51 +1092,50 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                     if (batch == null || batch.entrySet().stream()
                             .anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)
                             || keys == null || keys.stream().anyMatch(key -> key == null)) {
-                        break;
+                        throw new UnreadableRecordException("a mixed batch holds a null");
                     }
                     store.putAll(batch);
                     keys.forEach(store::remove);
                 } else if (op == OP_PUT) {
-                    byte[] valueBytes = readFrame(in, fileSize - consumed - recordLength);
+                    byte[] valueBytes = readFrame(in, fileSize - recordEnd);
                     if (valueBytes == null) {
                         break;
                     }
-                    recordLength += 4 + valueBytes.length;
+                    recordEnd += 4 + valueBytes.length;
                     K key = (K) walMapper.readValue(keyBytes, Object.class);
                     V value = walMapper.readValue(valueBytes,
                             walMapper.constructType(typeReference.getType()).getContentType());
                     store.put(key, value);
-                } else if (op == OP_DELETE) {
+                } else {
                     K key = (K) walMapper.readValue(keyBytes, Object.class);
                     store.remove(key);
-                } else {
-                    LOG.warnv("Unknown WAL op byte {0} at offset {1} in {2}, stopping replay",
-                            op, consumed, walPath);
-                    break;
                 }
-                consumed += recordLength;
+                consumed = recordEnd;
                 replayed++;
             }
-        } catch (EOFException | JacksonException e) {
-            LOG.warnv("WAL {0} is unreadable from offset {1}: {2}", walPath, consumed, e.getMessage());
+        } catch (EOFException e) {
+            LOG.debugv("WAL {0} ends inside the record at offset {1}", walPath, consumed);
+        } catch (UnreadableRecordException | JacksonException e) {
+            JournalTail.requireUnwritten(snapshotPath.getFileName().toString(), walPath, consumed, recordEnd, e);
         } catch (IOException e) {
-            cutTail = false;
-            LOG.errorv(e, "Failed to replay WAL from {0} (replayed {1} entries before error)",
-                    walPath, replayed);
+            throw new UncheckedIOException("Failed to replay WAL " + walPath + " from offset " + consumed, e);
         }
-        if (cutTail && consumed < fileSize) {
+        if (cutTornTail && consumed < fileSize) {
             cutWalTail(consumed, fileSize);
         }
         return replayed;
     }
 
     /**
-     * Reads one length-prefixed frame, or returns {@code null} when the length is negative or
-     * larger than the bytes left in the file, which marks the record as torn or corrupt.
+     * Reads one length-prefixed frame, or returns {@code null} when the length is larger than the
+     * bytes left in the file, which marks the record as torn.
      */
     private static byte[] readFrame(DataInputStream in, long bytesLeft) throws IOException {
         int length = in.readInt();
-        if (length < 0 || length > bytesLeft - 4) {
+        if (length < 0) {
+            throw new UnreadableRecordException("negative length " + length);
+        }
+        if (length > bytesLeft - 4) {
             return null;
         }
         byte[] bytes = in.readNBytes(length);

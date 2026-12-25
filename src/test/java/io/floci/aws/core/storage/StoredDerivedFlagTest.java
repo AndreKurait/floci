@@ -71,7 +71,7 @@ class StoredDerivedFlagTest {
         assertEquals(withoutFlag(file, flag), MAPPER.readTree(directory.resolve(file).toFile()));
     }
 
-    /** A journal that cannot be read is cut at the first such record, so what follows it would be lost for good. */
+    /** A journal with a record that cannot be read fails the start. */
     @ParameterizedTest
     @MethodSource("files")
     <V> void aJournalThatHoldsTheFlagIsReplayedWhole(String file, Class<V> type, String flag) throws IOException {
