@@ -1,7 +1,5 @@
 AgentCoreHarness	both	bedrock-agentcore-harnesses	the update and its rollback each give a harness its next version
-Alias	ab	lambda-aliases.description	taken away by an empty one, as an update does
 AppSyncGraphQLApi	both	appsync-apis	an empty list for none
-Authorizer	both	apigateway-authorizers.providerARNs	an empty list for none
 BatchComputeEnvironment	ab	batch-compute-environments	UpdateComputeEnvironment takes no setting away
 BatchJobDefinition	both	batch-job-definitions	the version of the update stays
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	the update and its rollback each make a new version
@@ -52,7 +50,6 @@ RDSDBCluster	ab	rds-clusters.preferredMaintenanceWindow	stays, as on AWS: its ha
 RedshiftClusterParameterGroup	both	redshift-events	the events of the update and its rollback
 Route53HealthCheck	both	route53-health-checks.healthCheckVersion	the update and its rollback each make a new version
 SSMAssociation	both	ssm-associations.AssociationVersion	the update and its rollback each make a new version
-SSMAssociation	both	ssm-associations.Overview	the update and its rollback each make a new version
 SSMDocument	both	ssm-documents.Content	the version of the update stays, the default is the previous one
 SSMDocument	both	ssm-documents.DocumentVersion	the version of the update stays, the default is the previous one
 SSMDocument	both	ssm-documents.Versions	the version of the update stays, the default is the previous one
