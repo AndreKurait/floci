@@ -4,6 +4,7 @@ import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -167,8 +168,8 @@ class StoreFileTest {
     void aVersionedJournalBesideAnUnreadableFileIsNotMigrated() throws IOException {
         Path snapshot = directory.resolve("svc-snapshot.json");
         Path journal = directory.resolve("svc.wal");
-        io.floci.core.storage.WalStorage<String, String> core =
-                new io.floci.core.storage.WalStorage<>(snapshot, journal, STRINGS, 3_600_000, WalDialect.AWS_CBOR);
+        WalStorage<String, String> core = new WalStorage<>(snapshot, journal, STRINGS, 3_600_000,
+                WalDialect.AWS_CBOR);
         core.load();
         core.put(ACCOUNT + "/k", "v");
         core.stopWorkers();
