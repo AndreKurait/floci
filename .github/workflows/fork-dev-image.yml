@@ -178,7 +178,6 @@ jobs:
     needs: [build, smoke, stock-agent, promote]
     if: >-
       github.repository == 'AndreKurait/floci' && github.ref == 'refs/heads/dev' &&
-      vars.FLOCI_CACHE_ROLE_ARN != '' && vars.FLOCI_CACHE_BUCKET != '' &&
       vars.FLOCI_CACHE_REGION != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -198,12 +197,14 @@ jobs:
       - name: Configure ingress credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.FLOCI_CACHE_ROLE_ARN }}
+          # Secrets, not variables: GitHub masks them in its logs.
+          role-to-assume: ${{ secrets.FLOCI_CACHE_ROLE_ARN }}
           aws-region: ${{ vars.FLOCI_CACHE_REGION }}
+          mask-aws-account-id: true
 
       - name: Deliver the original provenance archive
         env:
           GH_TOKEN: ${{ github.token }}
-          FLOCI_CACHE_BUCKET: ${{ vars.FLOCI_CACHE_BUCKET }}
+          FLOCI_CACHE_BUCKET: ${{ secrets.FLOCI_CACHE_BUCKET }}
           FLOCI_CACHE_REGION: ${{ vars.FLOCI_CACHE_REGION }}
         run: python3 .github/scripts/deliver-floci-cache.py
