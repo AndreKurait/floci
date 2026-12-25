@@ -165,7 +165,8 @@ name of a table and, for a policy, the ARN of the table or table bucket it belon
   once, when the bucket is made or when the template changes it. A bucket that drops it keeps the configuration it has.
 - A policy fails when its table or table bucket already has one, so a stack does not overwrite a policy made outside it.
 - With IAM enforcement on, the stack's caller needs the `s3tables` permissions of the calls that the stack makes for
-  these three types, such as `s3tables:PutTablePolicy`.
+  these three types, such as `s3tables:PutTablePolicy`. The rollback of an update needs those of the calls that undo
+  it, such as `s3tables:UntagResource` for a tag that the update added.
 
 ## Example
 

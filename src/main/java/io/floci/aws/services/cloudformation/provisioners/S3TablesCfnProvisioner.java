@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 /**
  * CloudFormation provisioning for {@code AWS::S3Tables::TableBucket} and
@@ -48,6 +49,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     private static final String NOT_FOUND = "NotFoundException";
     private static final char NAMESPACE_SEPARATOR = '|';
     private static final String UNREFERENCED_FILE_REMOVAL = "icebergUnreferencedFileRemoval";
+    private static final String PUT_MAINTENANCE = "s3tables:PutTableBucketMaintenanceConfiguration";
     static final String SNAPSHOT_ATTR = "__FlociS3TablesBucketUpdateSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> MEMBERS = new TypeReference<>() {
@@ -101,7 +103,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         ctx.requireCall(r, "s3tables:CreateTableBucket", request);
         String arn = service.bucketArn(ctx.region(), name);
         if (removal != null) {
-            requireRemoval(r, arn, removal, ctx);
+            ctx.requireCall(r, PUT_MAINTENANCE, removing(arn, removal));
         }
         if (metrics) {
             ctx.requireCall(r, "s3tables:PutTableBucketMetricsConfiguration",
@@ -134,8 +136,10 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         if (!bucket.getName().equals(name)) {
             throw replacementNotSupported("TableBucketName");
         }
+        Map<String, String> heldClass = storageClass == null ? null
+                : service.getTableBucketStorageClass(bucket.getArn(), ctx.region());
         boolean reclasses = storageClass != null && !ctx.leaves(BUCKET_TYPE, props, "StorageClassConfiguration")
-                && !storageClass.equals(service.getTableBucketStorageClass(bucket.getArn(), ctx.region()));
+                && !storageClass.equals(heldClass);
         boolean remeters = (props.has("MetricsConfiguration") || ctx.previouslyDeclared("MetricsConfiguration"))
                 && !ctx.leaves(BUCKET_TYPE, props, "MetricsConfiguration")
                 && bucket.isMetricsConfigurationEnabled() != metrics;
@@ -149,21 +153,26 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             requireEncryption(r, bucket, encryption, ctx);
         }
         if (retags) {
-            requireTags(r, bucket, tags, ctx);
+            requireTags(r, bucket.getArn(), tagsOf(bucket), tags, ctx);
         }
         if (reclasses) {
-            ctx.requireCall(r, "s3tables:PutTableBucketStorageClass", MAPPER.createObjectNode()
-                    .put("tableBucketARN", bucket.getArn())
-                    .set("storageClassConfiguration", MAPPER.valueToTree(storageClass)));
+            String operation = "s3tables:PutTableBucketStorageClass";
+            ctx.requireUpdateCall(r, operation, reclassing(bucket, storageClass));
+            ctx.undoneBy(r, operation, reclassing(bucket, heldClass));
         }
         if (remeters) {
-            ctx.requireCall(r, metrics
-                            ? "s3tables:PutTableBucketMetricsConfiguration"
-                            : "s3tables:DeleteTableBucketMetricsConfiguration",
-                    MAPPER.createObjectNode().put("tableBucketARN", bucket.getArn()));
+            String on = "s3tables:PutTableBucketMetricsConfiguration";
+            String off = "s3tables:DeleteTableBucketMetricsConfiguration";
+            ObjectNode request = MAPPER.createObjectNode().put("tableBucketARN", bucket.getArn());
+            ctx.requireUpdateCall(r, metrics ? on : off, request);
+            ctx.undoneBy(r, metrics ? off : on, request);
         }
         if (cleans) {
-            requireRemoval(r, bucket.getArn(), removal, ctx);
+            ctx.requireUpdateCall(r, PUT_MAINTENANCE, removing(bucket.getArn(), removal));
+            Object before = bucket.getMaintenanceConfigurations().get(UNREFERENCED_FILE_REMOVAL);
+            if (before != null) {
+                ctx.undoneBy(r, PUT_MAINTENANCE, removing(bucket.getArn(), before));
+            }
         }
         recordBucket(r, bucket);
         ObjectNode snapshot = snapshot(bucket, ctx.region(), cleans);
@@ -248,38 +257,53 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         service.putTableBucketStorageClass(arn, desired, region);
     }
 
+    private static ObjectNode reclassing(TableBucket bucket, Map<String, String> storageClass) {
+        return MAPPER.createObjectNode().put("tableBucketARN", bucket.getArn())
+                .set("storageClassConfiguration", MAPPER.valueToTree(storageClass));
+    }
+
     /** Asks for the request {@link #reconcileEncryption} then makes. */
     private static void requireEncryption(StackResource r, TableBucket bucket, Map<String, String> desired,
                                           ProvisionContext ctx) {
-        if (Objects.equals(bucket.getEncryptionConfiguration(), desired)) {
+        Object current = bucket.getEncryptionConfiguration();
+        if (Objects.equals(current, desired)) {
             return;
         }
+        ctx.requireUpdateCall(r, encryptionOperation(desired), encrypting(bucket, desired));
+        ctx.undoneBy(r, encryptionOperation(current), encrypting(bucket, current));
+    }
+
+    private static String encryptionOperation(Object encryption) {
+        return encryption == null ? "s3tables:DeleteTableBucketEncryption" : "s3tables:PutTableBucketEncryption";
+    }
+
+    private static ObjectNode encrypting(TableBucket bucket, Object encryption) {
         ObjectNode request = MAPPER.createObjectNode().put("tableBucketARN", bucket.getArn());
-        if (desired == null) {
-            ctx.requireCall(r, "s3tables:DeleteTableBucketEncryption", request);
-        } else {
-            request.set("encryptionConfiguration", MAPPER.valueToTree(desired));
-            ctx.requireCall(r, "s3tables:PutTableBucketEncryption", request);
+        if (encryption != null) {
+            request.set("encryptionConfiguration", MAPPER.valueToTree(encryption));
         }
+        return request;
     }
 
-    /** Asks for the requests {@link #reconcileTags} then makes. */
-    private static void requireTags(StackResource r, TableBucket bucket, Map<String, String> desired,
-                                    ProvisionContext ctx) {
-        Map<String, String> current = tagsOf(bucket);
+    /** Asks for the requests that take the tags of a bucket or table from {@code current} to {@code desired}. */
+    static void requireTags(StackResource r, String arn, Map<String, String> current, Map<String, String> desired,
+                            ProvisionContext ctx) {
+        tagging(arn, current, desired, (operation, request) -> ctx.requireUpdateCall(r, operation, request));
+        tagging(arn, desired, current, (operation, request) -> ctx.undoneBy(r, operation, request));
+    }
+
+    private static void tagging(String arn, Map<String, String> current, Map<String, String> desired,
+                                BiConsumer<String, JsonNode> requests) {
         CfnRollback.reconcileTags(current, current.keySet(), desired,
-                dropped -> ctx.requireCall(r, "s3tables:UntagResource", MAPPER.createObjectNode()
-                        .put("resourceArn", bucket.getArn()).set("tagKeys", MAPPER.valueToTree(dropped))),
-                changed -> ctx.requireCall(r, "s3tables:TagResource", MAPPER.createObjectNode()
-                        .put("resourceArn", bucket.getArn()).set("tags", MAPPER.valueToTree(changed))));
+                dropped -> requests.accept("s3tables:UntagResource", MAPPER.createObjectNode()
+                        .put("resourceArn", arn).set("tagKeys", MAPPER.valueToTree(dropped))),
+                changed -> requests.accept("s3tables:TagResource", MAPPER.createObjectNode()
+                        .put("resourceArn", arn).set("tags", MAPPER.valueToTree(changed))));
     }
 
-    /** Asks for the request {@link #reconcileRemoval} then makes. */
-    private static void requireRemoval(StackResource r, String arn, Map<String, Object> removal,
-                                       ProvisionContext ctx) {
-        ctx.requireCall(r, "s3tables:PutTableBucketMaintenanceConfiguration", MAPPER.createObjectNode()
-                .put("tableBucketARN", arn).put("type", UNREFERENCED_FILE_REMOVAL)
-                .set("value", MAPPER.valueToTree(removal)));
+    private static ObjectNode removing(String arn, Object removal) {
+        return MAPPER.createObjectNode().put("tableBucketARN", arn).put("type", UNREFERENCED_FILE_REMOVAL)
+                .set("value", MAPPER.valueToTree(removal));
     }
 
     private void provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx) {

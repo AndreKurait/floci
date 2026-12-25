@@ -12,6 +12,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,6 +26,7 @@ public class S3TablesTableCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String TYPE = "AWS::S3Tables::Table";
     private static final String GONE = "NotFoundException";
+    private static final String RENAME = "s3tables:RenameTable";
     private static final String COMPACTION = "icebergCompaction";
     private static final String SNAPSHOTS = "icebergSnapshotManagement";
     private static final TypeReference<Map<String, Object>> MEMBERS = new TypeReference<>() {
@@ -175,8 +177,9 @@ public class S3TablesTableCfnProvisioner extends InPlaceCfnLifecycle {
             return;
         }
         String bucket = S3TablesService.tableBucketArn(table.getArn());
-        ctx.requireCall(r, "s3tables:RenameTable", named(table).put("newNamespaceName", namespace)
-                .put("newName", name));
+        ctx.requireUpdateCall(r, RENAME, named(table).put("newNamespaceName", namespace).put("newName", name));
+        ctx.undoneBy(r, RENAME, named(table).put("namespace", namespace).put("name", name)
+                .put("newNamespaceName", table.getNamespace()).put("newName", table.getName()));
         tables.renameTable(bucket, table.getNamespace(), table.getName(), namespace, name, null, ctx.region());
     }
 
@@ -210,12 +213,11 @@ public class S3TablesTableCfnProvisioner extends InPlaceCfnLifecycle {
 
     /** Asks for the requests that then give the table {@code tags}. */
     private void requireTagging(StackResource r, Map<String, String> tags, ProvisionContext ctx) {
-        String arn = r.getPhysicalId();
-        CfnRollback.reconcileTags(heldTags(arn, ctx.region()), Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx), tags,
-                keys -> ctx.requireCall(r, "s3tables:UntagResource", MAPPER.createObjectNode().put("resourceArn", arn)
-                        .set("tagKeys", MAPPER.valueToTree(keys))),
-                changed -> ctx.requireCall(r, "s3tables:TagResource", MAPPER.createObjectNode().put("resourceArn", arn)
-                        .set("tags", MAPPER.valueToTree(changed))));
+        Map<String, String> held = heldTags(r.getPhysicalId(), ctx.region());
+        Map<String, String> wanted = new LinkedHashMap<>(held);
+        wanted.keySet().removeAll(Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx));
+        wanted.putAll(tags);
+        S3TablesCfnProvisioner.requireTags(r, r.getPhysicalId(), held, wanted, ctx);
     }
 
     /** The members by which a request names {@code table}. */
