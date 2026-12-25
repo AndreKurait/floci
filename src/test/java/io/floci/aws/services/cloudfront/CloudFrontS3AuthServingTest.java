@@ -24,6 +24,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.ALL_VIEWER_EXCEPT_HOST_HEADER;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CACHING_DISABLED;
 import static io.floci.aws.testing.S3PublicAccessBlocks.configuration;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -193,6 +195,40 @@ class CloudFrontS3AuthServingTest {
                 .get("/index.html")
         .then()
                 .statusCode(403);
+    }
+
+    /**
+     * CloudFront removes a viewer's Authorization header from a GET unless the cache behavior forwards it, and does
+     * not sign for a viewer that sent one, so S3 receives such a read unsigned.
+     */
+    @Test
+    void oacNoOverrideReadsAsTheViewerOnlyWhenTheBehaviorForwardsItsAuthorization() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-viewer-forwarded-" + suffix;
+        Distribution distribution =
+                distribution(bucket, false, originAccessControl(suffix, "no-override").getId(), null);
+        s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
+
+        assertServedToASignedViewer(distribution, CACHING_DISABLED, ALL_VIEWER_EXCEPT_HOST_HEADER, null, true);
+        assertServedToASignedViewer(distribution, CACHING_DISABLED, null, null, false);
+        assertServedToASignedViewer(distribution, null, null, null, false);
+        assertServedToASignedViewer(distribution, null, null, Map.of("Headers", List.of("Authorization")), true);
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
+    }
+
+    private void assertServedToASignedViewer(Distribution distribution, String cachePolicyId,
+                                             String originRequestPolicyId, Map<String, Object> forwardedValues,
+                                             boolean served) throws Exception {
+        DefaultCacheBehavior behavior = distribution.getConfig().getDefaultCacheBehavior();
+        behavior.setCachePolicyId(cachePolicyId);
+        behavior.setOriginRequestPolicyId(originRequestPolicyId);
+        behavior.setForwardedValues(forwardedValues);
+        String etag = cloudFrontService.getDistribution(distribution.getId()).getEtag();
+        cloudFrontService.updateDistribution(distribution.getId(), etag, distribution);
+
+        viewerSigned(distribution, "test", "test", "/index.html")
+                .when().get("/index.html").then().statusCode(served ? 200 : 403);
     }
 
     /**
@@ -399,6 +435,8 @@ class CloudFrontS3AuthServingTest {
         DefaultCacheBehavior behavior = new DefaultCacheBehavior();
         behavior.setTargetOriginId(origin.getId());
         behavior.setViewerProtocolPolicy("allow-all");
+        behavior.setCachePolicyId(CACHING_DISABLED);
+        behavior.setOriginRequestPolicyId(ALL_VIEWER_EXCEPT_HOST_HEADER);
         DistributionConfig config = new DistributionConfig();
         config.setEnabled(true);
         config.setOrigins(List.of(origin));

@@ -117,6 +117,9 @@ class CloudFrontCrossAccountServingTest {
             String id = cloudFront.createOriginAccessControl(oac).getId();
             Distribution created = distribution(false);
             created.getConfig().getOrigins().getFirst().setOriginAccessControlId(id);
+            DefaultCacheBehavior behavior = created.getConfig().getDefaultCacheBehavior();
+            behavior.setCachePolicyId(CloudFrontPresignedS3Fixtures.CACHING_DISABLED);
+            behavior.setOriginRequestPolicyId(CloudFrontPresignedS3Fixtures.ALL_VIEWER_EXCEPT_HOST_HEADER);
             return cloudFront.updateDistribution(created.getId(), created.getEtag(), created);
         });
         for (AccessKey viewer : List.of(issuedAccessKey(VIEWER), new AccessKey("test", "test", null),

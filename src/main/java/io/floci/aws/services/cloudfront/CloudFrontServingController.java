@@ -396,15 +396,16 @@ public class CloudFrontServingController {
             }
         }
 
+        boolean viewerSigned = viewerAuthorization != null && !viewerAuthorization.isBlank();
         OriginResponse origin = route(dist, normalized, rawViewerPath, decodedViewerPath,
-                viewerScheme, viewerAuthorization, method, viewerOrigin,
+                viewerScheme, viewerSigned, method, viewerOrigin,
                 accessControlRequestMethod, accessControlRequestHeaders, viewerBody);
 
         if (origin.status() >= 400) {
             Response fallback;
             try {
                 fallback = applyCustomError(
-                        dist, origin, viewerScheme, viewerAuthorization, includeBody, directives);
+                        dist, origin, viewerScheme, viewerSigned, includeBody, directives);
             } catch (RuntimeException e) {
                 origin.closeStream();
                 throw e;
@@ -562,7 +563,7 @@ public class CloudFrontServingController {
     /** Selects an origin with the normalized path, then forwards the original viewer path. */
     private OriginResponse route(Distribution distribution, String normalized,
                                  String rawViewerPath, String decodedViewerPath,
-                                 String viewerScheme, String viewerAuthorization,
+                                 String viewerScheme, boolean viewerSigned,
                                  String method, String viewerOrigin,
                                  String accessControlRequestMethod,
                                  String accessControlRequestHeaders,
@@ -581,11 +582,10 @@ public class CloudFrontServingController {
             HttpServerRequest viewer = currentVertxRequest.getCurrent().request();
             boolean presigned = presignParameters(viewer.query()).keySet().stream()
                     .anyMatch(SigV4SignedRequest.PRESIGN_SIGNAL_PARAMETERS::contains);
-            boolean viewerSigned = viewerAuthorization != null && !viewerAuthorization.isBlank();
             // Raw, repeated slashes included: it names the key a signature covers.
             String forwardPath = CloudFrontRequestRouter.resolveForwardUri(
                     origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
-            // Only a signature S3 verifies depends on what else CloudFront sends on.
+            // What CloudFront sends on changes how S3 answers only a signed request.
             CloudFrontOriginRequestBuilder.OriginRequest originRequest = presigned || viewerSigned
                     ? CloudFrontOriginRequestBuilder.build(viewerRequest(viewer, method, viewerScheme),
                             forwarding(distribution, normalized), distribution.getDomainName())
@@ -623,7 +623,7 @@ public class CloudFrontServingController {
             }
             String key = CloudFrontRequestRouter.resolveOriginKey(
                     origin.getOriginPath(), decodedViewerPath, config.getDefaultRootObject());
-            return fetchFromS3(distribution, origin, key, viewerAuthorization,
+            return fetchFromS3(distribution, origin, key, viewerSigned,
                     new S3OriginRead(method, origin, forwardPath, originRequest), !"HEAD".equals(method),
                     new ViewerRange(viewer.getHeader("Range"), viewer.getHeader("If-Range")));
         }
@@ -745,7 +745,7 @@ public class CloudFrontServingController {
             Distribution distribution,
             Origin origin,
             String key,
-            String viewerAuthorization,
+            boolean viewerSigned,
             S3OriginRead read,
             boolean includeBody,
             ViewerRange viewerRange) {
@@ -756,7 +756,7 @@ public class CloudFrontServingController {
         OriginResponse response;
         try {
             Optional<Predicate<S3Object>> decryptable = authorizeS3OriginRead(
-                    distribution, origin, bucket, key, viewerAuthorization, read);
+                    distribution, origin, bucket, key, viewerSigned, read);
             if (includeBody) {
                 // The body is streamed to the viewer, so an object of any size is served without
                 // being read into the heap; the metadata and the stream come from one snapshot.
@@ -848,23 +848,26 @@ public class CloudFrontServingController {
      * such object. It is empty for a viewer's forwarded signature, whose principal is the caller of the request being
      * served.
      *
-     * <p>Where S3 enforces authentication it verifies that signature as on its own endpoint, over {@code read}, so one
-     * made for the distribution's host is refused as a forged one is. A custom error page is another object than the
-     * one the viewer signed for, and CloudFront does not sign for a viewer that did, so its read is anonymous.
+     * <p>S3 receives that signature only when the behavior forwards the {@code Authorization} header. Where S3 enforces
+     * authentication it verifies the signature as on its own endpoint, over {@code read}, so one made for the
+     * distribution's host is refused as a forged one is. CloudFront does not sign for a viewer that sent the header, so
+     * the read is anonymous when the behavior does not forward it, and so is that of a custom error page, another
+     * object than the one the viewer signed for.
+     *
+     * @param viewerSigned whether the viewer sent an {@code Authorization} header, forwarded or not
      */
     private Optional<Predicate<S3Object>> authorizeS3OriginRead(
             Distribution distribution,
             Origin origin,
             String bucket,
             String key,
-            String viewerAuthorization,
+            boolean viewerSigned,
             S3OriginRead read) {
         String oacId = origin.getOriginAccessControlId();
         if (oacId != null && !oacId.isBlank()) {
             OriginAccessControl oac = service.readViewerConfiguration(distribution,
                     () -> service.getOriginAccessControl(oacId));
             String signingBehavior = oac.getSigningBehavior();
-            boolean viewerSigned = viewerAuthorization != null && !viewerAuthorization.isBlank();
             boolean cloudFrontSigns = "always".equalsIgnoreCase(signingBehavior)
                     || ("no-override".equalsIgnoreCase(signingBehavior) && !viewerSigned);
             if (cloudFrontSigns) {
@@ -873,21 +876,21 @@ public class CloudFrontServingController {
                 String account = AwsArnUtils.parse(distributionArn).accountId();
                 return Optional.of(object -> originKeys.mayDecrypt(object, "cloudfront", distributionArn, account));
             }
-            if ("no-override".equalsIgnoreCase(signingBehavior) && viewerSigned
-                    && (read != null || !s3Service.isAuthEnforced())) {
+            String forwarded = read == null ? null : read.header("Authorization");
+            if ("no-override".equalsIgnoreCase(signingBehavior) && forwarded != null) {
                 if (s3Service.isAuthEnforced()) {
                     if (read.host() == null) {
                         throw new AwsException("BadGateway", "Bad Gateway.", 502);
                     }
-                    s3HeaderSignatures.verifyPassedOn(viewerAuthorization, read);
+                    s3HeaderSignatures.verifyPassedOn(forwarded, read);
                     accessKeyUse.recordPassedOn("s3");
                 } else if (validateSignatures) {
-                    S3HeaderSignatureFilter.refuseSignatureForAnotherService(viewerAuthorization);
+                    S3HeaderSignatureFilter.refuseSignatureForAnotherService(forwarded);
                 }
                 // A viewer signing with temporary credentials sends the session token beside its signature.
-                s3Service.authorizeCloudFrontViewerGetObject(bucket, key, viewerAuthorization,
-                        currentVertxRequest.getCurrent().request().getHeader("X-Amz-Security-Token"));
-                authorizeViewerIdentity(bucket, key, viewerAuthorization);
+                s3Service.authorizeCloudFrontViewerGetObject(bucket, key, forwarded,
+                        read.header("X-Amz-Security-Token"));
+                authorizeViewerIdentity(bucket, key, forwarded);
                 return Optional.empty();
             }
             s3Service.authorizeAnonymousGetObject(bucket, key);
@@ -1612,7 +1615,7 @@ public class CloudFrontServingController {
             Distribution distribution,
             OriginResponse origin,
             String viewerScheme,
-            String viewerAuthorization,
+            boolean viewerSigned,
             boolean includeBody,
             ResponseHeadersPolicyConfigCodec.Directives directives) {
         DistributionConfig config = distribution.getConfig();
@@ -1641,7 +1644,7 @@ public class CloudFrontServingController {
             String key = CloudFrontRequestRouter.resolveOriginKey(errOrigin.getOriginPath(), errNormalized, null);
             // The viewer's Range is for the object it asked for, not for the page served instead.
             page = fetchFromS3(
-                    distribution, errOrigin, key, viewerAuthorization, null, includeBody, ViewerRange.NONE);
+                    distribution, errOrigin, key, viewerSigned, null, includeBody, ViewerRange.NONE);
         } else {
             String forwardUri = CloudFrontRequestRouter.resolveForwardUri(errOrigin.getOriginPath(), errNormalized, null);
             page = fetchFromCustomOrigin(

@@ -540,7 +540,11 @@ viewer field encryption and profile-reference deletion constraints are outside t
   `aws:PrincipalIsAWSService` true, and the OAI as its user, by its ARN. Either read carries the
   `s3:ExistingObjectTag/<key>` tags of the object it reads, as any read of the object does. OAC `always`, `never`,
   and unsigned `no-override` requests follow their documented signing behavior; signed `no-override`
-  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. Strict S3
+  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. S3 receives a
+  viewer's `Authorization` header only when the matched cache behavior forwards it, through its cache policy, its
+  origin request policy or its legacy `ForwardedValues`; otherwise CloudFront removes it from a GET or HEAD
+  ([Authorization header](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html#add-origin-custom-headers-forward-authorization)),
+  and since CloudFront does not sign for a viewer that sent one, the read is anonymous. Strict S3
   authentication verifies such a viewer's signature as S3's own endpoint does. S3 receives the request under the
   origin's domain name, so the signature has to name that host (`<bucket>.s3.<region>.amazonaws.com`), not the
   distribution's, and cover the path, query string and headers the behavior forwards; one that does not verify is
@@ -613,9 +617,9 @@ viewer field encryption and profile-reference deletion constraints are outside t
   behavior that references one forwards what its settings select. The four Amplify-only managed
   cache policies (`Amplify-Default`, `Amplify-DefaultNoCookies`, `Amplify-ImageOptimization` and
   `Amplify-StaticContent`) are not modeled: a behavior that references one forwards nothing.
-- Except for the presigned requests below, in-process S3 origins do not apply forwarding settings:
-  viewer query strings, cookies and headers do not change the S3 read, apart from the viewer's
-  `Range` and `If-Range` on a GET or HEAD.
+- Except for the presigned requests below and the `Authorization` header a `no-override` origin access control
+  passes on, in-process S3 origins do not apply forwarding settings: viewer query strings, cookies and headers do not
+  change the S3 read, apart from the viewer's `Range` and `If-Range` on a GET or HEAD.
 - A request to an S3 origin, of any method but `OPTIONS`, whose forwarded query string carries a
   SigV4 presigned-URL parameter that S3 reads as a presign (`X-Amz-Algorithm`, `X-Amz-Credential` or
   `X-Amz-Signature`) is sent to Floci's S3 with the origin's domain name as `Host`, carrying the
