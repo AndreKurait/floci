@@ -6145,13 +6145,14 @@ def made_and_answered_alone(operation: str, types: list[str], formats: dict[str,
     `LocationArn` of the `location` it makes, and EMR's `RunJobFlow` the `ClusterArn` of a `cluster`. Of several, the
     one the create is named after: Lambda's `CreateEventSourceMapping` answers its function's ARN too. Or the create's
     name past its verb is the whole name of a type, and the member, an ARN or a structure, is named after that:
-    CloudHSM's `CreateCluster`, whose action acts on a backup, answers its `Cluster`. The type's id stays open, as its
-    service mints it. None where its action acts on a type of that name, or where the type's format has another
-    variable, a resource it lies in: AWS has answered some of those on that one (S3 Tables' `CreateTable`), and nothing
-    generated tells which."""
+    CloudHSM's `CreateCluster`, whose action acts on a backup, answers its `Cluster`, and EC2's
+    `CreateSubnetCidrReservation`, whose action acts on the subnet, its `SubnetCidrReservation`. The type's id stays
+    open, as its service mints it. None where its action acts on a type of that name, or where the type's format has
+    another variable, a resource it lies in: AWS has answered some of those on that one (S3 Tables' `CreateTable`), and
+    nothing generated tells which."""
     name = operation.split(":", 1)[1]
-    # Cost Explorer names a new resource's tags `ResourceTags`.
-    if not CREATING_RE.match(name) or not any({stem(member), stem(shape)} & {"tag", "resourcetag"}
+    # Cost Explorer names a new resource's tags `ResourceTags`, and EC2 `TagSpecifications`.
+    if not CREATING_RE.match(name) or not any({stem(member), stem(shape)} & {"tag", "resourcetag", "tagspecification"}
                                               for member, shape in member_shapes(models, name).items()):
         return []
     subject = CREATING_RE.sub("", name)

@@ -8693,17 +8693,28 @@ def test_a_create_answering_the_type_it_is_named_as_makes_it():
         {"type": "automation-project", "fill": {}}]
 
 
+def test_a_create_whose_tags_are_specifications_makes_what_it_answers():
+    # EC2's CreateSubnetCidrReservation acts on the subnet and answers its `SubnetCidrReservation`.
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    formats = {"subnet": arn + "subnet/${SubnetId}", "subnet-reservation": arn + "subnet-reservation/${ReservationId}"}
+    for member, made in (("TagSpecifications", [{"type": "subnet-reservation", "fill": {}}]), ("Description", [])):
+        model = created_model("CreateSubnetReservation", {"SubnetId": "String", member: "String"},
+                              "CreateSubnetReservationResult", {"SubnetReservation": "RepositoryAssociation"})
+        assert r.made_and_answered_alone("svc:CreateSubnetReservation", ["subnet"], formats, {"svc": model}) == made
+
+
 def test_the_vendored_table_checks_the_tags_of_a_create_on_what_it_answers():
     operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     assert {operation: made["type"] for operation, made in (
         (operation, operations[operation]["makes"][0]) for operation in (
             "datasync:CreateLocationS3", "datasync:CreateLocationEfs", "ce:CreateCostCategoryDefinition",
             "cloudhsm:CreateCluster", "elasticmapreduce:RunJobFlow", "lambda:CreateEventSourceMapping",
-            "logs:CreateLogAnomalyDetector"))} == {
+            "logs:CreateLogAnomalyDetector", "ec2:CreateSubnetCidrReservation"))} == {
         "datasync:CreateLocationS3": "location", "datasync:CreateLocationEfs": "location",
         "ce:CreateCostCategoryDefinition": "costcategory", "cloudhsm:CreateCluster": "cluster",
         "elasticmapreduce:RunJobFlow": "cluster", "lambda:CreateEventSourceMapping": "eventSourceMapping",
-        "logs:CreateLogAnomalyDetector": "anomaly-detector"}
+        "logs:CreateLogAnomalyDetector": "anomaly-detector",
+        "ec2:CreateSubnetCidrReservation": "subnet-cidr-reservation"}
 
 
 def test_a_create_naming_what_it_makes_by_a_name_its_arn_does_not_hold_makes_it():

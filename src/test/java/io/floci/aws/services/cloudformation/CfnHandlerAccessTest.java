@@ -1061,8 +1061,8 @@ class CfnHandlerAccessTest {
     @Test
     void everyCreateIsCheckedWithItsTagsForTheActionThatGivesThem() throws Exception {
         assertEquals(List.of("AWS::APS::AnomalyDetector", "AWS::BedrockAgentCore::RuntimeEndpoint",
-                "AWS::EC2::SubnetCidrReservation", "AWS::EKS::AccessEntry", "AWS::EKS::Addon",
-                "AWS::EKS::FargateProfile", "AWS::EKS::Nodegroup", "AWS::EKS::PodIdentityAssociation"),
+                "AWS::EKS::AccessEntry", "AWS::EKS::Addon", "AWS::EKS::FargateProfile", "AWS::EKS::Nodegroup",
+                "AWS::EKS::PodIdentityAssociation"),
                 unchecked("tagged", (type, create) -> CfnHandlerRequests.needs(type, Work.TAG).stream()
                         .filter(tagging -> IamConditionContextResolver.taggingActions(create.call())
                                 .contains(tagging.action()))
@@ -1118,6 +1118,24 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(creates + "," + on("Allow", "wafv2:TagResource", sets.formatted("CLOUDFRONT")),
                 IP_SET, ipSet("red"), Set.of()));
         assertDoesNotThrow(() -> create(creates, IP_SET, UNTAGGED, Set.of("team")));
+    }
+
+    /** The tags of a reserved range go to the reservation, and the subnet it is made in keeps those it has. */
+    @Test
+    void theTagsOfASubnetsReservedRangeAreGivenToTheReservation() {
+        String own = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String range = """
+                {"SubnetId": "subnet-1", "Cidr": "10.0.0.0/28", "ReservationType": "explicit",
+                 "Tags": [{"Key": "team", "Value": "red"}]}""";
+        String type = "AWS::EC2::SubnetCidrReservation";
+        String creates = on("Allow", "ec2:CreateSubnetCidrReservation", own + "subnet/subnet-1") + ",";
+
+        AwsException refused = assertRefused(() -> create(creates + on("Allow", "ec2:CreateTags", own + "subnet/*"),
+                type, range, Set.of()));
+        assertTrue(refused.getMessage().contains("is not authorized to perform: ec2:CreateTags on resource: " + own
+                + "subnet-cidr-reservation/*"), refused.getMessage());
+        assertDoesNotThrow(() -> create(creates + on("Allow", "ec2:CreateTags", own + "subnet-cidr-reservation/*"),
+                type, range, Set.of()));
     }
 
     /** The list of an application's tagging permissions has KMS's action too, which gives the application no tags. */
