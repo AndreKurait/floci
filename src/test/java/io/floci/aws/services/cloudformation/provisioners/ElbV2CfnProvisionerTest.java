@@ -254,10 +254,12 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
-    void loadBalancerExposesExactlyTheSchemaAttributes() {
+    void loadBalancerExposesExactlyTheDocumentedAttributes() {
+        LoadBalancer balancer = loadBalancerOn("web", "subnet-1", "subnet-2");
+        balancer.setSecurityGroups(List.of("sg-1", "sg-2"));
         when(elb.createLoadBalancer(eq(REGION), eq("web"), eq("internet-facing"), eq("application"), isNull(),
                 eq(List.of("subnet-1", "subnet-2")), eq(List.of("sg-1")), eq(Map.of("env", "test"))))
-                .thenReturn(loadBalancerOn("web", "subnet-1", "subnet-2"));
+                .thenReturn(balancer);
         ObjectNode props = mapper.createObjectNode().put("Name", "web").put("Scheme", "internet-facing")
                 .put("Type", "application");
         props.putArray("Subnets").add("subnet-1").add("subnet-2");
@@ -270,11 +272,12 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LB_ARN, r.getPhysicalId());
         // Fn::GetAtt resolves no __Floci key, so those are the hidden bookkeeping, not attributes.
         assertEquals(Set.of("LoadBalancerArn", "DNSName", "CanonicalHostedZoneID", "LoadBalancerName",
-                "LoadBalancerFullName"), r.getAttributes().keySet().stream()
+                "LoadBalancerFullName", "SecurityGroups"), r.getAttributes().keySet().stream()
                 .filter(key -> !key.startsWith("__Floci")).collect(Collectors.toSet()));
         assertEquals("app/web/50dc6c495c0c9188", r.getAttributes().get("LoadBalancerFullName"));
         assertEquals("web", r.getAttributes().get("LoadBalancerName"));
         assertEquals("Z35SXDOTRQ7X7K", r.getAttributes().get("CanonicalHostedZoneID"));
+        assertEquals("sg-1,sg-2", r.getAttributes().get("SecurityGroups"));
     }
 
     @Test

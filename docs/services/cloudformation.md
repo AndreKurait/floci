@@ -117,6 +117,7 @@ An update of `Subnets`, `SubnetMappings` or `SecurityGroups` changes them in pla
 [AWS documents](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-loadbalancer.html),
 and a failed update puts back both. A template that no longer names any leaves the load balancer those it has. A
 Network Load Balancer created without security groups takes none later, so an update that gives it one fails.
+`Fn::GetAtt` `SecurityGroups` gives the list of the groups the load balancer has, which is empty for one without any.
 `EnablePrefixForIpv6SourceNat` is stored with the load balancer and returned by `DescribeLoadBalancers`, and
 `on` is refused unless the load balancer's IP address type is `dualstack`. Floci does not use the prefix for
 source NAT. An update that drops the property puts a load balancer that has it on back to `off`, the default, and a

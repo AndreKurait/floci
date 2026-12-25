@@ -133,7 +133,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Map<String, Set<String>> listAttributes() {
-        return Map.of(TARGET_GROUP, Set.of("LoadBalancerArns"));
+        return Map.of(LOAD_BALANCER, Set.of("SecurityGroups"), TARGET_GROUP, Set.of("LoadBalancerArns"));
     }
 
     @Override
@@ -469,7 +469,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String arn = resource.getPhysicalId();
         List<String> priorGroups = prior.isEmpty() ? List.of() : List.of(prior.split(","));
         elbV2Service.restoreSecurityGroups(AwsArnUtils.parse(arn).region(), arn, priorGroups);
-        recordUses(resource, USED_GROUP_ATTR_PREFIX, priorGroups);
+        recordSecurityGroups(resource, priorGroups);
         resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR);
     }
 
@@ -520,7 +520,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("LoadBalancerName", lb.getLoadBalancerName());
         r.getAttributes().put("LoadBalancerFullName", loadBalancerFullName(lb.getLoadBalancerArn()));
         recordUses(r, USED_SUBNET_ATTR_PREFIX, subnetIds(lb));
-        recordUses(r, USED_GROUP_ATTR_PREFIX, securityGroupIds(lb));
+        recordSecurityGroups(r, securityGroupIds(lb));
         loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> restorePriorNetwork(r));
         loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> {
             loadBalancerAttributes.restore(r);
@@ -569,6 +569,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     private static List<String> securityGroupIds(LoadBalancer lb) {
         return lb.getSecurityGroups() == null ? List.of() : List.copyOf(lb.getSecurityGroups());
+    }
+
+    /** The groups the balancer has, for {@code Fn::GetAtt} and as uses. */
+    private static void recordSecurityGroups(StackResource r, List<String> ids) {
+        r.getAttributes().put("SecurityGroups", String.join(",", ids));
+        recordUses(r, USED_GROUP_ATTR_PREFIX, ids);
     }
 
     /**

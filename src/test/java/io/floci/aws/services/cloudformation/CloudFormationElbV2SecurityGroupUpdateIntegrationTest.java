@@ -161,6 +161,40 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
         assertEquals(Set.of("Second"), stackGroups());
     }
 
+    /**
+     * {@code Fn::GetAtt} gives the groups as a list, which
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/cloudformation__ec2__elbv2/check_cfn_elbv2_internal_load_balancer_in_place_update_retained_replacement_then_not_found.py">
+     * AWS joins for an output</a>.
+     */
+    @Test
+    void anotherResourceAndAnOutputReadTheGroups() {
+        String both = ref("First") + ", " + ref("Second");
+        List<String> made = List.of("First", "Second");
+        Stack created = CfnStackWaits.createStack(stacks, stack,
+                reading(template("application", made, List.of(A, B), both)), "CREATE_COMPLETE");
+        assertEquals(balancer().securityGroups(), List.of(CfnStackWaits.output(created, "Groups").split(",")));
+        assertEquals(Set.of("First", "Second"), groups(stack + "-2"));
+
+        Stack changed = CfnStackWaits.updateStack(stacks, stack,
+                reading(template("application", made, List.of(A, B), ref("Second"))), "UPDATE_COMPLETE");
+        assertEquals(balancer().securityGroups(), List.of(CfnStackWaits.output(changed, "Groups")));
+        assertEquals(Set.of("Second"), groups(stack + "-2"));
+
+        updated(failing(reading(template("application", made, List.of(A, B), ref("First")))),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of("Second"), groups());
+        assertEquals(Set.of("Second"), groups(stack + "-2"));
+    }
+
+    @Test
+    void theGroupsOfALoadBalancerWithoutAnyAreAnEmptyList() {
+        Stack made = CfnStackWaits.createStack(stacks, stack,
+                reading(template("application", List.of(), List.of(A, B), "")), "CREATE_COMPLETE");
+
+        assertEquals("", CfnStackWaits.output(made, "Groups"));
+        assertEquals(Set.of(), groups(stack + "-2"));
+    }
+
     private void assertBalancerFailed(String reason) {
         assertTrue(stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
                 .anyMatch(event -> "Balancer".equals(event.logicalResourceId())
@@ -190,9 +224,22 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
         return "{\"Ref\": \"" + name + "\"}";
     }
 
+    /** The template with an output of the balancer's groups and a second balancer that has the same. */
+    private String reading(String template) {
+        return template.replace("}}},\n\"Outputs\": {", """
+                }},
+                "Reader": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
+                  "Name": "%s-2", "Scheme": "internal", "Subnets": ["%s", "%s"],
+                  "SecurityGroups": {"Fn::GetAtt": ["Balancer", "SecurityGroups"]}}}},
+                "Outputs": {
+                "Groups": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Balancer", "SecurityGroups"]}]}},
+                """.formatted(stack, A, B).strip());
+    }
+
     private static String failing(String template) {
+        String after = template.contains("\"Reader\"") ? "Reader" : "Balancer";
         return template.replace("}}},\n\"Outputs\"",
-                "}}" + CfnStackWaits.failingResourceAfter("Balancer") + "},\n\"Outputs\"");
+                "}}" + CfnStackWaits.failingResourceAfter(after) + "},\n\"Outputs\"");
     }
 
     private String created(String template) {
@@ -209,7 +256,11 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
 
     /** The logical names of the groups the balancer has. */
     private Set<String> groups() {
-        List<String> ids = balancer().securityGroups();
+        return groups(stack);
+    }
+
+    private Set<String> groups(String balancer) {
+        List<String> ids = balancer(balancer).securityGroups();
         return ids.isEmpty() ? Set.of() : ec2.describeSecurityGroups(request -> request.groupIds(ids))
                 .securityGroups().stream().map(this::logicalName).collect(Collectors.toSet());
     }
@@ -230,6 +281,10 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
     }
 
     private LoadBalancer balancer() {
-        return balancers.describeLoadBalancers(request -> request.names(stack)).loadBalancers().getFirst();
+        return balancer(stack);
+    }
+
+    private LoadBalancer balancer(String name) {
+        return balancers.describeLoadBalancers(request -> request.names(name)).loadBalancers().getFirst();
     }
 }
