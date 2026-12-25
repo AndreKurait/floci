@@ -51,18 +51,20 @@ class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforc
 
     @Test
     void aCallerThatMayNotReadTheTargetsSettingsGetsNoVectorBucket() {
-        Map<String, String> caller = caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket",
-                "s3vectors:PutVectorBucketLogging", "s3:ListBucket", "s3:GetBucketLocation",
-                "s3:GetEncryptionConfiguration"));
+        String reads = "s3:GetBucketObjectLockConfiguration";
+        String delete = "s3vectors:DeleteVectorBucket";
+        String rest = allow("s3vectors:CreateVectorBucket", "s3vectors:PutVectorBucketLogging", "s3:ListBucket",
+                "s3:GetBucketLocation", "s3:GetEncryptionConfiguration");
 
-        assertCreateRefused(caller, template(logging("first/"), ""), "s3:GetBucketObjectLockConfiguration", target);
+        assertCreateRefused(caller(STACKS_ONLY, rest, allow(delete)), template(logging("first/"), ""), reads, target);
 
         logged().statusCode(404);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket",
-                        "s3vectors:PutVectorBucketLogging", "s3:ListBucket", "s3:GetBucketLocation",
-                        "s3:GetEncryptionConfiguration", "s3:GetBucketObjectLockConfiguration")),
-                template(logging("first/"), ""), "CREATE_COMPLETE");
+        assertCreateRefusedAndKept(caller(STACKS_ONLY, rest), template(logging("first/"), ""), reads, delete);
+        logged().statusCode(200).body(ENABLED, equalTo(null));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, rest, allow(reads)), template(logging("first/"), ""),
+                "CREATE_COMPLETE");
     }
 
     // Catches: an update of the tags alone asking its caller for s3:ListBucket and three more actions on the target,
