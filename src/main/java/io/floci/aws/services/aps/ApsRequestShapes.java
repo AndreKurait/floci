@@ -8,9 +8,11 @@ import io.floci.aws.core.common.RequestConstraintCheck;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.node.BinaryNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +24,7 @@ import java.util.function.Function;
  * the {@code reason} the model requires of one: {@code FIELD_VALIDATION_FAILED}, the model's reason for a member that
  * fails its constraints, and the member in its {@code fieldList}.
  */
-final class ApsRequestShapes {
+public final class ApsRequestShapes {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
@@ -64,8 +66,33 @@ final class ApsRequestShapes {
     }
 
     /** Checks {@code request}, the members of {@code operation} its path, query string and body carry together. */
-    static void check(String operation, JsonNode request) {
+    public static void check(String operation, JsonNode request) {
         CHECK.check(operation, request);
+    }
+
+    /** As {@link #check}, for a scraper's {@code request}, whose configuration blob is base64 text. */
+    public static void checkScraper(String operation, ObjectNode request) {
+        check(operation, withBlobDecoded(request));
+    }
+
+    /**
+     * {@code request} as the check reads it: REST JSON carries the configuration blob as base64 text, and the check
+     * takes a blob as its bytes. Text that is not base64 stays text, which the check refuses as no blob.
+     */
+    private static JsonNode withBlobDecoded(ObjectNode request) {
+        if (!(request.get("scrapeConfiguration") instanceof ObjectNode configuration)
+                || !configuration.path("configurationBlob").isString()) {
+            return request;
+        }
+        byte[] blob;
+        try {
+            blob = Base64.getDecoder().decode(configuration.get("configurationBlob").stringValue(null));
+        } catch (IllegalArgumentException notBase64) {
+            return request;
+        }
+        ObjectNode decoded = request.deepCopy();
+        ((ObjectNode) decoded.get("scrapeConfiguration")).set("configurationBlob", BinaryNode.valueOf(blob));
+        return decoded;
     }
 
     /**

@@ -23,7 +23,6 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.BinaryNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Base64;
@@ -184,28 +183,8 @@ public class ApsScraperController {
         if (scraperId != null) {
             request.put("scraperId", scraperId);
         }
-        ApsRequestShapes.check(operation, withBlobDecoded(request));
+        ApsRequestShapes.checkScraper(operation, request);
         return request;
-    }
-
-    /**
-     * {@code request} as the check reads it: REST JSON carries the configuration blob as base64 text, and the check
-     * takes a blob as its bytes. Text that is not base64 stays text, which the check refuses as no blob.
-     */
-    private static JsonNode withBlobDecoded(ObjectNode request) {
-        if (!(request.get("scrapeConfiguration") instanceof ObjectNode configuration)
-                || !configuration.path("configurationBlob").isString()) {
-            return request;
-        }
-        byte[] blob;
-        try {
-            blob = Base64.getDecoder().decode(configuration.get("configurationBlob").stringValue(null));
-        } catch (IllegalArgumentException notBase64) {
-            return request;
-        }
-        ObjectNode decoded = request.deepCopy();
-        ((ObjectNode) decoded.get("scrapeConfiguration")).set("configurationBlob", BinaryNode.valueOf(blob));
-        return decoded;
     }
 
     /** What CreateScraper, UpdateScraper and DeleteScraper answer: the scraper's ID and status, with its ARN and tags. */
