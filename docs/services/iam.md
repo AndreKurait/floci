@@ -3266,8 +3266,7 @@ action:
   `ImportRestApi` or `PutRestApi` imports, JSON or YAML, gives it as `x-amazon-apigateway-policy`;
 - `apigateway:AddCertificateToDomain` for a domain name created with `mutualTlsAuthentication` or an
   `UpdateDomainName` patch operation `add` on it, and `apigateway:RemoveCertificateFromDomain` for a
-  patch operation `remove` on it or for deleting a domain name that holds it, which none Floci keeps
-  does, as Floci does not emulate mutual TLS;
+  patch operation `remove` on it or for deleting a domain name that has it set up;
 - `apigateway:UpdateDomainNamePolicy` for a private domain name's `policy`, set on create or patched,
   and `apigateway:UpdateDomainNameManagementPolicy` for a patch of its `managementPolicy`;
 - `apigateway:CreateAccessAssociation` on the private domain name a

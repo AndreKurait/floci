@@ -271,6 +271,15 @@ public interface StoredResourceArns {
     }
 
     /**
+     * Whether the resource stored under {@code arn} records anything in {@code member}: a value, or a structure that
+     * holds one (a domain name's {@code mutualTlsAuthentication}), which {@link #recordedValues} gives no text of.
+     */
+    default boolean holds(String arn, String member) {
+        return !recordedValues(arn, List.of(member)).isEmpty()
+                || heldRecord(arn).filter(record -> RecordMembers.holds(record, member)).isPresent();
+    }
+
+    /**
      * The parameters of the caller's resource of the type in the Region a request names by {@code names} that the
      * request takes (the table's {@code inherits}), {@code names} being the values the request gives the members the
      * table names it by, by each one's own name, none for one it leaves out (a launch template's

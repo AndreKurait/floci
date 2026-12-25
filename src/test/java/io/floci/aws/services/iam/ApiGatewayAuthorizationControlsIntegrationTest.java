@@ -14,6 +14,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -286,6 +287,31 @@ class ApiGatewayAuthorizationControlsIntegrationTest {
                 patch("remove", "/mutualTlsAuthentication", "")));
         send(user, "PATCH", "/domainnames/" + domain, patch("replace", "/securityPolicy", "TLS_1_2"))
                 .statusCode(not(403));
+    }
+
+    @Test
+    void aDomainWithMutualTlsIsDeletedOnlyByWhoMayTakeThatAway() {
+        String user = user("apigw-mtls-delete");
+        String domain = "controls-" + suffix() + ".example.com";
+        String plain = "plain-" + domain;
+        String body = "{\"domainName\":\"%s\",\"regionalCertificateArn\":"
+                + "\"arn:aws:acm:us-east-1:000000000000:certificate/controls\","
+                + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}%s}";
+        for (String made : List.of(body.formatted(plain, ""), body.formatted(domain,
+                ",\"mutualTlsAuthentication\":{\"truststoreUri\":\"s3://controls/truststore.pem\"}"))) {
+            given().header("Authorization", auth(ADMIN, "apigateway")).contentType("application/json").body(made)
+                    .when().post("/domainnames").then().statusCode(201);
+        }
+        cleanup.register(() -> List.of(domain, plain).forEach(name -> given()
+                .header("Authorization", auth(ADMIN, "apigateway")).delete("/domainnames/" + name)));
+
+        policy(user, allow("apigateway:DELETE", "*"));
+        send(user, "DELETE", "/domainnames/" + plain, "").statusCode(202);
+        refused("apigateway:RemoveCertificateFromDomain", send(user, "DELETE", "/domainnames/" + domain, ""));
+
+        policy(user, allow("apigateway:DELETE", "*") + "," + allow("apigateway:RemoveCertificateFromDomain",
+                "arn:aws:apigateway:us-east-1::/domainnames/" + domain));
+        send(user, "DELETE", "/domainnames/" + domain, "").statusCode(202);
     }
 
     private String createRestApi() {

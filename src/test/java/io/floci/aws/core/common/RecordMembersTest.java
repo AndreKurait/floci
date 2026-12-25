@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RecordMembersTest {
 
@@ -41,5 +43,18 @@ class RecordMembersTest {
                 RecordMembers.member(RecordMembers.tree(HELD), "PLACEMENT.availabilityzone").asString());
         assertNull(RecordMembers.member(RecordMembers.tree(HELD), "Name.Nested"));
         assertNull(RecordMembers.member(RecordMembers.tree(HELD), "Missing"));
+    }
+
+    /** A structure is held where one of its fields holds a value, though it has no text of its own. */
+    @Test
+    void aMemberIsHeldWithAValueInItOrInItsStructure() {
+        for (String held : List.of("name", "groups", "Placement", "placement.tenancy")) {
+            assertTrue(RecordMembers.holds(HELD, held), held);
+        }
+        for (String notHeld : List.of("blank", "absent", "missing", "placement.missing")) {
+            assertFalse(RecordMembers.holds(HELD, notHeld), notHeld);
+        }
+        assertFalse(RecordMembers.holds(Map.of("placement", new Placement(null, "")), "placement"));
+        assertFalse(RecordMembers.holds(Map.of("groups", List.of()), "groups"));
     }
 }

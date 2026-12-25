@@ -74,6 +74,17 @@ public final class RecordMembers {
         return found;
     }
 
+    /** Whether {@code record} holds a value in {@code member}, or in the structure or list it holds there. */
+    public static boolean holds(Object record, String member) {
+        JsonNode node = member(tree(record), member);
+        return node != null && holds(node);
+    }
+
+    private static boolean holds(JsonNode node) {
+        return node.isValueNode() ? !node.isNull() && !JsonNodes.asText(node).isBlank()
+                : node.valueStream().anyMatch(RecordMembers::holds);
+    }
+
     private static void addText(List<String> values, JsonNode node) {
         if (node.isValueNode() && !node.isNull()) {
             String text = JsonNodes.asText(node);

@@ -1772,7 +1772,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The resources among {@code checkedOn} whose record, as the service holding them keeps it ({@code services}, by
-     * namespace, null for one keeping none), holds a value in the member {@code companion} names
+     * namespace, null for one keeping none), holds anything in the member {@code companion} names
      * ({@link Companion#held}), or with {@link Companion#types} the resources of those types the records hold there,
      * by their ARNs or their identifiers ({@link RequestResources#heldOfTypes}): none where the service keeps no such
      * record.
@@ -1785,14 +1785,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             StoredResourceArns stored = services.apply(AwsArnUtils.parse(resource).service());
-            List<String> values = stored == null ? List.of()
-                    : stored.recordedValues(resource, List.of(companion.held())).getOrDefault(companion.held(),
-                            List.of());
+            if (stored == null) {
+                continue;
+            }
             if (companion.types().isEmpty()) {
-                if (!values.isEmpty()) {
+                if (stored.holds(resource, companion.held())) {
                     found.add(resource);
                 }
             } else {
+                List<String> values = stored.recordedValues(resource, List.of(companion.held()))
+                        .getOrDefault(companion.held(), List.of());
                 found.addAll(RequestResources.heldOfTypes(companion.action(), companion.types(), values, resource));
             }
         }
