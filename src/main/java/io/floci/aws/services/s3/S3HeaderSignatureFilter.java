@@ -139,87 +139,158 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         HeaderSignature signed;
+        String payloadHash;
         try {
             signed = headerSignature(authorization);
+            payloadHash = verify(signed, new ReceivedRequest(ctx));
         } catch (AwsException e) {
-            abort(ctx, e.getHttpStatus(), e.getErrorCode(), e.getMessage());
+            abort(ctx, e);
             return;
         }
-        boolean asymmetric = signed.asymmetric();
+        if (SigV4RequestValidator.isSha256Hex(payloadHash) && !bodyMatches(ctx, payloadHash)) {
+            abort(ctx, payloadMismatch());
+            return;
+        }
+        if (!signed.asymmetric()) {
+            ctx.setProperty(VERIFIED_SIGV4_PROPERTY, new VerifiedSigV4(signed.accessKeyId()));
+        }
+    }
+
+    /** The parts of a request to S3 that its signature covers, as S3 receives them. */
+    public interface SignedRequest {
+
+        String method();
+
+        /** The header's value, several of one name joined by commas, or null when the request has none. */
+        String header(String name);
+
+        /** The host the request is sent to, which names the bucket when it is virtual-hosted. */
+        String host();
+
+        /** The path as sent, neither decoded nor normalized. */
+        String path();
+
+        String canonicalQuery();
+    }
+
+    /** A request that reached this filter. */
+    private final class ReceivedRequest implements SignedRequest {
+
+        private final ContainerRequestContext ctx;
+
+        private ReceivedRequest(ContainerRequestContext ctx) {
+            this.ctx = ctx;
+        }
+
+        @Override
+        public String method() {
+            return ctx.getMethod();
+        }
+
+        @Override
+        public String header(String name) {
+            return ctx.getHeaderString(name);
+        }
+
+        @Override
+        public String host() {
+            return S3VirtualHostFilter.resolveHost(ctx.getHeaderString("Host"),
+                    ctx.getHeaderString("X-Forwarded-Host"), requestUri());
+        }
+
+        @Override
+        public String path() {
+            return signedPath(currentVertxRequest, requestUri());
+        }
+
+        @Override
+        public String canonicalQuery() {
+            return PreSignedUrlFilter.buildCanonicalQueryString(ResteasyRequests.queryParameters(ctx));
+        }
+
+        private URI requestUri() {
+            return ctx.getProperty(S3VirtualHostFilter.ORIGINAL_REQUEST_URI_PROPERTY) instanceof URI uri
+                    ? uri
+                    : ctx.getUriInfo().getRequestUri();
+        }
+    }
+
+    /**
+     * Verifies the {@code Authorization} header of a GET or HEAD that another service passes on to S3 as its client
+     * sent it, as {@link #filter} verifies the header of a request sent to S3 itself. Such a read carries no body and
+     * reaches no filter of S3's, so that service asks here.
+     *
+     * @param read the read as the service sends it on
+     * @throws AwsException the refusal S3 answers on its own endpoint
+     */
+    public void verifyPassedOn(String authorization, SignedRequest read) {
+        String payloadHash = verify(headerSignature(authorization), read);
+        if (SigV4RequestValidator.isSha256Hex(payloadHash) && !hashMatches(new byte[0], payloadHash)) {
+            throw payloadMismatch();
+        }
+    }
+
+    /**
+     * Verifies {@code signed} over {@code request}, all but the body.
+     *
+     * @return the payload hash the request declares and the signature covers
+     * @throws AwsException when it does not verify
+     */
+    private String verify(HeaderSignature signed, SignedRequest request) {
         String accessKeyId = signed.accessKeyId();
-        String scopeDate = signed.scopeDate();
-        String region = signed.region();
-        String signedHeaders = signed.signedHeaders();
-        String signature = signed.signature();
-        if (asymmetric && (!SigV4RequestValidator.containsHeader(signedHeaders, REGION_SET_HEADER)
-                || isBlank(ctx.getHeaderString(REGION_SET_HEADER)))) {
-            abort(ctx, 400, "AuthorizationHeaderMalformed", "The authorization header is malformed; "
+        if (signed.asymmetric() && (!SigV4RequestValidator.containsHeader(signed.signedHeaders(), REGION_SET_HEADER)
+                || isBlank(request.header(REGION_SET_HEADER)))) {
+            throw malformed("The authorization header is malformed; "
                     + "a " + SigV4aSignature.ALGORITHM + " request must sign the "
                     + REGION_SET_HEADER + " header.");
-            return;
         }
 
-        Instant requestTime = requestTime(ctx);
+        Instant requestTime = requestTime(request);
         if (requestTime == null) {
-            abort(ctx, 403, "AccessDenied", "AWS authentication requires a valid Date or x-amz-date header");
-            return;
+            throw new AwsException("AccessDenied", "AWS authentication requires a valid Date or x-amz-date header", 403);
         }
         String amzDate = AMZ_DATE.format(requestTime);
-        if (!amzDate.startsWith(scopeDate)) {
-            abort(ctx, 400, "AuthorizationHeaderMalformed", "The authorization header is malformed; "
+        if (!amzDate.startsWith(signed.scopeDate())) {
+            throw malformed("The authorization header is malformed; "
                     + "Date in Credential scope does not match YYYYMMDD from ISO-8601 version of "
                     + "date from HTTP.");
-            return;
         }
 
-        String declaredHash = ctx.getHeaderString("x-amz-content-sha256");
+        String declaredHash = request.header("x-amz-content-sha256");
         if (declaredHash == null || declaredHash.isBlank()) {
-            abort(ctx, 400, "InvalidRequest", "Missing required header for this request: x-amz-content-sha256");
-            return;
+            throw new AwsException("InvalidRequest",
+                    "Missing required header for this request: x-amz-content-sha256", 400);
         }
         declaredHash = declaredHash.trim();
 
-        String sessionToken = ctx.getHeaderString("X-Amz-Security-Token");
+        String sessionToken = request.header("X-Amz-Security-Token");
         Optional<String> secretKey = S3PostPolicySigner.resolveSecretKey(iamService, accessKeyId, sessionToken);
         if (secretKey.isEmpty()) {
             if (S3PostPolicySigner.isExpiredSession(iamService, accessKeyId, sessionToken)) {
-                abort(ctx, 400, "ExpiredToken", S3PostPolicySigner.EXPIRED_TOKEN_MESSAGE);
-                return;
+                throw new AwsException("ExpiredToken", S3PostPolicySigner.EXPIRED_TOKEN_MESSAGE, 400);
             }
-            abort(ctx, 403, "InvalidAccessKeyId",
-                    "The AWS Access Key Id you provided does not exist in our records.");
-            return;
+            throw new AwsException("InvalidAccessKeyId",
+                    "The AWS Access Key Id you provided does not exist in our records.", 403);
         }
 
         if (Duration.between(requestTime, Instant.now()).abs().compareTo(MAX_CLOCK_SKEW) > 0) {
-            abort(ctx, 403, "RequestTimeTooSkewed",
-                    "The difference between the request time and the server's time is too large.");
-            return;
+            throw new AwsException("RequestTimeTooSkewed",
+                    "The difference between the request time and the server's time is too large.", 403);
         }
 
         boolean matches;
         try {
-            matches = SigV4RequestValidator.containsHeader(signedHeaders, "host") && signatureMatches(
-                    ctx, accessKeyId, secretKey.get(), scopeDate, region, amzDate, signedHeaders,
-                    declaredHash, signature);
+            matches = SigV4RequestValidator.containsHeader(signed.signedHeaders(), "host")
+                    && signatureMatches(signed, request, secretKey.get(), amzDate, declaredHash);
         } catch (Exception e) {
             LOG.debugv(e, "S3 header SigV4 verification failed to complete for accessKey={0}", accessKeyId);
             matches = false;
         }
         if (!matches) {
-            abort(ctx, 403, "SignatureDoesNotMatch", "The request signature we calculated does not "
-                    + "match the signature you provided. Check your key and signing method.");
-            return;
+            throw new AwsException("SignatureDoesNotMatch", "The request signature we calculated does not "
+                    + "match the signature you provided. Check your key and signing method.", 403);
         }
-
-        if (SigV4RequestValidator.isSha256Hex(declaredHash) && !bodyMatches(ctx, declaredHash)) {
-            abort(ctx, 400, "XAmzContentSHA256Mismatch",
-                    "The provided 'x-amz-content-sha256' header does not match what was computed.");
-            return;
-        }
-        if (!asymmetric) {
-            ctx.setProperty(VERIFIED_SIGV4_PROPERTY, new VerifiedSigV4(accessKeyId));
-        }
+        return declaredHash;
     }
 
     /** The signature a header carries for S3; {@code region} is null for SigV4A, whose scope has no region segment. */
@@ -227,9 +298,9 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
                                    String signedHeaders, String signature) { }
 
     /**
-     * Refuses an AWS signature that is not made for S3, as a request sent to S3 itself is refused. A header another
-     * service passes on to S3 reaches no filter of S3's, so that service asks here. A header of another scheme is
-     * left to S3's access check.
+     * Refuses an AWS signature that is not made for S3, as a request sent to S3 itself is refused, for a service that
+     * passes a client's header on to S3 where S3 does not verify it ({@link #verifyPassedOn}). A header of another
+     * scheme is left to S3's access check.
      *
      * @throws AwsException {@code AuthorizationHeaderMalformed}, for a signature that names another service or
      *         cannot be read
@@ -279,46 +350,44 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         return new AwsException("AuthorizationHeaderMalformed", message, 400);
     }
 
-    /** A {@code null} {@code region} marks a SigV4A request, whose scope has no region segment. */
-    private boolean signatureMatches(ContainerRequestContext ctx, String accessKeyId, String secretKey,
-                                     String scopeDate, String region, String amzDate, String signedHeaders,
-                                     String payloadHash, String signature) throws Exception {
-        URI requestUri = ctx.getProperty(S3VirtualHostFilter.ORIGINAL_REQUEST_URI_PROPERTY) instanceof URI uri
-                ? uri
-                : ctx.getUriInfo().getRequestUri();
-        String sent = S3VirtualHostFilter.resolveHost(ctx.getHeaderString("Host"),
-                ctx.getHeaderString("X-Forwarded-Host"), requestUri);
-        for (String host : SigV4Canonicalization.hostCandidates(sent)) {
-            if (signatureMatches(ctx, requestUri, host, accessKeyId, secretKey, scopeDate, region, amzDate,
-                    signedHeaders, payloadHash, signature)) {
+    private static AwsException payloadMismatch() {
+        return new AwsException("XAmzContentSHA256Mismatch",
+                "The provided 'x-amz-content-sha256' header does not match what was computed.", 400);
+    }
+
+    private static boolean signatureMatches(HeaderSignature signed, SignedRequest request, String secretKey,
+                                            String amzDate, String payloadHash) throws Exception {
+        for (String host : SigV4Canonicalization.hostCandidates(request.host())) {
+            if (signatureMatches(signed, request, host, secretKey, amzDate, payloadHash)) {
                 return true;
             }
         }
         return false;
     }
 
-    private boolean signatureMatches(ContainerRequestContext ctx, URI requestUri, String host, String accessKeyId,
-                                     String secretKey, String scopeDate, String region, String amzDate,
-                                     String signedHeaders, String payloadHash, String signature) throws Exception {
+    private static boolean signatureMatches(HeaderSignature signed, SignedRequest request, String host,
+                                            String secretKey, String amzDate, String payloadHash) throws Exception {
+        String scopeDate = signed.scopeDate();
+        String region = signed.region();
         StringBuilder canonicalHeaders = new StringBuilder();
-        for (String name : signedHeaders.split(";")) {
-            String value = "host".equals(name) ? host : ctx.getHeaderString(name);
+        for (String name : signed.signedHeaders().split(";")) {
+            String value = "host".equals(name) ? host : request.header(name);
             canonicalHeaders.append(name).append(':')
                     .append(PreSignedUrlFilter.canonicalizeHeaderValue(value)).append('\n');
         }
 
-        String canonicalRequest = ctx.getMethod() + "\n"
-                + signedPath(currentVertxRequest, requestUri) + "\n"
-                + PreSignedUrlFilter.buildCanonicalQueryString(ResteasyRequests.queryParameters(ctx)) + "\n"
+        String canonicalRequest = request.method() + "\n"
+                + request.path() + "\n"
+                + request.canonicalQuery() + "\n"
                 + canonicalHeaders + "\n"
-                + signedHeaders + "\n"
+                + signed.signedHeaders() + "\n"
                 + payloadHash;
         if (region == null) {
             String stringToSign = SigV4aSignature.ALGORITHM + "\n"
                     + amzDate + "\n"
                     + scopeDate + "/" + SIGNING_SERVICE + "/" + TERMINATOR + "\n"
                     + Digests.sha256Hex(canonicalRequest);
-            return SigV4aSignature.verify(secretKey, accessKeyId, stringToSign, signature);
+            return SigV4aSignature.verify(secretKey, signed.accessKeyId(), stringToSign, signed.signature());
         }
         String stringToSign = ALGORITHM + "\n"
                 + amzDate + "\n"
@@ -328,7 +397,7 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         String expected = SigV4RequestValidator.hexEncode(SigV4RequestValidator.hmacSha256(signingKey, stringToSign));
         return MessageDigest.isEqual(
                 expected.getBytes(StandardCharsets.UTF_8),
-                signature.getBytes(StandardCharsets.UTF_8));
+                signed.signature().getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -360,6 +429,10 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
     private static boolean bodyMatches(ContainerRequestContext ctx, String declaredHash) throws IOException {
         byte[] body = ctx.getEntityStream() != null ? ctx.getEntityStream().readAllBytes() : new byte[0];
         ctx.setEntityStream(new ByteArrayInputStream(body));
+        return hashMatches(body, declaredHash);
+    }
+
+    private static boolean hashMatches(byte[] body, String declaredHash) {
         String actual = SigV4RequestValidator.hexEncode(Digests.sha256(body));
         return MessageDigest.isEqual(
                 actual.getBytes(StandardCharsets.UTF_8),
@@ -371,13 +444,13 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
      * HTTP {@code Date} header when the client signed that instead. Either header may carry the
      * timestamp in SigV4; {@code x-amz-date} wins when both are present.
      */
-    private static Instant requestTime(ContainerRequestContext ctx) {
-        String amzDate = ctx.getHeaderString("x-amz-date");
+    private static Instant requestTime(SignedRequest request) {
+        String amzDate = request.header("x-amz-date");
         try {
             if (amzDate != null && !amzDate.isBlank()) {
                 return Instant.from(AMZ_DATE.parse(amzDate.trim()));
             }
-            String httpDate = ctx.getHeaderString("Date");
+            String httpDate = request.header("Date");
             if (httpDate != null && !httpDate.isBlank()) {
                 return Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(httpDate.trim()));
             }
@@ -414,7 +487,8 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         return value == null || value.isBlank();
     }
 
-    private static void abort(ContainerRequestContext ctx, int status, String code, String message) {
-        ctx.abortWith(PreSignedUrlFilter.errorResponse(status, code, message));
+    private static void abort(ContainerRequestContext ctx, AwsException refusal) {
+        ctx.abortWith(PreSignedUrlFilter.errorResponse(
+                refusal.getHttpStatus(), refusal.getErrorCode(), refusal.getMessage()));
     }
 }

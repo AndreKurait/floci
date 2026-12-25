@@ -885,6 +885,7 @@ credentials, the `test` credential and an account-root key are not IAM access ke
 nothing; nor do the API Gateway execute and AppSync GraphQL endpoints, which verify their signatures
 after the request filters. A presigned request a viewer sends to a CloudFront distribution is
 recorded when the distribution forwards it to S3, which verifies it, not when the viewer sends it.
+With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` so is one signed in its `Authorization` header.
 A browser's CORS preflight is no use either: it carries the `X-Amz-Credential` of the presigned
 URL it asks about, but is signed with nothing, and is answered
 from the bucket's CORS configuration. A browser POST upload names its key in its form, which S3
