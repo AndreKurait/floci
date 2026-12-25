@@ -16,6 +16,8 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -35,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -1095,22 +1098,41 @@ class DynamoDbCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
-    /** A table this attempt did not create, the update target or one adopted on create, is never deleted. */
+    /** The table an in-place update changes is never deleted by its failure. */
     @Test
     void failureOnATableThisAttemptDidNotCreateDeletesNothing() throws Exception {
         existingTable(table(false));
         doThrow(new AwsException("LimitExceededException", "boom", 400))
                 .when(dynamoDb).updateTimeToLive(TABLE_NAME, "expiresAt", true, "us-east-1");
         JsonNode props = props(TTL_PROPS);
+        ProvisionContext ctx = updateCtx(TABLE_NAME);
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
 
-        for (ProvisionContext ctx : List.of(updateCtx(TABLE_NAME), ctx())) {
-            StackResource r = resource("AWS::DynamoDB::Table", "Orders");
-            r.setPhysicalId(ctx.priorPhysicalId());
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
 
-            assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        verify(dynamoDb, never()).deleteTable(anyString(), anyString());
+    }
 
-            assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
-        }
+    // Catches: a create or a rename that goes on with the table CreateTable refused to make again.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTableSomebodyElseMadeIsNotTakenOver(boolean renamed) throws Exception {
+        existingTable(table(false));
+        ProvisionContext ctx = renamed ? updateCtx("orders-v1") : ctx();
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(ctx.priorPhysicalId());
+        JsonNode props = props(TTL_PROPS);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::DynamoDB::Table' with identifier 'orders' already exists.",
+                refused.getMessage());
+        assertEquals(ctx.priorPhysicalId(), r.getPhysicalId());
+        verify(dynamoDb, never()).updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
+        verify(dynamoDb, never()).tagResource(anyString(), anyMap(), anyString());
         verify(dynamoDb, never()).deleteTable(anyString(), anyString());
     }
 

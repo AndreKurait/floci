@@ -468,11 +468,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 attrDefs, gsis, vectorIndexes);
         boolean throughputPending = false;
         String importArn = null;
+        boolean own = ctx.reusesPriorEntity(tableName);
         // An update of an imported table finds it here: ImportTable is not asked again whether the table exists.
-        TableDefinition table = declares(importSource) ? describeOrNull(scope, tableName) : null;
+        TableDefinition table = own && declares(importSource) ? describeOrNull(scope, tableName) : null;
         boolean created = false;
         boolean asksForReplicas = globalTable && access.enforces();
-        TableDefinition standing = asksForReplicas ? describeOrNull(scope, tableName) : null;
+        TableDefinition standing = own && asksForReplicas ? describeOrNull(scope, tableName) : null;
         if (standing != null) {
             requireReplicaChanges(r, standing, regions, ctx);
         }
@@ -517,6 +518,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             } catch (AwsException e) {
                 if (!"ResourceInUseException".equals(e.getErrorCode())) {
                     throw e;
+                }
+                if (!own) {
+                    throw CfnExceptions.alreadyExists(r.getResourceType(), tableName);
                 }
                 table = dynamoDb.tables().describeTable(scope, tableName);
             }
@@ -694,11 +698,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             publishStreamArn(r, table);
             // The table the prior physical id named is deleted once the update commits, and the new
             // one is removed if the update rolls back.
-            ReplacementCleanup.record(r, ctx, attributesBefore, replaces, created);
+            ReplacementCleanup.record(r, ctx, attributesBefore, replaces);
         } catch (RuntimeException failure) {
             // A table this attempt created would outlive the failure otherwise: the create rollback
             // deletes only a resource that carries its physical id, and a replacing update puts the
-            // previous resource back. An adopted table, or one an in-place update changes, is kept.
+            // previous resource back. A table an in-place update changes is kept.
             // DeletionPolicy Retain does not keep it: AWS validates the tags and the stream inside
             // CreateTable, so on AWS such a failure leaves no table to retain.
             if (created) {
