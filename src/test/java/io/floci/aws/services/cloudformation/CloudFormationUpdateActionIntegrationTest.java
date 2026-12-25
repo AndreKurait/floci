@@ -7,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
@@ -72,6 +73,28 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
         deploy("UpdateStack", sharer, table(shared, CfnStackWaits.failingResourceAfter("Table")),
                 "UPDATE_ROLLBACK_COMPLETE");
         deploy("UpdateStack", sharer, table(shared, ""), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** The request that updates the resource gives its policy, so who may only say who uses it may not make that. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::ECR::RepositoryCreationTemplate | ecr:UpdateRepositoryCreationTemplate | ecr:SetRepositoryPolicy | "AppliedFor": ["REPLICATION"], "Prefix" | "RepositoryPolicy": "{\\"Version\\": \\"2012-10-17\\", \\"Statement\\": [{\\"Effect\\": \\"Allow\\", \\"Principal\\": \\"*\\", \\"Action\\": \\"ecr:BatchGetImage\\"}]}"
+            AWS::ApiGateway::RestApi | apigateway:PATCH | apigateway:UpdateRestApiPolicy | "Name" | "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "execute-api:Invoke", "Resource": "*"}]}
+            """)
+    void aPolicyThatTheUpdateItselfGivesNeedsItsActionBesideThatOfTheUpdate(String type, String update, String give,
+                                                                             String name, String policy) {
+        String without = resource(type, name + ": \"" + stack + "\"");
+        String with = resource(type, name + ": \"" + stack + "\", " + policy);
+        deploy("CreateStack", root, without, "CREATE_COMPLETE");
+
+        assertUpdateRefused(with, update, allow(give));
+        assertUpdateRefused(with, give, allow(update));
+
+        Map<String, String> permitted = caller(STACKS_ONLY, allow(update, give));
+        deploy("UpdateStack", permitted, failingAfter("Resource", with), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", permitted, with, "UPDATE_COMPLETE");
+        assertUpdateRefused(without, update, allow(give));
         deleteStack(root);
     }
 

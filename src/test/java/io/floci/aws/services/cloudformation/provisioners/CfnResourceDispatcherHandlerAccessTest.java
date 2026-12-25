@@ -10,7 +10,9 @@ import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -220,6 +222,59 @@ class CfnResourceDispatcherHandlerAccessTest {
         recovers = true;
         assertRefused(update(harmless, open, open), give);
         assertAllowed(update(allowed(give), open, open));
+    }
+
+    private static Stream<Arguments> givenByTheUpdateItself() {
+        String certificate = "\"MutualTlsAuthentication\": {\"TruststoreUri\": \"s3://a/%s\"}";
+        String addCertificate = "apigateway:AddCertificateToDomain";
+        return Stream.of(
+                Arguments.of("AWS::ECR::RepositoryCreationTemplate", "ecr:UpdateRepositoryCreationTemplate",
+                        "ecr:SetRepositoryPolicy", "\"RepositoryPolicy\": {\"Id\": \"%s\"}"),
+                Arguments.of("AWS::ApiGateway::RestApi", "apigateway:PATCH", "apigateway:UpdateRestApiPolicy",
+                        "\"Policy\": {\"Id\": \"%s\"}"),
+                Arguments.of("AWS::ApiGateway::DomainName", "apigateway:PATCH", addCertificate, certificate),
+                Arguments.of("AWS::ApiGatewayV2::DomainName", "apigateway:PATCH", addCertificate, certificate));
+    }
+
+    /** The update's own request gives the property, so the action that says who may use the resource comes on top. */
+    @ParameterizedTest
+    @MethodSource("givenByTheUpdateItself")
+    void aPropertyThatTheUpdateItselfGivesNeedsTheActionOfTheUpdateToo(String of, String change, String give,
+                                                                        String property) {
+        type = of;
+        String without = "{\"Name\": \"one\"}";
+        String with = "{\"Name\": \"one\", " + property.formatted("a") + "}";
+        String other = "{\"Name\": \"one\", " + property.formatted("b") + "}";
+        String take = give.replace("AddCertificateTo", "RemoveCertificateFrom");
+
+        assertRefused(update(allowed(give, take), without, with), change);
+        assertRefused(update(allowed(give, take), with, other), change);
+        assertRefused(update(allowed(give, take), with, without), change);
+        assertRefused(update(allowed(change), without, with), give);
+        assertRefused(update(allowed(change), with, other), give);
+        assertEquals(List.of(), done);
+        assertAllowed(update(allowed(change, give), without, with));
+        assertAllowed(update(allowed(change, give), with, other));
+        assertAllowed(update(allowed(change, take), with, without));
+    }
+
+    @ParameterizedTest
+    @MethodSource("givenByTheUpdateItself")
+    void theRollbackOfAPropertyThatTheUpdateItselfGivesNeedsTheActionOfTheUpdateToo(String of, String change,
+                                                                                     String give, String property) {
+        type = of;
+        String without = "{\"Name\": \"one\"}";
+        String with = "{\"Name\": \"one\", " + property.formatted("a") + "}";
+        String take = give.replace("AddCertificateTo", "RemoveCertificateFrom");
+        StackResource given = update(allowed(change, give), without, with);
+        StackResource taken = update(allowed(change, take), with, without);
+
+        for (StackResource undone : List.of(given, taken)) {
+            assertAllowed(undone);
+            AwsException refused = assertThrows(AwsException.class, () -> rollback(allowed(give, take), undone));
+            assertTrue(refused.getMessage().contains(change), refused.getMessage());
+            rollback(allowed(change, give, take), undone);
+        }
     }
 
     /** A rule that was there before is not given again, whatever its place in the list or its description. */

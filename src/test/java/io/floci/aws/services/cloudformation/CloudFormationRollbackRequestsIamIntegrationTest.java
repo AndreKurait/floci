@@ -199,6 +199,25 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The request that updates the template gives its policy back, so the action for that alone is not enough. */
+    @Test
+    void thePolicyOfARepositoryCreationTemplateIsPutBackOnlyByWhoMayChangeTheTemplate() {
+        String type = "AWS::ECR::RepositoryCreationTemplate";
+        String set = "ecr:SetRepositoryPolicy";
+        String update = "ecr:UpdateRepositoryCreationTemplate";
+        String without = "\"Prefix\": \"" + stack + "\", \"AppliedFor\": [\"REPLICATION\"]";
+        String with = without + """
+                , "RepositoryPolicy": "{\\"Version\\": \\"2012-10-17\\", \\"Statement\\": [{\\"Effect\\": \\"Allow\\", \
+                \\"Principal\\": \\"*\\", \\"Action\\": \\"ecr:BatchGetImage\\"}]}\"""";
+        deploy("CreateStack", root, resource(type, with), "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", set, "*")), resource(type, without), set);
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
     private void assertUndoneOnlyByWhoMay(String give, String take, String without, String with) {
         deploy("CreateStack", root, without, "CREATE_COMPLETE");
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", take, "*")), with, take);

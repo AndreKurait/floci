@@ -173,7 +173,8 @@ public final class CfnHandlerWork {
         Set<String> written = again ? new LinkedHashSet<>(changes.byName().keySet()) : changes.written();
         List<Work> works = tagWorks(resourceType, changes, written, from, to);
         Map<String, List<Grant>> grants = updateGrants(resourceType, changes, from, to, again);
-        written.removeAll(grants.keySet());
+        written.removeIf(name -> grants.containsKey(name)
+                && !CfnHandlerRequests.writtenBeside(resourceType, name));
         Map<String, List<Grant>> writes = writes(resourceType, changes, written, grants, from, to, again);
         if (again && writes.isEmpty()) {
             works.add(Work.UPDATE);

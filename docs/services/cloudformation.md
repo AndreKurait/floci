@@ -730,6 +730,7 @@ are all it may need, more than one request takes, so Floci asks for less:
 | Update that takes a property away | that action or the one that takes it away, such as `backup:DeleteBackupVaultNotifications` for the `Notifications` of a backup vault; for some, listed below, only the one that takes it away |
 | Update that switches a property off or drops an entry of a list | the action that does, such as `kms:DisableKey` or `sns:Unsubscribe`, unless one that writes the property puts the list as a whole |
 | Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, or for some, listed below, only the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
+| Update of such a property that the update request of the service gives, such as `RepositoryPolicy` of an ECR repository creation template | the action of that request too: `ecr:UpdateRepositoryCreationTemplate` beside [`ecr:SetRepositoryPolicy`](https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-creation-templates-create.html) |
 | Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
 | Update that only takes tags away | at least one of all its tagging actions |
 | Delete, also of a resource an update replaced or removed | the action that deletes the resource |
@@ -843,7 +844,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   `apigateway:PUT` to be changed. An HTTP API with a `Body` or `BodyS3Location` is imported, which is
   `apigateway:PUT` on `/apis`. The tags of either need the method of `TagResource` on `/tags`, and `Policy` and
   `MutualTlsAuthentication` an action of their own, `apigateway:UpdateRestApiPolicy` and
-  `apigateway:AddCertificateToDomain`. A stage made with an `AccessLogSetting` also needs `apigateway:PATCH` on the
+  `apigateway:AddCertificateToDomain`, which AWS calls an additional authorization control: a change of one needs
+  `apigateway:PATCH` too. A stage made with an `AccessLogSetting` also needs `apigateway:PATCH` on the
   stage, as `UpdateStage` sets it and `CreateStage` does not take it. Each request is checked with the
   [keys](api-gateway.md#iam-enforcement-of-management-calls) of what the template gives it, and an API with a `Body` or
   `BodyS3Location` with those of the methods, routes and authorizers its definition makes: when it is created, and when

@@ -56,9 +56,11 @@ import java.util.stream.Stream;
  *
  * <p>An update needs an action that writes each property it changes, and one that it does not change needs none. A
  * property that says who may use the resource, as a key's policy does, takes an action of its own beside what the rest
- * needs ({@link CfnHandlerRequests#granting}), another one to give it than to take it away. A create needs the action
- * of a property that its own request does not take ({@link CfnHandlerRequests#creating}), but not for a value the
- * resource may have without it: AWS does not say whether the handler makes a request for a switch or a plain value.
+ * needs ({@link CfnHandlerRequests#granting}), another one to give it than to take it away. Where the update's own
+ * request gives it, as that of an ECR creation template does its policy, a change of it needs that request's action as
+ * well ({@link CfnHandlerRequests#writtenBeside}). A create needs the action of a property that its own request does not
+ * take ({@link CfnHandlerRequests#creating}), but not for a value the resource may have without it: AWS does not say
+ * whether the handler makes a request for a switch or a plain value.
  */
 public final class CfnHandlerAccess {
 

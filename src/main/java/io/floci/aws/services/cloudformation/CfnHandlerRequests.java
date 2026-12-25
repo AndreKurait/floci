@@ -133,8 +133,9 @@ public final class CfnHandlerRequests {
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
-                                Map<String, Map<Grant, List<Need>>> granting, Map<String, Set<String>> parts,
-                                JsonNode missing, Set<String> removed, String tags, Set<String> secrets) {
+                                Map<String, Map<Grant, List<Need>>> granting, Set<String> beside,
+                                Map<String, Set<String>> parts, JsonNode missing, Set<String> removed, String tags,
+                                Set<String> secrets) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -247,6 +248,15 @@ public final class CfnHandlerRequests {
     public static Set<String> granting(String resourceType) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? Set.of() : type.granting().keySet();
+    }
+
+    /**
+     * Whether an update's own request gives {@code property}, one of {@link #granting}, so that a change of it needs an
+     * action that writes it ({@link #writing}) beside the one for saying who may use the resource.
+     */
+    public static boolean writtenBeside(String resourceType, String property) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type != null && type.beside().contains(property);
     }
 
     /** Whether an update that gives {@code property}, or the part of one, or takes it away needs an action for that. */
@@ -660,11 +670,21 @@ public final class CfnHandlerRequests {
                 }
             }
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
-                    granting, parts, entry.path("missing"), Set.copyOf(removed),
+                    granting, beside(type.getKey(), entry, granting), parts, entry.path("missing"),
+                    Set.copyOf(removed),
                     entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null,
                     Set.copyOf(texts(type.getKey(), entry.path("secrets")))));
         }
         return Map.copyOf(found);
+    }
+
+    private static Set<String> beside(String resourceType, JsonNode entry,
+                                      Map<String, Map<Grant, List<Need>>> granting) {
+        Set<String> beside = Set.copyOf(texts(resourceType, entry.path("beside")));
+        if (!granting.keySet().containsAll(beside)) {
+            throw malformed(resourceType, "a property beside the rest that takes no action of its own");
+        }
+        return beside;
     }
 
     /** The needs of {@code update} that write each property, by the properties {@code writes} gives each action. */

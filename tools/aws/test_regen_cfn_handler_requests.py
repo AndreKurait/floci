@@ -358,7 +358,7 @@ THING = "AWS::Test::Thing"
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
           tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs", methods=None, members=None,
-          others=(), associated=None, shapes=None, values=None):
+          others=(), associated=None, shapes=None, values=None, unread=None):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed} - set(unknown))
@@ -370,7 +370,8 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given = {action: {"action": action, "types": [], "resources": []} for action in actions}
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
-    built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}}, {"operations": given},
+    built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}},
+                    {"operations": given, "unreadActions": unread or {}},
                     {"members": keys or {}, "associatedKeys": associated or {}, "keyValues": values or {}},
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
                      "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
@@ -1257,6 +1258,41 @@ def test_a_page_says_who_writes_a_property_and_which_is_left_open(monkeypatch):
 def test_a_property_with_an_action_of_its_own_and_an_update_of_one_action_say_nothing_more():
     assert writes(["UpdateThing", "PutThingPolicy"], ("Policy",), grants=("PutThingPolicy",)) == {}
     assert writes(["UpdateThing"], ("Size",), {"UpdateThing": ("Size",)}) == {}
+
+
+def beside(updates, listed=(), companions=()):
+    """The properties saying who may use the thing that an UpdateThing gives, and what each action writes, where the
+    request needs the `listed` actions by the Service Reference and the `companions` by what it gives."""
+    handlers = {"update": [f"test:{name}" for name in updates]}
+    options = {"properties": ("Policy",), "grants": ("PutThingPolicy", "DeleteThingPolicy"), "methods": (
+        NO_METHODS[0] | {"companions": {"test": {"UpdateThing": [{"action": f"test:{name}"} for name in companions]}}},
+        NO_METHODS[1]), "members": {"test:UpdateThing": {"Policy": []}},
+        "unread": {"test:UpdateThing": {f"test:{name}": "listed" for name in listed}}}
+    return needs(handlers, part="beside", **options)[0], needs(handlers, part="writes", **options)[0]
+
+
+def test_an_update_that_gives_what_says_who_may_use_the_resource_writes_it_too(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"needs": "test:UpdateThing"}})
+    both = ("UpdateThing", "PutThingPolicy")
+
+    assert beside(both) == ({}, {})
+    assert beside(both, listed=("PutThingPolicy",))[0] == ["Policy"]
+    assert beside(both, companions=("PutThingPolicy",))[0] == ["Policy"]
+    assert beside(both, listed=("DeleteThingPolicy", "TagThing"))[0] == {}
+
+
+def test_what_a_request_of_its_own_gives_is_not_written_by_another_that_needs_its_action():
+    assert beside(("UpdateThing", "PutThingPolicy"), listed=("PutThingPolicy",)) == ({}, {})
+
+
+def test_only_what_an_update_gives_by_its_own_request_needs_both_actions():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+
+    assert {name: entry["beside"] for name, entry in types.items() if "beside" in entry} == {
+        "AWS::ApiGateway::DomainName": ["MutualTlsAuthentication"], "AWS::ApiGateway::RestApi": ["Policy"],
+        "AWS::ApiGatewayV2::DomainName": ["MutualTlsAuthentication"],
+        "AWS::ECR::RepositoryCreationTemplate": ["RepositoryPolicy"]}
+    assert "Policy" in types["AWS::ApiGateway::RestApi"]["writes"]["apigateway:PATCH"]
 
 
 def test_check_fails_on_a_changed_table(tmp_path):

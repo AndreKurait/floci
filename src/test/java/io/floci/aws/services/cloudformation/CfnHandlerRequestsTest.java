@@ -154,6 +154,20 @@ class CfnHandlerRequestsTest {
         assertEquals(Map.of(), CfnHandlerRequests.creating("Custom::Thing"));
     }
 
+    @Test
+    void aPolicyThatTheUpdateItselfGivesIsWrittenBesideTheActionForIt() {
+        String template = "AWS::ECR::RepositoryCreationTemplate";
+        assertTrue(CfnHandlerRequests.writtenBeside(template, "RepositoryPolicy"));
+        assertEquals(List.of("ecr:UpdateRepositoryCreationTemplate"),
+                writing(template, "RepositoryPolicy", Grant.GIVE));
+        assertTrue(CfnHandlerRequests.writtenBeside("AWS::ApiGateway::RestApi", "Policy"));
+        assertEquals(List.of("apigateway:PATCH"), writing("AWS::ApiGateway::RestApi", "Policy", Grant.TAKE));
+        // SetRepositoryPolicy is the request that gives a repository its policy.
+        assertFalse(CfnHandlerRequests.writtenBeside("AWS::ECR::Repository", "RepositoryPolicyText"));
+        assertFalse(CfnHandlerRequests.writtenBeside("AWS::DynamoDB::Table", "ResourcePolicy"));
+        assertFalse(CfnHandlerRequests.writtenBeside("Custom::Thing", "Policy"));
+    }
+
     /** A part that takes an action only when the resource is made is written with the rest of its property later. */
     @Test
     void onlyAPartWithAnActionOfItsOwnOnAnUpdateIsToldFromItsProperty() {
@@ -234,6 +248,8 @@ class CfnHandlerRequestsTest {
                     + "[{\"action\": \"test:Create\", \"requestTags\": \"yes\"}]}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"update\": "
                     + "[{\"action\": \"test:Set\"}]}, \"writes\": {\"test:Put\": [\"Name\"]}}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"update\": "
+                    + "[{\"action\": \"test:Set\"}]}, \"beside\": [\"Policy\"]}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"operations\": {\"create\": {\"call\": \"test:Create\", "
                     + "\"members\": {}}}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"invoke\": "

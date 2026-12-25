@@ -45,7 +45,8 @@ The table answers two questions, each from what its sources can say:
       "writes": {"<service>:<Action>": ["<property>", ...]},
       "missing": {"<property>": <what a template without it says>},
       "removed": ["<property>", ...],
-      "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}}
+      "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}},
+      "beside": ["<property>", ...]
     }
 
 `operations`: the one request every run of the handler makes, for the few types AWS's emulator says it of. An operation
@@ -127,6 +128,11 @@ is the giving one where the handler lists none to take it with. A create with th
 one with `apart` needs it on another resource than the type's, or than the one the create itself is checked on, so on
 which one is not known but by its `members`. An action a type has for a property named otherwise stays one of the
 update's.
+
+`beside` are those of `granting` that an update's own request gives, which the Service Reference says needs the action of
+the property too: UpdateRepositoryCreationTemplate lists `ecr:SetRepositoryPolicy`, and `apigateway:UpdateRestApiPolicy`
+is "an additional authorization control" of UpdateRestApi. A change of one needs that action beside one that `writes` it,
+as no other request is there to change it with. Any other has a request of its own, and needs its action alone.
 
 A part of a property may have actions of its own: `StreamSpecification/ResourcePolicy` is the policy in the
 specification, and `Replicas[Region]/ResourcePolicy` that of each replica, which its `Region` tells from the others. A
@@ -1057,7 +1063,7 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/apigateway/latest/api/patch-operations.html",
         "writes": by("apigateway:PATCH", "ApiKeySourceType", "BinaryMediaTypes", "Description",
                      "DisableExecuteApiEndpoint", "EndpointAccessMode", "EndpointConfiguration",
-                     "MinimumCompressionSize", "Name", "SecurityPolicy")},
+                     "MinimumCompressionSize", "Name", "Policy", "SecurityPolicy")},
     # "A map that defines the method settings for a Stage resource", which is UpdateStage's too.
     ("AWS::ApiGateway::Stage", CREATE): STAGE_LOGS | {
         "own": STAGE_LOGS["own"] | {"MethodSettings": ("apigateway:PATCH",)}},
@@ -1447,6 +1453,16 @@ def passed_by_name(authorized: dict) -> dict[str, list[str]]:
     return found
 
 
+def dependent_actions(requests: dict, authorized: dict) -> dict[str, set[str]]:
+    """The actions each call needs beside its own: those Floci asks for by what the request gives (`companions`) and those
+    the Service Reference lists for it without saying when (`unreadActions`)."""
+    found = {call: set(actions) for call, actions in requests.get("unreadActions", {}).items()}
+    for namespace, operations in authorized.get("companions", {}).items():
+        for name, companions in operations.items():
+            found.setdefault(f"{namespace}:{name}", set()).update(each["action"] for each in companions)
+    return found
+
+
 def members_read(keys: dict[str, list[str]], inputs: dict[str, str] | None) -> set[str]:
     """The members the condition keys read, as `conditions` writes them, each also as the list it is in, and those
     that the value of a key is composed of, as `VPCId={VPC.VPCId}`."""
@@ -1636,6 +1652,7 @@ class Needs:
         self.key_values = condition_keys.get("keyValues", {})
         self.condition_reads = condition_reads(condition_keys)
         self.passed = passed_by_name(authorized)
+        self.dependent = dependent_actions(requests, authorized)
         self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
         self.properties = properties
         self.calls: dict[str, list[str]] = {}
@@ -1734,8 +1751,8 @@ class Needs:
         return any(name.split(":")[1].startswith(MAKERS[operation]) for name in calls or [action])
 
     def written(self, resource_type: str, granting: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
-        """The properties each of an update's actions writes, those with an action of their own (`granting`) aside, by
-        what it does to them (`kind`)."""
+        """The properties each of an update's actions writes, those with a request of their own (`granting`, but for
+        `beside`) aside, by what it does to them (`kind`)."""
         actions = self.needed(resource_type, UPDATE) if UPDATE in self.permissions[resource_type]["handlers"] else []
         if len(actions) < 2:
             return {}
@@ -1744,7 +1761,8 @@ class Needs:
                 for action in actions}
         entry = self.permissions[resource_type]
         aside = {*entry["identifier"], entry.get("tagging", {}).get("property", "").removeprefix("/properties/"),
-                 *(each for each, needs in granting.items() if {"give", "take"} & needs.keys())}
+                 *(each for each, needs in granting.items() if {"give", "take"} & needs.keys())} \
+            - {*self.beside(resource_type, granting)}
         known = {each: said[each] if each in said else self.writers(resource_type, each, told)
                  for each in (*self.properties[resource_type], *filter(is_part, said)) if each not in aside}
         found: dict[str, dict[str, list[str]]] = {}
@@ -1899,6 +1917,15 @@ class Needs:
                     if "give" in needs:
                         needs.setdefault("take", needs["give"])
         return found
+
+    def beside(self, resource_type: str, granting: dict[str, dict]) -> list[str]:
+        """The properties of `granting` whose giving action a request of the update needs beside its own, and which is not
+        that of another one of its requests."""
+        updates = self.of(resource_type)[0].get(UPDATE, ())
+        dependent = set().union(*(self.dependent.get(need.get("call"), ()) for need in updates)) \
+            - {need["action"] for need in updates}
+        return sorted(each for each, needs in granting.items()
+                      if any(need["action"] in dependent for need in needs.get("give", ())))
 
     def creating(self, resource_type: str, granting: dict[str, dict]) -> dict[str, list[dict]]:
         """The needs of a create with a property that its own request does not take, by the actions named after it."""
@@ -2392,6 +2419,9 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                 entry["removed"] = gone
             if granting:
                 entry["granting"] = granting
+            beside = needs.beside(resource_type, granting)
+            if beside:
+                entry["beside"] = beside
             creating = needs.creating(resource_type, granting)
             if creating:
                 entry["creating"] = creating

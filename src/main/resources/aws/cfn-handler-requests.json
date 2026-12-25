@@ -1245,7 +1245,10 @@
             }
           ]
         }
-      }
+      },
+      "beside": [
+        "MutualTlsAuthentication"
+      ]
     },
     "AWS::ApiGateway::GatewayResponse": {
       "identifier": [
@@ -1520,6 +1523,7 @@
           "EndpointConfiguration",
           "MinimumCompressionSize",
           "Name",
+          "Policy",
           "SecurityPolicy"
         ],
         "apigateway:PUT": [
@@ -1547,7 +1551,10 @@
             }
           ]
         }
-      }
+      },
+      "beside": [
+        "Policy"
+      ]
     },
     "AWS::ApiGateway::Stage": {
       "identifier": [
@@ -2064,7 +2071,10 @@
             }
           ]
         }
-      }
+      },
+      "beside": [
+        "MutualTlsAuthentication"
+      ]
     },
     "AWS::ApiGatewayV2::Integration": {
       "identifier": [
@@ -16068,7 +16078,10 @@
             }
           ]
         }
-      }
+      },
+      "beside": [
+        "RepositoryPolicy"
+      ]
     },
     "AWS::ECS::CapacityProvider": {
       "identifier": [
