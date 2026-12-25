@@ -3182,20 +3182,21 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * the list.
      */
     private void requireWritableByClient(UserPool pool, UserPoolClient client, Map<String, String> attributes) {
-        requireWritableByClient(client, attributes.keySet().stream()
+        requireWritableByClient(pool, client, attributes.keySet().stream()
                 .filter(name -> blankToNull(attributes.get(name)) == null || !isRequiredInPool(pool, name))
                 .toList());
     }
 
-    /** A client whose WriteAttributes names attributes writes only those; an unset or empty list writes all. */
-    private static void requireWritableByClient(UserPoolClient client, Iterable<String> attributeNames) {
+    /**
+     * A client whose WriteAttributes names attributes writes only those; an unset or empty list writes all. None
+     * writes a developer-only attribute, which "can only be modified by an administrator" (SchemaAttributeType).
+     */
+    private static void requireWritableByClient(UserPool pool, UserPoolClient client,
+                                                Iterable<String> attributeNames) {
         List<String> writable = client == null ? null : client.getWriteAttributes();
-        if (writable == null || writable.isEmpty()) {
-            return;
-        }
-        Set<String> writableNames = namesAClientListStands(writable);
+        Set<String> writableNames = writable == null || writable.isEmpty() ? null : namesAClientListStands(writable);
         for (String name : attributeNames) {
-            if (!writableNames.contains(name)) {
+            if (writableNames != null && !writableNames.contains(name) || isDeveloperOnly(pool, name)) {
                 throw new AwsException("NotAuthorizedException",
                         "A client attempted to write unauthorized attribute", 400);
             }
@@ -3227,6 +3228,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static boolean isRequiredInPool(UserPool pool, String name) {
         return CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
                 .anyMatch(attribute -> Objects.equals(name, attribute.get("Name")) && isRequired(attribute));
+    }
+
+    private static boolean isDeveloperOnly(UserPool pool, String name) {
+        return name != null && name.startsWith("dev:")
+                || CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
+                        .anyMatch(attribute -> Objects.equals(name, attribute.get("Name"))
+                                && Boolean.parseBoolean(String.valueOf(attribute.get("DeveloperOnlyAttribute"))));
     }
 
     // A template may give both flags as text.
@@ -6143,7 +6151,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
         requireMutableAttributes(attributeNames);
-        requireWritableByClient(describeUserPoolClient(token.clientId()), attributeNames);
+        requireWritableByClient(describeUserPool(token.poolId()), describeUserPoolClient(token.clientId()),
+                attributeNames);
         String username = token.username();
         String poolId = token.poolId();
 

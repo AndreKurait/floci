@@ -34,6 +34,7 @@ import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -6757,6 +6758,43 @@ class CognitoServiceTest {
         assertThrows(AwsException.class, () -> service.updateUserAttributes(token, Map.of("given_name", "")));
         assertThrows(AwsException.class, () -> service.deleteUserAttributes(token, List.of("given_name")));
         assertEquals("Maria", service.adminGetUser(pool.getId(), "mia").getAttributes().get("given_name"));
+    }
+
+    /** Recorded in AWS's suite for UpdateUserAttributes: check_developer_only_attribute_refuses_a_self_service_update. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aDeveloperOnlyAttributeIsWrittenByNoClient() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "DeveloperOnlyPool",
+                "Schema", List.of(Map.of("Name", "plan", "AttributeDataType", "String", "Mutable", true,
+                        "DeveloperOnlyAttribute", true))), "us-east-1");
+        String plan = schemaNames(pool).getFirst();
+        UserPoolClient open = openClient(service, pool.getId(), "open", false);
+        UserPoolClient listed = openClient(service, pool.getId(), "listed", false);
+        listed.setWriteAttributes(List.of("name", plan));
+        service.adminCreateUser(pool.getId(), "pat", Map.of(plan, "gold"), "TempPass1!");
+        assertWriteRefused(() -> service.signUp(open.getClientId(), "eve", "Pass1234!", Map.of(plan, "gold"), Map.of(),
+                Map.of()));
+        String session = (String) service.initiateAuth(open.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "pat", "PASSWORD", "TempPass1!")).get("Session");
+        assertWriteRefused(() -> service.respondToAuthChallenge(open.getClientId(), "NEW_PASSWORD_REQUIRED", session,
+                Map.of("USERNAME", "pat", "NEW_PASSWORD", "Perm1234!", "userAttributes." + plan, "free")));
+        service.adminSetUserPassword(pool.getId(), "pat", "Perm1234!", true);
+
+        for (UserPoolClient client : List.of(open, listed)) {
+            String token = (String) ((Map<String, Object>) service.initiateAuth(client.getClientId(),
+                    "USER_PASSWORD_AUTH", Map.of("USERNAME", "pat", "PASSWORD", "Perm1234!"))
+                    .get("AuthenticationResult")).get("AccessToken");
+            assertWriteRefused(() -> service.updateUserAttributes(token, Map.of(plan, "free")));
+            assertWriteRefused(() -> service.deleteUserAttributes(token, List.of(plan)));
+            service.updateUserAttributes(token, Map.of("name", "Pat"));
+        }
+        assertEquals("gold", service.adminGetUser(pool.getId(), "pat").getAttributes().get(plan));
+    }
+
+    private static void assertWriteRefused(Executable write) {
+        AwsException error = assertThrows(AwsException.class, write);
+        assertEquals("NotAuthorizedException", error.getErrorCode());
+        assertEquals("A client attempted to write unauthorized attribute", error.getMessage());
     }
 
     @Test
