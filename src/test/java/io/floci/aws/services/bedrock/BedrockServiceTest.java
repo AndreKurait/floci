@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.bedrockruntime.ApplyGuardrailService;
+import io.floci.aws.services.bedrockruntime.GuardrailSemanticChecks;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.core.storage.InMemoryStorage;
@@ -37,6 +38,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class BedrockServiceTest {
 
@@ -595,7 +597,8 @@ class BedrockServiceTest {
     void aGuardrailOfAnotherAccountOrRegionIsRefusedBeforeAnyGuardrailIsRead() {
         BedrockService spied = spy(service);
         String own = spied.createGuardrail(createRequest("same-id"), REGION).getGuardrailArn();
-        ApplyGuardrailService runtime = new ApplyGuardrailService(spied);
+        GuardrailSemanticChecks classifier = mock(GuardrailSemanticChecks.class);
+        ApplyGuardrailService runtime = new ApplyGuardrailService(spied, classifier);
         ObjectNode request = mapper.createObjectNode().put("source", "INPUT");
         request.putArray("content").addObject().putObject("text").put("text", "hi");
 
@@ -614,6 +617,7 @@ class BedrockServiceTest {
                     () -> runtime.apply(REGION, foreign, "DRAFT", request)).getMessage(), foreign);
             verify(spied, never()).getGuardrail(any(), any(), any());
         });
+        verifyNoInteractions(classifier);
         assertEquals("NONE", runtime.apply(REGION, own, "DRAFT", request).path("action").stringValue());
     }
 

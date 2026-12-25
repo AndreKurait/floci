@@ -528,6 +528,7 @@ floci:
       enabled: true
       guardrails:
         enabled: false
+        semantic-checks: none
     eks:
       enabled: true
       mock: true
