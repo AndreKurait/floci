@@ -15,6 +15,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
 
 import java.util.List;
@@ -203,6 +204,25 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         deleteStack(root);
 
         deploy("CreateStack", taggedOn("volume/*"), onVolumes, "CREATE_COMPLETE");
+    }
+
+    /** A stack's launch from a template that tags what it makes needs the right to tag it, as the direct one does. */
+    @Test
+    void theTagsOfTheTemplateNeedTheRightToTag() {
+        version(data(groups.getFirst()).tagSpecifications(LaunchTemplateTagSpecificationRequest.builder()
+                .resourceType("volume").tags(tag -> tag.key("team").value("red")).build()));
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        Map<String, String> instances = launcher(statement("Allow", "ec2:CreateTags", arn("instance/*")));
+
+        assertEquals("UnauthorizedOperation", direct(instances, "4"));
+        assertCreateRefused(instances, launch(named, "4", ""), "ec2:CreateTags", arn("volume/*"));
+        deleteStack(root);
+        deploy("CreateStack", instances, launch(named, "3", ""), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        Map<String, String> volumes = launcher(statement("Allow", "ec2:CreateTags", arn("volume/*")));
+        assertEquals("DryRunOperation", direct(volumes, "4"));
+        deploy("CreateStack", volumes, launch(named, "4", ""), "CREATE_COMPLETE");
     }
 
     /** An update that replaces the instance launches another one, from the version the template names by then. */

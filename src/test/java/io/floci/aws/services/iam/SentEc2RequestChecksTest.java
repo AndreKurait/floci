@@ -23,6 +23,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -103,6 +104,30 @@ class SentEc2RequestChecksTest {
         assertEquals(List.of(ARNS + "launch-template/" + template), checks.get(taken).get("ec2:LaunchTemplate"));
         assertEquals(Optional.of(taken), refusal("ec2:CreateFleet", fleet, (check, context) ->
                 Optional.of(check.action() + " " + check.resource()).filter(taken::equals)));
+    }
+
+    /** The tags of a launch template need the right to tag what the launch makes, a fleet's launch as a direct one. */
+    @Test
+    void theTagsOfALaunchTemplateNeedTheRightToTag() {
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template).launchTemplateData(data -> data
+                .imageId("ami-12345678").instanceType("t3.small").tagSpecifications(tags -> tags
+                        .resourceType("volume").tags(tag -> tag.key("team").value("red")))));
+        Map<String, String> launch = Map.of("LaunchTemplate.LaunchTemplateId", template,
+                "LaunchTemplate.Version", "2", "MinCount", "1", "MaxCount", "1");
+        String config = "LaunchTemplateConfigs.1.LaunchTemplateSpecification.";
+        Map<String, String> fleet = Map.of("Type", "instant", "TargetCapacitySpecification.TotalTargetCapacity", "1",
+                config + "LaunchTemplateId", template, config + "Version", "2");
+        String tagging = "ec2:CreateTags " + ARNS + "volume/*";
+
+        for (Map<String, Map<String, List<String>>> checks : List.of(checks("ec2:RunInstances", launch),
+                checks("ec2:CreateFleet", fleet))) {
+            assertEquals(List.of("red"), checks.get(tagging).get("aws:RequestTag/team"));
+            assertEquals(List.of("RunInstances"), checks.get(tagging).get("ec2:CreateAction"));
+        }
+        assertEquals(Optional.of(tagging), refusal("ec2:CreateFleet", fleet, (check, context) ->
+                Optional.of(check.action() + " " + check.resource()).filter(tagging::equals)));
+        assertFalse(checks("ec2:RunInstances", with(launch, "LaunchTemplate.Version", "1")).containsKey(tagging));
+        assertFalse(checks("ec2:CreateFleet", with(fleet, config + "Version", "1")).containsKey(tagging));
     }
 
     /** The volumes and the network interface of a fleet's launch have the tags of its request and of its template. */

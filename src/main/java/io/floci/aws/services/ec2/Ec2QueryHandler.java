@@ -1464,9 +1464,9 @@ public class Ec2QueryHandler {
             if (sgIds.isEmpty()) {
                 sgIds = new ArrayList<>(taken.getSecurityGroupIds());
             }
-            instanceTags = withTemplateTags(launchTemplateData.getInstanceTags(), instanceTags);
+            instanceTags = withTemplateTags(taken.getInstanceTags(), instanceTags);
             // Template interface tags are validated and applied only to a newly created primary below.
-            volumeTags = withTemplateTags(launchTemplateData.tagsForResource(Ec2ResourceType.VOLUME.typeName()), volumeTags);
+            volumeTags = withTemplateTags(taken.tagsForResource(Ec2ResourceType.VOLUME.typeName()), volumeTags);
         }
 
         LaunchTemplateData.CapacityReservationSpecification capacitySpecification = taken == null

@@ -269,10 +269,14 @@ public final class RequestChecks {
         }
         checks.addAll(form == null ? passedRoles(operation, body, partition, region, accountId, roles)
                 : passedRolesOfForm(operation, form, partition, region, accountId, roles));
+        // The tags a launch takes from its template need the tagging action as its own do.
+        Optional<TagOnCreate.Tagging> tagged = form == null ? tagging : TagOnCreate.withTaken(operation, tagging,
+                RequestResources.inheritance(operation, form, partition, region, accountId, stored)
+                        .map(RequestResources.Inheritance::parameters).orElse(null));
         // Where any one of the tagging actions will do, each one's checks say so, as the filter decides them.
-        boolean anyTagging = tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent();
-        for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
-            tagChecks(operation, body, form, tagging.get(), tagAction, tagging.get().checked(), resources, partition,
+        boolean anyTagging = tagged.filter(TagOnCreate.Tagging::anyTagging).isPresent();
+        for (String tagAction : tagged.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
+            tagChecks(operation, body, form, tagged.get(), tagAction, tagged.get().checked(), resources, partition,
                     region, accountId, stored).forEach(check -> checks.add(new Check(check.action(), check.resource(),
                     check.context(), check.part(), anyTagging ? TAGGING_ON_CREATE : null, null)));
         }
@@ -691,6 +695,20 @@ public final class RequestChecks {
                 checks.add(new Check(launch.action(), resource, Map.copyOf(context)));
             }
         }
+        return checks;
+    }
+
+    /**
+     * The checks of the tagging action such a launch needs beside the request making it, for what the thing it
+     * launches from tags ({@link TagOnCreate#taggedByLaunch}): a fleet's launch template's, each type's on the
+     * resources of that type, as the tags of a request of the launch's action are.
+     */
+    public static List<Check> ofLaunchTags(RequestResources.Launch launch, String partition, String region,
+                                           String accountId) {
+        List<Check> checks = new ArrayList<>();
+        TagOnCreate.taggedByLaunch(launch).ifPresent(tagging -> tagging.actions().forEach(tagAction ->
+                checks.addAll(tagChecks(launch.action(), null, Map.of(), tagging, tagAction, tagging.checked(),
+                        List.of("*"), partition, region, accountId, null))));
         return checks;
     }
 

@@ -13,6 +13,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.Charset;
@@ -799,6 +800,35 @@ class TagOnCreateTest {
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("q"), List.of(instanceTags))),
                 TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q"),
                         List.of(), List.of()));
+    }
+
+    /**
+     * A launch attaches the tags of its launch template with its own over them, key by key within a resource type, and
+     * a type the request does not tag has the template's alone.
+     */
+    @Test
+    void aLaunchIsCheckedForTheTagsItTakesFromItsTemplateToo() {
+        JsonNode taken = JacksonConfig.jsonMapper().readTree("""
+                {"imageId":"ami-1","tagSpecifications":[
+                 {"resourceType":"instance","tags":[{"key":"team","value":"blue"},{"key":"env","value":"dev"}]},
+                 {"resourceType":"volume","tags":[{"key":"team","value":"blue"}]}]}""");
+        TagSet volume = new TagSet("volume", Map.of("team", "blue"));
+        TagSet templates = new TagSet("instance", Map.of("team", "blue", "env", "dev"));
+        Optional<Tagging> none = TagOnCreate.of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1"));
+        Tagging own = TagOnCreate.withTaken("ec2:RunInstances", none, taken).orElseThrow();
+        assertEquals(List.of("ec2:CreateTags"), own.actions());
+        assertEquals(List.of(templates, volume), own.checked());
+        assertTrue(own.createAction());
+
+        Optional<Tagging> red = TagOnCreate.of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1"
+                + "&TagSpecification.1.ResourceType=instance&TagSpecification.1.Tag.1.Key=team"
+                + "&TagSpecification.1.Tag.1.Value=red"));
+        assertEquals(List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")), volume),
+                TagOnCreate.withTaken("ec2:RunInstances", red, taken).orElseThrow().checked());
+
+        assertEquals(red, TagOnCreate.withTaken("ec2:RunInstances", red, null));
+        assertEquals(red, TagOnCreate.withTaken("ec2:RunInstances", red, JacksonConfig.jsonMapper().readTree("{}")));
+        assertEquals(none, TagOnCreate.withTaken("ec2:RunInstances", none, null));
     }
 
     /**

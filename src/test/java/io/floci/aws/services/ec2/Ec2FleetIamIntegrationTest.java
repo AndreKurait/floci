@@ -49,7 +49,7 @@ class Ec2FleetIamIntegrationTest {
     void aLastingFleetIsCheckedOnEveryLaunchItMayMake() throws Exception {
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
-                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet",
+                "ec2:RunInstances","ec2:CreateTags"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet",
                 "Resource":"arn:aws:ec2:*:*:instance/*",
                 "Condition":{"StringEquals":{"ec2:InstanceType":"t3.large"}}}]}
                 """;
@@ -67,7 +67,7 @@ class Ec2FleetIamIntegrationTest {
     void aFleetPassesTheRoleItsLaunchTemplateGivesItsInstances() throws Exception {
         String allowed = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
-                "ec2:RunInstances"%s],"Resource":"*"}]}""";
+                "ec2:RunInstances","ec2:CreateTags"%s],"Resource":"*"}]}""";
         String name = "fleet-" + UUID.randomUUID();
         try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint)) {
             iam.createRole(r -> r.roleName(name).assumeRolePolicyDocument(TRUST));

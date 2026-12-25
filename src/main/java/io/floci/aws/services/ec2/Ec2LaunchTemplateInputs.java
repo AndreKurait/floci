@@ -25,7 +25,7 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
  * groups, primary network interface and capacity reservation, the snapshots its block device mappings make volumes
  * from, and the instance type and EBS optimization of the instances it makes, each where the request gives none of
- * its own. A
+ * its own, and the tags it gives what the launch makes. A
  * template's other resources (its placement group, license configurations, other interfaces) are not applied by the
  * launch, and are not taken, nor are its security groups or subnet where the launch uses an existing interface, which
  * brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet takes from its config's launch
@@ -44,8 +44,9 @@ public final class Ec2LaunchTemplateInputs {
      * primary interface, without its groups, which travel as the launch's, and without its subnet where it names an
      * existing interface, where the request sends no interface; its capacity reservation where the request sends
      * none; its block device mappings, as the launch applies them, for each device the request gives no snapshot of
-     * its own ({@link #takenMappings}); and its instance type and EBS optimization where the request gives none that
-     * is not blank.
+     * its own ({@link #takenMappings}); its instance type and EBS optimization where the request gives none that is
+     * not blank; and its tags, which the launch gives each resource of their type it makes, the request's own of that
+     * type over them: those of a network interface where the launch makes one.
      */
     public static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -82,6 +83,8 @@ public final class Ec2LaunchTemplateInputs {
             taken.setEbsOptimized(template.getEbsOptimized());
         }
         taken.setBlockDeviceMappings(takenMappings(template, blockDeviceMappings(request, "")));
+        taken.setTagSpecifications(template.getTagSpecifications().stream().filter(tags -> !existingInterface
+                || !Ec2ResourceType.NETWORK_INTERFACE.typeName().equals(tags.getResourceType())).toList());
         return taken;
     }
 
@@ -423,8 +426,7 @@ public final class Ec2LaunchTemplateInputs {
      * ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary interface's; its
      * capacity reservation; and its block device mappings, as the launch merges its override's over them, for each
      * device its override gives no snapshot of its own ({@link #takenMappings}), the snapshots of which the launch
-     * makes volumes from; and its tags, which the launch gives what it makes. A fleet places no launch on an
-     * interface its template names.
+     * makes volumes from; and its tags. A fleet places no launch on an interface its template names.
      */
     static LaunchTemplateData fleetTaken(LaunchTemplateData template, FleetOverride override) {
         LaunchTemplateData taken = new LaunchTemplateData();

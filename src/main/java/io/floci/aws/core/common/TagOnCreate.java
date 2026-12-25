@@ -231,10 +231,11 @@ final class TagOnCreate {
 
     /**
      * The tags a request gives what it creates with those it takes from a thing it names beside its own ({@code sent},
-     * empty for none): a launch's with those of its launch template. {@code taken} is what it takes, as
-     * {@link StoredResourceArns#parameters} gives it, null for nothing. The tags of a resource type are the request's
-     * over the thing's, key by key, as the launch applies them, and the thing's alone where the request sends that
-     * type none.
+     * empty for none): a launch's with those of its launch template. The tagging action is needed for them, as the EC2
+     * User Guide says ("The {@code ec2:CreateTags} action is also evaluated if tags are provided in a launch
+     * template"). {@code taken} is what it takes, as {@link StoredResourceArns#parameters} gives it, null for nothing.
+     * The tags of a resource type are the request's over the thing's, key by key, as the launch applies them, and the
+     * thing's alone where the request sends that type none.
      */
     static Optional<Tagging> withTaken(String operation, Optional<Tagging> sent, JsonNode taken) {
         // A launch applies each set its template holds, however the parameters spell it.
@@ -276,6 +277,17 @@ final class TagOnCreate {
         Optional<Tagging> sent = ofForm(launch.action(), launch.request()).flatMap(tagging -> tagging.only(
                 RequestResourceMembers.table().types().getOrDefault(launch.action(), List.of())));
         return withTaken(launch.action(), sent, launch.inheritance().parameters());
+    }
+
+    /**
+     * Of the tags {@code launch} gives ({@link #ofLaunch}) those it needs the tagging action for beside the request
+     * that makes it: of each type the thing it launches from tags.
+     */
+    static Optional<Tagging> taggedByLaunch(RequestResources.Launch launch) {
+        Set<String> types = new HashSet<>();
+        withTaken(launch.action(), Optional.empty(), launch.inheritance().parameters())
+                .ifPresent(taken -> taken.checked().forEach(set -> types.add(set.resourceType())));
+        return ofLaunch(launch).flatMap(tagging -> tagging.only(types));
     }
 
     private static boolean sameType(TagSet one, TagSet other) {

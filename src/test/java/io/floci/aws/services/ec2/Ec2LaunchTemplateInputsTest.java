@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Tag;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -164,6 +165,32 @@ class Ec2LaunchTemplateInputsTest {
         assertTrue(taken.getSecurityGroupIds().isEmpty());
         assertEquals("eni-template", taken.primaryNetworkInterface().getNetworkInterfaceId());
         assertNull(taken.primaryNetworkInterface().getSubnetId());
+    }
+
+    /** The tags of the template go to what the launch makes, so none to a network interface that is there already. */
+    @Test
+    void aLaunchTakesTheTagsOfWhatItMakes() {
+        LaunchTemplateData template = template();
+        template.setTagSpecifications(List.of(tags("instance"), tags("volume"), tags("network-interface")));
+        assertEquals(List.of("instance", "volume", "network-interface"),
+                tagged(Ec2LaunchTemplateInputs.taken(template, request())));
+        assertEquals(List.of("instance", "volume"), tagged(Ec2LaunchTemplateInputs.taken(template,
+                request("NetworkInterface.1.NetworkInterfaceId", "eni-own"))));
+        assertEquals(List.of("instance", "volume", "network-interface"), tagged(Ec2LaunchTemplateInputs.fleetTaken(
+                template, Ec2LaunchTemplateInputs.FleetOverride.NONE)));
+        template.primaryNetworkInterface().setNetworkInterfaceId("eni-template");
+        assertEquals(List.of("instance", "volume"), tagged(Ec2LaunchTemplateInputs.taken(template, request())));
+        assertEquals(List.of("instance", "volume", "network-interface"), tagged(Ec2LaunchTemplateInputs.taken(
+                template, request("NetworkInterface.1.SubnetId", "subnet-own"))));
+    }
+
+    private static LaunchTemplateData.TagSpecification tags(String type) {
+        return new LaunchTemplateData.TagSpecification(type, List.of(new Tag("team", "blue")));
+    }
+
+    private static List<String> tagged(LaunchTemplateData taken) {
+        return taken.getTagSpecifications().stream().map(LaunchTemplateData.TagSpecification::getResourceType)
+                .toList();
     }
 
     /**

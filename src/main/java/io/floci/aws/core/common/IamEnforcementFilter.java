@@ -881,17 +881,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
         if (abortIfLaunchDenied(ctx, caller, principal, callerArns.orElse(null), action,
-                resolvedOperation.operation(), credentialScope, region, accountId, akid)) {
+                resolvedOperation.operation(), ownContext, credentialScope, region, accountId, akid)) {
             return;
         }
         if (abortIfRoutedDenied(ctx, caller, principal, action, resolvedOperation.operation(), credentialScope,
                 targetContexts, region, accountId, akid)) {
             return;
         }
+        // The tags a launch takes from its template need the tagging action as its own do.
+        Optional<TagOnCreate.Tagging> tagged = TagOnCreate.withTaken(resolvedOperation.operation(), tagOnCreate,
+                conditionContextResolver.takenParameters(resolvedOperation.operation(), ctx, region, accountId));
         // STS combines trust grants and caller ceilings before issuing tagged sessions.
-        if (tagOnCreate.isPresent() && !"sts:AssumeRole".equals(action)
+        if (tagged.isPresent() && !"sts:AssumeRole".equals(action)
                 && abortIfTagOnCreateDenied(ctx, caller, principal, callerArns.orElse(null),
-                action, resolvedOperation.operation(), tagOnCreate.get(), ownContext, credentialScope, checkedOn,
+                action, resolvedOperation.operation(), tagged.get(), ownContext, credentialScope, checkedOn,
                 region, accountId, akid)) {
             return;
         }
@@ -1596,12 +1599,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * security group it takes, and the volumes its image and its template give it. A resource launches of the same
      * thing take alike, under the same keys, is checked once: a fleet config's overrides share its template's key pair,
      * groups and capacity reservation; so is one they use where what each makes holds the same keys. A launch is
-     * checked with the tags it gives what it makes, the request's over its thing's ({@link RequestChecks#ofLaunch}).
-     * Returns true when the request was aborted.
+     * checked with the tags it gives what it makes, the request's over its thing's ({@link RequestChecks#ofLaunch}),
+     * and one whose thing tags what it makes needs the tagging action on each, as a request of that action does
+     * ({@link TagOnCreate#taggedByLaunch}). Returns true when the request was aborted.
      */
     private boolean abortIfLaunchDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                         CallerArns callerArns, String action, String operation,
-                                        String credentialScope, String region, String accountId, String akid) {
+                                        Map<String, List<String>> requestContext, String credentialScope,
+                                        String region, String accountId, String akid) {
         Set<List<Object>> checked = new HashSet<>();
         for (RequestResources.Launch launch : arnBuilder.launches(credentialScope, operation, ctx, region, accountId,
                 requestPartition())) {
@@ -1626,6 +1631,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         akid, made)) {
                     return true;
                 }
+            }
+            Optional<TagOnCreate.Tagging> tagging = TagOnCreate.taggedByLaunch(launch);
+            if (tagging.isPresent() && checked.add(List.of(launch.action(), tagging.get()))
+                    && abortIfTagOnCreateDenied(ctx, caller, principal, callerArns, action, launch.action(),
+                    tagging.get(), requestContext, credentialScope, List.of("*"), region, accountId, akid)) {
+                return true;
             }
         }
         return false;

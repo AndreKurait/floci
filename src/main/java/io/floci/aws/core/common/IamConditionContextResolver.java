@@ -4600,24 +4600,40 @@ public class IamConditionContextResolver {
         if (!RequestResources.takesParameters(operation)) {
             return context;
         }
-        String property = INHERITANCE + operation;
-        Inherited inherited;
-        if (ctx.getProperty(property) instanceof Inherited cached) {
-            inherited = cached;
-        } else {
-            inherited = new Inherited(RequestResources.inheritance(operation, ctx,
-                    regionResolver.partitionForRegion(region), region, accountId,
-                    storedResourceFinder(operation.substring(0, operation.indexOf(':')))).orElse(null));
-            ctx.setProperty(property, inherited);
-        }
-        Map<String, List<String>> keys = inherited.inheritance() == null ? Map.of()
-                : RequestResources.inheritedKeys(operation, resource, inherited.inheritance());
+        RequestResources.Inheritance inheritance = inheritance(operation, ctx, region, accountId);
+        Map<String, List<String>> keys = inheritance == null ? Map.of()
+                : RequestResources.inheritedKeys(operation, resource, inheritance);
         if (keys.isEmpty()) {
             return context;
         }
         Map<String, List<String>> result = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
         result.putAll(keys);
         return result;
+    }
+
+    /**
+     * What a request using a thing whose parameters it takes takes from it ({@link RequestResources#inheritance}): of a
+     * launch's launch template, what the launch applies. Null for an operation taking no thing's parameters, or a
+     * request naming none the caller holds.
+     */
+    public JsonNode takenParameters(String operation, ContainerRequestContext ctx, String region, String accountId) {
+        RequestResources.Inheritance inheritance = !RequestResources.takesParameters(operation) ? null
+                : inheritance(operation, ctx, region, accountId);
+        return inheritance == null ? null : inheritance.parameters();
+    }
+
+    /** What the request takes from the thing it names, null for none, read once and kept on it. */
+    private RequestResources.Inheritance inheritance(String operation, ContainerRequestContext ctx, String region,
+                                                     String accountId) {
+        String property = INHERITANCE + operation;
+        if (ctx.getProperty(property) instanceof Inherited cached) {
+            return cached.inheritance();
+        }
+        RequestResources.Inheritance inheritance = RequestResources.inheritance(operation, ctx,
+                regionResolver.partitionForRegion(region), region, accountId,
+                storedResourceFinder(operation.substring(0, operation.indexOf(':')))).orElse(null);
+        ctx.setProperty(property, new Inherited(inheritance));
+        return inheritance;
     }
 
     /**

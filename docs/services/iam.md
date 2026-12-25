@@ -5602,6 +5602,12 @@ floci populates:
   `tools/aws/regen_iam_request_resources.py` from botocore, the Service Reference and the reference's rows, which
   `tools/aws/fetch_ec2_conditions.py` copies. `ec2:LaunchTemplate` is given where the table reads the template's ARN:
   from its `LaunchTemplateId`, or the template EC2 finds by its `LaunchTemplateName` where the launch gives no id.
+  The tags a template gives what the launch makes need `ec2:CreateTags`, as the EC2 User Guide says ("The
+  ec2:CreateTags action is also evaluated if tags are provided in a launch template"): on `instance/*`, `volume/*` or
+  `network-interface/*`, each with the tags of its type as `aws:RequestTag/<key>`, a `RunInstances` request's own tags
+  over the template's, and with `ec2:CreateAction` `RunInstances`, for a fleet's launch too. A launch placed on an
+  existing network interface tags none. The guide does not say that a condition on `aws:RequestTag/<key>` of
+  `ec2:RunInstances` itself reads a template's tags, so that action is checked with the request's own alone.
   A launch or fleet requested with an API Gateway integration's role, or a fleet of a stack, is checked on the same
   resources, launches and keys as the request made directly.
 - A launch template named by its name: botocore documents a `LaunchTemplateId` and a `LaunchTemplateName` beside it in

@@ -459,7 +459,8 @@ public class RoleResourceAccessAuthorizer {
     /**
      * Why {@code decision} refuses a launch the request makes from a thing it names, as the filter decides the same
      * request made directly: a fleet's launches, each as {@code ec2:RunInstances} on what its launch template gives it
-     * and on what it uses beside that ({@link ResourceArnBuilder#launches}, {@link RequestChecks#ofLaunch}).
+     * and on what it uses beside that ({@link ResourceArnBuilder#launches}, {@link RequestChecks#ofLaunch}), and with
+     * the right to tag what that template tags ({@link RequestChecks#ofLaunchTags}).
      */
     private Optional<String> launchRefusal(String operation, SentRequest request, String partition, String region,
                                            String accountId, CheckDecision decision) {
@@ -476,6 +477,12 @@ public class RoleResourceAccessAuthorizer {
                         if (refused.isPresent()) {
                             return refused;
                         }
+                    }
+                }
+                for (RequestChecks.Check check : RequestChecks.ofLaunchTags(launch, partition, region, accountId)) {
+                    Optional<String> refused = checkRefusal(operation, request, region, accountId, check, decision);
+                    if (refused.isPresent()) {
+                        return refused;
                     }
                 }
             }
