@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -160,6 +161,30 @@ class SecurityGroupFirewallEnforcedGroupsTest extends SecurityGroupFirewallPeerF
         manager.refreshServiceEndpoints(caller.vpcId());
 
         assertTrue(installed.get(helper(0)).contains(verdict + "drop"), installed.get(helper(0)));
+    }
+
+    /** Catches: a rule change with the groups of before its wait, which closes a namespace that has a newer one. */
+    @Test
+    void aRuleChangeKnowsTheGroupOfANamespaceThatRegisteredWhileItWaited() throws Exception {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint first = endpoint(0);
+        SecurityGroupNftCompiler.Endpoint second = peer(1, ACCOUNT, "sg-new");
+        manager.register(first, helper(0), Map.of());
+        Map<String, SecurityGroup> groups = new ConcurrentHashMap<>();
+        first.groups().forEach(group -> groups.put(group.getGroupId(), group));
+        CompletableFuture<Void> change;
+        // A pass holds this monitor to its end.
+        synchronized (manager) {
+            change = CompletableFuture.runAsync(() -> manager.refreshPolicies(ACCOUNT, REGION, () ->
+                    new SecurityGroupFirewallManager.Rules(Map.copyOf(groups), Map.of())));
+            assertThrows(TimeoutException.class, () -> change.get(200, TimeUnit.MILLISECONDS));
+            second.groups().forEach(group -> groups.put(group.getGroupId(), group));
+            manager.register(second, helper(1), Map.of());
+        }
+
+        change.get(10, TimeUnit.SECONDS);
+
+        assertFalse(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-none")), "Every policy is settled");
     }
 
     /** Catches: an endpoint of a VPC in which nothing runs that waits for the policies of others and fails with them. */
