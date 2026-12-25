@@ -32,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * An UpdateTable adding a replica needs, on the table in the replica's Region, the action botocore says its request
  * invokes there ("This request invokes the CreateTableReplica action in the destination Region") and the others the
  * global tables security page lists beside it ("You must have the following permissions on the table resource in the
- * Regions for the replicas to be added"); one updating a replica needs UpdateTable on the table in its Region.
+ * Regions for the replicas to be added"); one updating a replica needs UpdateTable on the table in its Region. One
+ * removing a replica needs there the action its request invokes, DeleteTableReplica, and the one the page lists beside
+ * it ("in each Region where you're removing a replica").
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -114,6 +116,30 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         }
     }
 
+    @Test
+    void removingAReplicaNeedsItsActionsOnTheTableInItsRegion() {
+        String table = tableName();
+        User local = userWith(table, "us-east-1", List.of("dynamodb:DeleteTableReplica", "dynamodb:DeleteTable"));
+        User half = userWith(table, "eu-west-1", List.of("dynamodb:DeleteTableReplica"));
+        User both = userWith(table, "eu-west-1", List.of("dynamodb:DeleteTableReplica", "dynamodb:DeleteTable"));
+        try (DynamoDbClient admin = admin();
+             DynamoDbClient removingHere = local.client();
+             DynamoDbClient removingHalf = half.client();
+             DynamoDbClient removing = both.client()) {
+            create(admin, table);
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"), created("us-west-2")));
+            assertDenied(local, "dynamodb:DeleteTableReplica", arn("eu-west-1", table),
+                    () -> removingHere.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1"))));
+            assertDenied(half, "dynamodb:DeleteTable", arn("eu-west-1", table),
+                    () -> removingHalf.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1"))));
+            assertDenied(both, "dynamodb:DeleteTableReplica", arn("us-west-2", table),
+                    () -> removing.updateTable(r -> r.tableName(table).replicaUpdates(deleted("us-west-2"))));
+            removing.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1")));
+            assertEquals(List.of("us-east-1", "us-west-2"), admin.describeTable(r -> r.tableName(table)).table()
+                    .replicas().stream().map(ReplicaDescription::regionName).sorted().toList());
+        }
+    }
+
     private static void assertDenied(User user, String action, String resource, Runnable call) {
         DynamoDbException denied = assertThrows(DynamoDbException.class, call::run);
         assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
@@ -128,6 +154,10 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
 
     private static ReplicationGroupUpdate updated(String region) {
         return ReplicationGroupUpdate.builder().update(u -> u.regionName(region)).build();
+    }
+
+    private static ReplicationGroupUpdate deleted(String region) {
+        return ReplicationGroupUpdate.builder().delete(d -> d.regionName(region)).build();
     }
 
     private static String tableName() {

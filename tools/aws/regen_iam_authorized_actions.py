@@ -7500,13 +7500,15 @@ def destination_region_companions(documents: list[dict], source: dict | None,
     the request gives that member, the value being the Region itself (`namesRegion`), whichever Region it is, where the
     reference lists the action for the operation, its own action included (a replica's update "invokes the UpdateTable
     action in the destination Region"). Each other action of the namespace a vendored page lists beside an action so
-    invoked other than the operation's own is needed there too, where the reference lists it for the operation
-    (`source`, `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`: "You must have the following permissions on the table resource in
-    the Regions for the replicas to be added: dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:Query, ..."):
-    the operation's own action is needed where it is called as well, and the pages list it alone for that. An action
-    the reference does not list for the operation is not checked: it lists DeleteTableReplica, which a replica's
-    deletion invokes, for none. A sentence naming no member of its structure, or more than one, or a member with no
-    one member naming a Region, fails the generation: botocore's documentation or its model changed."""
+    invoked other than the operation's own is needed there too (`source`, `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`: "You
+    must have the following permissions on the table resource in the Regions for the replicas to be added:
+    dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:Query, ..."): the operation's own action is needed
+    where it is called as well, and the pages list it alone for that. An action neither the reference lists for the
+    operation nor a page beside the one invoked is not checked. The reference lists DeleteTableReplica, which a
+    replica's deletion invokes, for none, and the pages list it with DeleteTable ("You need the following permissions
+    on the table resource in each Region where you're removing a replica"). A sentence naming no member of its
+    structure, or more than one, or a member with no one member naming a Region, fails the generation: botocore's
+    documentation or its model changed."""
     requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
     found: dict[str, dict[str, list[dict]]] = {}
     for namespace, actions, name, listed, requests in _extra_requests(documents, models):
@@ -7529,13 +7531,13 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                         raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
                                          f"Region, not one")
                     member = f"{path}.{asking[0]}.{naming[0]}"
-                    beside = [] if invoked == name else [
+                    paged = [] if invoked == name else [
                         action.split(":", 1)[1] for requirement in requirements
                         if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
-                        if action.split(":", 1)[0] == namespace and action != f"{namespace}:{invoked}"]
-                    for action in [invoked, *beside]:
+                        if action.split(":", 1)[0] == namespace]
+                    for action in [invoked, *paged]:
                         types = _own_types(actions, action, name)[1]
-                        if action not in allowed or not types or _tagging(actions, action) \
+                        if action not in {*allowed, *paged} or not types or _tagging(actions, action) \
                                 or any(companion["action"] == f"{namespace}:{action}"
                                        and companion["member"] == member for companion in needed):
                             continue

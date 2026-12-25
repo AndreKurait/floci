@@ -56,7 +56,8 @@ table of that name, the one DynamoDB acts on.
   [global tables security page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html)
   says a replica to be added needs there: `dynamodb:CreateTableReplica`, which botocore says the request invokes in
   that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
-  `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region.
+  `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region, and
+  one removing a replica as `dynamodb:DeleteTableReplica`, which its request invokes there, and `dynamodb:DeleteTable`.
 
 ### Tables encrypted with a KMS key {#kms-keys}
 

@@ -35,6 +35,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     private static final String CREATE = "dynamodb:CreateTable";
     private static final String UPDATE = "dynamodb:UpdateTable";
     private static final String ADD_REPLICA = "dynamodb:CreateTableReplica";
+    private static final String REMOVE_REPLICA = "dynamodb:DeleteTableReplica";
     private static final String TTL = "dynamodb:UpdateTimeToLive";
 
     private final String table = "global-" + suffix;
@@ -106,9 +107,10 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
                 .timeToLiveDescription().timeToLiveStatus());
 
         String fewer = globalTable(expiring, HOME, IRELAND);
-        assertUpdateRefused(fewer, UPDATE, arn(HOME), home("dynamodb:UpdateItem"));
+        assertUpdateRefused(fewer, UPDATE, arn(HOME), home("dynamodb:UpdateItem"), removed(WEST));
+        assertUpdateRefused(fewer, REMOVE_REPLICA, arn(WEST), home(UPDATE), removed(IRELAND));
         assertEquals(Set.of(WEST, IRELAND), replicas());
-        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE)), fewer, "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), removed(WEST)), fewer, "UPDATE_COMPLETE");
         assertEquals(Set.of(IRELAND), replicas());
         deleteStack(root);
     }
@@ -121,7 +123,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
                 "{\"Resources\":{\"Refused\":{\"Type\":\"AWS::SSM::Parameter\",\"DependsOn\":\"Resource\","
                         + "\"Properties\":{\"Type\":\"String\",\"Value\":\"v\"}},");
 
-        assertUpdateRefused(failing, "ssm:PutParameter", "", home(UPDATE));
+        assertUpdateRefused(failing, "ssm:PutParameter", "", home(UPDATE), removed(WEST));
 
         assertEquals(Set.of(WEST), replicas());
         deleteStack(root);
@@ -162,6 +164,12 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         return Stream.of(ADD_REPLICA, CREATE, "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem",
                 "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem")
                 .map(action -> statement("Allow", action, arn(region))).collect(Collectors.joining(","));
+    }
+
+    /** What a replica that is removed needs on the table in its Region. */
+    private String removed(String region) {
+        return statement("Allow", REMOVE_REPLICA, arn(region)) + ","
+                + statement("Allow", "dynamodb:DeleteTable", arn(region));
     }
 
     /** The Regions of the table's replicas beside its own. */

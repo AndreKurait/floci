@@ -3400,6 +3400,26 @@
           ],
           "keys": {},
           "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DeleteTableReplica",
+          "member": "ReplicaUpdates.*.Delete.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DeleteTable",
+          "member": "ReplicaUpdates.*.Delete.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
         }
       ]
     },

@@ -533,7 +533,7 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 | `AWS::Cognito::IdentityPoolRoleAttachment` | `cognito-identity:SetIdentityPoolRoles`, with `iam:PassRole` for each role | the same | `cognito-identity:SetIdentityPoolRoles` |
 | `AWS::Route53::RecordSet`, `AWS::Route53::RecordSetGroup` | `route53:ChangeResourceRecordSets` | the same, for the record it leaves too | the same |
 | `AWS::ElasticLoadBalancingV2::ListenerCertificate` | `elasticloadbalancing:AddListenerCertificates` | `elasticloadbalancing:AddListenerCertificates`, `elasticloadbalancing:RemoveListenerCertificates` | `elasticloadbalancing:RemoveListenerCertificates` |
-| `Custom::DynamoDBReplica` | `dynamodb:UpdateTable`, and what [adding a replica](dynamodb.md#iam-enforcement) needs on the table in the replica's Region, as Floci makes the request itself and does not call the function, whose role needs them on AWS | the same | `dynamodb:UpdateTable` |
+| `Custom::DynamoDBReplica` | `dynamodb:UpdateTable`, and what [adding a replica](dynamodb.md#iam-enforcement) needs on the table in the replica's Region, as Floci makes the request itself and does not call the function, whose role needs them on AWS | the same | `dynamodb:UpdateTable`, and what a replica that is removed needs there |
 | `AWS::CloudFormation::CustomResource`, `Custom::*` | `lambda:InvokeFunction` on the function `ServiceToken` names, or `sns:Publish` on the topic | the same | the same |
 
 - A refusal fails the resource with `AccessDenied` and the reason the direct request is given, and the stack rolls
@@ -555,7 +555,7 @@ An `AWS::CertificateManager::Certificate` whose `DomainValidationOptions` name a
 left behind. An update writes the record again only when it changes `DomainValidationOptions`.
 
 An `AWS::DynamoDB::GlobalTable` that adds or removes replicas in other Regions, with its create or an update, needs
-`dynamodb:UpdateTable` on the table in the stack's Region and, for each it adds, what a replica needs
+`dynamodb:UpdateTable` on the table in the stack's Region and, for each, what a replica that is added or removed needs
 [in its Region](dynamodb.md#iam-enforcement). Without them an update changes nothing of the table. A new table is there
 with its tags by then, as on AWS, and is deleted again. A rollback that puts the replicas back is not asked for them.
 

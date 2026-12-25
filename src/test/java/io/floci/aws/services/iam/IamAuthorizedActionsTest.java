@@ -478,9 +478,10 @@ class IamAuthorizedActionsTest {
     /**
      * A DynamoDB UpdateTable adding a replica needs, in the Region of each replica it adds, the action botocore says
      * that request invokes there, dynamodb:CreateTableReplica, and those the global tables security page lists beside
-     * it; one updating a replica needs dynamodb:UpdateTable in the replica's Region. Each value that is not blank is
-     * the Region itself, one no Region table lists included, and a companion of this kind also giving Regions, or
-     * naming no path or types, is refused.
+     * it; one updating a replica needs dynamodb:UpdateTable in the replica's Region, and one removing a replica
+     * dynamodb:DeleteTableReplica and dynamodb:DeleteTable. Each value that is not blank is the Region itself, one no
+     * Region table lists included, and a companion of this kind also giving Regions, or naming no path or types, is
+     * refused.
      */
     @Test
     void aReplicaUpdateNeedsItsActionsInTheReplicasRegion() throws IOException {
@@ -488,11 +489,16 @@ class IamAuthorizedActionsTest {
                 .filter(IamAuthorizedActions.Companion::checkedInRegions).toList();
         assertEquals(List.of("dynamodb:CreateTableReplica", "dynamodb:CreateTable", "dynamodb:Query", "dynamodb:Scan",
                 "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem",
-                "dynamodb:BatchWriteItem", "dynamodb:UpdateTable"),
+                "dynamodb:BatchWriteItem", "dynamodb:UpdateTable", "dynamodb:DeleteTableReplica",
+                "dynamodb:DeleteTable"),
                 placed.stream().map(IamAuthorizedActions.Companion::action).toList());
         for (IamAuthorizedActions.Companion companion : placed) {
-            assertEquals(companion.action().equals("dynamodb:UpdateTable") ? "ReplicaUpdates.*.Update.RegionName"
-                    : "ReplicaUpdates.*.Create.RegionName", companion.member());
+            String update = switch (companion.action()) {
+                case "dynamodb:UpdateTable" -> "Update";
+                case "dynamodb:DeleteTableReplica", "dynamodb:DeleteTable" -> "Delete";
+                default -> "Create";
+            };
+            assertEquals("ReplicaUpdates.*." + update + ".RegionName", companion.member());
             assertTrue(companion.namesRegion());
             assertEquals(Map.of(), companion.regions());
             assertEquals(List.of(), companion.values());

@@ -241,8 +241,12 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
             assertEquals(Set.of("us-west-2"), replicas(dynamoDb, table));
 
             assertDeleteRefused(update, allow("dynamodb:DeleteTable"));
+            assertDeleteRefused("dynamodb:DeleteTableReplica", statement("Allow", update, arn));
             assertEquals(Set.of("us-west-2"), replicas(dynamoDb, table));
-            deleteStack(caller(STACKS_ONLY, statement("Allow", update, arn)));
+            String inTheWest = arn.replace("us-east-1", "us-west-2");
+            deleteStack(caller(STACKS_ONLY, statement("Allow", update, arn),
+                    statement("Allow", "dynamodb:DeleteTableReplica", inTheWest),
+                    statement("Allow", "dynamodb:DeleteTable", inTheWest)));
             assertEquals(Set.of(), replicas(dynamoDb, table));
         }
     }

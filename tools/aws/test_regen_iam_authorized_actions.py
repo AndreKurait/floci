@@ -7607,7 +7607,9 @@ def test_a_replica_in_another_region_needs_there_its_invoked_action_and_those_th
             replica_companion("CreateTableReplica", "Create"), replica_companion("CreateTable", "Create"),
             replica_companion("Query", "Create"),
             # The operation's own action, which the pages list with what it needs where it is called, joins nothing.
-            replica_companion("UpdateTable", "Update")]}}
+            replica_companion("UpdateTable", "Update"),
+            # The reference lists neither for the operation, and the pages do for a replica that is removed.
+            replica_companion("DeleteTableReplica", "Delete"), replica_companion("DeleteTable", "Delete")]}}
     # Without the pages, each replica needs the action botocore says its request invokes; one the reference lists
     # for no operation, as DeleteTableReplica, is not checked.
     assert r.destination_region_companions([DYNAMODB_TABLES], None, replica_models()) == {
@@ -7642,12 +7644,15 @@ def test_the_vendored_pages_and_botocore_give_a_replica_update_its_actions_in_th
     placed = {(companion["action"], companion["member"]) for companion in companions if companion.get("namesRegion")}
     created = {"CreateTable", "CreateTableReplica", "Query", "Scan", "UpdateItem", "PutItem", "GetItem", "DeleteItem",
                "BatchWriteItem"}
+    removed = {"DeleteTable", "DeleteTableReplica"}
     assert placed == {(f"dynamodb:{action}", "ReplicaUpdates.*.Create.RegionName") for action in created} | {
-        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName")}
+        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName")} | {
+        (f"dynamodb:{action}", "ReplicaUpdates.*.Delete.RegionName") for action in removed}
     assert all(r._companion_source_holds("dynamodb", companion) for companion in companions)
     lists = [requirement["actions"] for page in r.load_dynamodb_global_tables_permissions()["pages"]
              for requirement in page["requirements"]]
-    assert {f"dynamodb:{action}" for action in created} in [set(listed) for listed in lists]
+    for actions in (created, removed):
+        assert {f"dynamodb:{action}" for action in actions} in [set(listed) for listed in lists]
 
 
 # The MWAA user guide's and the AWS KMS developer guide's pages, as tools/aws/fetch_mwaa_kms_permissions.py copies them.
