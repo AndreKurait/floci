@@ -6129,6 +6129,8 @@ class DynamoDbServiceTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class))).thenAnswer(
                 invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
+        when(storageFactory.create(anyString(), anyString(), any(TypeReference.class), any())).thenAnswer(
+                invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
         DynamoDbService configured = new DynamoDbService(storageFactory,
                 new RegionResolver("us-east-1", "000000000000"), null, null, null, mapper, config);
         configured.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),

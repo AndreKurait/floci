@@ -265,7 +265,8 @@ floci:
       # mount-group-add:      # supplementary gid added to mounting containers
     wal:
       # Also the cadence at which journaled stores under persistent mode (CloudWatch Logs events and
-      # metric datapoints, the S3 object index) fold their .wal file into the store's JSON file.
+      # metric datapoints, the S3 object index, DynamoDB's point-in-time recovery) fold their .wal file
+      # into the store's JSON file.
       compaction-interval-ms: 30000
     services:
       rekognition:

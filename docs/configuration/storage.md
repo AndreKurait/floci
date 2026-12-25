@@ -54,14 +54,16 @@ events (`cwlogs-events.json` with `cwlogs-events.wal`), CloudWatch metric datapo
 (`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, the
 S3 object index (`s3-objects.json` with `s3-objects.wal`), which holds the metadata of every
 object in every bucket, CloudFormation stacks (`cloudformation-stacks.json` with
-`cloudformation-stacks.wal`), each written before and after every resource an operation makes, and CodeDeploy
-deployments (`codedeploy-deployments.json` with `codedeploy-deployments.wal`), each written with every lifecycle event.
+`cloudformation-stacks.wal`), each written before and after every resource an operation makes, CodeDeploy
+deployments (`codedeploy-deployments.json` with `codedeploy-deployments.wal`), each written with every lifecycle event,
+and the history of DynamoDB's point-in-time recovery (`dynamodb-point-in-time.json` with `dynamodb-point-in-time.wal`),
+which takes a record with every write to a table that has it enabled.
 After a clean
 shutdown the JSON file holds every entry; while Floci runs it can be up to one compaction interval behind, and the
 journal is replayed on the next start. Stop Floci cleanly before you go back to a version that keeps one of these
 stores in its JSON file alone: that version does not read the journal a kill leaves behind. An existing
-`cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json`, `cloudformation-stacks.json` or
-`codedeploy-deployments.json` from an older version is picked up as the first snapshot without any migration.
+`cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json`, `cloudformation-stacks.json`,
+`codedeploy-deployments.json` or `dynamodb-point-in-time.json` from an older version is picked up as the first snapshot without any migration.
 
 ## WAL recovery archives
 

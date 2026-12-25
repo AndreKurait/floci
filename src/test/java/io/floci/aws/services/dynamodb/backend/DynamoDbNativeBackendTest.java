@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
+import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -72,11 +73,13 @@ class DynamoDbNativeBackendTest {
     @BeforeEach
     void setUp() {
         StorageFactory storageFactory = mock(StorageFactory.class);
-        when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(invocation -> {
+        Answer<Object> newStore = invocation -> {
             AccountAwareStorageBackend<Object> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
             stores.add(store);
             return store;
-        });
+        };
+        when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(newStore);
+        when(storageFactory.create(anyString(), anyString(), any(), any())).thenAnswer(newStore);
         EmulatorConfig streamConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(streamConfig.services().dynamodb().streamShardCount()).thenReturn(1);
         when(streamConfig.services().dynamodb().streamMaxRecords()).thenReturn(1000);

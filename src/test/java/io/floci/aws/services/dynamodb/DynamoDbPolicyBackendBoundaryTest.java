@@ -124,6 +124,8 @@ class DynamoDbPolicyBackendBoundaryTest {
             StorageFactory factory = mock(StorageFactory.class);
             doAnswer(ignored -> AccountAwareStorageBackend.inMemory("000000000000"))
                     .when(factory).create(anyString(), anyString(), any());
+            doAnswer(ignored -> AccountAwareStorageBackend.inMemory("000000000000"))
+                    .when(factory).create(anyString(), anyString(), any(), any());
             doReturn(accountTables).when(factory).create(eq("dynamodb"), eq("dynamodb-tables.json"), any());
             service = new DynamoDbService(factory, new RegionResolver(REGION, "000000000000"),
                     mock(DynamoDbStreamService.class), mock(KinesisStreamingForwarder.class),
