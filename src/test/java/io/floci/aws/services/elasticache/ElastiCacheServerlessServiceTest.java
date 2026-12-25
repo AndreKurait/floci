@@ -914,6 +914,7 @@ class ElastiCacheServerlessServiceTest {
         CacheCluster backing = runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000");
         backing.setContainerId("restarted");
         backing.setCacheClusterStatus(CacheClusterStatus.AVAILABLE);
+        when(containers.runs(cache.getBackingCacheClusterId(), "restarted")).thenReturn(true);
         doNothing().when(proxies).stopProxy(cache.getBackingCacheClusterId());
 
         service.deleteServerlessCache("restart-cache", "final");
@@ -975,18 +976,82 @@ class ElastiCacheServerlessServiceTest {
         error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("down-cache"));
     }
 
+    @Test
+    void aRetryInTheSameContainerThatRunsAndCannotBeReadIsRefusedAndTheCacheStays() {
+        // Catches: a container that still runs, read again and refused, taken for gone, and the delete going on with
+        // the first snapshot while what was written since is in none.
+        ServerlessCache cache = failedFinalDelete("same-cache");
+        when(containers.runs(cache.getBackingCacheClusterId(), "container")).thenReturn(true);
+
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("same-cache", "final"));
+
+        assertEquals("same-cache", service.getServerlessCache("same-cache").getServerlessCacheName());
+        assertEquals(ARCHIVE, archiveOf("final"));
+        assertNotNull(runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000"));
+    }
+
+    @Test
+    void aRetryInTheSameContainerWhoseServerFailsOnTheSecondReadIsRefused() {
+        ServerlessCache cache = failedFinalDelete("fails-cache");
+        runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000")
+                .setCacheClusterStatus(CacheClusterStatus.AVAILABLE);
+        when(containers.runs(cache.getBackingCacheClusterId(), "container")).thenReturn(true);
+        when(containers.snapshot(eq("container"), any())).thenThrow(new IllegalStateException("SAVE refused"));
+
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("fails-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("fails-cache").getStatus());
+        assertEquals(ARCHIVE, archiveOf("final"));
+    }
+
+    @Test
+    void aRetryInTheSameContainerThatIsGoneKeepsTheSnapshotOfTheFirstAttempt() {
+        failedFinalDelete("gone-cache");
+
+        service.deleteServerlessCache("gone-cache", "final");
+
+        assertEquals(ARCHIVE, archiveOf("final"));
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("gone-cache"));
+    }
+
+    @Test
+    void aRetryInAnotherContainerThatRunsAndIsMarkedDeletingStillAsksForKeys() {
+        // Catches: the status of a second failed delete taken for a cache that holds nothing.
+        ServerlessCache cache = failedDeleteThenRestart("second-cache", "restarted");
+        runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000")
+                .setCacheClusterStatus(CacheClusterStatus.DELETING);
+        when(containers.holdsKeys(eq("restarted"), any())).thenReturn(true);
+
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("second-cache", "final"));
+
+        assertEquals("second-cache", service.getServerlessCache("second-cache").getServerlessCacheName());
+        assertEquals(ARCHIVE, archiveOf("final"));
+    }
+
     /**
      * A delete with the final snapshot "final" that fails after its snapshot, and a restart that starts the backing
      * cluster again in {@code restartedContainer}; the stop of the proxy works from then on.
      */
     private ServerlessCache failedDeleteThenRestart(String cacheName, String restartedContainer) {
+        ServerlessCache cache = failedFinalDelete(cacheName);
+        CacheCluster backing = runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000");
+        backing.setContainerId(restartedContainer);
+        backing.setCacheClusterStatus(CacheClusterStatus.AVAILABLE);
+        if (restartedContainer != null) {
+            when(containers.runs(cache.getBackingCacheClusterId(), restartedContainer)).thenReturn(true);
+        }
+        return cache;
+    }
+
+    /**
+     * A delete with the final snapshot "final" that fails after its snapshot, with the backing cluster marked deleting
+     * and still in its first container; the stop of the proxy works from then on.
+     */
+    private ServerlessCache failedFinalDelete(String cacheName) {
         when(containers.snapshot(eq("container"), any())).thenReturn(ARCHIVE);
         ServerlessCache cache = service.createServerlessCache(create(cacheName, "valkey", null));
         doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(cache.getBackingCacheClusterId());
         assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache(cacheName, "final"));
-        CacheCluster backing = runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000");
-        backing.setContainerId(restartedContainer);
-        backing.setCacheClusterStatus(CacheClusterStatus.AVAILABLE);
         doNothing().when(proxies).stopProxy(cache.getBackingCacheClusterId());
         return cache;
     }

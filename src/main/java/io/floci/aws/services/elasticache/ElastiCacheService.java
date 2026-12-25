@@ -1883,13 +1883,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 backing.getContainerId());
     }
 
+    /** Whether the container of the backing cluster of a serverless cache still runs, as Floci has it registered. */
+    boolean serverlessBackingRuns(CacheCluster backing) {
+        return backing.getContainerId() != null
+                && containerManager.runs(backing.getCacheClusterId(), backing.getContainerId());
+    }
+
     /**
-     * Whether the backend of a serverless cache holds a key. A backend that is not running or not available holds
-     * none that a customer can have written; one that runs but cannot be asked fails with
+     * Whether the backend of a serverless cache holds a key. A backend whose container is gone holds none that a
+     * customer can have written, whatever the status of its cluster; one that runs and cannot be asked fails with
      * {@code InvalidServerlessCacheStateFault}, because its data is then unknown and not empty.
      */
     boolean serverlessBackingHoldsKeys(String cacheName, CacheCluster backing) {
-        if (backing.getCacheClusterStatus() != CacheClusterStatus.AVAILABLE || backing.getContainerId() == null) {
+        if (!serverlessBackingRuns(backing)) {
             return false;
         }
         try {

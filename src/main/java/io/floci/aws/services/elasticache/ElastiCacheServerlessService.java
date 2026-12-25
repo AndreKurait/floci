@@ -361,7 +361,8 @@ public class ElastiCacheServerlessService implements Resettable {
      * that it is free until the delete is done, so nothing else takes or removes it meanwhile. A delete that fails
      * after the snapshot keeps it, because it may have destroyed the data before it failed; the retry of that delete
      * takes the snapshot again only while the cache still runs in the container the snapshot was read from, and is
-     * refused in another one that holds keys, which that snapshot does not have.
+     * refused in another one that holds keys, which that snapshot does not have, and in any container that still runs
+     * and cannot be read.
      */
     public ServerlessCache deleteServerlessCache(String name, String finalSnapshotName) {
         String normalized = normalizedName(name);
@@ -406,8 +407,9 @@ public class ElastiCacheServerlessService implements Resettable {
      * destroyed the data before it failed, so this one replaces its snapshot only while the cache still runs in the
      * container the snapshot was read from. In another container, as a restart gives it, the snapshot of the earlier
      * attempt stands while that container holds no key, and the delete is refused once it does, because the keys that
-     * were written there since are in no snapshot. A snapshot of any other kind, or pending for another cache, is
-     * never replaced.
+     * were written there since are in no snapshot. The same goes for a container that still runs and cannot be read:
+     * what is in it is unknown, so the delete is refused, and the earlier snapshot stands only for a container that is
+     * gone. A snapshot of any other kind, or pending for another cache, is never replaced.
      */
     private void takeFinalSnapshot(ServerlessCache cache, String snapshotName) {
         ServerlessCacheSnapshot earlier = snapshots.get(key(snapshotName)).orElse(null);
@@ -434,8 +436,15 @@ public class ElastiCacheServerlessService implements Resettable {
         try {
             takeSnapshot(cache, backing, snapshotName, null, earlier.getTags(), true);
         } catch (AwsException unreadable) {
-            LOG.warnv("Serverless cache {0} cannot be read again, its final snapshot {1} of an earlier attempt stands",
-                    cache.getServerlessCacheName(), snapshotName);
+            if (runtime.serverlessBackingRuns(backing)) {
+                throw new AwsException("InvalidServerlessCacheStateFault", "Serverless cache "
+                        + cache.getServerlessCacheName() + " still runs and cannot be read again, so the final "
+                        + "snapshot " + snapshotName + ", taken by an earlier attempt to delete it, may not hold "
+                        + "what was written since. Delete it without a final snapshot name to keep that snapshot "
+                        + "as it is. " + unreadable.getMessage(), 400);
+            }
+            LOG.warnv("Serverless cache {0} no longer runs and cannot be read again, its final snapshot {1} of an "
+                    + "earlier attempt stands", cache.getServerlessCacheName(), snapshotName);
         }
     }
 
@@ -449,7 +458,7 @@ public class ElastiCacheServerlessService implements Resettable {
             throw new AwsException("InvalidServerlessCacheStateFault", "Serverless cache "
                     + cache.getServerlessCacheName() + " holds data that the final snapshot " + snapshotName
                     + ", taken by an earlier attempt to delete it, does not hold. Delete it with another final "
-                    + "snapshot name.", 400);
+                    + "snapshot name to keep that data, or without one to keep that snapshot as it is.", 400);
         }
         LOG.warnv("Serverless cache {0} no longer runs in the container its final snapshot {1} was read from, "
                 + "the snapshot of the earlier attempt stands", cache.getServerlessCacheName(), snapshotName);
