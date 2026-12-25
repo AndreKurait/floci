@@ -2499,7 +2499,8 @@ no host answers on, in every mode, so a client never reaches someone else's host
 allocation never takes an address another Elastic IP or instance holds in any account or region.
 All accounts and regions share the 254-address pool, including records restored after a service
 restart; resource visibility remains scoped to the caller. Once all are taken, AllocateAddress
-fails with `AddressLimitExceeded`. Elastic IPs allocated by an
+fails with `AddressLimitExceeded`. An Elastic IP of a stack can have an
+[address that you choose](cloudformation.md#physical-ids-for-literal-references). Elastic IPs allocated by an
 earlier Floci version keep their `54.x.x.x` address until released. Associating an Elastic IP with an
 instance that has a container re-points it at the address the instance is actually reachable on
 (the same value DescribeInstances reports), and so does associating one with a mock instance's
