@@ -24,7 +24,7 @@ Group	ab	autoscaling-groups.maxInstanceLifetime	written out as the default a res
 Group	both	autoscaling-groups.desiredCapacityType	written out as the default a resource has that never named it
 GuardDutyMalwareProtectionPlan	both	guardduty-malware-protection-plans	an empty map for none
 IAMServerCertificate	both	iam-server-certificates.formerArns	Floci keeps the ARNs that a certificate had
-IoTPolicy	both	iot-policies	the version of the update stays
+IoTPolicy	both	[iot-policies.versions[].document.Statement[].Action = iot:Connect, iot-policies.versions[].document.Statement[].Action = iot:Publish, iot-policies.versions[].document.Statement[].Effect = Allow, iot-policies.versions[].document.Statement[].Resource = *, iot-policies.versions[].document.Version = 2012-10-17]	the versions of the update and its rollback stay
 LambdaMicrovmImage	both	lambda-microvm-images.latestActiveImageVersion	the update and its rollback each make a new version
 LambdaMicrovmImage	both	lambda-microvm-images.state	the update and its rollback each make a new version
 LambdaMicrovmImage	both	lambda-microvm-images.versions	the update and its rollback each make a new version

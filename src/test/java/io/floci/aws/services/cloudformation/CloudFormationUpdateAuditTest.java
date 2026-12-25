@@ -179,10 +179,11 @@ class CloudFormationUpdateAuditTest {
             return new Known(parts[0], parts[1], parts[2], parts[3]);
         }
 
+        /** A field with its value is for this value alone, and one without for each that starts with it. */
         boolean covers(String difference) {
-            String[] parts = difference.split("\t");
+            String[] parts = difference.split("\n")[0].split("\t");
             return name.equals(parts[0]) && ("both".equals(direction) || direction.equals(parts[1]))
-                    && parts[2].startsWith(field);
+                    && (field.contains(" =") ? difference.strip().endsWith(field) : parts[2].startsWith(field));
         }
     }
 
@@ -339,7 +340,6 @@ class CloudFormationUpdateAuditTest {
     private void audit(int part, String knownDifferences, List<Known> allowed, Audit audit, String message)
             throws IOException {
         deployTheCommonStackOnce();
-        Set<String> found = new TreeSet<>();
         List<String> report = new ArrayList<>();
         JsonNode cases = MAPPER.readTree(deployableCases);
         List<String> own = casesOfPart(namesOf(cases), part);
@@ -347,19 +347,19 @@ class CloudFormationUpdateAuditTest {
             JsonNode one = cases.get(name);
             try (CloudFormationClient client = client(one)) {
                 cloudFormation = client;
-                compare(audit, name, one, "ab", one.get("a"), one.get("b"), found, report);
+                compare(audit, name, one, "ab", one.get("a"), one.get("b"), report);
                 if (!one.has("oneWay")) {
-                    compare(audit, name, one, "ba", one.get("b"), one.get("a"), found, report);
+                    compare(audit, name, one, "ba", one.get("b"), one.get("a"), report);
                 }
             }
         }
         List<Known> known = known(knownDifferences);
         assertEquals(List.of(), report.stream()
-                        .filter(line -> allowed.stream().noneMatch(one -> one.covers(line.split("\n")[0])))
-                        .filter(line -> known.stream().noneMatch(one -> one.covers(line.split("\n")[0]))).toList(),
+                        .filter(line -> allowed.stream().noneMatch(one -> one.covers(line)))
+                        .filter(line -> known.stream().noneMatch(one -> one.covers(line))).toList(),
                 message);
         assertEquals(List.of(), known.stream().filter(one -> own.contains(one.name()))
-                        .filter(one -> found.stream().noneMatch(one::covers)).toList(),
+                        .filter(one -> report.stream().noneMatch(one::covers)).toList(),
                 "These differences are gone, so their rows in " + knownDifferences + " go, too");
     }
 
@@ -452,7 +452,7 @@ class CloudFormationUpdateAuditTest {
     }
 
     private static void compare(Audit audit, String name, JsonNode one, String direction, JsonNode first,
-                                JsonNode second, Set<String> found, List<String> report) throws IOException {
+                                JsonNode second, List<String> report) throws IOException {
         List<String> differences = new ArrayList<>();
         try {
             differences.addAll(audit.differences(one, (name + direction).toLowerCase(), first, second));
@@ -461,9 +461,7 @@ class CloudFormationUpdateAuditTest {
         }
         for (String difference : new TreeSet<>(differences)) {
             String[] parts = difference.split("\t", 2);
-            String key = String.join("\t", name, direction, parts[0]);
-            found.add(key);
-            report.add(key + "\n    " + parts[1]);
+            report.add(String.join("\t", name, direction, parts[0]) + "\n    " + parts[1]);
         }
     }
 
