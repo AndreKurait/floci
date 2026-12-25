@@ -15,6 +15,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 class S3AwsChunkedIntegrationTest {
@@ -63,6 +64,30 @@ class S3AwsChunkedIntegrationTest {
         } finally {
             s3Service.clearScratchWriteLimit(bucket, key);
         }
+    }
+
+    @Test
+    void aChecksumSentAsTheTrailerIsTheObjects() {
+        String bucket = createBucket("chunked-trailer-checksum");
+        given()
+            .header("x-amz-content-sha256", STREAMING_UNSIGNED)
+            .header("x-amz-trailer", "x-amz-checksum-crc32")
+            .body("5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\r\n\r\n")
+        .when()
+            .put("/" + bucket + "/object.txt")
+        .then()
+            .statusCode(200)
+            .header("x-amz-checksum-crc32", equalTo("NhCmhg=="))
+            .header("x-amz-checksum-crc64nvme", nullValue());
+
+        given()
+            .header("x-amz-checksum-mode", "ENABLED")
+        .when()
+            .head("/" + bucket + "/object.txt")
+        .then()
+            .statusCode(200)
+            .header("x-amz-checksum-crc32", equalTo("NhCmhg=="))
+            .header("x-amz-checksum-crc64nvme", nullValue());
     }
 
     @Test

@@ -1674,9 +1674,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         ChecksumAlgorithm declared = ChecksumAlgorithm.fromWireValue(effectiveOptions.getChecksumAlgorithm());
         // Checked again under the bucket lock when the object is stored; this only spares a transfer.
         checkWritePreconditions(bucketName, key, effectiveOptions.getIfMatch(), effectiveOptions.getIfNoneMatch());
-        // A checksum the client sent is stored as sent; otherwise the declared algorithm's, or CRC64NVME.
+        // A checksum the client sent is stored as sent, in a header or as the trailer, which is compared with the body
+        // below; otherwise the declared algorithm's, or CRC64NVME.
+        ChecksumAlgorithm sent = checksums.trailerAlgorithm() != null ? checksums.trailerAlgorithm() : declared;
         ChecksumAlgorithm computed = effectiveOptions.getClientChecksum() != null ? null
-                : declared != null ? declared : ChecksumAlgorithm.CRC64NVME;
+                : sent != null ? sent : ChecksumAlgorithm.CRC64NVME;
         Long scratchLimit = scratchWriteLimit(bucketName, key);
         if (scratchLimit != null) {
             if (declaredSize > scratchLimit) {
