@@ -967,6 +967,12 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   listener for an alias of another load balancer, as on AWS, where the client addressed the balancer itself.
   An unknown name is served by the connection's listener. This is Floci's own rule: no AWS page describes it,
   and on AWS two load balancers never share an address.
+- With `routing.http.x_amzn_tls_version_and_cipher_suite.enabled` set to `true`, an HTTPS listener sets
+  `x-amzn-tls-version` (the negotiated protocol) and `x-amzn-tls-cipher-suite` (the OpenSSL name of the negotiated
+  suite) on the request to the target. A client's own copies of these two headers are replaced, which is Floci's
+  reading: the AWS page says only that the headers are added. A suite with no OpenSSL name in Floci's table sends no
+  cipher header. Plain HTTP listeners set neither. `routing.http.x_amzn_tls_kx.enabled` is not supported: no
+  `x-amzn-tls-kx` header is added.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load

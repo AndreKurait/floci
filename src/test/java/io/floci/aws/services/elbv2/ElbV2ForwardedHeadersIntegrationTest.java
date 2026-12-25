@@ -64,6 +64,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What a target receives through a real listener socket, against the header tables in the ALB guide. */
@@ -104,6 +105,8 @@ class ElbV2ForwardedHeadersIntegrationTest {
                                 .putHeader("X-Seen-Port", String.valueOf(request.getHeader("X-Forwarded-Port")))
                                 .putHeader("X-Seen-For", String.join("|", request.headers().getAll("X-Forwarded-For")))
                                 .putHeader("X-Seen-Host", String.valueOf(request.getHeader("Host")))
+                                .putHeader("X-Seen-Tls-Version", String.valueOf(request.getHeader("x-amzn-tls-version")))
+                                .putHeader("X-Seen-Tls-Cipher", String.valueOf(request.getHeader("x-amzn-tls-cipher-suite")))
                                 .end(body));
                         return;
                     }
@@ -205,6 +208,46 @@ class ElbV2ForwardedHeadersIntegrationTest {
         String seen = send().getHeader("X-Seen-For");
 
         assertTrue(seen.matches("127\\.0\\.0\\.1:\\d+"), seen);
+    }
+
+    @Test
+    void theTlsVersionAndCipherHeadersReplaceTheClientsOnlyWhileTheAttributeIsOn() throws Exception {
+        Certificate certificate = createHttpsListener();
+        HttpClient client = http2Client(List.of(HttpVersion.HTTP_1_1));
+        try {
+            ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
+                HttpClientResponse response = forgedTlsHeaders(client);
+                assertEquals("forged", response.getHeader("X-Seen-Tls-Version"));
+            });
+            setAttribute("routing.http.x_amzn_tls_version_and_cipher_suite.enabled", "true");
+            HttpClientResponse on = forgedTlsHeaders(client);
+            assertTrue(on.getHeader("X-Seen-Tls-Version").startsWith("TLSv1."), on.getHeader("X-Seen-Tls-Version"));
+            assertFalse("forged".equals(on.getHeader("X-Seen-Tls-Cipher")), on.getHeader("X-Seen-Tls-Cipher"));
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            releaseHttpsListener(certificate);
+        }
+    }
+
+    private HttpClientResponse forgedTlsHeaders(HttpClient client) throws Exception {
+        RequestOptions options = new RequestOptions().setMethod(HttpMethod.POST)
+                .setServer(SocketAddress.inetSocketAddress(listenerPort, CLIENT))
+                .setHost(HOST).setPort(listenerPort).setURI("/echo");
+        CompletableFuture<HttpClientResponse> answer = new CompletableFuture<>();
+        vertx.getOrCreateContext().runOnContext(ignored -> client.request(options)
+                .compose(request -> {
+                    request.putHeader("x-amzn-tls-version", "forged");
+                    request.putHeader("x-amzn-tls-cipher-suite", "forged");
+                    return request.send(Buffer.buffer("x"));
+                })
+                .onComplete(outcome -> {
+                    if (outcome.succeeded()) {
+                        answer.complete(outcome.result());
+                    } else {
+                        answer.completeExceptionally(outcome.cause());
+                    }
+                }));
+        return answer.get(10, TimeUnit.SECONDS);
     }
 
     @Test

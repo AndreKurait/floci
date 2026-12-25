@@ -176,6 +176,18 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     /** The error code of RFC 9113 for a stream that ends because its sender can't go on. */
     private static final long HTTP2_INTERNAL_ERROR = 0x2;
     static final String DROP_INVALID_HEADERS_ATTRIBUTE = "routing.http.drop_invalid_header_fields.enabled";
+    static final String TLS_VERSION_AND_CIPHER_ATTRIBUTE = "routing.http.x_amzn_tls_version_and_cipher_suite.enabled";
+    /** IANA cipher suite names of the suites the listener can negotiate, with their OpenSSL names. */
+    private static final Map<String, String> OPENSSL_CIPHERS = Map.of(
+            "TLS_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256",
+            "TLS_AES_256_GCM_SHA384", "TLS_AES_256_GCM_SHA384",
+            "TLS_CHACHA20_POLY1305_SHA256", "TLS_CHACHA20_POLY1305_SHA256",
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "ECDHE-RSA-AES128-GCM-SHA256",
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "ECDHE-RSA-AES256-GCM-SHA384",
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "ECDHE-ECDSA-AES128-GCM-SHA256",
+            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "ECDHE-ECDSA-AES256-GCM-SHA384",
+            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", "ECDHE-RSA-CHACHA20-POLY1305",
+            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", "ECDHE-ECDSA-CHACHA20-POLY1305");
     private static final Pattern VALID_HEADER_NAME = Pattern.compile("[-A-Za-z0-9]+");
     private static final long DEFAULT_IDLE_TIMEOUT_SECONDS = 60;
     private static final int MAX_LAMBDA_BODY_BYTES = 1024 * 1024;
@@ -2697,6 +2709,20 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 return;
             }
             ElbV2MutualTls.describe(req.headers(), listener.mutual(), tls);
+        }
+        if (Boolean.parseBoolean(
+                loadBalancerAttribute(listener.arn(), listener.region(), TLS_VERSION_AND_CIPHER_ATTRIBUTE))) {
+            // The load balancer sets these headers itself; a client's own copies are replaced, or removed on plain HTTP.
+            req.headers().remove("x-amzn-tls-version");
+            req.headers().remove("x-amzn-tls-cipher-suite");
+            SSLSession tls = req.connection().sslSession();
+            if (tls != null) {
+                req.headers().set("x-amzn-tls-version", tls.getProtocol());
+                String cipher = OPENSSL_CIPHERS.get(tls.getCipherSuite());
+                if (cipher != null) {
+                    req.headers().set("x-amzn-tls-cipher-suite", cipher);
+                }
+            }
         }
         if (Boolean.parseBoolean(
                 loadBalancerAttribute(listener.arn(), listener.region(), DROP_INVALID_HEADERS_ATTRIBUTE))) {
