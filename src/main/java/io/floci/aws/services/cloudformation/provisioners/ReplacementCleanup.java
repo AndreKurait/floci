@@ -342,7 +342,7 @@ public final class ReplacementCleanup {
     /**
      * Ends the retry a failed rollback left for the replacement it could not delete. Only
      * ContinueUpdateRollback retries that delete, and a new update reaches the resource only once
-     * one skipped it, so a provisioner calls this as an update starts: otherwise rolling back an
+     * one skipped it, so the dispatcher calls this as an update starts: otherwise rolling back an
      * attempt that failed before {@link #record} would retry the earlier delete instead of undoing
      * the attempt. The replacement stays listed, so the next committed update or the stack delete
      * still removes it.
@@ -352,6 +352,12 @@ public final class ReplacementCleanup {
         if (cleanup != null && cleanup.remove("undeletedReplacement") != null) {
             write(r, cleanup);
         }
+    }
+
+    /** Whether {@link #rollback} deletes a replacement that an undo before it could not. */
+    static boolean retriesDelete(StackResource r) {
+        ObjectNode cleanup = read(r);
+        return cleanup != null && cleanup.hasNonNull("undeletedReplacement");
     }
 
     /** Current rollback work, distinct from deletes a skipped earlier attempt still owes. */
@@ -410,6 +416,19 @@ public final class ReplacementCleanup {
             }
         }
         return owed;
+    }
+
+    /** What is known of an entity still owed a delete, as far as the request deleting it is decided by that. */
+    static Map<String, String> owedAttributes(StackResource r, String physicalId) {
+        ObjectNode cleanup = read(r);
+        if (cleanup != null) {
+            for (JsonNode entry : cleanup.path("displaced")) {
+                if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                    return attributes(entry.path("attributes"));
+                }
+            }
+        }
+        return Map.of();
     }
 
     /**
@@ -637,8 +656,19 @@ public final class ReplacementCleanup {
     }
 
     /**
+     * Has {@link #rollback} delete the orphan {@code physicalId} when the rollback that fails over it is continued. It
+     * replaces the resource and has another physical ID.
+     */
+    static void retryOrphan(StackResource r, String physicalId) {
+        ObjectNode cleanup = readOrEmpty(r);
+        cleanup.put("undeletedReplacement", physicalId);
+        write(r, cleanup);
+    }
+
+    /**
      * Carries the entities {@code from} owes a delete onto {@code into}, keeping their attempt
-     * counts and regions and skipping ids {@code into} already lists or owns. The engine calls this
+     * counts and regions and skipping ids {@code into} already lists or owns, and the one of them that a
+     * continued rollback deletes. The engine calls this
      * through {@code mergeFailedUpdateResourceTracking} when it restores the previous resource
      * after a failed update, so an orphan the attempt recorded is not lost with the attempt.
      */
@@ -667,6 +697,10 @@ public final class ReplacementCleanup {
             if (!present) {
                 displaced.add(entry.deepCopy());
             }
+        }
+        String undeleted = JsonNodes.asText(source.path("undeletedReplacement"), null);
+        if (undeleted != null && !undeleted.equals(into.getPhysicalId())) {
+            target.put("undeletedReplacement", undeleted);
         }
         write(into, target);
     }

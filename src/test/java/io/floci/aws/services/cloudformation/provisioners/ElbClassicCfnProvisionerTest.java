@@ -105,6 +105,23 @@ class ElbClassicCfnProvisionerTest {
         verify(service, never()).deleteLoadBalancer(REGION, "old");
     }
 
+    // Catches: an update with rollback disabled whose replacement was deleted again. The next one took the load
+    // balancer for one that has the properties of the failed update, and could replace it without a need.
+    @Test
+    void aReplacementThatFailedAndIsGoneLeavesTheFormerLoadBalancerAsItWas() {
+        when(service.hasLoadBalancer(REGION, "old")).thenReturn(true);
+        when(service.requireLoadBalancer(REGION, "old")).thenReturn(loadBalancer);
+        resource.setPhysicalId("old");
+        doThrow(new AwsException("ValidationError", "bad attributes", 400))
+                .when(service).modifyLoadBalancerAttributes(eq(REGION), eq("web"), any());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, properties(),
+                context("old", properties().put("LoadBalancerName", "old"))));
+
+        verify(service).deleteLoadBalancer(REGION, "web");
+        assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+    }
+
     @Test
     void failedInPlaceUpdateRestoresSnapshotWithoutDeletingTheResource() {
         when(service.hasLoadBalancer(REGION, "web")).thenReturn(true);

@@ -473,6 +473,9 @@ public class CfnResourceDispatcher {
         ObjectNode told = CfnHandlerAccess.told(resource.getResourceType(), properties,
                 value -> ctx.engine().resolveNode(value));
         ctx.handlerWork().names(told);
+        if (ctx.isUpdate()) {
+            leaveToCleanup(resource);
+        }
         try {
             owner.provision(resource, properties, ctx);
         } catch (RuntimeException e) {
@@ -493,6 +496,17 @@ public class CfnResourceDispatcher {
             throw e;
         }
         CfnHandlerAccess.keep(resource, told);
+    }
+
+    /**
+     * Has the next cleanup, and no rollback, delete a replacement that the undo of an update could not.
+     *
+     * @return whether there is one
+     */
+    public static boolean leaveToCleanup(StackResource resource) {
+        boolean left = ReplacementCleanup.retriesDelete(resource);
+        ReplacementCleanup.endRollbackRetry(resource);
+        return left;
     }
 
     /**
@@ -1075,13 +1089,19 @@ public class CfnResourceDispatcher {
         String replacement = handlers.enforces() ? ReplacementCleanup.rollbackDeletes(resource) : null;
         Optional<String> refused = replacement == null ? Optional.empty()
                 : handlers.refusal(resource.getResourceType(), Work.DELETE, replacement,
-                        replacement.equals(resource.getPhysicalId()) ? resource.getAttributes() : Map.of(), region);
+                        replacement.equals(resource.getPhysicalId()) ? resource.getAttributes()
+                                : ReplacementCleanup.owedAttributes(resource, replacement), region);
         if (refused.isPresent()) {
             ReplacementCleanup.keepReplacement(resource);
         }
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
-        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> undo.test(owner));
+        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> {
+            boolean done = undo.test(owner);
+            // A provisioner with a record of its own does not look for one that its failed update could not delete.
+            return ReplacementCleanup.retriesDelete(resource)
+                    ? ReplacementCleanup.rollback(resource, owner::delete) : done;
+        });
         if (rolledBack && CfnHandlerWork.owesUndo(resource) && Objects.equals(physicalId, resource.getPhysicalId())
                 && attributes.equals(SettledValues.without(resource))) {
             // An undo ends the record it was done from. Where there was none, the failed update is still in place.

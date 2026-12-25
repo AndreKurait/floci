@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationServiceFixture;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -73,6 +74,13 @@ class CfnFailedUpdateUndoTest {
     private int failingUndos;
     /** Whether the provisioner notes what its update changes. */
     private boolean records;
+    /** Whether the update makes another entity instead of changing the one there is. */
+    private boolean replaces;
+    /** Whether the provisioner undoes an update by a record of its own alone. */
+    private boolean looksForItsRecord;
+    /** Whether a failed update is left as it is, with {@code DisableRollback}. */
+    private boolean keepsFailures;
+    private int changeSets;
     private AwsException failure;
     /** What the updates of a type came to that do not reach the undo. */
     private final Set<String> others = new TreeSet<>();
@@ -88,6 +96,9 @@ class CfnFailedUpdateUndoTest {
         leaves = false;
         failingUndos = 0;
         records = true;
+        replaces = false;
+        looksForItsRecord = false;
+        keepsFailures = false;
         failure = new AwsException("InternalFailure", "Half way", 500);
         done.clear();
     }
@@ -198,6 +209,83 @@ class CfnFailedUpdateUndoTest {
 
         service.continueUpdateRollback("unrecorded", List.of("One"), false, REGION).get(30, TimeUnit.SECONDS);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("unrecorded").getStatus());
+    }
+
+    /** The first rollback has the resource back and only the entity left that the failed update had made. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aReplacementThatStayedGoesWhenTheRollbackIsContinued(boolean ownRecord) throws Exception {
+        String stack = "replaced-" + ownRecord;
+        looksForItsRecord = ownRecord;
+        replaceAndFail(stack);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+
+        failingUndos = 1;
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals("one", stack(stack).getResources().get("One").getPhysicalId());
+        assertEquals(List.of("write", "delete two"), done);
+    }
+
+    @Test
+    void aReplacementThatStayedIsDeletedOnlyByWhoMay() throws Exception {
+        replaceAndFail("not-allowed");
+
+        policy = allow();
+        service.continueUpdateRollback("not-allowed", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("not-allowed").getStatus());
+        assertEquals(List.of("write"), done);
+        StackEvent refused = stack("not-allowed").getEvents().stream()
+                .filter(event -> "DELETE_FAILED".equals(event.getResourceStatus())).findFirst().orElseThrow();
+        assertEquals("two", refused.getPhysicalResourceId());
+        assertTrue(refused.getResourceStatusReason().contains("sqs:DeleteQueue"), refused.getResourceStatusReason());
+    }
+
+    /** The resource is as it was, so the next update has nothing to put right and deletes the other one. */
+    @Test
+    void aReplacementThatStayedWithRollbackDisabledIsLeftToTheCleanup() throws Exception {
+        keepsFailures = true;
+        replaceAndFail("kept");
+        assertEquals("UPDATE_FAILED", stack("kept").getStatus());
+        assertFalse(dispatcher.requiresUpdateRecovery(stack("kept").getResources().get("One")));
+
+        allowEverything();
+        keepsFailures = true;
+        run("kept", "UPDATE", "AWS::SQS::Queue", "{\"VisibilityTimeout\": \"1\"}");
+        assertEquals("UPDATE_COMPLETE", stack("kept").getStatus());
+        assertEquals("one", stack("kept").getResources().get("One").getPhysicalId());
+        assertEquals("delete two", done.getLast());
+    }
+
+    /** The next cleanup deletes it, and the rollback of the next update undoes that one. */
+    @Test
+    void aReplacementLeftByASkippedRollbackIsNotTakenForTheNextUpdate() throws Exception {
+        replaceAndFail("left-over");
+        service.continueUpdateRollback("left-over", List.of("One"), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("left-over").getStatus());
+
+        allowEverything();
+        leaves = true;
+        afterTheWrite = allow("*");
+        run("left-over", "UPDATE", "AWS::SQS::Queue", "{\"VisibilityTimeout\": \"3\"}");
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("left-over").getStatus());
+        assertEquals(List.of("write", "undo"), done);
+    }
+
+    private void replaceAndFail(String stack) throws Exception {
+        String type = "AWS::SQS::Queue";
+        run(stack, "CREATE", type, "{\"VisibilityTimeout\": \"1\"}");
+        replaces = true;
+        afterTheWrite = allow("*");
+        failingUndos = 1;
+        run(stack, "UPDATE", type, "{\"VisibilityTimeout\": \"2\"}");
+        StackResource resource = stack(stack).getResources().get("One");
+        assertTrue(resource.getStatusReason().contains("Not now"), resource.getStatusReason());
+        assertEquals("one", resource.getPhysicalId());
+        assertEquals(List.of("write"), done);
     }
 
     /** Such a type asks before it writes, so there is nothing to undo, and nobody is asked for the right to. */
@@ -332,9 +420,9 @@ class CfnFailedUpdateUndoTest {
         template.set("Outputs", mapper.readTree(outputs));
         template.putObject("Resources").putObject("One").put("Type", type)
                 .set("Properties", mapper.readTree(properties));
-        String name = kind.toLowerCase() + done.size() + (afterTheWrite == null ? "" : afterTheWrite.length());
+        String name = kind.toLowerCase() + ++changeSets;
         service.createChangeSet(stack, name, kind, template.toString(), null, Map.of(), List.of(), Map.of(), REGION);
-        service.executeChangeSet(stack, name, REGION).get(30, TimeUnit.SECONDS);
+        service.executeChangeSetWithToken(stack, name, REGION, keepsFailures, null).get(30, TimeUnit.SECONDS);
     }
 
     private Stack stack(String name) {
@@ -374,6 +462,11 @@ class CfnFailedUpdateUndoTest {
                         : "write RetentionInDays");
                 return;
             }
+            if (replaces) {
+                resource.setPhysicalId("two");
+                CfnRollback.guarded(resource, ctx, true, () -> delete(resource.getResourceType(), "two", REGION),
+                        () -> { }, this::writeAndFail);
+            }
             if (records) {
                 resource.getAttributes().put(SNAPSHOT, "before");
             }
@@ -408,6 +501,9 @@ class CfnFailedUpdateUndoTest {
 
         @Override
         public boolean rollbackUpdate(StackResource resource) {
+            if (!looksForItsRecord && ReplacementCleanup.rollback(resource, this::delete)) {
+                return true;
+            }
             if (CfnRollbackPolicy.replays(resource.getResourceType())) {
                 return false;
             }
@@ -417,6 +513,10 @@ class CfnFailedUpdateUndoTest {
 
         @Override
         public void delete(String resourceType, String physicalId, String region) {
+            if (failingUndos-- > 0) {
+                throw new AwsException("InternalFailure", "Not now", 500);
+            }
+            done.add("delete " + physicalId);
         }
     }
 }

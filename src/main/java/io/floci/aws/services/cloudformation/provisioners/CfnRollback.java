@@ -909,6 +909,9 @@ public final class CfnRollback {
             ProvisionContext.report(ctx.progress(), physicalId, "DELETE_FAILED", undone.getMessage());
         } else {
             r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
+            if (!physicalId.equals(ctx.priorPhysicalId())) {
+                ReplacementCleanup.retryOrphan(r, physicalId);
+            }
         }
     }
 
