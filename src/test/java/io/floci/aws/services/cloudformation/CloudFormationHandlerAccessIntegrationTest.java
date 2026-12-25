@@ -435,6 +435,7 @@ class CloudFormationHandlerAccessIntegrationTest {
     /** A policy on what a request has inside its structures holds for what a stack creates. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.privilegedMode | true | false | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox", "PrivilegedMode": "VALUE"}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | aws:kms | AES256 | "TableBucketName": "%s", "EncryptionConfiguration": {"SSEAlgorithm": "VALUE"}

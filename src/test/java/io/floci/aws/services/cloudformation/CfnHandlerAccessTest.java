@@ -769,6 +769,11 @@ class CfnHandlerAccessTest {
     @CsvSource(delimiter = '|', textBlock = """
             AWS::BedrockAgentCore::BrowserCustom | bedrock-agentcore:CreateBrowser | bedrock-agentcore:subnets | {"NetworkConfiguration": {"VpcConfig": {"Subnets": ["other", "%s"]}}}
             AWS::BedrockAgentCore::CodeInterpreterCustom | bedrock-agentcore:CreateCodeInterpreter | bedrock-agentcore:securityGroups | {"NetworkConfiguration": {"VpcConfig": {"SecurityGroups": ["%s"]}}}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:buildBatchConfig.serviceRole | {"Name": "p", "BuildBatchConfig": {"ServiceRole": "%s"}}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.environmentVariables/MODE.value | {"Name": "p", "Environment": {"EnvironmentVariables": [{"Name": "OTHER", "Value": "other"}, {"Name": "MODE", "Value": "%s"}]}}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.image | {"Name": "p", "Environment": {"Image": "%s"}}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:secondarySources.location | {"Name": "p", "SecondarySources": [{"Location": "other"}, {"Location": "%s"}]}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:vpcConfig.subnets | {"Name": "p", "VpcConfig": {"Subnets": ["other", "%s"]}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionKey | {"ExportConfig": {"S3Destination": {"EncryptionKey": "%s"}}}
             AWS::DSQL::Cluster | dsql:CreateCluster | dsql:WitnessRegion | {"MultiRegionProperties": {"WitnessRegion": "%s"}}
             AWS::ECS::TaskSet | ecs:CreateTaskSet | ecs:capacity-provider | {"CapacityProviderStrategy": [{"CapacityProvider": "other"}, {"CapacityProvider": "arn:aws:ecs:us-east-1:000000000000:capacity-provider/%s"}]}
@@ -796,10 +801,12 @@ class CfnHandlerAccessTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:artifacts.encryptionDisabled | {"Name": "p", "Artifacts": {"EncryptionDisabled": %s}}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.privilegedMode | {"Name": "p", "Environment": {"PrivilegedMode": %s}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | {"ExportConfig": {"S3Destination": {"EncryptionDisabled": %s}}}
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | {"Family": "f", "ContainerDefinitions": [{"Name": "a"}, {"Name": "b", "Privileged": %s}]}
-            AWS::EKS::Cluster | eks:CreateCluster | eks:endpointPublicAccess | {"Name": "c", "ResourcesVpcConfig": {"EndpointPublicAccess": %s}}
             AWS::EKS::Cluster | eks:CreateCluster | eks:bootstrapClusterCreatorAdminPermissions | {"Name": "c", "AccessConfig": {"BootstrapClusterCreatorAdminPermissions": %s}}
+            AWS::EKS::Cluster | eks:CreateCluster | eks:endpointPublicAccess | {"Name": "c", "ResourcesVpcConfig": {"EndpointPublicAccess": %s}}
             """)
     void aSwitchInsideAStructureIsCheckedAsItIsSet(String type, String action, String key, String properties) {
         String deny = statement("Allow", action) + """

@@ -68,7 +68,7 @@ class CfnUpdatedValuesTest {
         JsonNode inputs = keys.path("inputMembers").path(need.call());
         List<String> reading = keys.path("members").path(need.call()).properties().stream()
                 .filter(key -> key.getValue().valueStream().map(JsonNode::stringValue)
-                        .map(wire -> inputs.path(wire).asString(wire))
+                        .map(wire -> inputs.path(wire).asString(wire).replace(".*", ""))
                         .anyMatch(wire -> wire.equals(path) || wire.startsWith(path + ".")))
                 .map(Map.Entry::getKey).toList();
         assertFalse(reading.isEmpty());
@@ -80,7 +80,7 @@ class CfnUpdatedValuesTest {
                         {"Effect": "Deny", "Action": "%s", "Resource": "*", "Condition": {"Null": {"%s": "false"}}}"""
                         .formatted(need.action(), key))).collect(Collectors.joining(","));
         boolean onOrOff = keys.path("memberTypes").path(need.call()).properties().stream()
-                .anyMatch(wire -> inputs.path(wire.getKey()).asString(wire.getKey()).equals(path)
+                .anyMatch(wire -> inputs.path(wire.getKey()).asString(wire.getKey()).replace(".*", "").equals(path)
                         && "boolean".equals(wire.getValue().stringValue()));
         boolean arn = keys.path("keyTypes").path(reading.getFirst()).path(0).asString("").endsWith("ARN");
         String form = switch (member) {
@@ -89,14 +89,28 @@ class CfnUpdatedValuesTest {
             case "taskDefinition" -> "\"arn:aws:ecs:us-east-1:000000000000:task-definition/a:%s\"";
             default -> arn ? "\"arn:aws:sns:us-east-1:000000000000:%s\"" : "\"%s\"";
         };
-        JsonNode one = tree(form.formatted(onOrOff ? "false" : "1"));
-        JsonNode other = tree(form.formatted(onOrOff ? "true" : "2"));
+        String list = CfnHandlerRequests.whole(property);
+        JsonNode one = tree(inEntry(property, form.formatted(onOrOff ? "false" : "1")));
+        JsonNode other = tree(inEntry(property, form.formatted(onOrOff ? "true" : "2")));
         Grant grant = grant(type, whole, need.action());
 
-        assertThrows(AwsException.class, () -> update(deny, type, whole, grant, only(property, one),
-                only(property, other)), type + " " + need.action() + " " + member + " " + reading);
-        assertDoesNotThrow(() -> update(deny, type, whole, grant, only(property, one), only(property, one)));
+        assertThrows(AwsException.class, () -> update(deny, type, whole, grant, only(list, one), only(list, other)),
+                type + " " + need.action() + " " + member + " " + reading);
+        assertDoesNotThrow(() -> update(deny, type, whole, grant, only(list, one), only(list, one)));
         assertDoesNotThrow(() -> update(deny, type, whole, grant, name -> null, name -> null));
+    }
+
+    /** The list that {@code property} is one of each entry of, as {@code Sources[]/Auth/Type}, or the value alone. */
+    private static String inEntry(String property, String value) {
+        String[] listed = property.split("\\[]/", 2);
+        if (listed.length == 1) {
+            return value;
+        }
+        String entry = value;
+        for (String step : List.of(listed[1].split("/")).reversed()) {
+            entry = "{\"" + step + "\": " + entry + "}";
+        }
+        return "[" + entry + "]";
     }
 
     /** Principals are given and taken away one by one, and the actions of an alarm are put as a whole. */
@@ -122,6 +136,25 @@ class CfnUpdatedValuesTest {
                 assertDoesNotThrow(update::run, entry);
             }
         }
+    }
+
+    /** A key that takes one entry of a list by its name is checked on the value that entry gets. */
+    @Test
+    void aKeyOfOneEntryIsCheckedWithItsNewValue() {
+        String type = "AWS::CodeBuild::Project";
+        String variables = "Environment/EnvironmentVariables";
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "codebuild:UpdateProject", "Resource": "*",
+                  "Condition": {"StringEquals": {"codebuild:environment.environmentVariables/MODE.value": "2"}}}""";
+        String form = """
+                [{"Name": "OTHER", "Value": "2"}, {"Name": "MODE", "Value": "%s"}]""";
+
+        assertThrows(AwsException.class, () -> update(deny, type, "Environment", Grant.GIVE,
+                only(variables, tree(form.formatted("1"))), only(variables, tree(form.formatted("2")))));
+        assertDoesNotThrow(() -> update(deny, type, "Environment", Grant.GIVE,
+                only(variables, tree(form.formatted("1"))), only(variables, tree(form.formatted("3")))));
+        assertTrue(CfnUpdatedValues.undoing(new CfnUpdatedValues(only(variables, tree(form.formatted("2"))),
+                only(variables, tree(form.formatted("1"))), false).undo(type)).gives(type, "Environment"));
     }
 
     @Test

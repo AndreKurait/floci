@@ -180,7 +180,8 @@ def test_no_action_writes_a_changed_property_that_a_condition_key_reads_of_anoth
                 without = {action for action, reads in reading.items() if not reads}
                 assert not any(reading.values()) or without <= either, (resource_type, name, kind)
         update = entry.get("needs", {}).get("update", [])
-        read = {need["action"]: {name.split("/")[0] for name in need.get("changed", {}).values()} for need in update}
+        read = {need["action"]: {name.split("/")[0].removesuffix("[]") for name in need.get("changed", {}).values()}
+                for need in update}
         for name in set().union(*read.values()) - entry.get("granting", {}).keys():
             writers = [action for action, names in entry.get("writes", {}).items() if name in names] or list(read)
             assert all(name in read[action] for action in writers), (resource_type, name)

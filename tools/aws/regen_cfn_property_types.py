@@ -387,6 +387,7 @@ RESOURCE_TYPES = [
 # The other types that name, inside a structure, what a condition key reads of the request that creates or updates them
 # (request-condition-keys.json).
 REQUEST_TYPES = [
+    'AWS::CodeBuild::Project',
     'AWS::S3Tables::TableBucket',
     'AWS::S3Vectors::Index',
     'AWS::S3Vectors::VectorBucket',

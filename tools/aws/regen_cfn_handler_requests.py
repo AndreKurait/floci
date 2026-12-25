@@ -1173,7 +1173,7 @@ class Models:
 
     def secret(self, call: str, member: str) -> bool:
         """Whether the SDK keeps the member of the call's request, or the structure it is in, out of its logs."""
-        return (call, member.removesuffix(LISTED).split(".")[0]) in self.secrets
+        return (call, member.split(".")[0].removesuffix(LISTED)) in self.secrets
 
 
 class Needs:

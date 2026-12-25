@@ -50,7 +50,8 @@ public final class CfnUpdatedValues {
      */
     public String undo(String resourceType) {
         ObjectNode kept = JacksonConfig.jsonMapper().createObjectNode();
-        CfnHandlerRequests.changing(resourceType).stream().flatMap(need -> need.changed().values().stream()).distinct()
+        CfnHandlerRequests.changing(resourceType).stream().flatMap(need -> need.changed().values().stream())
+                .map(CfnHandlerRequests::whole).distinct()
                 .filter(property -> !CfnHandlerRequests.secret(resourceType, property)).forEach(property -> {
                     JsonNode prior = before.apply(property);
                     JsonNode current = again ? null : after.apply(property);
@@ -71,13 +72,14 @@ public final class CfnUpdatedValues {
                 .filter(need -> CfnHandlerRequests.entries(resourceType, whole, need.action()) != Grant.DROP)
                 .anyMatch(need -> need.changed().entrySet().stream()
                         .anyMatch(read -> CfnPropertyValues.property(read.getValue()).equals(whole)
-                                && given(resourceType, need, read.getKey(), read.getValue()) != null));
+                                && given(resourceType, need, read.getKey(),
+                                        CfnHandlerRequests.whole(read.getValue())) != null));
     }
 
     /** Adds to {@code body}, the request of {@code need}, each member it is known to have. */
     void addTo(ObjectNode body, String resourceType, Need need) {
-        need.changed().forEach((member, property) ->
-                CfnHandlerRequests.add(body, member, given(resourceType, need, member, property)));
+        need.changed().forEach((member, property) -> CfnHandlerRequests.add(body, member, property,
+                whole -> given(resourceType, need, member, whole)));
     }
 
     /**

@@ -6,11 +6,398 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::CodeBuild::Project": "AWS::CodeBuild::Project",
     "AWS::S3Tables::TableBucket": "AWS::S3Tables::TableBucket",
     "AWS::S3Vectors::Index": "AWS::S3Vectors::Index",
     "AWS::S3Vectors::VectorBucket": "AWS::S3Vectors::VectorBucket"
   },
   "shapes": {
+    "AWS::CodeBuild::Project": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "ResourceAccessRole": "String",
+        "VpcConfig": "AWS::CodeBuild::Project/VpcConfig",
+        "SecondarySources": "AWS::CodeBuild::Project.SecondarySources",
+        "EncryptionKey": "String",
+        "SecondaryArtifacts": "AWS::CodeBuild::Project.SecondaryArtifacts",
+        "Source": "AWS::CodeBuild::Project/Source",
+        "Name": "String",
+        "LogsConfig": "AWS::CodeBuild::Project/LogsConfig",
+        "ServiceRole": "String",
+        "QueuedTimeoutInMinutes": "Integer",
+        "SecondarySourceVersions": "AWS::CodeBuild::Project.SecondarySourceVersions",
+        "Tags": "AWS::CodeBuild::Project.Tags",
+        "SourceVersion": "String",
+        "Triggers": "AWS::CodeBuild::Project/ProjectTriggers",
+        "Artifacts": "AWS::CodeBuild::Project/Artifacts",
+        "BadgeEnabled": "Boolean",
+        "FileSystemLocations": "AWS::CodeBuild::Project.FileSystemLocations",
+        "Environment": "AWS::CodeBuild::Project/Environment",
+        "ConcurrentBuildLimit": "Integer",
+        "Visibility": "String",
+        "Arn": "AWS::CodeBuild::Project.Arn",
+        "BuildBatchConfig": "AWS::CodeBuild::Project/ProjectBuildBatchConfig",
+        "TimeoutInMinutes": "Integer",
+        "Cache": "AWS::CodeBuild::Project/ProjectCache",
+        "AutoRetryLimit": "Integer"
+      },
+      "required": [
+        "Artifacts",
+        "ServiceRole",
+        "Environment",
+        "Source"
+      ]
+    },
+    "AWS::CodeBuild::Project.Arn": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::CodeBuild::Project.FileSystemLocations": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/ProjectFileSystemLocation",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project.SecondaryArtifacts": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/Artifacts",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project.SecondarySourceVersions": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/ProjectSourceVersion",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project.SecondarySources": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/Source",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project.Tags": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/Tag",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/Artifacts": {
+      "type": "structure",
+      "members": {
+        "ArtifactIdentifier": "String",
+        "EncryptionDisabled": "Boolean",
+        "Location": "String",
+        "Name": "String",
+        "NamespaceType": "String",
+        "OverrideArtifactName": "Boolean",
+        "Packaging": "String",
+        "Path": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::CodeBuild::Project/BatchRestrictions": {
+      "type": "structure",
+      "members": {
+        "ComputeTypesAllowed": "AWS::CodeBuild::Project/BatchRestrictions.ComputeTypesAllowed",
+        "FleetsAllowed": "AWS::CodeBuild::Project/BatchRestrictions.FleetsAllowed",
+        "MaximumBuildsAllowed": "Integer"
+      }
+    },
+    "AWS::CodeBuild::Project/BatchRestrictions.ComputeTypesAllowed": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/BatchRestrictions.FleetsAllowed": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/BuildStatusConfig": {
+      "type": "structure",
+      "members": {
+        "Context": "String",
+        "TargetUrl": "String"
+      }
+    },
+    "AWS::CodeBuild::Project/CloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "GroupName": "String",
+        "Status": "String",
+        "StreamName": "String"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::CodeBuild::Project/DockerServer": {
+      "type": "structure",
+      "members": {
+        "ComputeType": "String",
+        "SecurityGroupIds": "AWS::CodeBuild::Project/DockerServer.SecurityGroupIds"
+      },
+      "required": [
+        "ComputeType"
+      ]
+    },
+    "AWS::CodeBuild::Project/DockerServer.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/Environment": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "EnvironmentVariables": "AWS::CodeBuild::Project/Environment.EnvironmentVariables",
+        "Fleet": "AWS::CodeBuild::Project/ProjectFleet",
+        "PrivilegedMode": "Boolean",
+        "ImagePullCredentialsType": "String",
+        "Image": "String",
+        "RegistryCredential": "AWS::CodeBuild::Project/RegistryCredential",
+        "ComputeType": "String",
+        "Certificate": "String",
+        "DockerServer": "AWS::CodeBuild::Project/DockerServer",
+        "HostKernel": "String"
+      },
+      "required": [
+        "Type",
+        "Image",
+        "ComputeType"
+      ]
+    },
+    "AWS::CodeBuild::Project/Environment.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/EnvironmentVariable",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Type": "String",
+        "Name": "String"
+      },
+      "required": [
+        "Value",
+        "Name"
+      ]
+    },
+    "AWS::CodeBuild::Project/FilterGroup": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/WebhookFilter",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/GitSubmodulesConfig": {
+      "type": "structure",
+      "members": {
+        "FetchSubmodules": "Boolean"
+      },
+      "required": [
+        "FetchSubmodules"
+      ]
+    },
+    "AWS::CodeBuild::Project/LogsConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogs": "AWS::CodeBuild::Project/CloudWatchLogsConfig",
+        "S3Logs": "AWS::CodeBuild::Project/S3LogsConfig"
+      }
+    },
+    "AWS::CodeBuild::Project/ProjectBuildBatchConfig": {
+      "type": "structure",
+      "members": {
+        "CombineArtifacts": "Boolean",
+        "ServiceRole": "String",
+        "BatchReportMode": "String",
+        "TimeoutInMins": "Integer",
+        "Restrictions": "AWS::CodeBuild::Project/BatchRestrictions"
+      }
+    },
+    "AWS::CodeBuild::Project/ProjectCache": {
+      "type": "structure",
+      "members": {
+        "Modes": "AWS::CodeBuild::Project/ProjectCache.Modes",
+        "Type": "String",
+        "Location": "String",
+        "CacheNamespace": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::CodeBuild::Project/ProjectCache.Modes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/ProjectFileSystemLocation": {
+      "type": "structure",
+      "members": {
+        "Identifier": "String",
+        "MountOptions": "String",
+        "MountPoint": "String",
+        "Location": "String",
+        "Type": "String"
+      },
+      "required": [
+        "MountPoint",
+        "Type",
+        "Identifier",
+        "Location"
+      ]
+    },
+    "AWS::CodeBuild::Project/ProjectFleet": {
+      "type": "structure",
+      "members": {
+        "FleetArn": "String"
+      }
+    },
+    "AWS::CodeBuild::Project/ProjectSourceVersion": {
+      "type": "structure",
+      "members": {
+        "SourceIdentifier": "String",
+        "SourceVersion": "String"
+      },
+      "required": [
+        "SourceIdentifier"
+      ]
+    },
+    "AWS::CodeBuild::Project/ProjectTriggers": {
+      "type": "structure",
+      "members": {
+        "BuildType": "String",
+        "FilterGroups": "AWS::CodeBuild::Project/ProjectTriggers.FilterGroups",
+        "Webhook": "Boolean",
+        "ScopeConfiguration": "AWS::CodeBuild::Project/ScopeConfiguration",
+        "PullRequestBuildPolicy": "AWS::CodeBuild::Project/PullRequestBuildPolicy"
+      }
+    },
+    "AWS::CodeBuild::Project/ProjectTriggers.FilterGroups": {
+      "type": "list",
+      "member": "AWS::CodeBuild::Project/FilterGroup",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/PullRequestBuildPolicy": {
+      "type": "structure",
+      "members": {
+        "RequiresCommentApproval": "String",
+        "ApproverRoles": "AWS::CodeBuild::Project/PullRequestBuildPolicy.ApproverRoles"
+      },
+      "required": [
+        "RequiresCommentApproval"
+      ]
+    },
+    "AWS::CodeBuild::Project/PullRequestBuildPolicy.ApproverRoles": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/RegistryCredential": {
+      "type": "structure",
+      "members": {
+        "Credential": "String",
+        "CredentialProvider": "String"
+      },
+      "required": [
+        "Credential",
+        "CredentialProvider"
+      ]
+    },
+    "AWS::CodeBuild::Project/S3LogsConfig": {
+      "type": "structure",
+      "members": {
+        "EncryptionDisabled": "Boolean",
+        "Location": "String",
+        "Status": "String"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::CodeBuild::Project/ScopeConfiguration": {
+      "type": "structure",
+      "members": {
+        "Domain": "String",
+        "Name": "String",
+        "Scope": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::CodeBuild::Project/Source": {
+      "type": "structure",
+      "members": {
+        "Auth": "AWS::CodeBuild::Project/SourceAuth",
+        "BuildSpec": "String",
+        "BuildStatusConfig": "AWS::CodeBuild::Project/BuildStatusConfig",
+        "GitCloneDepth": "Integer",
+        "GitSubmodulesConfig": "AWS::CodeBuild::Project/GitSubmodulesConfig",
+        "InsecureSsl": "Boolean",
+        "Location": "String",
+        "ReportBuildStatus": "Boolean",
+        "SourceIdentifier": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::CodeBuild::Project/SourceAuth": {
+      "type": "structure",
+      "members": {
+        "Resource": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::CodeBuild::Project/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CodeBuild::Project/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SecurityGroupIds": "AWS::CodeBuild::Project/VpcConfig.SecurityGroupIds",
+        "Subnets": "AWS::CodeBuild::Project/VpcConfig.Subnets",
+        "VpcId": "String"
+      }
+    },
+    "AWS::CodeBuild::Project/VpcConfig.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 5,
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/VpcConfig.Subnets": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 16,
+      "uniqueItems": false
+    },
+    "AWS::CodeBuild::Project/WebhookFilter": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Pattern": "String",
+        "ExcludeMatchedPattern": "Boolean"
+      },
+      "required": [
+        "Type",
+        "Pattern"
+      ]
+    },
     "AWS::S3Tables::TableBucket": {
       "type": "structure",
       "members": {

@@ -222,10 +222,18 @@ public final class CfnHandlerRequests {
                 .filter(need -> !need.changed().isEmpty()).distinct().toList();
     }
 
-    /** Whether {@code property}, or the part of one, that an update gives a condition key is a secret. */
+    /**
+     * Whether {@code property}, or the part of one, that an update gives a condition key is a secret or a list of
+     * structures with one.
+     */
     static boolean secret(String resourceType, String property) {
         ResourceType type = Holder.TYPES.get(resourceType);
-        return type != null && type.secrets().contains(property);
+        return type != null && type.secrets().stream().anyMatch(each -> whole(each).equals(property));
+    }
+
+    /** The list whose structures {@code property} is one of each of, as {@code Sources[]/Location}, and else itself. */
+    static String whole(String property) {
+        return ENTRY_PROPERTY.split(property, 2)[0];
     }
 
     /**
@@ -428,7 +436,7 @@ public final class CfnHandlerRequests {
      * {@code ContainerDefinitions[]/Privileged}, is the member of the same entry of the request's list
      * ({@code containerDefinitions[].privileged}).
      */
-    private static void add(ObjectNode body, String member, String property, Function<String, JsonNode> given) {
+    static void add(ObjectNode body, String member, String property, Function<String, JsonNode> given) {
         String[] listed = ENTRY_PROPERTY.split(property, 2);
         if (listed.length == 1) {
             add(body, member, member.endsWith(LIST_MEMBER) ? CfnPropertyValues.entries(given.apply(property))
