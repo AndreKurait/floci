@@ -401,6 +401,18 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     @Test
+    void undoingAnUpdateNeedsNothingForWhatItLeftAsItWas() {
+        type = "AWS::KMS::Key";
+        String on = "{\"Description\": \"a\", \"Enabled\": true, \"EnableKeyRotation\": true}";
+        String off = on.replace("\"Enabled\": true", "\"Enabled\": false");
+
+        StackResource disabled = update(allowed("kms:DisableKey"), on, off);
+
+        assertAllowed(disabled);
+        rollback(allowed("kms:EnableKey"), disabled);
+    }
+
+    @Test
     void undoingAChangeOfATagThatWasTakenNeedsTheActionThatTags() {
         StackResource untagged = update(allowed(UNTAG), TAGGED, PRIOR);
         assertAllowed(untagged);

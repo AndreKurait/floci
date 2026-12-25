@@ -10,6 +10,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 
 /** The rollback of an update makes the opposite requests, so it needs the right to those and not to the update's. */
 @QuarkusTest
@@ -148,6 +151,29 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("CreateStack", root, resource(type, kept + ", " + taken), "CREATE_COMPLETE");
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", give, "*")), resource(type, kept), give);
         continueRollback(caller(ALL, statement("Deny", take, "*")), "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** Nothing was written, so nothing is undone, and who may not undo it gets the stack back as it was. */
+    @Test
+    void anUpdateThatNeverReachedTheResourceIsRolledBackByWhoMayNotUndoIt() {
+        String enable = "kms:EnableKey";
+        String describe = "kms:UpdateKeyDescription";
+        String type = "AWS::KMS::Key";
+        String disabled = resource(type, "\"Description\": \"b\", \"Enabled\": false");
+        deploy("CreateStack", root, resource(type, "\"Description\": \"a\", \"Enabled\": true"), "CREATE_COMPLETE");
+
+        // One of the two actions the update of the key needs is refused.
+        deploy("UpdateStack", caller(ALL, statement("Deny", enable, "*"), statement("Deny", describe, "*")), disabled,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + describe));
+        // Another resource fails before the key's turn.
+        deploy("UpdateStack", caller(ALL, NO_TOPIC, statement("Deny", enable, "*")), disabled.replace(
+                "\"Resources\":{\"Resource\":{", "\"Resources\":{\"Before\":{\"Type\":\"AWS::SNS::Topic\"},"
+                        + "\"Resource\":{\"DependsOn\":\"Before\","), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(stackEvents(), containsString("is not authorized to perform: sns:CreateTopic"));
+        assertThat(stackEvents(), not(containsString("is not authorized to perform: " + enable)));
         deleteStack(root);
     }
 
