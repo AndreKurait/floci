@@ -209,6 +209,19 @@ def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups(
         **network, "SubnetMappings": "SubnetMappings"}
 
 
+def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_where_its_own_member_is_left_out():
+    keys = {"members": {"test:Restore": {"test:Engine": ["Engine"], "test:Size": ["Size"]}, "test:Create": {}},
+            "sourceMembers": {"test:Restore": {"test:Engine": {"member": "Engine", "sources": ["Copy", "SourceId"]}}}}
+    assert r.condition_reads(keys) == {
+        "test:Restore": {"test:Engine": ["Engine", "Copy", "SourceId"], "test:Size": ["Size"]}, "test:Create": {}}
+    restores = {need["call"]: need for need in json.loads(r.OUTPUT.read_text())["types"]["AWS::RDS::DBInstance"]
+                ["needs"]["create"]}
+    assert restores["rds:RestoreDBInstanceToPointInTime"]["conditions"]["SourceDbiResourceId"] == "SourceDbiResourceId"
+    # One that names the resource the request is checked on is a member of it already.
+    assert "DBSnapshotIdentifier" not in restores["rds:RestoreDBInstanceFromDBSnapshot"]["conditions"]
+    assert "SourceDBInstanceIdentifier" not in restores["rds:CreateDBInstance"]["conditions"]
+
+
 def test_an_update_gives_the_member_associating_its_resource_with_another_and_any_other_where_it_changes():
     # UpdateEventSourceMapping's FunctionName, by lambda:FunctionArn, moves the mapping to another function.
     needed, _ = needs({"update": ["test:UpdateThing"]}, properties=("ThingName", "Size", "OwnerName"),

@@ -28195,7 +28195,8 @@
               "DBInstanceClass": "DBInstanceClass",
               "Iops": "Iops",
               "MultiAZ": "MultiAZ",
-              "PubliclyAccessible": "PubliclyAccessible"
+              "PubliclyAccessible": "PubliclyAccessible",
+              "SourceDBInstanceIdentifier": "SourceDBInstanceIdentifier"
             },
             "with": [
               "SourceDBInstanceIdentifier"
@@ -28264,7 +28265,8 @@
               "Iops": "Iops",
               "ManageMasterUserPassword": "ManageMasterUserPassword",
               "MultiAZ": "MultiAZ",
-              "PubliclyAccessible": "PubliclyAccessible"
+              "PubliclyAccessible": "PubliclyAccessible",
+              "SourceDbiResourceId": "SourceDbiResourceId"
             },
             "with": [
               "RestoreTime",

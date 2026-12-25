@@ -133,7 +133,8 @@ member (`BackupPlanId`, of a BackupSelection), which a stack may hold of the res
 gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`).
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
-each a member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
+and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
+restore), each a member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
 structure is given where the property's schema has it by its own name, letter case aside, at its own place:
 `accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
 its members are named as the request's, as `SubnetMappings`, each with its `SubnetId`, and else entry by entry:
@@ -1080,6 +1081,14 @@ def given(members: dict[str, str], properties: list[str], single: bool) -> dict[
     return found if len(found) == len(members) else None
 
 
+def condition_reads(condition_keys: dict) -> dict[str, dict[str, list[str]]]:
+    """The members each call's request gives each condition key: those read for it, and those naming the source whose
+    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore."""
+    sources = condition_keys.get("sourceMembers", {})
+    return {call: {key: [*paths, *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
+            for call, keys in condition_keys["members"].items()}
+
+
 def conditions(keys: dict[str, list[str]], named: Collection[str], properties: list[str],
                inputs: dict[str, str] | None = None,
                held: Callable[[str, list[str]], list[str] | None] = lambda name, steps: None) -> dict[str, str]:
@@ -1285,6 +1294,7 @@ class Needs:
         self.inputs = condition_keys.get("inputMembers", {})
         self.associated = condition_keys.get("associatedKeys", {})
         self.key_values = condition_keys.get("keyValues", {})
+        self.condition_reads = condition_reads(condition_keys)
         self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
         self.properties = properties
         self.calls: dict[str, list[str]] = {}
@@ -1670,7 +1680,8 @@ class Needs:
         present = {key: [member] for key, member in self.present.get(call, {}).items()}
         keys = self.condition_keys.get(call, {}) | present
         always = {key for key in keys if operation == CREATE or key in present or key in self.associated.get(call, {})}
-        read, changed = (conditions({key: keys[key] for key in chosen}, named, properties, self.inputs.get(call),
+        reads = self.condition_reads.get(call, {}) | present
+        read, changed = (conditions({key: reads[key] for key in chosen}, named, properties, self.inputs.get(call),
                                     holding(self.shapes, resource_type)) if operation in (CREATE, UPDATE) else {}
                          for chosen in (always, keys.keys() - always))
         apart = said_apart(resource_type, operation, members_read(keys, self.inputs.get(call)))
@@ -1843,6 +1854,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
           shapes: dict[str, dict] | None = None,
           secret: Callable[[str, str], bool] = lambda call, member: False) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
+    reads = condition_reads(condition_keys)
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
         found = {}
@@ -1855,7 +1867,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                 continue
             keys = condition_keys["members"].get(made["call"], {})
             inputs = condition_keys.get("inputMembers", {}).get(made["call"])
-            read = conditions(keys, made["members"], entry["properties"], inputs,
+            read = conditions(reads.get(made["call"], {}), made["members"], entry["properties"], inputs,
                               holding(shapes or {}, resource_type)) if operation == CREATE else {}
             read = dict(sorted((read | said_apart(resource_type, operation, members_read(keys, inputs))).items()))
             optional = set(made["members"].values()) - set(entry["required"]) if operation == CREATE else set()

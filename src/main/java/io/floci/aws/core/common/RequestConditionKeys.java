@@ -156,6 +156,28 @@ final class RequestConditionKeys {
     }
 
     /**
+     * A member of a request that takes the value of the resource the request makes another from where it is left out,
+     * and the members that name that source: the {@code Engine} of a restore, and its {@code DBSnapshotIdentifier} and
+     * {@code DBClusterSnapshotIdentifier}.
+     */
+    record SourceMember(String member, List<String> sources) {}
+
+    /**
+     * The keys a request for {@code action} takes from its source where it leaves their member out, as botocore
+     * documents the member: {@code rds:DatabaseEngine} of a RestoreDBInstanceFromDBSnapshot, whose {@code Engine} is by
+     * default "The same as source". Empty when none.
+     */
+    static Map<String, SourceMember> sourceMembers(String action) {
+        Map<String, SourceMember> members = new LinkedHashMap<>();
+        TABLE.path("sourceMembers").path(action).properties().forEach(entry -> {
+            List<String> sources = new ArrayList<>();
+            entry.getValue().path("sources").forEach(source -> sources.add(JsonNodes.asText(source)));
+            members.put(entry.getKey(), new SourceMember(JsonNodes.asText(entry.getValue().path("member")), sources));
+        });
+        return members;
+    }
+
+    /**
      * The value each key {@code entry} takes holds on a request of one API, by key and by API, its protocol and API
      * version as {@link #memberApis} names one, whatever the request's members hold: the SES developer guide gives
      * {@code ses:ApiVersion} {@code 2} on "the SES actions of API version 2", whose client it names {@code sesv2}, so

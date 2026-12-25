@@ -2285,8 +2285,8 @@ public class IamConditionContextResolver {
         String list = RequestConditionKeys.entryList(entry);
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
-            return requestConditions(entry, member -> formattedValues(entry, member, values), filled, has, named, found,
-                    spelling);
+            return withSourceConditions(entry, values, region, requestContext.getAccountId(), requestConditions(entry,
+                    member -> formattedValues(entry, member, values), filled, has, named, found, spelling));
         }
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
         // are kept for entryContexts.
@@ -2799,6 +2799,42 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * {@code conditions}, those the members of a request for {@code action} give, with each key whose member AWS takes
+     * from the source the request names where it is left out ({@link RequestConditionKeys#sourceMembers}): the
+     * {@code rds:DatabaseEngine} of a DB instance restored from a snapshot is the snapshot's, found in {@code region} of
+     * {@code accountId}, the caller's. A member the source decides alone ({@link StoredResourceArns#sourceDecides}) is
+     * the source's whatever the request gives. A request naming no source, several, or one its service does not hold,
+     * which the handler refuses, gives none.
+     */
+    private Map<String, List<String>> withSourceConditions(String action, Function<String, List<String>> values,
+                                                           String region, String accountId,
+                                                           Map<String, List<String>> conditions) {
+        Map<String, RequestConditionKeys.SourceMember> members = RequestConditionKeys.sourceMembers(action);
+        StoredResourceArns stored = members.isEmpty() ? null
+                : storedResourceFinder(action.substring(0, action.indexOf(':')));
+        if (stored == null) {
+            return conditions;
+        }
+        Map<String, List<String>> found = new LinkedHashMap<>(conditions == null ? Map.of() : conditions);
+        members.forEach((key, source) -> {
+            if (found.containsKey(key) && !stored.sourceDecides(source.member())) {
+                return;
+            }
+            Map<String, String> named = new LinkedHashMap<>();
+            source.sources().forEach(member -> values.apply(member).stream()
+                    .filter(value -> value != null && !value.isBlank()).findFirst()
+                    .ifPresent(value -> named.put(member, value)));
+            if (named.size() == 1) {
+                Map.Entry<String, String> from = named.entrySet().iterator().next();
+                RequestScopes.callInAccount(accountId, region,
+                                () -> stored.ofSource(from.getKey(), from.getValue(), source.member(), region))
+                        .ifPresent(value -> found.put(key, List.of(RequestConditionKeys.supportedValue(key, value))));
+            }
+        });
+        return found.isEmpty() ? conditions : found;
+    }
+
+    /**
      * The qualifier each of {@code values} gives a resource of {@code type} ({@link RequestResources#qualifier}): the
      * version number or alias name a state machine's ARN ends in; nothing for an unqualified ARN.
      */
@@ -2968,13 +3004,15 @@ public class IamConditionContextResolver {
                 : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)),
                         JSON_DOCUMENTS);
         AwsArnUtils.Arn owner = keyOwner(action, values, accountId, region);
-        Map<String, List<String>> conditions = sentConditions(action, request,
-                resource -> RequestResources.resourceArns(action, resource, request,
-                        regionResolver.partitionForRegion(region), region, accountId, storedResourceFinder(namespace)),
-                new ValueArns((resource, value) -> owner == null ? foundArnInAccount(resource, value, accountId, region)
-                        : foundArnInAccount(resource, value, owner.accountId(), owner.region()),
-                        idArns(region, accountId)),
-                requestConditionSpelling(namespace));
+        Map<String, List<String>> conditions = withSourceConditions(action, values, region, accountId,
+                sentConditions(action, request, resource -> RequestResources.resourceArns(action, resource, request,
+                                regionResolver.partitionForRegion(region), region, accountId,
+                                storedResourceFinder(namespace)),
+                        new ValueArns((resource, value) -> owner == null
+                                ? foundArnInAccount(resource, value, accountId, region)
+                                : foundArnInAccount(resource, value, owner.accountId(), owner.region()),
+                                idArns(region, accountId)),
+                        requestConditionSpelling(namespace)));
         if (form) {
             Map<String, List<String>> own = "iam".equals(namespace) ? iamConditions(action, request::form) : null;
             if (own != null && conditions != null) {

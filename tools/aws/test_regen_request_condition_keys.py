@@ -3501,6 +3501,67 @@ def test_the_table_check_refuses_upload_keys_its_creation_does_not_read_its_acti
         assert [problem for problem in validate(changed) if refused in problem], wrong
 
 
+def restore_model(**changed):
+    """A restore as botocore words it, with the documentation of the members `changed` names in place of theirs."""
+    documented = {
+        "SnapshotName": "<p>The identifier for the snapshot to restore from.</p>",
+        "SourceId": "<p>The resource ID of the source thing from which to restore.</p>",
+        "RestoreTime": "<p>The date and time to restore from.</p>",
+        "Engine": "<p>The database engine.</p> <p>Default: The same as source</p>",
+        "Size": "<p>The class.</p> <p>Default: The same thing class as the original DB instance.</p>",
+        "Storage": "<p>The storage of the source.</p>"} | changed
+    return {"operations": {"Restore": {"input": {"shape": "RestoreInput"}}, "Delete": {}},
+            "shapes": {"RestoreInput": {"members": {name: {"shape": "String", "documentation": said}
+                                                    for name, said in documented.items()}}}}
+
+
+RESTORE_MEMBERS = {"thing:Restore": {"thing:Engine": ["Engine"], "thing:Class": ["Size"], "thing:Storage": ["Storage"]},
+                   "thing:Delete": {"thing:Engine": ["Engine"]}}
+
+
+def test_a_member_documented_as_its_source_s_by_default_is_given_with_the_members_naming_the_source(monkeypatch):
+    # The time to restore to names no source, and a member with no such default is left out.
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"thing": restore_model()})
+    sources = ["SnapshotName", "SourceId"]
+    assert r.source_members(RESTORE_MEMBERS, None) == {"thing:Restore": {
+        "thing:Class": {"member": "Size", "sources": sources},
+        "thing:Engine": {"member": "Engine", "sources": sources}}}
+
+
+def test_a_default_taken_from_a_source_no_member_names_is_refused(monkeypatch):
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {
+        "thing": restore_model(SnapshotName="<p>The snapshot.</p>", SourceId="<p>The source.</p>")})
+    with pytest.raises(ValueError, match="Engine, Size of Restore as taken from its source, and no member as naming"):
+        r.source_members(RESTORE_MEMBERS, None)
+
+
+def test_the_vendored_table_gives_what_a_restore_and_a_read_replica_take_from_their_source():
+    found = json.loads(OUTPUT.read_text())["sourceMembers"]
+    assert {action: {key: source["member"] for key, source in keys.items()} for action, keys in found.items()} == {
+        "rds:CreateDBInstanceReadReplica": {"rds:DatabaseClass": "DBInstanceClass"},
+        "rds:RestoreDBInstanceFromDBSnapshot": {"rds:DatabaseClass": "DBInstanceClass", "rds:DatabaseEngine": "Engine"},
+        "rds:RestoreDBInstanceToPointInTime": {"rds:DatabaseClass": "DBInstanceClass", "rds:DatabaseEngine": "Engine"}}
+    assert {action: keys["rds:DatabaseClass"]["sources"] for action, keys in found.items()} == {
+        "rds:CreateDBInstanceReadReplica": ["SourceDBClusterIdentifier", "SourceDBInstanceIdentifier"],
+        "rds:RestoreDBInstanceFromDBSnapshot": ["DBClusterSnapshotIdentifier", "DBSnapshotIdentifier"],
+        "rds:RestoreDBInstanceToPointInTime": ["SourceDBInstanceAutomatedBackupsArn", "SourceDBInstanceIdentifier",
+                                               "SourceDbiResourceId"]}
+
+
+def test_the_table_check_refuses_a_source_s_key_of_another_member_or_of_no_source():
+    document = json.loads(OUTPUT.read_text())
+    refused = "sourceMembers is not"
+    assert not [problem for problem in validate(document) if refused in problem]
+    for wrong in ({"member": "Engine", "sources": []}, {"member": "DBName", "sources": ["DBSnapshotIdentifier"]},
+                  {"member": "Engine", "sources": ["Engine"]}, {"member": "Engine"},
+                  {"member": "Engine", "sources": ["DBSnapshotIdentifier", "DBClusterSnapshotIdentifier"]}):
+        changed = json.loads(json.dumps(document))
+        changed["sourceMembers"]["rds:RestoreDBInstanceFromDBSnapshot"]["rds:DatabaseEngine"] = wrong
+        assert [problem for problem in validate(changed) if refused in problem], wrong
+    del document["sourceMembers"]
+    assert any("does not take rds:DatabaseEngine from its snapshot" in problem for problem in validate(document))
+
+
 def test_an_operation_authorized_as_another_action_is_read_from_its_vendored_members():
     source = {"operation": "CheckAuthorization", "action": "airflow:AccessAirflowResource",
               "parameters": ["ResourceType", "TeamNames"], "lists": ["TeamNames"]}

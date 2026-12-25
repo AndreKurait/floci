@@ -98,6 +98,22 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         };
     }
 
+    /** The engine and class of the snapshot, DB instance or automated backup a request restores or copies. */
+    @Override
+    public Optional<String> ofSource(String source, String value, String member, String region) {
+        return rds.instanceSource(source, value, region).map(from -> switch (member) {
+            case "Engine" -> from.engine();
+            case "DBInstanceClass" -> from.instanceClass();
+            default -> null;
+        }).filter(held -> !held.isBlank());
+    }
+
+    /** A restore makes an instance of its source's engine, also for a request that asks for another. */
+    @Override
+    public boolean sourceDecides(String member) {
+        return "Engine".equals(member);
+    }
+
     @Override
     public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
         // The DB instances a cluster holds, as DeleteDBCluster's response describes it.

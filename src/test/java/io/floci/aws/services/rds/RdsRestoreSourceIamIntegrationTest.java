@@ -1,0 +1,245 @@
+package io.floci.aws.services.rds;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.RdsException;
+
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A restore or a read replica that leaves its engine or its class out takes its source's, which botocore documents as
+ * the member's default, and is checked with it, as one that gives them is with what it gives.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
+class RdsRestoreSourceIamIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String ENGINE = "rds:DatabaseEngine";
+    private static final String CLASS = "rds:DatabaseClass";
+
+    /** What a DB instance is made from, as a template names it, and as a request of each operation does. */
+    enum Source {
+        SNAPSHOT("DBSnapshotIdentifier"),
+        INSTANCE("SourceDBInstanceIdentifier"),
+        RESOURCE_ID("SourceDbiResourceId"),
+        BACKUPS("SourceDBInstanceAutomatedBackupsArn");
+
+        private final String member;
+
+        Source(String member) {
+            this.member = member;
+        }
+    }
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final String source = "restore-source-" + UUID.randomUUID().toString().substring(0, 8);
+    private final String target = source + "-target";
+    private final String snapshot = source + "-snapshot";
+    private RdsClient root;
+    private RdsClient limited;
+    private CloudFormationClient stacks;
+    private CloudFormationClient limitedStacks;
+    private String user;
+
+    @BeforeEach
+    void makeTheSource() {
+        user = "restore-user-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port,
+                auth(ACCOUNT, "iam"), user);
+        root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+        limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(), credentials.secretAccessKey(),
+                Region.US_EAST_1);
+        stacks = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+        limitedStacks = AwsTestClients.create(CloudFormationClient.builder(), credentials.accessKeyId(),
+                credentials.secretAccessKey(), Region.US_EAST_1);
+        root.createDBInstance(request -> request.dbInstanceIdentifier(source).engine("postgres")
+                .dbInstanceClass("db.t3.small").allocatedStorage(20).masterUsername("dbadmin")
+                .masterUserPassword("Password12345").backupRetentionPeriod(1));
+        root.createDBSnapshot(request -> request.dbInstanceIdentifier(source).dbSnapshotIdentifier(snapshot));
+    }
+
+    @AfterEach
+    void removeTheSource() {
+        root.deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
+        root.deleteDBInstance(request -> request.dbInstanceIdentifier(source).skipFinalSnapshot(true));
+        root.close();
+        limited.close();
+        stacks.close();
+        limitedStacks.close();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Source.class)
+    void aRestoreIsCheckedWithWhatItTakesFromItsSource(Source from) {
+        String named = named(from);
+        refuse(ENGINE, "postgres");
+        denied(() -> restore(from, named, null));
+        refuse(CLASS, "db.t3.small");
+        denied(() -> restore(from, named, null));
+        // What the request gives goes before what its source has.
+        restore(from, named, "db.t3.micro");
+        removeTarget();
+        refuse(CLASS, "db.t3.micro");
+        restore(from, named, null);
+        removeTarget();
+        refuse(ENGINE, "mysql");
+        restore(from, named, null);
+        removeTarget();
+    }
+
+    /** The instance made is of its source's engine whatever the request asks for, so that is what is checked. */
+    @ParameterizedTest
+    @EnumSource(value = Source.class, names = "SNAPSHOT", mode = EnumSource.Mode.EXCLUDE)
+    void aRestoreAskingForAnotherEngineIsCheckedWithItsSources(Source from) {
+        String named = named(from);
+        refuse(ENGINE, "postgres");
+        denied(() -> restore(from, named, null, "mysql"));
+        refuse(ENGINE, "mysql");
+        restore(from, named, null, "mysql");
+        assertEquals("postgres", root.describeDBInstances(request -> request.dbInstanceIdentifier(target))
+                .dbInstances().getFirst().engine());
+        removeTarget();
+    }
+
+    /** The reference lists no engine on a replica, so a policy on it does not reach one, and lists its class. */
+    @Test
+    void aReadReplicaIsCheckedWithItsSourcesClass() {
+        refuse(CLASS, "db.t3.small");
+        denied(() -> limited.createDBInstanceReadReplica(request -> request.dbInstanceIdentifier(target)
+                .sourceDBInstanceIdentifier(source)));
+        refuse(CLASS, "db.t3.micro");
+        limited.createDBInstanceReadReplica(request -> request.dbInstanceIdentifier(target)
+                .sourceDBInstanceIdentifier(source));
+        removeTarget();
+    }
+
+    @Test
+    void theSnapshotOfAClusterGivesItsEngine() {
+        String cluster = source + "-cluster";
+        root.createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("mysql").allocatedStorage(100)
+                .masterUsername("dbadmin").masterUserPassword("Password12345"));
+        root.createDBClusterSnapshot(request -> request.dbClusterIdentifier(cluster)
+                .dbClusterSnapshotIdentifier(cluster));
+        try {
+            Runnable restore = () -> limited.restoreDBInstanceFromDBSnapshot(request -> request
+                    .dbInstanceIdentifier(target).dbClusterSnapshotIdentifier(cluster));
+            refuse(ENGINE, "mysql");
+            denied(restore);
+            refuse(ENGINE, "postgres");
+            restore.run();
+            removeTarget();
+        } finally {
+            root.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(cluster));
+            root.deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true));
+        }
+    }
+
+    /** A source there is none of gives nothing, and the request is refused for that. */
+    @Test
+    void aRestoreOfNothingIsAnsweredThatThereIsNone() {
+        refuse(ENGINE, "postgres");
+        assertEquals("DBSnapshotNotFound", refusal(() -> restore(Source.SNAPSHOT, "none", null)));
+        assertEquals("DBInstanceNotFound", refusal(() -> restore(Source.RESOURCE_ID, "db-NONE", null)));
+    }
+
+    /** A stack's DB instance is checked as the request it makes. */
+    @ParameterizedTest
+    @EnumSource(Source.class)
+    void aStacksRestoreIsCheckedWithWhatItTakesFromItsSource(Source from) {
+        String named = named(from);
+        refuse(ENGINE, "postgres");
+        String reasons = stack(from, named, "ROLLBACK_COMPLETE");
+        assertTrue(reasons.contains("is not authorized to perform: rds:RestoreDBInstance"), reasons);
+        refuse(ENGINE, "mysql");
+        stack(from, named, "CREATE_COMPLETE");
+    }
+
+    private String named(Source from) {
+        String id = root.describeDBInstances(request -> request.dbInstanceIdentifier(source)).dbInstances().getFirst()
+                .dbiResourceId();
+        return switch (from) {
+            case SNAPSHOT -> snapshot;
+            case INSTANCE -> source;
+            case RESOURCE_ID -> id;
+            case BACKUPS -> root.describeDBInstanceAutomatedBackups(request -> request.dbiResourceId(id))
+                    .dbInstanceAutomatedBackups().getFirst().dbInstanceAutomatedBackupsArn();
+        };
+    }
+
+    private void restore(Source from, String named, String instanceClass) {
+        restore(from, named, instanceClass, null);
+    }
+
+    private void restore(Source from, String named, String instanceClass, String engine) {
+        if (from == Source.SNAPSHOT) {
+            limited.restoreDBInstanceFromDBSnapshot(request -> request.dbInstanceIdentifier(target)
+                    .dbSnapshotIdentifier(named).dbInstanceClass(instanceClass).engine(engine));
+            return;
+        }
+        limited.restoreDBInstanceToPointInTime(request -> request.targetDBInstanceIdentifier(target)
+                .useLatestRestorableTime(true).dbInstanceClass(instanceClass).engine(engine)
+                .sourceDBInstanceIdentifier(from == Source.INSTANCE ? named : null)
+                .sourceDbiResourceId(from == Source.RESOURCE_ID ? named : null)
+                .sourceDBInstanceAutomatedBackupsArn(from == Source.BACKUPS ? named : null));
+    }
+
+    /** The reasons of the events of a stack restoring the instance, once it has the status; it is deleted then. */
+    private String stack(Source from, String named, String status) {
+        String stack = "restore-stack-" + UUID.randomUUID().toString().substring(0, 8);
+        String time = from == Source.SNAPSHOT ? "" : ", \"UseLatestRestorableTime\": true";
+        limitedStacks.createStack(request -> request.stackName(stack).templateBody("""
+                {"Resources": {"Db": {"Type": "AWS::RDS::DBInstance", "Properties": {
+                  "DBInstanceIdentifier": "%s", "%s": "%s"%s}}}}""".formatted(target, from.member, named, time)));
+        try {
+            CfnStackWaits.awaitStatus(stacks, stack, status);
+            return stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                    .map(event -> String.valueOf(event.resourceStatusReason())).collect(Collectors.joining("\n"));
+        } finally {
+            CfnStackWaits.deleteStack(stacks, stack);
+        }
+    }
+
+    /** The user may do everything but make an instance of another where {@code key} is {@code value}. */
+    private void refuse(String key, String value) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "restores", """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
+                 {"Effect": "Deny", "Action": ["rds:RestoreDBInstance*", "rds:CreateDBInstanceReadReplica"],
+                  "Resource": "*", "Condition": {"StringEquals": {"%s": "%s"}}}]}""".formatted(key, value));
+    }
+
+    private void removeTarget() {
+        root.deleteDBInstance(request -> request.dbInstanceIdentifier(target).skipFinalSnapshot(true));
+    }
+
+    private static void denied(Runnable call) {
+        assertEquals("AccessDenied", refusal(call));
+    }
+
+    private static String refusal(Runnable call) {
+        return assertThrows(RdsException.class, call::run).awsErrorDetails().errorCode();
+    }
+}

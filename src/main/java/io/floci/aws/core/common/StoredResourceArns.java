@@ -212,6 +212,24 @@ public interface StoredResourceArns {
     }
 
     /**
+     * What the caller's resource a request names as {@code value} in {@code source} gives the one the request makes
+     * from it, for {@code member}, a member the request leaves out (the {@code Engine} of the DB instance restored from
+     * the snapshot a {@code DBSnapshotIdentifier} names, a snapshot's own). Empty when there is no such resource, it
+     * records nothing for the member, or the members are not ones it reads.
+     */
+    default Optional<String> ofSource(String source, String value, String member, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * Whether what the request makes takes {@code member} from its source ({@link #ofSource}) whatever the request gives
+     * for it, as a DB instance has the {@code Engine} of the snapshot it is restored from.
+     */
+    default boolean sourceDecides(String member) {
+        return false;
+    }
+
+    /**
      * What the resource stored under {@code arn}, in the account and Region the ARN names, records in {@code member},
      * as botocore names that member of the type's record (a Redshift Serverless snapshot's {@code kmsKeyId}, the key
      * it is encrypted with); empty when the service holds no such resource, it records nothing there, or the member

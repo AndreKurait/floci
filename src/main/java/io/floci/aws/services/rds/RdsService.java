@@ -2131,11 +2131,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (isBlank(clusterSnapshotId)) {
             DbSnapshot snapshot = findSnapshotForScope(currentAccountId(), effectiveRegion, snapshotId);
             // One that isn't there is the restore's to refuse.
-            source = snapshot == null || snapshot.getEngine() == null ? engine : snapshot.getEngine().name();
+            source = snapshot == null || snapshot.getEngine() == null ? engine : engineName(snapshot);
         } else {
-            DbClusterSnapshot snapshot = requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion);
-            source = isBlank(snapshot.getEngineIdentifier()) ? snapshot.getEngine().name()
-                    : snapshot.getEngineIdentifier();
+            source = engineName(requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion));
         }
         String asked = engine.trim();
         if (!asked.equalsIgnoreCase(source)
@@ -2143,6 +2141,41 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterCombination", "Requested DBSnapshot and Engine are incompatible.",
                     400);
         }
+    }
+
+    /** The engine and the class, null where it has none, that a DB instance made from another resource takes from it. */
+    public record InstanceSource(String engine, String instanceClass) {}
+
+    /**
+     * What a restored DB instance or a read replica takes from the source its request names as {@code value} in
+     * {@code member}, found as the request finds it; empty for one it does not find.
+     */
+    public Optional<InstanceSource> instanceSource(String member, String value, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        try {
+            return switch (member) {
+                case "DBSnapshotIdentifier" ->
+                        Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, value))
+                                .map(snapshot -> new InstanceSource(engineName(snapshot),
+                                        snapshot.getDbInstanceClass()));
+                case "DBClusterSnapshotIdentifier" -> Optional.of(new InstanceSource(
+                        engineName(requireNamedClusterSnapshot(value, effectiveRegion)), null));
+                case "SourceDBInstanceIdentifier" -> Optional.of(
+                        instanceSource(resolveReadReplicaSource(value, effectiveRegion)));
+                case "SourceDbiResourceId" -> Optional.of(instanceSource(
+                        resolvePointInTimeSource(null, value, null, effectiveRegion, Instant.now()).instance()));
+                case "SourceDBInstanceAutomatedBackupsArn" -> Optional.of(instanceSource(
+                        resolvePointInTimeSource(null, null, value, effectiveRegion, Instant.now()).instance()));
+                default -> Optional.empty();
+            };
+        } catch (AwsException notFound) {
+            // The request's handler refuses it as this lookup does.
+            return Optional.empty();
+        }
+    }
+
+    private static InstanceSource instanceSource(DbInstance source) {
+        return new InstanceSource(engineName(source), source.getDbInstanceClass());
     }
 
     /** RestoreDBInstanceFromDBSnapshot takes the snapshot of an instance or that of a cluster, not both. */
@@ -2227,7 +2260,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue", "TargetDBInstanceIdentifier is required.", 400);
         }
         Instant now = Instant.now();
-        PointInTimeSource pointInTimeSource = resolvePointInTimeSource(request, effectiveRegion, now);
+        PointInTimeSource pointInTimeSource = pointInTimeSource(request, effectiveRegion, now);
         DbInstance source = pointInTimeSource.instance();
         String sourceId = source.getDbInstanceIdentifier();
         if (source.getDbClusterIdentifier() != null && !source.getDbClusterIdentifier().isBlank()) {
@@ -2345,11 +2378,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * DbiResourceId; a deleted one by the DbiResourceId or ARN of the automated backup it kept. A
      * replicated backup's ARN names its live source in the source Region.
      */
-    private synchronized PointInTimeSource resolvePointInTimeSource(PointInTimeRestoreRequest request,
-                                                                    String region, Instant now) {
-        String byId = request.sourceDbInstanceIdentifier();
-        String byResourceId = request.sourceDbiResourceId();
-        String byBackupsArn = request.sourceDbInstanceAutomatedBackupsArn();
+    private synchronized PointInTimeSource resolvePointInTimeSource(String byId, String byResourceId,
+                                                                    String byBackupsArn, String region, Instant now) {
         int named = (isBlank(byId) ? 0 : 1) + (isBlank(byResourceId) ? 0 : 1) + (isBlank(byBackupsArn) ? 0 : 1);
         if (named != 1) {
             throw new AwsException("InvalidParameterCombination",
@@ -2388,6 +2418,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                     .orElse(null)
                             : null);
         };
+    }
+
+    private PointInTimeSource pointInTimeSource(PointInTimeRestoreRequest request, String region, Instant now) {
+        return resolvePointInTimeSource(request.sourceDbInstanceIdentifier(), request.sourceDbiResourceId(),
+                request.sourceDbInstanceAutomatedBackupsArn(), region, now);
     }
 
     private static PointInTimeSource livePointInTimeSource(DbInstance instance, Instant now) {
@@ -15851,6 +15886,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static String engineName(DbCluster cluster) {
         return !isBlank(cluster.getEngineIdentifier()) ? cluster.getEngineIdentifier()
                 : cluster.getEngine() != null ? cluster.getEngine().name() : null;
+    }
+
+    private static String engineName(DbSnapshot snapshot) {
+        return snapshot.getEngine() != null ? snapshot.getEngine().name() : null;
+    }
+
+    private static String engineName(DbClusterSnapshot snapshot) {
+        return !isBlank(snapshot.getEngineIdentifier()) ? snapshot.getEngineIdentifier()
+                : snapshot.getEngine() != null ? snapshot.getEngine().name() : null;
     }
 
     private static String engineName(DbInstance instance) {
