@@ -1553,7 +1553,8 @@ class ElbV2DedicatedListenerSocketTest {
             try (Socket client = new Socket(InetAddress.getLoopbackAddress(), port); Socket target = targets.accept()) {
                 target.setSoTimeout(10_000);
                 Thread.ofVirtual().start(() -> sendAll(client, idle));
-                Thread.sleep(idle ? 2500 : 500);
+                // Nothing here shows when the idle timer fired, and reading too early keeps the connection alive.
+                Thread.sleep(idle ? 6000 : 500);
                 if (!idle) {
                     removeRuntime(plane, selected.getListenerArn(), sharedPort);
                 }
