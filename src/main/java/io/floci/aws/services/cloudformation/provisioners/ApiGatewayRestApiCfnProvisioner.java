@@ -1447,8 +1447,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put("resourceId", resourceId);
             snapshot.put("httpMethod", httpMethod);
             if (live != null) {
+                ctx.requireOverwrite(r, props, changedOutside(live, props, ctx));
                 snapshot.set("method", objectMapper.valueToTree(live));
             } else {
+                ctx.requireCreate(r, props);
                 // The method from the previous provision is gone; this update owns its replacement.
                 snapshot.put("created", true);
             }
@@ -1467,6 +1469,19 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String made = methodPhysicalId(apiId, resourceId, httpMethod);
         CfnRollback.guarded(r, ctx, true, () -> deleteMethodPut(r, made, ctx.region(), apiId, resourceId, httpMethod),
                 () -> { }, () -> applyMethod(r, props, ctx, apiId, resourceId, httpMethod));
+    }
+
+    /** What {@code live} has of the properties that condition keys read, where {@link #applyMethod} gives it another. */
+    private ObjectNode changedOutside(MethodConfig live, JsonNode props, ProvisionContext ctx) {
+        ObjectNode held = objectMapper.createObjectNode();
+        String type = Objects.requireNonNullElse(live.getAuthorizationType(), "NONE");
+        if (!type.equals(ctx.resolveOrDefault(props, "AuthorizationType", "NONE"))) {
+            held.put("AuthorizationType", type);
+        }
+        if (live.isApiKeyRequired() != Boolean.parseBoolean(ctx.resolveOrDefault(props, "ApiKeyRequired", "false"))) {
+            held.put("ApiKeyRequired", live.isApiKeyRequired());
+        }
+        return held;
     }
 
     /** Deletes the method {@code r} put under {@code physicalId}; nothing, when the put did not happen. */

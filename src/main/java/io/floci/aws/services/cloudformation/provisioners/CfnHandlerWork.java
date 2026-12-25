@@ -356,6 +356,32 @@ public final class CfnHandlerWork {
     }
 
     /**
+     * Requires what an update needs that writes the resource whole, for what it was given outside the stack: the
+     * template says nothing of that, so {@link #require} takes it as left as it is. The rollback puts it back.
+     *
+     * @param held what the resource has of the properties that a condition key reads, where the update gives another
+     */
+    void requireOverwrite(StackResource resource, JsonNode properties, ObjectNode held, ProvisionContext ctx) {
+        String type = resource.getResourceType();
+        if (held.isEmpty() || !asks(type)) {
+            return;
+        }
+        Function<String, JsonNode> given = name -> value(properties.path(name), ctx.engine());
+        CfnUpdatedValues updated = new CfnUpdatedValues(held::get, given, false);
+        Map<String, List<Grant>> writes = new LinkedHashMap<>();
+        held.properties().forEach(property -> writes.put(property.getKey(),
+                CfnPropertyValues.change(property.getValue(), given.apply(property.getKey()))));
+        handlers.requireWritten(type, writes, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+                resource.getAttributes(), updated, ctx.region());
+        String undone = updated.undo(type);
+        if (undone != null) {
+            String recorded = resource.getAttributes().getOrDefault(VALUES_ATTR, "{}");
+            resource.getAttributes().put(VALUES_ATTR, ((ObjectNode) JacksonConfig.jsonMapper().readTree(recorded))
+                    .setAll((ObjectNode) JacksonConfig.jsonMapper().readTree(undone)).toString());
+        }
+    }
+
+    /**
      * Requires what importing a definition needs by what it makes, as one of {@code requests}. An update that changes
      * something else imports the one the resource has again, which needs nothing.
      *

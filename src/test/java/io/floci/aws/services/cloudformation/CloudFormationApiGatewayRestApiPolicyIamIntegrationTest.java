@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.AuthorizationType;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -63,6 +64,11 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
             {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "%s", "ProtocolType": "HTTP"}} \
             | {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": {"Ref": "Api"}, "RouteKey": "GET /"%s}}
             """;
+
+    private static final String PUT = "," + statement("Allow", "apigateway:PUT", "*");
+    private static final String OPENS_NOTHING = """
+            ,{"Effect": "Deny", "Action": "apigateway:*", "Resource": "*",
+             "Condition": {"StringEquals": {"apigateway:Request/RouteAuthorizationType": "NONE"}}}""";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -227,6 +233,76 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
             assertEquals(AuthorizationType.NONE, http.getRoute(request -> request.apiId(apiId).routeId(routeId))
                     .authorizationType());
         }
+    }
+
+    /** PutMethod writes a method whole, so it is asked for with what it changes of one changed or deleted outside. */
+    @ParameterizedTest
+    @CsvSource({"AWS_IAM, false", "AWS_IAM, true", ", false"})
+    void aMethodChangedOutsideTheStackIsOpenedOnlyByWhoMayMakeOneOpen(String outside, boolean blank) {
+        String type = blank ? ", \"AuthorizationType\": \"\"" : "";
+        String named = method(type + ", \"OperationName\": \"get\"");
+        root.createStack(request -> request.stackName(name).templateBody(method(type)));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        String apiId = physicalId("Api");
+        putOutside(apiId, outside);
+
+        allow(STACKS + PUT + OPENS_NOTHING);
+        CfnStackWaits.updateStack(caller, name, named, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(outside, type(apiId));
+
+        allow(STACKS + PUT);
+        CfnStackWaits.updateStack(caller, name, named, "UPDATE_COMPLETE");
+        assertEquals("NONE", type(apiId));
+    }
+
+    /** A rollback puts back what the method had, which is not what the template before said. */
+    @Test
+    void aMethodOpenedOutsideTheStackIsPutBackOnlyByWhoMayMakeOneOpen() {
+        String signed = ", \"AuthorizationType\": \"AWS_IAM\"";
+        root.createStack(request -> request.stackName(name).templateBody(method(signed)));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        String apiId = physicalId("Api");
+        putOutside(apiId, "NONE");
+        String failing = method(signed + ", \"OperationName\": \"get\"").replace("{\"Resources\": {", """
+                {"Resources": {"Late": {"Type": "AWS::ApiGateway::Method", "DependsOn": "Route", "Properties": {
+                 "RestApiId": {"Ref": "Api"}, "HttpMethod": "POST", "ResourceId": "missing",
+                 "AuthorizationType": "AWS_IAM"}}, """);
+
+        allow(STACKS + PUT);
+        CfnStackWaits.updateStack(caller, name, failing, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("NONE", type(apiId));
+
+        allow(STACKS + PUT + OPENS_NOTHING);
+        CfnStackWaits.updateStack(caller, name, failing, "UPDATE_ROLLBACK_FAILED");
+        assertEquals("AWS_IAM", type(apiId));
+    }
+
+    private String method(String properties) {
+        String[] resources = ROUTES.lines().findFirst().orElseThrow().split("\\|");
+        return openOrSigned(resources[0], resources[1], properties);
+    }
+
+    /** Deletes the API's method and makes it again with {@code type}, or not at all for null. */
+    private void putOutside(String apiId, String type) {
+        String resourceId = rootResource(apiId);
+        gateway.deleteMethod(request -> request.restApiId(apiId).resourceId(resourceId).httpMethod("GET"));
+        if (type != null) {
+            gateway.putMethod(request -> request.restApiId(apiId).resourceId(resourceId).httpMethod("GET")
+                    .authorizationType(type));
+        }
+    }
+
+    private String type(String apiId) {
+        try {
+            return gateway.getMethod(request -> request.restApiId(apiId).resourceId(rootResource(apiId))
+                    .httpMethod("GET")).authorizationType();
+        } catch (NotFoundException e) {
+            return null;
+        }
+    }
+
+    private String rootResource(String apiId) {
+        return gateway.getResources(request -> request.restApiId(apiId)).items().getFirst().id();
     }
 
     private String physicalId(String logicalId) {

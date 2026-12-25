@@ -1366,8 +1366,10 @@ A `PutMethod` or `CreateRoute` without an `authorizationType` holds `RouteAuthor
 of the same page refuses a route that has no authorization. A stack's API is checked the same way, and one with an
 OpenAPI definition with what that makes too. An update that takes the `AuthorizationType` of a method or a route away,
 or leaves it blank, holds the key as `NONE` too, and one that leaves it as it is may be made whatever type it is. A
-route whose template has no type is given `NONE` by an update, so one that was given another outside the stack is
-checked with that.
+route or a method whose template has no type is given `NONE` by an update, so one that was given another outside the
+stack is checked with that. The same goes for a method's `ApiKeyRequired`, where the template has a value for it. An
+update that finds the method gone makes it again, which is checked as a create, and a rollback that puts back a type
+the method was given outside the stack is checked with that type.
 
 An import or a reimport is checked with what its OpenAPI definition makes. The keys the
 [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html)
