@@ -1,10 +1,12 @@
 package io.floci.aws.services.elbv2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.PortBinding;
 import com.github.dockerjava.api.model.Ports;
@@ -72,6 +74,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -105,6 +108,8 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
     private static final int FLOCI_PORT = 4566;
     /** Where a target answers with the address it was called from. */
     private static final String CALLER = "/cgi-bin/caller";
+    /** curl's exit codes for an end of the stream and a reset. A target that keeps silent gives 28, its time limit. */
+    private static final Set<Long> ENDED_WITHOUT_AN_ANSWER = Set.of(52L, 56L);
 
     private final List<Runnable> cleanup = new ArrayList<>();
     private final String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -304,6 +309,26 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(from(own + "/32")));
         assertEquals(own + " at " + node, answer(caller, url));
         awaitHealthy(balancers, targets);
+
+        // At this port of the target no program listens.
+        ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(fromVpc(8081)));
+        balancers.deregisterTargets(r -> r.targetGroupArn(targets).targets(t -> t.id(server.id()).port(8080)));
+        balancers.registerTargets(r -> r.targetGroupArn(targets).targets(t -> t.id(server.id()).port(8081)));
+        ContainerExec.Result refused = get(caller, url);
+        assertTrue(ENDED_WITHOUT_AN_ANSWER.contains(refused.exitCode()), "refused at once: " + refused.summary());
+        await("Floci's word on the target that refused").atMost(Duration.ofSeconds(10)).until(() -> flociLog()
+                .contains("could not connect to its target " + address + ":8081 (caller's address path)"));
+    }
+
+    private String flociLog() throws InterruptedException {
+        StringBuilder log = new StringBuilder();
+        docker.logContainerCmd(floci).withStdOut(true).withStdErr(true).exec(new ResultCallback.Adapter<Frame>() {
+            @Override
+            public void onNext(Frame frame) {
+                log.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
+            }
+        }).awaitCompletion(20, TimeUnit.SECONDS);
+        return log.toString();
     }
 
     /**
