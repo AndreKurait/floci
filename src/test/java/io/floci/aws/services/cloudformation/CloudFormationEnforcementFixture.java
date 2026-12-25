@@ -174,4 +174,13 @@ abstract class CloudFormationEnforcementFixture {
         assertThat(reason, containsString("is not authorized to perform: " + action));
         assertThat(reason, containsString(part));
     }
+
+    /** As {@link #assertCreateRefused}, for a resource made before {@code action}, which its caller may not delete. */
+    void assertCreateRefusedAndKept(Map<String, String> caller, String template, String action, String delete) {
+        createAs(caller, template, null);
+        assertEquals("ROLLBACK_FAILED", terminal());
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + delete));
+    }
 }

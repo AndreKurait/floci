@@ -110,11 +110,17 @@ class CloudFormationKmsReplicaKeyIntegrationTest extends CloudFormationEnforceme
     void aReplicaIsMadeDisabledOnlyByWhoMayDisableIt() {
         JsonPath primary = primary();
         String disabled = "\"Enabled\":false";
+        String delete = "kms:ScheduleKeyDeletion";
 
-        assertCreateRefused(caller(STACKS_ONLY, REPLICATE), template(primary, "first", disabled, ""),
+        assertCreateRefused(caller(STACKS_ONLY, REPLICATE, allow(delete)), template(primary, "first", disabled, ""),
                 "kms:DisableKey", "kms:DisableKey");
         assertEquals("PendingDeletion",
                 key(primary.getString("KeyMetadata.KeyId")).getString("KeyMetadata.KeyState"));
+        deleteStack(root);
+        JsonPath kept = primary();
+        assertCreateRefusedAndKept(caller(STACKS_ONLY, REPLICATE), template(kept, "first", disabled, ""),
+                "kms:DisableKey", delete);
+        assertEquals("Enabled", key(kept.getString("KeyMetadata.KeyId")).getString("KeyMetadata.KeyState"));
         deleteStack(root);
 
         deploy("CreateStack", caller(STACKS_ONLY, REPLICATE, allow("kms:DisableKey")),
