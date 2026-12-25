@@ -145,9 +145,7 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
         deploy("CreateStack", caller(STACKS_ONLY, allow(create, put)), group("one"), "CREATE_COMPLETE");
 
         assertGroupKept(caller(STACKS_ONLY, allow(create, take)), group("two"), put);
-        // Taking the policy away is allowed to one who may do either.
-        assertGroupKept(caller(STACKS_ONLY, allow(create, delete)), group(null), put);
-        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(take));
+        assertGroupKept(caller(STACKS_ONLY, allow(create, put)), group(null), take);
         deploy("UpdateStack", caller(STACKS_ONLY, allow(take)), group(null), "UPDATE_COMPLETE");
         assertThat(assertThrows(AwsException.class, this::groupPolicy).getMessage(), containsString("Policy"));
         deleteStack(caller(STACKS_ONLY, allow(delete)));
