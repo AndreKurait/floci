@@ -54,6 +54,35 @@ class FisCloudFormationIamIntegrationTest {
     }
 
     @Test
+    void aRollbackGivesBackAnActionOnlyForWhoMayUseIt() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String all = statement("Allow", "*", "*") + "," + statement("Deny", "fis:UpdateExperimentTemplate",
+                    "arn:aws:fis:*:*:action/aws:ec2:%s-instances");
+            String stack = uniqueName("fis-");
+            CfnStackWaits.createStack(owner, stack, template("terminate-instances"), "CREATE_COMPLETE");
+
+            EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks",
+                    policyOf(all.formatted("terminate")));
+            String failing = template("stop-instances").replace("}}}}}}}",
+                    "}}}}}" + CfnStackWaits.failingResourceAfter("Template") + "}}");
+            CfnStackWaits.updateStack(caller, stack, failing, "UPDATE_ROLLBACK_FAILED");
+            assertThat(owner.describeStackEvents(request -> request.stackName(stack)).toString(),
+                    containsString("is not authorized to perform: fis:UpdateExperimentTemplate"));
+
+            EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks", policyOf(all.formatted("stop")));
+            caller.continueUpdateRollback(request -> request.stackName(stack));
+            CfnStackWaits.awaitStatus(owner, stack, "UPDATE_ROLLBACK_COMPLETE");
+            CfnStackWaits.deleteStack(owner, stack);
+        }
+    }
+
+    @Test
     void whoMayUseSomeActionsAloneMakesAndChangesATemplateOfThem() {
         String iam = auth(ACCOUNT, "iam");
         String user = uniqueName("cfn-");

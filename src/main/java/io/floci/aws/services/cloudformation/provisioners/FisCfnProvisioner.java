@@ -25,6 +25,7 @@ public class FisCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String TARGET_ACCOUNT = "AWS::FIS::TargetAccountConfiguration";
     private static final String SEPARATOR = "|";
     private static final String OPTIONS = "experimentOptions";
+    private static final String UPDATE_TEMPLATE = "fis:UpdateExperimentTemplate";
     /** The maps of a target and of an action, whose keys the template chooses. */
     private static final ApiShapeConverter.Rules API_NAMES = new ApiShapeConverter.Rules(
             Map.of("ExperimentReportS3Configuration", "s3Configuration"),
@@ -84,7 +85,8 @@ public class FisCfnProvisioner extends InPlaceCfnLifecycle {
                 options.remove("accountTargeting");
             }
             String id = r.getPhysicalId();
-            ctx.requireCall(r, "fis:UpdateExperimentTemplate", request.deepCopy().put("id", id));
+            ctx.requireUpdateCall(r, UPDATE_TEMPLATE, request.deepCopy().put("id", id));
+            ctx.undoneBy(r, UPDATE_TEMPLATE, stored(id, region));
             change(r, arn(id, region), tags, ctx, () -> fis.updateExperimentTemplate(region, id, request));
         }
         r.getAttributes().put("Id", r.getPhysicalId());

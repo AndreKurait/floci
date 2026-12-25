@@ -66,7 +66,7 @@ Regional, account-scoped limits mirror the default AWS FIS quotas for 500 experi
 
 ## CloudFormation
 
-A stack creates `AWS::FIS::ExperimentTemplate` and `AWS::FIS::TargetAccountConfiguration` with the checks of the API and changes them in place. As the [template page](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-fis-experimenttemplate-experimenttemplateexperimentoptions.html) says, another `AccountTargeting` replaces the template. A `LogConfiguration`, an `ExperimentReportConfiguration` or an `EmptyTargetResolutionMode` that a template drops stays, as in `UpdateExperimentTemplate`. With IAM enforcement on, the stack's caller needs `iam:PassRole` for the template's `RoleArn`, and `fis:CreateExperimentTemplate` or `fis:UpdateExperimentTemplate` on each action the template names, as for the direct calls.
+A stack creates `AWS::FIS::ExperimentTemplate` and `AWS::FIS::TargetAccountConfiguration` with the checks of the API and changes them in place. As the [template page](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-fis-experimenttemplate-experimenttemplateexperimentoptions.html) says, another `AccountTargeting` replaces the template. A `LogConfiguration`, an `ExperimentReportConfiguration` or an `EmptyTargetResolutionMode` that a template drops stays, as in `UpdateExperimentTemplate`. With IAM enforcement on, the stack's caller needs `iam:PassRole` for the template's `RoleArn`, and `fis:CreateExperimentTemplate` or `fis:UpdateExperimentTemplate` on each action the template names, as for the direct calls. The rollback of an update needs `fis:UpdateExperimentTemplate` on each action the template had before.
 
 ## Configuration
 
