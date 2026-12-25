@@ -8895,8 +8895,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /**
      * The context a forward access session's request is decided with: its caller's, as IAM holds it now. The legacy
      * key gets none, as it is let through unchecked everywhere, and an account's root its implicit allow, under its
-     * account's service control policies as anywhere. A caller IAM no longer holds, or whose session has ended since,
-     * is allowed nothing, rather than being taken for a credential with no policies to read.
+     * account's service control policies as anywhere. A caller IAM no longer holds, or whose key was deactivated or
+     * session has ended since, is allowed nothing, rather than being taken for a credential with no policies to read.
      */
     private CallerContext forwardedCallerContext(String callerAccessKeyId, Instant now) {
         if (SigV4RequestValidator.LEGACY_ACCESS_KEY_ID.equals(callerAccessKeyId)) {
@@ -8905,7 +8905,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (AccountResolver.isAccountId(callerAccessKeyId)) {
             return CallerContext.accountRoot();
         }
-        CallerContext caller = resolveCallerContext(callerAccessKeyId, now);
+        // An inactive key still resolves to its user's policies.
+        CallerContext caller = isInactiveAccessKey(callerAccessKeyId) ? null
+                : resolveCallerContext(callerAccessKeyId, now);
         return caller != null ? caller : CallerContext.of(List.of());
     }
 

@@ -7,6 +7,8 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.testing.ManualClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -70,12 +72,26 @@ class ForwardAccessSessionTest {
         assertTrue(iam.isKnownAccessKey(session.accessKeyId()));
     }
 
-    @Test
-    void aCallerIamNoLongerHoldsIsAllowedNothingRatherThanNotChecked() {
-        AccessKey key = user("bob", READS_DATA);
-        IamService.ForwardAccessCredentials session = mint(key.getAccessKeyId());
+    /** How the key of the caller a session was minted for ends while the session lives. */
+    private enum Ending {
+        DELETED, DEACTIVATED, EXPIRED
+    }
 
-        iam.deleteAccessKey("bob", key.getAccessKeyId());
+    @ParameterizedTest
+    @EnumSource(Ending.class)
+    void aCallerWhoseKeyEndsMeanwhileIsAllowedNothingRatherThanNotChecked(Ending ending) {
+        String caller = ending == Ending.EXPIRED ? "ASIAENDINGCALLER0001" : user("bob", READS_DATA).getAccessKeyId();
+        if (ending == Ending.EXPIRED) {
+            iam.registerSessionForAccount(ACCOUNT, caller, "secret", "token", "arn:aws:iam::000000000000:role/R",
+                    START.plusSeconds(60), null);
+        }
+        IamService.ForwardAccessCredentials session = mint(caller);
+
+        switch (ending) {
+            case DELETED -> iam.deleteAccessKey("bob", caller);
+            case DEACTIVATED -> iam.updateAccessKey("bob", caller, "Inactive");
+            case EXPIRED -> clock.advance(Duration.ofMinutes(2));
+        }
 
         CallerContext forwarded = iam.resolveCallerContext(session.accessKeyId());
         assertNotNull(forwarded);
