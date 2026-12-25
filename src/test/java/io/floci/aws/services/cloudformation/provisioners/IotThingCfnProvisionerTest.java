@@ -21,6 +21,7 @@ import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisione
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -183,25 +184,27 @@ class IotThingCfnProvisionerTest {
         assertEquals("sensor-1", r.getPhysicalId());
     }
 
+    // Catches: CreateThing answers with a thing of the same attributes, which the stack then deleted as its own.
     @Test
-    void thingRenameRollbackPreservesAnExistingTargetThing() {
+    void aThingOfTheSameNameIsLeftAloneByACreateAndARename() {
         Map<String, String> attributes = Map.of("Model", "M2");
-        Thing existing = thing("sensor-2", attributes);
-        when(iot.describeThing("sensor-2", REGION)).thenReturn(existing);
-        when(iot.createThing("sensor-2", attributes, REGION)).thenReturn(existing);
-        StackResource r = resource(TYPE, "Sensor");
-        r.setPhysicalId("sensor-1");
-        r.getAttributes().putAll(Map.of("Arn", ARN, "Id", THING_ID));
+        when(iot.describeThing("sensor-2", REGION)).thenReturn(thing("sensor-2", attributes));
+        StackResource created = resource(TYPE, "Sensor");
+        StackResource renamed = resource(TYPE, "Sensor");
+        renamed.setPhysicalId("sensor-1");
 
-        provisioner.provision(r, props("sensor-2", attributes), ctx("sensor-1", props("sensor-1", null)));
-        assertEquals("sensor-2", r.getPhysicalId());
-        boolean rolledBack = provisioner.rollbackUpdate(r);
+        AwsException create = assertThrows(AwsException.class,
+                () -> provisioner.provision(created, props("sensor-2", attributes), ctx()));
+        AwsException rename = assertThrows(AwsException.class, () -> provisioner.provision(renamed,
+                props("sensor-2", attributes), ctx("sensor-1", props("sensor-1", null))));
 
         assertAll(
-                () -> verify(iot, never()).deleteThing("sensor-2", REGION),
-                () -> assertTrue(rolledBack),
-                () -> assertEquals("sensor-1", r.getPhysicalId()),
-                () -> assertEquals(Map.of("Arn", ARN, "Id", THING_ID), r.getAttributes()));
+                () -> assertEquals("Resource of type 'AWS::IoT::Thing' with identifier 'sensor-2' already exists.",
+                        create.getMessage()),
+                () -> assertEquals(create.getMessage(), rename.getMessage()),
+                () -> assertNull(created.getPhysicalId()),
+                () -> assertEquals("sensor-1", renamed.getPhysicalId()),
+                () -> verify(iot, never()).createThing(any(), any(), any()));
     }
 
     @Test

@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.Subscription;
@@ -275,6 +276,23 @@ class CloudFormationTakenNameIntegrationTest {
             }
         }
         throw new AssertionError("No statement " + sid + " in " + policy);
+    }
+
+    /** IoT itself hands the thing back to a create that asks for the attributes it has. */
+    @ParameterizedTest
+    @ValueSource(strings = {"outside", "mine"})
+    void aThingIsLeftAloneWhateverItsAttributes(String owner) {
+        String name = stack.name();
+        IotClient iot = stack.client(IotClient.builder());
+        iot.createThing(r -> r.thingName(name).attributePayload(a -> a.attributes(Map.of("owner", "outside"))));
+        try {
+            assertLeftAlone("AWS::IoT::Thing", "ThingName", """
+                    "AttributePayload": {"Attributes": {"owner": "%s"}}
+                    """.formatted(owner), "Resource of type 'AWS::IoT::Thing' with identifier '" + name
+                            + "' already exists.", () -> iot.describeThing(r -> r.thingName(name)).toString());
+        } finally {
+            iot.deleteThing(r -> r.thingName(name));
+        }
     }
 
     /**

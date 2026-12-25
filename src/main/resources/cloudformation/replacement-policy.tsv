@@ -388,7 +388,7 @@ AWS::IoT::Policy	provisioner
 AWS::IoT::PolicyPrincipalAttachment	engine
 AWS::IoT::SoftwarePackage	engine
 AWS::IoT::SoftwarePackageVersion	engine
-AWS::IoT::Thing	own:Rollback preserves a thing that already existed when CreateThing returned it.
+AWS::IoT::Thing	own:A changed name decides replacement; the three IoT types of the provisioner record theirs.
 AWS::IoT::ThingGroup	engine
 AWS::IoT::ThingPrincipalAttachment	engine
 AWS::IoT::ThingType	engine

@@ -112,18 +112,20 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         boolean sameThing = ctx.isUpdate() && !change.replaces();
         Thing thing;
-        boolean replacementCreated = false;
         if (sameThing) {
             thing = iotService.updateThing(name, attributes, null, region);
         } else {
-            replacementCreated = !thingExists(name, region);
             ctx.requireCreate(r, props);
+            // CreateThing answers with a thing of the same attributes, which this resource did not make.
+            if (thingExists(name, region)) {
+                throw CfnExceptions.alreadyExists(THING, name);
+            }
             thing = iotService.createThing(name, attributes, region);
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", thing.getThingArn());
         r.getAttributes().put("Id", thing.getThingId());
-        return new ProvisionResult(change.replaces(), replacementCreated);
+        return new ProvisionResult(change.replaces(), true);
     }
 
     private boolean thingExists(String name, String region) {
