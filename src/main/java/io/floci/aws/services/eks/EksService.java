@@ -106,6 +106,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1409,11 +1410,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 named.region(), named.resourceId()));
     }
 
-    /** The VPC of {@code accountId}'s cluster {@code name} in {@code region}; one that is not there cannot be told. */
+    /**
+     * The VPC of {@code accountId}'s cluster {@code name} in {@code region}, where its pods are in the cluster security
+     * group; one that is not there cannot be told.
+     */
     public ContainerVpcSource.Told vpcOfCluster(String accountId, String region, String name) {
         return findAuthenticationCluster(accountId, region, name).map(Cluster::getResourcesVpcConfig)
                 .map(vpc -> ContainerVpcSource.Told.of(subnetVpcs, accountId, region, vpc.getVpcId(),
-                        vpc.getSubnetIds()))
+                        vpc.getSubnetIds(), Collections.singleton(vpc.getClusterSecurityGroupId())))
                 .orElse(ContainerVpcSource.Told.UNKNOWN);
     }
 

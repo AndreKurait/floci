@@ -242,6 +242,28 @@ present with default settings. A settings deletion failure stops parent deletion
 lifetimes and stale-writer checks prevent old settings from returning after name reuse.
 
 
+### VPC condition keys under IAM enforcement
+
+With [IAM enforcement](iam.md#resource-based-policies) on, `CreateFunction` and `UpdateFunctionConfiguration` take
+`lambda:VpcIds`, `lambda:SubnetIds` and `lambda:SecurityGroupIds` from the request's `VpcConfig`:
+
+- `lambda:SubnetIds` and `lambda:SecurityGroupIds` are the subnets and security groups the request names. A request
+  naming no VPC configuration, or one naming none of either, has no such key.
+- `lambda:VpcIds` holds the VPC of each subnet the request names, as the caller sees them: a subnet another account
+  shares with the caller counts, and subnets in two VPCs hold both. The Lambda guide's
+  [VPC condition keys](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html#vpc-conditions) says the
+  VPC ID is retrieved from those subnets and security groups.
+- A subnet that does not exist counts as one in no VPC; the call is refused for it in any case. Its ID is the value
+  beside the known VPCs: a deny on a known subnet's VPC refuses the create, and an allow that names VPCs with
+  `ForAllValues` refuses it. A deny on another VPC, an allow with `StringNotEquals` and a deny with `Null` `"true"`
+  still pass IAM, and the handler then answers with a 400, so nothing is made. The guide does not describe this; it is
+  Floci's choice.
+- The guide does not describe two cases, and Floci's reading of them is this. An `UpdateFunctionConfiguration` that
+  names no VPC configuration carries the VPC the function is stored in, for a function already in a VPC; the guide's
+  tip allows such an update. A VPC configuration that names no subnet (a detach) carries no `lambda:VpcIds`, so a
+  deny that requires one refuses it.
+- A stack reads these keys from its function's `VpcConfig` as a direct request does.
+
 ### Function policies under IAM enforcement
 
 With [IAM enforcement](iam.md#resource-based-policies) on, the statements `AddPermission` adds take

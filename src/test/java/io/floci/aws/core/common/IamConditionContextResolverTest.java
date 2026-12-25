@@ -1250,6 +1250,7 @@ class IamConditionContextResolverTest {
         when(uriInfo.getPath()).thenReturn(URI.create(path).getPath());
         when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost:4566" + path));
         when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost:4566/"));
+        when(uriInfo.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(containerRequest.getProperty("floci.bufferedJsonBody"))
                 .thenReturn(body.isEmpty() ? null : mapper.readTree(body));
@@ -1861,10 +1862,11 @@ class IamConditionContextResolverTest {
     }
 
     @Test
-    void resolveReturnsNullForUnsupportedServiceOrAction() {
+    void resolveReturnsNullForUnsupportedServiceOrAction() throws Exception {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
 
-        assertNull(resolver.resolve("lambda", "lambda:InvokeFunction", containerRequest));
+        assertNull(resolver.resolve("lambda", "lambda:InvokeFunction",
+                webRequest("POST", "/2015-03-31/functions/app/invocations", "")));
         // s3:DeleteObject is unsupported on purpose: real AWS gives it no object-tag keys, so a
         // delete conditioned on s3:ExistingObjectTag is denied.
         assertNull(resolver.resolve("s3", "s3:DeleteObject", containerRequest));
@@ -3767,11 +3769,13 @@ class IamConditionContextResolverTest {
 
         Map<String, List<String>> conditions = resolver.requestPartConditions("dynamodb:TransactGetItems",
                 "dynamodb:GetItem", json("""
-                        {"TableName":"FgacTable","Key":{"PK":{"S":"USER_alice"}}}"""), "eu-west-1");
+                        {"TableName":"FgacTable","Key":{"PK":{"S":"USER_alice"}}}"""), json("""
+                        {"ReturnConsumedCapacity":"TOTAL"}"""), "eu-west-1");
 
         assertEquals("us-east-1", requestContext.getRegion());
         assertEquals(List.of("USER_alice"), conditions.get("dynamodb:LeadingKeys"));
         assertEquals(List.of("TransactGetItems"), conditions.get("dynamodb:EnclosingOperation"));
+        assertEquals(List.of("TOTAL"), conditions.get("dynamodb:ReturnConsumedCapacity"));
         assertEquals(List.of("PK"), conditions.get("dynamodb:Attributes"));
     }
 
@@ -3779,14 +3783,25 @@ class IamConditionContextResolverTest {
     void sharedTransactionChecksKeepEachItemsResolvedLeadingKeyAndReturnMode() {
         when(dynamoDbService.findTable("FgacTable", "eu-west-1")).thenReturn(Optional.of(fgacTable()));
         String operation = "dynamodb:TransactWriteItems";
-        List<RequestChecks.Check> checks = RequestChecks.of(operation, json("""
+        JsonNode request = json("""
                 {"TransactItems":[
                   {"Delete":{"TableName":"FgacTable","Key":{"PK":{"S":"USER_alice"}},
                              "ReturnValuesOnConditionCheckFailure":"ALL_OLD"}},
                   {"Delete":{"TableName":"FgacTable","Key":{"PK":{"S":"USER_bob"}},
-                             "ReturnValuesOnConditionCheckFailure":"NONE"}}]}"""),
+                             "ReturnValuesOnConditionCheckFailure":"NONE"}}]}""");
+        List<RequestChecks.Check> checks = RequestChecks.of(operation, request,
                 "aws", "eu-west-1", "123456789012", null, new PassedRoleLookups(null, List.of()),
-                (action, part) -> resolver.requestPartConditions(operation, action, part, "eu-west-1"));
+                new RequestChecks.ContextReader() {
+                    @Override
+                    public Map<String, List<String>> read(String action, JsonNode part) {
+                        return resolver.requestPartConditions(operation, action, part, request, "eu-west-1");
+                    }
+
+                    @Override
+                    public Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources) {
+                        return Map.of();
+                    }
+                });
 
         assertEquals(2, checks.size());
         assertEquals(List.of(List.of("USER_alice"), List.of("USER_bob")),
@@ -3804,7 +3819,7 @@ class IamConditionContextResolverTest {
     void anUnknownTransactionTableKeepsEnclosingOperationWithoutInventingLeadingKeys() {
         Map<String, List<String>> conditions = resolver.requestPartConditions("dynamodb:TransactGetItems",
                 "dynamodb:GetItem", json("""
-                        {"TableName":"MissingTable","Key":{"PK":{"S":"USER_alice"}}}"""), "eu-west-1");
+                        {"TableName":"MissingTable","Key":{"PK":{"S":"USER_alice"}}}"""), json("{}"), "eu-west-1");
 
         assertEquals(List.of("TransactGetItems"), conditions.get("dynamodb:EnclosingOperation"));
         assertFalse(conditions.containsKey("dynamodb:LeadingKeys"));
@@ -3921,7 +3936,8 @@ class IamConditionContextResolverTest {
 
     /**
      * {@code dynamodb:ReturnConsumedCapacity} holds the {@code ReturnConsumedCapacity} an item operation names, as
-     * given, and is absent where it names none; a batch's is its every table's, and a transaction's is not its items'.
+     * given, and is absent where it names none; a batch's is its every table's, and a transaction's each of its items',
+     * which returns {@code NONE} on a failed condition where it asks for nothing.
      */
     @Test
     void returnConsumedCapacityIsTheMemberAsGivenAndAbsentWithout() {
@@ -3952,8 +3968,8 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> part = resolver.resolvePart("dynamodb", "dynamodb:PutItem",
                 "dynamodb:TransactWriteItems", transaction, body.path("TransactItems").path(0).path("Put"),
                 "us-east-1");
-        assertFalse(part.containsKey("dynamodb:ReturnConsumedCapacity"));
-        assertFalse(part.containsKey("dynamodb:ReturnValues"));
+        assertEquals(List.of("TOTAL"), part.get("dynamodb:ReturnConsumedCapacity"));
+        assertEquals(List.of("NONE"), part.get("dynamodb:ReturnValues"));
     }
 
     /**
@@ -4011,7 +4027,8 @@ class IamConditionContextResolverTest {
                 "arn:aws:dynamodb:us-east-1:111111111111:table/FgacTable", "us-east-1", "111111111111")
                 .getFirst().get("dynamodb:LeadingKeys"));
         assertEquals(List.of("USER_alice"), resolver.jsonPartConditions("dynamodb:PutItem",
-                "dynamodb:TransactWriteItems", json(item), "us-east-1", "111111111111").get("dynamodb:LeadingKeys"));
+                "dynamodb:TransactWriteItems", json(item), json("{\"TransactItems\":[]}"), "us-east-1",
+                "111111111111").get("dynamodb:LeadingKeys"));
     }
 
     /**

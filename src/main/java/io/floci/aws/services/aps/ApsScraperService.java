@@ -648,8 +648,8 @@ public class ApsScraperService {
      * created or updated (the user guide's "Permission to create or update a scraper and to validate the cluster"), a
      * filter the model does not allow or a cluster that misses one of its prerequisites. The guide documents no such
      * check of an OpenSearch domain. {@code exporters} and {@code configurationBlob} are the scraper's once the request
-     * applies: an update without exporters keeps the ones it has. One that could run is refused too, for now
-     * ({@link ScraperCollectorManager#exporterRefused}).
+     * applies: an update without exporters keeps the ones it has. A Kafka exporter that could run is refused too, for
+     * now ({@link ScraperCollectorManager#exporterRefused}).
      */
     private void requireRunnableExporter(String region, String exporters, String configurationBlob) {
         ManagedExporter exporter = ManagedExporter.of(exporters);
@@ -664,9 +664,12 @@ public class ApsScraperService {
                     + " scrape_configs job named " + exporter.kind().job() + " for the managed "
                     + exporter.kind().title() + " exporter.");
         }
-        // Last, so a request AWS refuses too is told AWS's reason. Floci's own: the exporter would reach its broker or
-        // domain node only over Floci's shared network, and collectors run on their VPC network alone.
-        throw ApsRequestShapes.validation(ScraperCollectorManager.exporterRefused(exporter.kind()), "OTHER");
+        // Last, so a request AWS refuses too is told AWS's reason. Floci's own: a Kafka exporter would reach its broker
+        // only over Floci's shared network, and collectors run on their VPC network alone.
+        Optional<String> notRun = ScraperCollectorManager.exporterRefused(exporter.kind());
+        if (notRun.isPresent()) {
+            throw ApsRequestShapes.validation(notRun.get(), "OTHER");
+        }
     }
 
     /** {@link #requireRunnableExporter}'s checks of the {@code kafka} exporter's filters and cluster. */

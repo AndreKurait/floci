@@ -83,7 +83,7 @@ class CloudWatchServiceQuotaTest {
         return service.getMetricData(List.of(
                 new MetricDataQuery("quota", null, "SERVICE_QUOTA(usage)", null, true),
                 new MetricDataQuery("usage", new MetricStat(namespace, name, dimensions, 60, "Sum", null),
-                        null, null, false)), bucket, bucket.plusSeconds(60), null, REGION);
+                        null, null, false)), bucket, bucket.plusSeconds(60), null, null, null, REGION).items();
     }
 
     @Test
@@ -110,7 +110,8 @@ class CloudWatchServiceQuotaTest {
         MetricDataResult utilization = service.getMetricData(List.of(
                 new MetricDataQuery("pct", null, "(m1/SERVICE_QUOTA(m1))*100", null, true),
                 new MetricDataQuery("m1", new MetricStat("AWS/Usage", "CallCount", PUT_METRIC_DATA, 60, "Sum", null),
-                        null, null, false)), bucket, bucket.plusSeconds(60), null, REGION).getFirst();
+                        null, null, false)), bucket, bucket.plusSeconds(60),
+                        null, null, null, REGION).items().getFirst();
         assertEquals(List.of(25.0), utilization.values());
     }
 

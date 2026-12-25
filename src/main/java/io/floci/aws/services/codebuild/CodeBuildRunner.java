@@ -368,7 +368,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                     .withPrivileged(privileged)
                     .withLogRotation()
                     .withLabels(buildLabels(buildId, region))
-                    .inVpcOf(accountId, region, vpcId(build), subnetIds(build));
+                    .inVpcOf(accountId, region, vpcId(build), subnetIds(build), securityGroupIds(build));
             // Its own address in 169.254.0.0/16, without which the container has no route to the
             // credentials endpoint's 169.254.170.2.
             if (credentials.linkLocalAddress() != null) {
@@ -594,8 +594,16 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     }
 
     private static List<String> subnetIds(Build build) {
-        return build.getVpcConfig() != null && build.getVpcConfig().get("subnets") instanceof List<?> subnets
-                ? subnets.stream().filter(String.class::isInstance).map(String.class::cast).toList() : List.of();
+        return vpcConfigIds(build, "subnets");
+    }
+
+    private static List<String> securityGroupIds(Build build) {
+        return vpcConfigIds(build, "securityGroupIds");
+    }
+
+    private static List<String> vpcConfigIds(Build build, String member) {
+        return build.getVpcConfig() != null && build.getVpcConfig().get(member) instanceof List<?> ids
+                ? ids.stream().filter(String.class::isInstance).map(String.class::cast).toList() : List.of();
     }
 
     /** A build container's labels: its resource identity, and the deployment and run that created it. */

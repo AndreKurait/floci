@@ -101,6 +101,19 @@ class ReplacementCleanupTest {
         verifyNoMoreInteractions(kms, flowLogs, ec2);
     }
 
+    // Catches: an entity of another type with the same name, which this resource never made, taken over as its own.
+    @Test
+    void onlyAnEntityOfItsOwnTypeIsTheResourcesToTakeBack() {
+        StackResource r = resource("orders");
+        assertFalse(ReplacementCleanup.owes(r, "orders-2"::equals));
+        ReplacementCleanup.recordOrphan(r, "orders-2", r.getResourceType(), "us-east-1");
+        ReplacementCleanup.recordOrphan(r, "orders-3", "AWS::S3::Bucket", "us-east-1");
+
+        assertTrue(ReplacementCleanup.owes(r, "orders-2"::equals));
+        assertFalse(ReplacementCleanup.owes(r, "orders-3"::equals));
+        assertFalse(ReplacementCleanup.owes(r, "orders"::equals));
+    }
+
     @Test
     void anOrphanIsNeverRetained() {
         StackResource r = resource("subnet-prior");

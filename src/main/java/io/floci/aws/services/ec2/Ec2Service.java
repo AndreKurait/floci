@@ -12677,6 +12677,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public PaginatedResult<DhcpOptions> describeDhcpOptions(String region, List<String> ids,
             List<Map.Entry<String, List<String>>> filters, int maxResults, String nextToken) {
+        return describeDhcpOptions(region, ids, filters, maxResults, nextToken, List.of());
+    }
+
+    private PaginatedResult<DhcpOptions> describeDhcpOptions(String region, List<String> ids,
+            List<Map.Entry<String, List<String>>> filters, int maxResults, String nextToken,
+            List<DhcpOptions> shared) {
         ensureDefaultResources(region);
         requireSupportedFilters(filterNames(filters), Set.of("dhcp-options-id", "owner-id", "key", "value",
                 "tag-key", "tag-value"));
@@ -12689,9 +12695,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         String afterId = decodeDhcpOptionsToken(nextToken);
         List<DhcpOptions> all = new ArrayList<>(dhcpOptions.scan(k -> k.startsWith(region + "::")));
+        all.addAll(shared);
         all.sort(Comparator.comparing(DhcpOptions::getDhcpOptionsId));
         for (String id : ids) {
-            getRequiredDhcpOptions(region, id);
+            if (shared.stream().noneMatch(options -> id.equals(options.getDhcpOptionsId()))) {
+                getRequiredDhcpOptions(region, id);
+            }
         }
         List<DhcpOptions> matching = all.stream()
                 .filter(options -> ids.isEmpty() || ids.contains(options.getDhcpOptionsId()))
@@ -15471,6 +15480,56 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeSubnets(region, subnetIds, List.of(), true);
     }
 
+    /**
+     * The VPC of each of {@code subnetIds} that {@link #describeSubnetsForNewResources} lists for the caller, by
+     * subnet id: its own subnets and those another account shares with it. For a read that must not change anything,
+     * such as IAM's look at a request's VpcConfig: it creates no default resources and counts no addresses. A default
+     * subnet of the caller's that its Region has not been given yet is answered with the default VPC the listing would
+     * then give it, as its ids are derived from the account and the Region. An id that is none of these, or whose share
+     * has ended, has no entry.
+     */
+    public Map<String, String> vpcIdsOfSubnetsForNewResources(String region, List<String> subnetIds) {
+        Map<String, String> vpcIds = new LinkedHashMap<>();
+        if (subnetIds.isEmpty()) {
+            return vpcIds;
+        }
+        for (Subnet subnet : AccountAwareStorageBackend.readAllInAccount(subnets, callerAccountId(),
+                storeKey -> storeKey.startsWith(region + "::"))) {
+            if (region.equals(subnet.getRegion()) && subnetIds.contains(subnet.getSubnetId())) {
+                vpcIds.put(subnet.getSubnetId(), subnet.getVpcId());
+            }
+        }
+        for (Subnet subnet : sharedSubnets(region)) {
+            if (subnetIds.contains(subnet.getSubnetId())) {
+                vpcIds.putIfAbsent(subnet.getSubnetId(), subnet.getVpcId());
+            }
+        }
+        unseededDefaultSubnetVpcIds(region, subnetIds).forEach(vpcIds::putIfAbsent);
+        return vpcIds;
+    }
+
+    /**
+     * The default subnets among {@code subnetIds} that {@link #ensureDefaultResources} would give the caller in the
+     * Region, by id, each with the default VPC it would be in. Empty once the Region has its default network, or when
+     * the caller holds a VPC there, as it then gives none; nothing is stored.
+     */
+    private Map<String, String> unseededDefaultSubnetVpcIds(String region, List<String> subnetIds) {
+        String account = callerAccountId();
+        return onLaunchNetwork(region, account, unseeded -> {
+            Map<String, String> found = new LinkedHashMap<>();
+            if (unseeded && !accountClosed(account) && AccountAwareStorageBackend.readAllInAccount(vpcs, account,
+                    storeKey -> storeKey.startsWith(region + "::")).isEmpty()) {
+                for (String suffix : MODELLED_ZONE_SUFFIXES) {
+                    String subnetId = defaultSubnetId(region, suffix, account);
+                    if (subnetIds.contains(subnetId)) {
+                        found.put(subnetId, defaultVpcId(region, account));
+                    }
+                }
+            }
+            return found;
+        });
+    }
+
     private List<Subnet> describeSubnets(String region, List<String> subnetIds,
                                          List<Map.Entry<String, List<String>>> filters, boolean withShared) {
         ensureDefaultResources(region);
@@ -15970,6 +16029,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(sg -> matchesFilters(sg, filters, region))
                 .map(Ec2Service::withMergedPermissions)
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * As {@link #describeSecurityGroups}, for the Describe operation itself, and with the groups other accounts made in
+     * a VPC of the caller's own that is not a default one: a participant's group in a VPC the caller shares, as the
+     * owner sees it, with its participant as owner and no tags, which a participant does not share. Stays so after the
+     * share ends, as the group does. The caller's own group of an id comes first.
+     */
+    List<SecurityGroup> describeSecurityGroupsWithParticipants(String region, List<String> groupIds,
+                                                               List<String> groupNames,
+                                                               List<Map.Entry<String, List<String>>> filters) {
+        List<SecurityGroup> described = describeSecurityGroups(region, groupIds, groupNames, filters);
+        Set<String> sharedVpcIds = new HashSet<>();
+        for (Vpc vpc : vpcs.scan(k -> k.startsWith(region + "::"))) {
+            if (!vpc.isDefault()) {
+                sharedVpcIds.add(vpc.getVpcId());
+            }
+        }
+        if (sharedVpcIds.isEmpty()) {
+            return described;
+        }
+        Set<String> describedIds = new HashSet<>();
+        described.forEach(group -> describedIds.add(group.getGroupId()));
+        List<SecurityGroup> withParticipants = new ArrayList<>(described);
+        for (SecurityGroup stored : heldByOtherAccounts(securityGroups, region)) {
+            if (!region.equals(stored.getRegion()) || !sharedVpcIds.contains(stored.getVpcId())
+                    || describedIds.contains(stored.getGroupId())
+                    || !groupIds.isEmpty() && !groupIds.contains(stored.getGroupId())
+                    || !groupNames.isEmpty() && !groupNames.contains(stored.getGroupName())) {
+                continue;
+            }
+            SecurityGroup view = REPLAY_MAPPER.convertValue(stored, SecurityGroup.class);
+            view.setTags(new ArrayList<>());
+            if (matchesFilters(view, filters, region)) {
+                withParticipants.add(withMergedPermissions(view));
+            }
+        }
+        return withParticipants;
     }
 
     public List<SecurityGroup> getSecurityGroupsForVpc(String region, String vpcId,
@@ -30187,7 +30284,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                          List<String> networkInterfaceIds,
                                                          List<Map.Entry<String, List<String>>> filters,
                                                          int maxResults, String nextToken) {
-        return describeNetworkInterfaces(accountId, region, networkInterfaceIds, filters, maxResults, nextToken, false);
+        return describeNetworkInterfaces(accountId, region, networkInterfaceIds, filters, maxResults, nextToken, false,
+                false);
+    }
+
+    /**
+     * As {@link #describeNetworkInterfaces(String, List, List, int, String)} for the Describe operation itself, which
+     * lists with the caller's own the interfaces other accounts made in a subnet the caller stores and shares
+     * ({@link #interfacesOfParticipants}). Nothing else sees them, so no other operation reaches one by its id.
+     */
+    NetworkInterfaceListResult describeNetworkInterfacesWithParticipants(String region,
+                                                                         List<String> networkInterfaceIds,
+                                                                         List<Map.Entry<String, List<String>>> filters,
+                                                                         int maxResults, String nextToken) {
+        return describeNetworkInterfaces(callerAccountId(), region, networkInterfaceIds, filters, maxResults,
+                nextToken, false, true);
     }
 
     /**
@@ -30240,7 +30351,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // lacks would fail the whole lookup with InvalidNetworkInterfaceID.NotFound.
         Map<String, Object> held = new HashMap<>();
         describeNetworkInterfaces(callerAccountId(), region, List.of(),
-                List.of(Map.entry("network-interface-id", List.copyOf(ids))), 0, null, true)
+                List.of(Map.entry("network-interface-id", List.copyOf(ids))), 0, null, true, false)
                 .networkInterfaces().stream()
                 .filter(ni -> ids.contains(ni.getNetworkInterfaceId()))
                 .forEach(ni -> held.put(ni.getNetworkInterfaceId(), ni));
@@ -30414,6 +30525,146 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * DescribeRouteTables as the handler answers it: the caller's own route tables, then the owner's route tables of
+     * each VPC shared with the caller ({@link #sharedVpcs}), each with the owner's account and no tags, which the
+     * owner does not share. The routes of a shared table read as the owner's account sees them. Reads only; nothing
+     * else on a table of the owner is open to a participant.
+     */
+    List<RouteTable> describeRouteTablesWithOwners(String region, List<String> ids,
+                                                   List<Map.Entry<String, List<String>>> filters) {
+        List<RouteTable> own = describeRouteTables(region, ids, filters);
+        List<Vpc> shared = sharedVpcs(region);
+        if (shared.isEmpty()) {
+            return own;
+        }
+        String caller = callerAccountId();
+        List<RouteTable> all = new ArrayList<>(own);
+        for (Vpc vpc : shared) {
+            String owner = vpc.getOwnerId();
+            for (RouteTable table : describeRouteTables(owner, region, List.of(), List.of())) {
+                String id = table.getRouteTableId();
+                if (!vpc.getVpcId().equals(table.getVpcId()) || !ids.isEmpty() && !ids.contains(id)
+                        || AccountAwareStorageBackend.readInAccount(routeTables, caller, key(region, id)).isPresent()) {
+                    continue;
+                }
+                RouteTable view = REPLAY_MAPPER.convertValue(table, RouteTable.class);
+                view.setOwnerId(owner);
+                view.setTags(new ArrayList<>());
+                if (matchesFilters(view, filters, region)) {
+                    all.add(view);
+                }
+            }
+        }
+        return all;
+    }
+
+    /**
+     * DescribeNetworkAcls as the handler answers it: the caller's own, then the owner's network ACLs of each VPC
+     * shared with the caller, each with the owner's account and no tags. Reads only.
+     */
+    List<NetworkAcl> describeNetworkAclsWithOwners(String region, List<String> ids,
+                                                   List<Map.Entry<String, List<String>>> filters) {
+        List<NetworkAcl> own = describeNetworkAcls(region, ids, filters);
+        List<Vpc> shared = sharedVpcs(region);
+        if (shared.isEmpty()) {
+            return own;
+        }
+        String caller = callerAccountId();
+        List<NetworkAcl> all = new ArrayList<>(own);
+        for (Vpc vpc : shared) {
+            String owner = vpc.getOwnerId();
+            for (NetworkAcl acl : AccountAwareStorageBackend.scanInAccount(networkAcls, owner,
+                    storeKey -> storeKey.startsWith(region + "::"))) {
+                String id = acl.getNetworkAclId();
+                if (!region.equals(acl.getRegion()) || !vpc.getVpcId().equals(acl.getVpcId())
+                        || !ids.isEmpty() && !ids.contains(id)
+                        || AccountAwareStorageBackend.readInAccount(networkAcls, caller, key(region, id)).isPresent()) {
+                    continue;
+                }
+                NetworkAcl view = REPLAY_MAPPER.convertValue(acl, NetworkAcl.class);
+                view.setOwnerId(owner);
+                view.setTags(new ArrayList<>());
+                if (matchesFilters(view, filters, region)) {
+                    all.add(view);
+                }
+            }
+        }
+        return all;
+    }
+
+    /**
+     * DescribeInternetGateways as the handler answers it: the caller's own, then the owner's internet gateways
+     * attached to a VPC shared with the caller, each with the owner's account and no tags. An ID that names such a
+     * gateway is found, not refused; egress-only gateways stay the owner's. Reads only.
+     */
+    List<InternetGateway> describeInternetGatewaysWithOwners(String region, List<String> ids,
+                                                             List<Map.Entry<String, List<String>>> filters) {
+        List<Vpc> shared = sharedVpcs(region);
+        if (shared.isEmpty()) {
+            return describeInternetGateways(region, ids, filters);
+        }
+        String caller = callerAccountId();
+        Map<String, InternetGateway> sharedById = new LinkedHashMap<>();
+        for (Vpc vpc : shared) {
+            String owner = vpc.getOwnerId();
+            for (InternetGateway igw : AccountAwareStorageBackend.scanInAccount(internetGateways, owner,
+                    storeKey -> storeKey.startsWith(region + "::"))) {
+                String id = igw.getInternetGatewayId();
+                if (!region.equals(igw.getRegion())
+                        || igw.getAttachments().stream().noneMatch(a -> vpc.getVpcId().equals(a.getVpcId()))
+                        || AccountAwareStorageBackend.readInAccount(internetGateways, caller, key(region, id))
+                                .isPresent()) {
+                    continue;
+                }
+                InternetGateway view = REPLAY_MAPPER.convertValue(igw, InternetGateway.class);
+                view.setOwnerId(owner);
+                view.setTags(new ArrayList<>());
+                sharedById.putIfAbsent(id, view);
+            }
+        }
+        List<String> ownIds = ids.stream().filter(id -> !sharedById.containsKey(id)).toList();
+        List<InternetGateway> all = new ArrayList<>();
+        if (ids.isEmpty() || !ownIds.isEmpty()) {
+            all.addAll(describeInternetGateways(region, ownIds, filters));
+        } else {
+            requireSupportedFilters(filterNames(filters), DESCRIBE_INTERNET_GATEWAYS_FILTER_NAMES);
+        }
+        for (InternetGateway view : sharedById.values()) {
+            if ((ids.isEmpty() || ids.contains(view.getInternetGatewayId())) && matchesFilters(view, filters, region)) {
+                all.add(view);
+            }
+        }
+        return all;
+    }
+
+    /**
+     * DescribeDhcpOptions as the handler answers it: the caller's own, then the owner's DHCP option sets that a VPC
+     * shared with the caller uses, each with the owner's account. An ID that names such a set is found, not refused.
+     * A set the caller stores under the same ID, as every account does {@code dopt-default}, is the caller's own.
+     */
+    PaginatedResult<DhcpOptions> describeDhcpOptionsWithOwners(String region, List<String> ids,
+            List<Map.Entry<String, List<String>>> filters, int maxResults, String nextToken) {
+        ensureDefaultResources(region);
+        String caller = callerAccountId();
+        Map<String, DhcpOptions> sharedById = new LinkedHashMap<>();
+        for (Vpc vpc : sharedVpcs(region)) {
+            String optionsId = vpc.getDhcpOptionsId();
+            if (optionsId == null || sharedById.containsKey(optionsId)
+                    || AccountAwareStorageBackend.readInAccount(dhcpOptions, caller, key(region, optionsId))
+                            .isPresent()) {
+                continue;
+            }
+            AccountAwareStorageBackend.readInAccount(dhcpOptions, vpc.getOwnerId(), key(region, optionsId))
+                    .ifPresent(options -> {
+                        DhcpOptions view = REPLAY_MAPPER.convertValue(options, DhcpOptions.class);
+                        view.setOwnerId(vpc.getOwnerId());
+                        sharedById.put(optionsId, view);
+                    });
+        }
+        return describeDhcpOptions(region, ids, filters, maxResults, nextToken, List.copyOf(sharedById.values()));
+    }
+
+    /**
      * The customer-managed prefix lists other accounts share with the caller through AWS RAM, as a participant sees
      * them: the owner's account and ARN on each and no tags, which the owner does not share. Unlike a subnet, a list is
      * shared with any account, of the owner's organization or not, so any share that names the caller is enough. The
@@ -30473,15 +30724,58 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The network interfaces other accounts hold in the caller's shared subnets, as the owner sees them: each with its
+     * participant as owner and no tags, which a participant does not share. Whatever the share's state now: an
+     * interface that outlived its share is still in the subnet. An interface of a participant outside those subnets, or
+     * one the account holds in its own VPC, is that account's alone. Reads only.
+     */
+    private List<NetworkInterface> interfacesOfParticipants(String region) {
+        Set<String> shared = ownSubnetIdsOfNonDefaultVpcs(region);
+        if (shared.isEmpty()) {
+            return List.of();
+        }
+        String caller = callerAccountId();
+        Set<String> participants = new TreeSet<>();
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                : entriesOnceInEveryAccount(networkInterfaces, defaultAccountId, k -> k.startsWith(region + "::"))) {
+            if (shared.contains(entry.value().getSubnetId())) {
+                participants.add(entry.accountId());
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry
+                : entriesOnceInEveryAccount(instances, defaultAccountId, k -> k.startsWith(region + "::"))) {
+            if (nullToEmpty(entry.value().getNetworkInterfaces()).stream()
+                    .anyMatch(eni -> shared.contains(eni.getSubnetId()))) {
+                participants.add(entry.accountId());
+            }
+        }
+        participants.remove(caller);
+        List<NetworkInterface> interfaces = new ArrayList<>();
+        for (String participant : participants) {
+            for (NetworkInterface ni : describeNetworkInterfaces(participant, region, List.of(), List.of(), 0, null,
+                    true, false).networkInterfaces()) {
+                if (participant.equals(ni.getOwnerId()) && shared.contains(ni.getSubnetId())) {
+                    NetworkInterface view = ni.copy();
+                    view.setTagSet(new ArrayList<>());
+                    interfaces.add(view);
+                }
+            }
+        }
+        return interfaces;
+    }
+
+    /**
      * As {@link #describeNetworkInterfaces(String, String, List, List, int, String)}; {@code readOnly} for a read that
      * must leave the store as it is, as IAM's reads of the interface a request names must ({@link #heldResources}): it
      * makes no default resources, and answers an interface whose instance has ended released without writing it.
+     * {@code withParticipants} adds the interfaces of {@link #interfacesOfParticipants}, for the Describe operation
+     * only.
      */
     private NetworkInterfaceListResult describeNetworkInterfaces(String accountId, String region,
                                                                  List<String> networkInterfaceIds,
                                                                  List<Map.Entry<String, List<String>>> filters,
                                                                  int maxResults, String nextToken,
-                                                                 boolean readOnly) {
+                                                                 boolean readOnly, boolean withParticipants) {
         requireSupportedFilters(filterNames(filters), DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES);
         // Validate pagination parameters
         if (maxResults > 0 && !networkInterfaceIds.isEmpty()) {
@@ -30686,6 +30980,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             managedNi.getTagSet().addAll(tagsOf(safeAccount, region, managedEniId).orElse(List.of()));
             if (matchesFilters(managedNi, filters, region)) {
                 result.add(managedNi);
+            }
+        }
+
+        if (withParticipants) {
+            for (NetworkInterface participantNi : interfacesOfParticipants(region)) {
+                String participantEniId = participantNi.getNetworkInterfaceId();
+                if (foundIds.contains(participantEniId)
+                        || !networkInterfaceIds.isEmpty() && !networkInterfaceIds.contains(participantEniId)) {
+                    continue;
+                }
+                foundIds.add(participantEniId);
+                if (matchesFilters(participantNi, filters, region)) {
+                    result.add(participantNi);
+                }
             }
         }
 

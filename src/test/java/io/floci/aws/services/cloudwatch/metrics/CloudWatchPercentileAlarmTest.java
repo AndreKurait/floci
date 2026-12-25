@@ -92,7 +92,7 @@ class CloudWatchPercentileAlarmTest {
         CloudWatchMetricsService.MetricDataQuery request = new CloudWatchMetricsService.MetricDataQuery(
                 "latency", stat, null, null, true);
         assertEquals(List.of(42.0), service.getMetricData(
-                List.of(request), START, START.plusSeconds(59), null, REGION).getFirst().values());
+                List.of(request), START, START.plusSeconds(59), null, null, null, REGION).items().getFirst().values());
     }
 
     @Test

@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The replacement lifecycle for provisioners whose replacing update simply creates the new entity
@@ -316,6 +317,26 @@ public final class ReplacementCleanup {
         StackResource resource = new StackResource();
         resource.setAttributes(new HashMap<>(attributes));
         return owedPhysicalIds(resource).contains(physicalId);
+    }
+
+    /**
+     * Whether the resource itself still owes the entity of a type its id {@code names} a delete: one an earlier update
+     * of it made or displaced and could not delete. A provision may take that one back, where any other that has the
+     * name is somebody else's and is refused. An id of another type names another entity.
+     */
+    static boolean owes(StackResource r, Predicate<String> names) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return false;
+        }
+        boolean retain = "Retain".equals(r.getUpdateReplacePolicy());
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (isOwed(entry, null, retain) && names.test(JsonNodes.asText(entry.path("physicalId"), null))
+                    && r.getResourceType().equals(JsonNodes.asText(entry.path("resourceType"), null))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The physical ids still owed a delete. */

@@ -31,7 +31,8 @@ class RequestChecksTest {
 
     @Test
     void transactionWritesKeepEachItemsActionTableAndEnclosingOperation() throws Exception {
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"),
+                "dynamodb:ReturnValues", List.of("NONE"));
         JsonNode body = MAPPER.readTree("""
                 {"TransactItems":[{"Put":{"TableName":"aaa"}},{"Delete":{"TableName":"bbb"}},
                  {"Update":{"TableName":"aaa"}},{"ConditionCheck":{"TableName":"ccc"}}]}""");
@@ -49,9 +50,10 @@ class RequestChecksTest {
     @Test
     void transactionReadsNeedGetItemOnEachTable() throws Exception {
         Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactGetItems"),
-                "dynamodb:Select", List.of("ALL_ATTRIBUTES"));
+                "dynamodb:Select", List.of("ALL_ATTRIBUTES"), "dynamodb:ReturnConsumedCapacity", List.of("TOTAL"));
         JsonNode body = MAPPER.readTree("""
-                {"TransactItems":[{"Get":{"TableName":"aaa"}},{"Get":{"TableName":"bbb"}}]}""");
+                {"ReturnConsumedCapacity":"TOTAL",
+                 "TransactItems":[{"Get":{"TableName":"aaa"}},{"Get":{"TableName":"bbb"}}]}""");
         JsonNode items = body.path("TransactItems");
         assertEquals(List.of(new RequestChecks.Check("dynamodb:GetItem", table("aaa"), enclosing, items.at("/0/Get")),
                         new RequestChecks.Check("dynamodb:GetItem", table("bbb"), enclosing, items.at("/1/Get"))),
@@ -260,7 +262,8 @@ class RequestChecksTest {
                 + "{\"Delete\":{\"TableName\":\"b\",\"Key\":{}}}]}");
         String tables = "arn:aws:dynamodb:us-east-1:000000000000:table/";
         // The keys an item gives without its table are on the check already.
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"),
+                "dynamodb:ReturnValues", List.of("NONE"));
         assertEquals(List.of(
                         new RequestChecks.Check("dynamodb:PutItem", tables + "a", enclosing,
                                 body.at("/TransactItems/0/Put")),

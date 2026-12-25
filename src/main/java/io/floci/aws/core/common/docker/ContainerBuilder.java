@@ -686,11 +686,15 @@ public class ContainerBuilder {
 
         /**
          * Says that the container's workload is in the VPC {@code vpcId} of {@code region}, or without one in that of
-         * {@code subnetIds}, as {@code accountId}'s request named them; with neither, in no VPC. See {@link #inVpc}.
+         * {@code subnetIds}, with the security groups {@code securityGroupIds}, as {@code accountId}'s request named
+         * them; with neither a VPC nor a subnet, in no VPC. See {@link #inVpc}. Without groups they are not known:
+         * where security groups decide, only a rule that names its address then lets the workload in.
          */
-        public Builder inVpcOf(String accountId, String region, String vpcId, Collection<String> subnetIds) {
-            VpcNetworkOwner vpc = ContainerVpcSource.Told.of(subnetVpcs, accountId, region, vpcId, subnetIds).vpc();
-            return vpc == null ? inNoVpc() : inVpc(vpc);
+        public Builder inVpcOf(String accountId, String region, String vpcId, Collection<String> subnetIds,
+                               Collection<String> securityGroupIds) {
+            this.vpcLabel = WorkloadVpcLabel.ofTold(config, ContainerVpcSource.Told.of(subnetVpcs, accountId,
+                    region, vpcId, subnetIds, securityGroupIds));
+            return this;
         }
 
         /** Says that the container's workload is in no VPC: see {@link #inVpc}. */

@@ -475,9 +475,9 @@ class VpcNatStartTest {
         CompletableFuture<Void> pass = async(manager::reconcile);
         assertTrue(passing.await(15, TimeUnit.SECONDS));
         CompletableFuture<Void> arrival = register(1);
-        waitUntil(() -> callers.get(arrival).getState() == Thread.State.BLOCKED);
+        waitUntil(() -> !manager.isIdle("vpc-1"));
 
-        assertFalse(manager.isIdle("vpc-1"), "its namespace waits for the next pass");
+        assertFalse(arrival.isDone(), "its namespace waits for the next pass");
         assertTrue(manager.isIdle("vpc-2"), "a gateway alone uses no route");
         release.countDown();
         pass.get(15, TimeUnit.SECONDS);

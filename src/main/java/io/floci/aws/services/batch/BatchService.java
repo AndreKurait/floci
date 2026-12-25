@@ -1939,8 +1939,14 @@ public class BatchService {
     }
 
     private static JobSubnet firstSubnetOf(BatchComputeEnvironment environment) {
-        return environment.getComputeResources().get("subnets") instanceof List<?> subnets && !subnets.isEmpty()
-                && subnets.getFirst() instanceof String first ? JobSubnet.in(first) : JobSubnet.NONE;
+        List<String> subnets = strings(environment, "subnets");
+        return subnets.isEmpty() ? JobSubnet.NONE
+                : JobSubnet.in(subnets.getFirst(), strings(environment, "securityGroupIds"));
+    }
+
+    private static List<String> strings(BatchComputeEnvironment environment, String member) {
+        return environment.getComputeResources().get(member) instanceof List<?> values
+                ? values.stream().filter(String.class::isInstance).map(String.class::cast).toList() : List.of();
     }
 
     private boolean shouldRunDocker() {

@@ -5,13 +5,15 @@ import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.core.docker.FlociLabels;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
- * The label that tells which VPC a container's workload is in. The networks a container is on do not always tell: a
- * function in a VPC may be on the network Floci's containers share alone. It stays with the container, so it also tells
- * after a restart of Floci.
+ * The label that tells which VPC a container's workload is in, and which security groups it was started with there. The
+ * networks a container is on do not always tell: a function in a VPC may be on the network Floci's containers share
+ * alone. It stays with the container, so it also tells after a restart of Floci.
  *
  * <p>Floci sets it on every container it makes, over an image's or a task definition's own. Its value names the Floci
  * it is of as well, since another one on the same Docker daemon may have a VPC of the same account, Region and id.
@@ -26,13 +28,25 @@ final class WorkloadVpcLabel {
 
     private WorkloadVpcLabel() {}
 
-    /** The value for a workload in {@code vpc}, null for one in no VPC. */
+    /** The value for a workload in {@code vpc}, null for one in no VPC, whose security groups are not known. */
     static String of(EmulatorConfig config, VpcNetworkOwner vpc) {
+        return ofTold(config, new Told(vpc));
+    }
+
+    /** The value for a workload of which {@code told} is known. */
+    static String ofTold(EmulatorConfig config, Told told) {
+        VpcNetworkOwner vpc = told.vpc();
         if (vpc == null) {
             return NONE;
         }
-        return vpc.told() ? String.join("/", vpc.accountId(), vpc.region(), vpc.vpcId()) + "@"
-                + ContainerStorageHelper.ownerIdentity(config) : UNTOLD;
+        if (!vpc.told()) {
+            return UNTOLD;
+        }
+        WorkloadGroups groups = told.groups();
+        return String.join("/", vpc.accountId(), vpc.region(), vpc.vpcId())
+                + (groups == null ? "" : "/" + groups.accountId() + "/"
+                        + groups.ids().stream().sorted().collect(Collectors.joining(",")))
+                + "@" + ContainerStorageHelper.ownerIdentity(config);
     }
 
     /**
@@ -52,9 +66,11 @@ final class WorkloadVpcLabel {
         String[] vpc = at < 0 ? new String[0] : value.substring(0, at).split("/", -1);
         Map<String, String> owner = new HashMap<>(labels);
         owner.put(ContainerStorageHelper.OWNER_LABEL, value.substring(at + 1));
-        if (vpc.length != 3 || !FlociOwnership.owns(config, owner)) {
+        if (vpc.length != 3 && vpc.length != 5 || !FlociOwnership.owns(config, owner)) {
             return Optional.empty();
         }
-        return Optional.of(new Told(new VpcNetworkOwner(vpc[0], vpc[1], vpc[2]))).filter(told -> told.vpc().told());
+        WorkloadGroups groups = vpc.length == 3 ? null : WorkloadGroups.of(vpc[3], List.of(vpc[4].split(",")));
+        return Optional.of(new Told(new VpcNetworkOwner(vpc[0], vpc[1], vpc[2]), groups))
+                .filter(told -> told.vpc().told());
     }
 }

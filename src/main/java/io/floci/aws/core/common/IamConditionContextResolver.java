@@ -4058,7 +4058,83 @@ public class IamConditionContextResolver {
         if (RequestConditionKeys.takes(action, RESOURCE_AUTH_TYPE)) {
             putIfPresent(conditions, RESOURCE_AUTH_TYPE, storedAuthType(action, ctx));
         }
+        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String functionName = ctx.getUriInfo().getPathParameters().getFirst("functionName");
+        conditions.putAll(vpcConditions(action, PassedRoles.jsonBody(ctx), region,
+                () -> lambdaService.isResolvable() && functionName != null
+                        ? lambdaService.get().storedVpcId(region, functionName) : null));
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The VPC keys of a request (lambda:VpcIds, the table's {@code vpcOf}): the VPCs its subnets are in, as the caller
+     * sees them ({@link Ec2Service#vpcIdsOfSubnetsForNewResources}, which reads and changes nothing). A subnet that
+     * does not exist counts as one in no VPC: its ID is the value beside the known VPCs, and the call is refused for
+     * it in any case. A request naming no subnet (a detach) has no key. A request naming no VPC configuration takes
+     * the stored function's VPC where the table says so. The Lambda guide describes neither of those two cases; this
+     * is Floci's reading.
+     */
+    private Map<String, List<String>> vpcConditions(String action, JsonNode body, String region,
+                                                    Supplier<String> storedVpc) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        for (Map.Entry<String, RequestConditionKeys.VpcOf> entry : RequestConditionKeys.vpcOf(action).entrySet()) {
+            RequestConditionKeys.VpcOf spec = entry.getValue();
+            JsonNode config = body == null ? null : body.get(spec.absent());
+            List<String> values;
+            if (config != null && !config.isNull()) {
+                values = subnetsVpcs(region, subnetIdsIn(config, spec.subnets()));
+            } else {
+                String stored = spec.stored() ? storedVpc.get() : null;
+                values = stored == null ? List.of() : List.of(stored);
+            }
+            if (!values.isEmpty()) {
+                conditions.put(entry.getKey(), values);
+            }
+        }
+        return conditions;
+    }
+
+    /**
+     * The VPC keys of a JSON request whose function, where it names one, is one of {@code resources}: the same keys the
+     * direct request reads, with the stored function found by its ARN among them (the function a request names is
+     * the one its resource is, as the request checks find it).
+     */
+    public Map<String, List<String>> vpcOfRequest(String action, JsonNode body, List<String> resources, String region) {
+        return vpcConditions(action, body, region, () -> resources.stream()
+                .filter(arn -> arn.contains(LambdaResourceType.FUNCTION.prefix()))
+                .findFirst()
+                .map(arn -> lambdaService.isResolvable() ? lambdaService.get().storedVpcId(region, arn) : null)
+                .orElse(null));
+    }
+
+    private static List<String> subnetIdsIn(JsonNode config, String subnets) {
+        String member = subnets.substring(subnets.lastIndexOf('.') + 1);
+        List<String> ids = new ArrayList<>();
+        for (JsonNode id : config.path(member)) {
+            if (id.isString()) {
+                ids.add(id.stringValue());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * The values of the key for the subnets a request names: the VPC each known subnet is in, and, for a subnet with no
+     * entry, the subnet's own ID, which is no VPC ID. Deny with ForAnyValue on a VPC then matches a known subnet's VPC,
+     * and an Allow with ForAllValues on named VPCs refuses the request. Empty when the request names none.
+     */
+    private List<String> subnetsVpcs(String region, List<String> subnetIds) {
+        Set<String> distinct = new LinkedHashSet<>(subnetIds);
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> vpcs = ec2Service.isResolvable()
+                ? ec2Service.get().vpcIdsOfSubnetsForNewResources(region, List.copyOf(distinct)) : Map.of();
+        Set<String> values = new LinkedHashSet<>();
+        for (String subnet : distinct) {
+            values.add(vpcs.getOrDefault(subnet, subnet));
+        }
+        return List.copyOf(values);
     }
 
     /** The authType of the web function endpoint the request names, as the request resources read it. */
@@ -5379,43 +5455,43 @@ public class IamConditionContextResolver {
     /**
      * The condition keys of one check of an operation whose request's parts each take an action (see
      * {@link RequestResources#targets}): those {@link #resolve} gives the request for {@code action} when the check
-     * is of the request itself ({@code part} null), and otherwise those of the part: a DynamoDB transaction item's
-     * own keys with {@code dynamodb:EnclosingOperation} naming the transaction, or a batch's or transaction's PartiQL
-     * statement's, with {@code dynamodb:EnclosingOperation} for a transaction's. Null when it gives none.
+     * is of the request itself ({@code part} null), and otherwise those of the part, a DynamoDB transaction's item or
+     * a batch's or transaction's PartiQL statement ({@link DynamoDbConditionKeys#partConditionKeys}). Null when it
+     * gives none.
      */
     public Map<String, List<String>> resolvePart(String credentialScope, String action, String operation,
                                                  ContainerRequestContext ctx, JsonNode part, String region) {
         if (part == null || !"dynamodb".equals(credentialScope) || operation == null) {
             return resolve(credentialScope, action, ctx);
         }
-        return requestPartConditions(operation, action, part, region);
+        return requestPartConditions(operation, action, part, bufferedJsonBody(ctx), region);
     }
 
-    /** A non-HTTP transaction item's condition keys, resolved against the backend request's Region. */
+    /** The condition keys of a part of {@code request}, its table found in the backend request's Region. */
     public Map<String, List<String>> requestPartConditions(String operation, String action, JsonNode part,
-                                                           String region) {
+                                                           JsonNode request, String region) {
         if (part == null || operation == null || !operation.startsWith("dynamodb:")) {
             return null;
         }
         String enclosing = operation.substring(operation.indexOf(':') + 1);
-        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part,
+        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, request,
                 table -> describeTable(table, region), region);
     }
 
     /**
-     * The condition keys of {@code part}, a part of a JSON request for {@code operation} that AWS authorizes as
-     * {@code action} ({@link RequestChecks.Check#part}), as {@link #resolvePart} gives the same part of a direct
-     * request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region} of
+     * The condition keys of {@code part}, a part of {@code request}, a JSON request for {@code operation}, that AWS
+     * authorizes as {@code action} ({@link RequestChecks.Check#part}), as {@link #resolvePart} gives the same part of
+     * a direct request: a DynamoDB transaction item's or PartiQL statement's, its table found in {@code region} of
      * {@code accountId}, the caller's. Null for a part of another namespace's request, which no reader here reads keys
      * of.
      */
     public Map<String, List<String>> jsonPartConditions(String action, String operation, JsonNode part,
-                                                        String region, String accountId) {
+                                                        JsonNode request, String region, String accountId) {
         if (part == null || !operation.startsWith("dynamodb:")) {
             return null;
         }
         String enclosing = operation.substring(operation.indexOf(':') + 1);
-        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part,
+        return DynamoDbConditionKeys.partConditionKeys(action, enclosing, part, request,
                 name -> describeTable(name, region, accountId), region);
     }
 

@@ -1488,6 +1488,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         if (deploymentId == null || deploymentId.isBlank()) {
             throw new AwsException("BadRequestException", "deploymentId is required", 400);
         }
+        if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
+            throw new AwsException("ConflictException", "Stage already exists", 409);
+        }
 
         Stage stage = new Stage();
         stage.setStageName(stageName);
