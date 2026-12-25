@@ -122,9 +122,18 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
                 || !cloudWatchMetricsService.describeCompositeAlarms(List.of(name), null, ctx.region()).isEmpty())) {
             throw CfnExceptions.alreadyExists("AWS::CloudWatch::Alarm", name);
         }
-        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
-                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
-        reconcileTags(props, ctx, alarm.getAlarmArn());
+        List<MetricAlarm> held = holdsName
+                ? cloudWatchMetricsService.describeAlarms(List.of(name), null, ctx.region()) : List.of();
+        if (held.isEmpty() || !ctx.changesTagsAlone(r)) {
+            cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
+                    ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
+        } else {
+            alarm = held.getFirst();
+        }
+        // An alarm that was deleted outside the stack is made again, with its tags.
+        if (held.isEmpty() || !ctx.leavesTags(r)) {
+            reconcileTags(props, ctx, alarm.getAlarmArn());
+        }
         // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", alarm.getAlarmArn());

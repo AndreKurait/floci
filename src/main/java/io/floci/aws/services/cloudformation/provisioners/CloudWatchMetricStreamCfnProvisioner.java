@@ -105,8 +105,10 @@ public class CloudWatchMetricStreamCfnProvisioner implements CfnResourceProvisio
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
-            publish(r, streams.putMetricStream(wanted, region));
-            retag(arn, region, owned, tags);
+            publish(r, ctx.changesTagsAlone(r) ? held : streams.putMetricStream(wanted, region));
+            if (!ctx.leavesTags(r)) {
+                retag(arn, region, owned, tags);
+            }
         });
     }
 

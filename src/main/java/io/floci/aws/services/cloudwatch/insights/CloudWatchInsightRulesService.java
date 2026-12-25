@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -283,6 +284,10 @@ public class CloudWatchInsightRulesService implements Resettable {
 
     public String arn(String name, String region) {
         return regions.buildArn("cloudwatch", region, CloudWatchResourceType.INSIGHT_RULE.prefix() + name);
+    }
+
+    public Optional<InsightRule> find(String name, String region) {
+        return rules.get(key(region, name));
     }
 
     private InsightRule requireArn(String resourceArn, String region) {

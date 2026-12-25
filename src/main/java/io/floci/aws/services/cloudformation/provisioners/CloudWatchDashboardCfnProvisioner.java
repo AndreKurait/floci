@@ -97,8 +97,10 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
         }
         try {
             // PutDashboard creates or replaces the body in full, and applies the tags on create only.
-            Dashboard dashboard = dashboardsService.putDashboard(name, body, tags, ctx.region());
-            if (inPlace) {
+            Dashboard dashboard = inPlace && ctx.changesTagsAlone(r)
+                    ? dashboardsService.getDashboard(name, ctx.region())
+                    : dashboardsService.putDashboard(name, body, tags, ctx.region());
+            if (inPlace && !ctx.leavesTags(r)) {
                 reconcileTags(dashboard.getDashboardArn(), tags, ctx.region());
             }
         } catch (RuntimeException failure) {

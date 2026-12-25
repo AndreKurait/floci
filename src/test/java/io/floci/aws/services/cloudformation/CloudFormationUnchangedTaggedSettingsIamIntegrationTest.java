@@ -155,8 +155,45 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     }
 
     static Stream<Kept> watchers() {
+        String alarms = "{'AlarmNames':['{name}'],'AlarmTypes':['MetricAlarm','CompositeAlarm']}";
+        String watch = "GraniteServiceVersion20100801.";
         String otherAlerts = "YWxlcnRtYW5hZ2VyX2NvbmZpZzogfAogIHJvdXRlOgogICAgcmVjZWl2ZXI6IGIK";
         return Stream.of(
+                kept("AWS::CloudWatch::Alarm", """
+                        'AlarmName':'{name}','Namespace':'N','MetricName':'M','Statistic':'Sum','Period':60,
+                        'EvaluationPeriods':1,'Threshold':1,'ComparisonOperator':'GreaterThanThreshold'""" + LIST)
+                        .tags("cloudwatch:TagResource")
+                        .change(json("monitoring", watch + "DisableAlarmActions", "{'AlarmNames':['{name}']}"))
+                        .read(json("monitoring", watch + "DescribeAlarms", alarms), "\"ActionsEnabled\":false"),
+                kept("AWS::CloudWatch::CompositeAlarm", "'AlarmName':'{name}','AlarmRule':'FALSE'" + LIST)
+                        .tags("cloudwatch:TagResource")
+                        .change(json("monitoring", watch + "DisableAlarmActions", "{'AlarmNames':['{name}']}"))
+                        .read(json("monitoring", watch + "DescribeAlarms", alarms), "\"ActionsEnabled\":false"),
+                kept("AWS::CloudWatch::Dashboard", """
+                        'DashboardName':'{name}','DashboardBody':'{\\"widgets\\":[]}'""" + LIST)
+                        .tags("cloudwatch:TagResource")
+                        .change(json("monitoring", watch + "PutDashboard", """
+                                {'DashboardName':'{name}',
+                                'DashboardBody':'{\\"start\\":\\"-PT9H\\",\\"widgets\\":[]}'}"""))
+                        .read(json("monitoring", watch + "GetDashboard", "{'DashboardName':'{name}'}"), "-PT9H"),
+                kept("AWS::CloudWatch::InsightRule", """
+                        'RuleName':'{name}','RuleState':'ENABLED','RuleBody':'{\\"Schema\\":{\\"Name\\":
+                        \\"CloudWatchLogRule\\",\\"Version\\":1},\\"LogGroupNames\\":[\\"/g\\"],
+                        \\"LogFormat\\":\\"JSON\\",
+                        \\"Contribution\\":{\\"Keys\\":[\\"$.k\\"],\\"Filters\\":[]},\\"AggregateOn\\":\\"Count\\"}'"""
+                        .replace("\n", "") + LIST)
+                        .tags("cloudwatch:TagResource")
+                        .change(json("monitoring", watch + "DisableInsightRules", "{'RuleNames':['{name}']}"))
+                        .read(json("monitoring", watch + "DescribeInsightRules", "{}"), "\"DISABLED\""),
+                kept("AWS::CloudWatch::MetricStream", """
+                        'Name':'{name}','OutputFormat':'json','RoleArn':'{role}',
+                        'FirehoseArn':'arn:aws:firehose:us-east-1:{account}:deliverystream/metrics'""" + LIST)
+                        .tags("cloudwatch:TagResource")
+                        .change(json("monitoring", watch + "PutMetricStream", """
+                                {'Name':'{name}','OutputFormat':'opentelemetry1.0','RoleArn':'{role}',
+                                'FirehoseArn':'arn:aws:firehose:us-east-1:{account}:deliverystream/metrics'}"""))
+                        .read(json("monitoring", watch + "GetMetricStream", "{'Name':'{name}'}"),
+                                "opentelemetry1.0"),
                 kept("AWS::Logs::Destination", """
                         'DestinationName':'{name}','RoleArn':'{role}',
                         'TargetArn':'arn:aws:kinesis:us-east-1:{account}:stream/first','DestinationPolicy':

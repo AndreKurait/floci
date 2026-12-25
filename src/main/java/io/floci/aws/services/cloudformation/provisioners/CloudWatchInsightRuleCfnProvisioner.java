@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -53,8 +54,14 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
         boolean inPlace = ctx.isUpdate() && arn.equals(ctx.priorPhysicalId());
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
         Set<String> ownedTags = inPlace ? tagKeys(priorAttributes.get(TAG_KEYS)) : Set.of();
-        InsightRule rule = service.putOwned(name, definition, state, Boolean.valueOf(transformed),
-                desiredTags, ownedTags, owner, inPlace, previous -> {
+        // What the update leaves as it was is written as the rule has it. A rule that was deleted outside the
+        // stack is made again from the whole template.
+        Optional<InsightRule> present = inPlace ? service.find(name, ctx.region()) : Optional.empty();
+        Optional<InsightRule> held = present.filter(rule -> ctx.changesTagsAlone(resource));
+        boolean leavesTags = present.isPresent() && ctx.leavesTags(resource);
+        InsightRule rule = service.putOwned(name, held.map(InsightRule::definition).orElse(definition),
+                held.map(InsightRule::state).orElse(state), Boolean.valueOf(transformed),
+                leavesTags ? Map.of() : desiredTags, leavesTags ? Set.of() : ownedTags, owner, inPlace, previous -> {
                     if (inPlace) {
                         ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region())
                                 .put("name", name).put("owner", owner);

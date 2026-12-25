@@ -68,11 +68,13 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         Map<String, String> priorAttributes = Map.copyOf(resource.getAttributes());
         boolean inPlace = ctx.isUpdate() && !change.replaces();
         String updateSnapshot = null;
+        CompositeAlarm held = null;
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("name", name);
             List<CompositeAlarm> previous = service.describeCompositeAlarms(List.of(name), null, ctx.region());
             if (!previous.isEmpty()) {
-                snapshot.set("alarm", MAPPER.valueToTree(previous.getFirst()));
+                held = previous.getFirst();
+                snapshot.set("alarm", MAPPER.valueToTree(held));
             }
             snapshot.set("attributes", MAPPER.valueToTree(priorAttributes));
             Set<String> changedKeys = new TreeSet<>(desiredTags.keySet());
@@ -80,10 +82,16 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
             snapshot.set("changedTagKeys", MAPPER.valueToTree(changedKeys));
             updateSnapshot = snapshot.toString();
         }
-        service.putCompositeAlarm(alarm, ctx.region(), inPlace);
+        if (held != null && ctx.changesTagsAlone(resource)) {
+            alarm = held;
+        } else {
+            service.putCompositeAlarm(alarm, ctx.region(), inPlace);
+        }
         if (inPlace) {
             resource.getAttributes().put(SNAPSHOT, updateSnapshot);
-            reconcileTags(alarm.getAlarmArn(), tagKeys(priorAttributes.get(TAG_KEYS)), desiredTags, ctx.region());
+            if (!ctx.leavesTags(resource)) {
+                reconcileTags(alarm.getAlarmArn(), tagKeys(priorAttributes.get(TAG_KEYS)), desiredTags, ctx.region());
+            }
         }
         resource.getAttributes().put(TAG_KEYS, MAPPER.valueToTree(desiredTags.keySet()).toString());
         resource.setPhysicalId(name);
