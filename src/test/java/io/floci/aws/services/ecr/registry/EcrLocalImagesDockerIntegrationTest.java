@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -87,12 +88,25 @@ class EcrLocalImagesDockerIntegrationTest {
                 assertNull(registry.headBlob(REPOSITORY, blob), "the repository does not say that it has " + blob);
             }
 
+            // Whoever pushes one of the layers has it there, and nobody else gets to it by naming it in a manifest.
             registry.finishUpload(registry.patchUpload(registry.startUpload(OTHER_REPOSITORY), PUSHED_LAYER, 0),
                     digest(PUSHED_LAYER));
-            assertEquals(digest, registry.putManifest(OTHER_REPOSITORY, "v1", MANIFEST_TYPE, manifest));
+            assertEquals(digest, registry.putManifest(OTHER_REPOSITORY, digest, MANIFEST_TYPE, manifest));
+            String newer = manifest(image, PUSHED_LAYER);
+            String newerDigest = digest(newer.getBytes(StandardCharsets.UTF_8));
+            assertEquals(newerDigest, registry.putManifest(REPOSITORY, "v1", MANIFEST_TYPE, newer), "the tag moves");
+
+            manager.runGarbageCollect(60);
+
+            assertEquals(newer, registry.getManifest(REPOSITORY, "v1", List.of(MANIFEST_TYPE)).body());
+            for (String repository : List.of(REPOSITORY, OTHER_REPOSITORY)) {
+                assertEquals(manifest, registry.getManifest(repository, digest, List.of(MANIFEST_TYPE)).body());
+                assertNull(registry.headBlob(repository, digest(LAYER)));
+            }
+            assertEquals(Set.of(digest, newerDigest), manager.heldManifestDigests(REPOSITORY));
+            assertNull(registry.headBlob(REPOSITORY, digest(PUSHED_LAYER)), "a layer of the other repository");
             assertEquals(PUSHED_LAYER.length, registry.headBlob(OTHER_REPOSITORY, digest(PUSHED_LAYER)),
                     "a layer that somebody pushed stays");
-            assertNull(registry.headBlob(OTHER_REPOSITORY, digest(LAYER)));
 
             RegistryErrorException refused = assertThrows(RegistryErrorException.class, () -> registry.putManifest(
                     REPOSITORY, "v2", MANIFEST_TYPE, manifest(digest(LAYER), PUSHED_LAYER)),
