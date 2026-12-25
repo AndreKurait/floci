@@ -88,9 +88,13 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         // A dispatcher stub created nothing, so a parameter that takes over its id is a create.
         if (ctx.isUpdate() && !change.replaces() && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
             snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx.region());
-            ssmService.putParameter(name, value, type, description, true, null, null, allowedPattern, tier,
-                    policies, dataType, null, ctx.region());
-            reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
+            if (!ctx.changesTagsAlone(r)) {
+                ssmService.putParameter(name, value, type, description, true, null, null, allowedPattern, tier,
+                        policies, dataType, null, ctx.region());
+            }
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
+            }
         } else {
             ssmService.putParameter(name, value, type, description, false, tags, null, allowedPattern, tier,
                     policies, dataType, null, ctx.region());

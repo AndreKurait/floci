@@ -70,9 +70,16 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         if (update) {
             id = ctx.priorPhysicalId();
             snapshot(resource, current, before, tags.keySet(), previousDefault, desiredDefault, ctx.region());
-            baselines.update(updateRequest(props, id), ctx.region());
-            reconcileGroups(id, strings(current.path("PatchGroups")), groups, ctx.region());
-            reconcileTags(id, tagKeys(before), tags, ctx.region());
+            // The patch groups and the tags have actions of their own, so each is written only where it changes.
+            if (!ctx.leavesAllBut(TYPE, properties, "DefaultBaseline", "PatchGroups", "Tags")) {
+                baselines.update(updateRequest(props, id), ctx.region());
+            }
+            if (!ctx.leaves(TYPE, properties, "PatchGroups")) {
+                reconcileGroups(id, strings(current.path("PatchGroups")), groups, ctx.region());
+            }
+            if (!ctx.leavesTags(resource)) {
+                reconcileTags(id, tagKeys(before), tags, ctx.region());
+            }
             // AWS's update handler registers only on false -> true. False never unregisters.
             if (desiredDefault && !previousDefault) {
                 baselines.registerDefault(address(id), ctx.region());

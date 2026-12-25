@@ -87,6 +87,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> stores() {
         return Stream.of(
+                kept("AWS::SSM::Parameter", "'Name':'/{name}','Type':'String','Value':'template'" + MAP)
+                        .tags("ssm:AddTagsToResource")
+                        .change(json("ssm", "AmazonSSM.PutParameter",
+                                "{'Name':'/{name}','Value':'outside','Overwrite':true}"))
+                        .read(json("ssm", "AmazonSSM.GetParameter", "{'Name':'/{name}'}"), "\"outside\""),
+                kept("AWS::SSM::PatchBaseline", "'Name':'{name}','Description':'template'" + LIST)
+                        .tags("ssm:AddTagsToResource")
+                        .change(json("ssm", "AmazonSSM.UpdatePatchBaseline",
+                                "{'BaselineId':'{ref}','Description':'outside'}"))
+                        .read(json("ssm", "AmazonSSM.GetPatchBaseline", "{'BaselineId':'{ref}'}"), "outside"),
                 kept("AWS::CodeArtifact::Repository", """
                         'DomainName':'{name}','RepositoryName':'app','Description':'first','PermissionsPolicyDocument':
                         {'Version':'2012-10-17','Statement':[{'Sid':'template','Effect':'Allow','Principal':'*',
