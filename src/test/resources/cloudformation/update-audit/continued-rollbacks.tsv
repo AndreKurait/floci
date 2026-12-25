@@ -1,3 +1,4 @@
+AWS::Batch::ComputeEnvironment	batch-compute-environments.unmanagedvCpus = 4	UpdateComputeEnvironment has no way to take the value away, https://docs.aws.amazon.com/batch/latest/APIReference/API_UpdateComputeEnvironment.html
 AWS::Batch::JobDefinition	batch-job-definitions >>	the revision of the update stays as INACTIVE, https://docs.aws.amazon.com/batch/latest/APIReference/API_DeregisterJobDefinition.html
 AWS::DynamoDB::Table	dynamodb-tables.kinesisStreamingDestinations = []	a stream that was taken away stays listed as DISABLED, https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_KinesisDataStreamDestination.html
 AWS::DynamoDB::Table	dynamodb-tables.kinesisStreamingDestinations[].destinationStatus = DISABLED	a stream that was taken away stays listed as DISABLED, https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_KinesisDataStreamDestination.html
