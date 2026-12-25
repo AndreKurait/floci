@@ -57,7 +57,7 @@ class CfnIamTest {
     private static final String DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
     private static final String OTHER_DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{}]}";
     private static final List<String> READS =
-            List.of("get", "list", "find", "canonical", "render", "requireNot", "withVerifiedRole");
+            List.of("get", "list", "find", "canonical", "render", "requireNot", "withVerified");
 
     private IamService iam;
     private CfnResourceAccess access;
@@ -153,6 +153,26 @@ class CfnIamTest {
         })));
 
         verify(iam, never()).restoreAssumeRolePolicy(any(), any(), any());
+    }
+
+    /** {@code withVerifiedUser} as well. */
+    @Test
+    void aRefusedWriteInsideAVerifiedUserNeverReachesIam() {
+        IamUser user = new IamUser();
+        user.setTags(Map.of("team", "a"));
+        when(iam.getUser("app")).thenReturn(user);
+        when(iam.withVerifiedUser(eq("app"), eq("AIDAEXAMPLE"), any())).thenAnswer(
+                call -> call.<Function<IamUser, Object>>getArgument(2).apply(user));
+        AwsException refusal = new AwsException("AccessDenied", "no", 403);
+        doThrow(refusal).when(access).requireIam(anyString(), anyMap());
+
+        assertSame(refusal, assertThrows(AwsException.class,
+                () -> checked.withVerifiedUser("app", "AIDAEXAMPLE", held -> {
+                    checked.untagUser("app", List.of("team"));
+                    return null;
+                })));
+
+        verify(iam, never()).untagUser(any(), any());
     }
 
     @Test

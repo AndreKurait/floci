@@ -795,6 +795,11 @@ public class CfnIam {
         return iam.getUser(userName);
     }
 
+    /** {@link IamService#withVerifiedUser}, whose calls are checked as those of {@link #withVerifiedRole} are. */
+    <T> T withVerifiedUser(String userName, String expectedUserId, Function<IamUser, T> operation) {
+        return iam.withVerifiedUser(userName, expectedUserId, operation);
+    }
+
     List<IamUser> listUsers(String pathPrefix) {
         return iam.listUsers(pathPrefix);
     }
@@ -813,6 +818,15 @@ public class CfnIam {
 
     IamGroup getGroup(String groupName) {
         return iam.getGroup(groupName);
+    }
+
+    /** The group with this ID under the name it has now; see {@link IamService#getGroupById}. */
+    IamGroup getGroupById(String groupId, String groupName) {
+        return iam.getGroupById(groupId, groupName);
+    }
+
+    List<IamGroup> listGroupsForUser(String userName) {
+        return iam.listGroupsForUser(userName);
     }
 
     List<IamGroup> listGroups(String pathPrefix) {

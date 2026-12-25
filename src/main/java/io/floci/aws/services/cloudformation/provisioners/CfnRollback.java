@@ -160,11 +160,10 @@ public final class CfnRollback {
     public static final String IAM_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociIamPolicyUpdateSnapshot";
 
     /**
-     * Holds what an in-place {@code AWS::IAM::User} update could change and the user held before it: the
-     * path, the permissions boundary, the groups, attached managed policies and inline policies under the
-     * names the update touched, the managed tag keys, what the update did to the console password, and the
-     * tracked sets the resource carried. Written by {@code IamUserCfnProvisioner} once its writes are done
-     * and spent by its {@code rollbackUpdate}. A password the update replaced or deleted is not kept in it.
+     * Holds what an {@code AWS::IAM::User} had before an in-place update, what the update wrote, and the
+     * attributes the resource carried. Written by {@code IamUserCfnProvisioner} once its writes are done, or
+     * when its own undo did not complete (then {@code mergeFailedUpdateResourceTracking} carries it), and
+     * spent by its {@code rollbackUpdate}. A password the update replaced or deleted is not kept in it.
      */
     public static final String IAM_USER_UPDATE_SNAPSHOT_ATTR = "__FlociIamUserUpdateSnapshot";
 

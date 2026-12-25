@@ -408,6 +408,21 @@ the role had return, in this order and each only if the step before worked, so n
 a role whose boundary is missing. After an `UPDATE_ROLLBACK_FAILED`, `ContinueUpdateRollback` does what
 is left.
 
+## IAM user update rollback
+
+An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Policies`,
+`PermissionsBoundary`, `Groups`, `Path`, `Tags` and `LoginProfile`. The rollback finds a group by its
+ID: it follows one that was renamed after the update, and does not add the user to one that was
+recreated under the same name. A tag or path that was changed again after the update stays and fails
+the rollback, like an inline policy. `ContinueUpdateRollback` tries again what could not be restored,
+such as an inline policy or tag that had no room under the IAM quota.
+
+What the update added comes off first, a rewritten inline policy too. Then the boundary returns, then
+the tags, then the groups and policies, each only if the step before worked: an old policy or group
+returns only to a user that has its old boundary and tags again. The path and the console password do
+not wait for these. A console password that the update replaced or deleted is not stored, so it cannot
+return, and the stack then ends in `UPDATE_ROLLBACK_FAILED`.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
