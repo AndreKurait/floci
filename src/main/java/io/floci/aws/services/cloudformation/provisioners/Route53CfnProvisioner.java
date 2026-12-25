@@ -617,10 +617,12 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
      */
     private boolean rollbackGroupUpdate(StackResource resource) {
         GroupSnapshot prior = groupSnapshot(resource);
-        if (prior == null) {
+        if (prior == null || owedRecords(resource) != null) {
             // A retried rollback: the group already names its old records, and only the records the
-            // failed one could not delete are left to it.
+            // failed one could not delete are left to it. The undo that failed can have been given its snapshot back
+            // (CfnRollback.keepingRecords), which has nothing more to say.
             deleteOwedRecords(resource);
+            resource.getAttributes().remove(GROUP_UPDATE_ATTR);
             return true;
         }
         String zoneId = resource.getAttributes().get(RECORD_ZONE_ATTR);
