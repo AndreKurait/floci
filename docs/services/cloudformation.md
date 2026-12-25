@@ -734,7 +734,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   group, the flow logs of a Global Accelerator accelerator, the `AggregationConfigurations` of a trail, the
   point-in-time recovery, the Kinesis stream and the contributor insights of a DynamoDB table or replica, the
   second factors and passkeys of a user pool, the reserved concurrency and the recursive loop setting of a function, the
-  retention period and the shard metrics of a Kinesis stream, or the `LifecyclePolicies` of a file system.
+  retention period and the shard metrics of a Kinesis stream, the `LifecyclePolicies` of a file system, the
+  values of a parameter group, the options of an option group, the deferred maintenance of a Redshift cluster, or the
+  Region a DB instance's backups are copied to.
 - The rules of an `AWS::EC2::SecurityGroup` need `ec2:AuthorizeSecurityGroupIngress` besides, since
   [`CreateSecurityGroup`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html) takes
   none. Egress rules other than the one every new group has need `ec2:AuthorizeSecurityGroupEgress`, and

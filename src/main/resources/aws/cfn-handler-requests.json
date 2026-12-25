@@ -10673,6 +10673,17 @@
             }
           }
         ]
+      },
+      "granting": {
+        "Parameters": {
+          "create": [
+            {
+              "action": "rds:ModifyDBClusterParameterGroup",
+              "call": "rds:ModifyDBClusterParameterGroup",
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::DocDB::DBInstance": {
@@ -17603,6 +17614,20 @@
             }
           }
         ]
+      },
+      "granting": {
+        "Properties": {
+          "create": [
+            {
+              "action": "elasticache:ModifyCacheParameterGroup",
+              "call": "elasticache:ModifyCacheParameterGroup",
+              "members": {
+                "CacheParameterGroupName": "CacheParameterGroupName"
+              },
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::ElastiCache::ReplicationGroup": {
@@ -26663,6 +26688,17 @@
         "rds:ResetDBClusterParameterGroup": [
           "Parameters"
         ]
+      },
+      "granting": {
+        "Parameters": {
+          "create": [
+            {
+              "action": "rds:ModifyDBClusterParameterGroup",
+              "call": "rds:ModifyDBClusterParameterGroup",
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::Neptune::DBInstance": {
@@ -26816,6 +26852,17 @@
         "rds:ResetDBParameterGroup": [
           "Parameters"
         ]
+      },
+      "granting": {
+        "Parameters": {
+          "create": [
+            {
+              "action": "rds:ModifyDBParameterGroup",
+              "call": "rds:ModifyDBParameterGroup",
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::Neptune::DBSubnetGroup": {
@@ -28573,6 +28620,20 @@
         "rds:ResetDBClusterParameterGroup": [
           "Parameters"
         ]
+      },
+      "granting": {
+        "Parameters": {
+          "create": [
+            {
+              "action": "rds:ModifyDBClusterParameterGroup",
+              "call": "rds:ModifyDBClusterParameterGroup",
+              "members": {
+                "DBClusterParameterGroupName": "DBClusterParameterGroupName"
+              },
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::RDS::DBInstance": {
@@ -28898,6 +28959,15 @@
               }
             }
           ]
+        },
+        "AutomaticBackupReplicationRegion": {
+          "create": [
+            {
+              "action": "rds:StartDBInstanceAutomatedBackupsReplication",
+              "call": "rds:StartDBInstanceAutomatedBackupsReplication",
+              "requestTags": true
+            }
+          ]
         }
       }
     },
@@ -28969,6 +29039,20 @@
         "rds:ResetDBParameterGroup": [
           "Parameters"
         ]
+      },
+      "granting": {
+        "Parameters": {
+          "create": [
+            {
+              "action": "rds:ModifyDBParameterGroup",
+              "call": "rds:ModifyDBParameterGroup",
+              "members": {
+                "DBParameterGroupName": "DBParameterGroupName"
+              },
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::RDS::DBProxy": {
@@ -29548,6 +29632,20 @@
             }
           }
         ]
+      },
+      "granting": {
+        "OptionConfigurations": {
+          "create": [
+            {
+              "action": "rds:ModifyOptionGroup",
+              "call": "rds:ModifyOptionGroup",
+              "members": {
+                "OptionGroupName": "OptionGroupName"
+              },
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::RUM::AppMonitor": {
@@ -29979,6 +30077,18 @@
             }
           ]
         },
+        "DeferMaintenance": {
+          "create": [
+            {
+              "action": "redshift:ModifyClusterMaintenance",
+              "call": "redshift:ModifyClusterMaintenance",
+              "members": {
+                "ClusterIdentifier": "ClusterIdentifier"
+              },
+              "unless": "false"
+            }
+          ]
+        },
         "IamRoles": {
           "give": [
             {
@@ -30069,6 +30179,20 @@
         "redshift:ModifyClusterParameterGroup": [
           "Parameters"
         ]
+      },
+      "granting": {
+        "Parameters": {
+          "create": [
+            {
+              "action": "redshift:ModifyClusterParameterGroup",
+              "call": "redshift:ModifyClusterParameterGroup",
+              "members": {
+                "ParameterGroupName": "ParameterGroupName"
+              },
+              "unless": "{}"
+            }
+          ]
+        }
       }
     },
     "AWS::Redshift::ClusterSubnetGroup": {

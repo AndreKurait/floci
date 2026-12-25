@@ -644,7 +644,20 @@ PROXY_TARGETS = ("rds:RegisterDBProxyTargets", "rds:DeregisterDBProxyTargets")
 # inventory results", in the template and in the request.
 INVENTORY_FIELDS = {"InventoryConfiguration.OptionalFields[]": "InventoryConfigurations[]/OptionalFields"}
 EVENT_SOURCES = ("rds:AddSourceIdentifierToSubscription", "rds:RemoveSourceIdentifierFromSubscription")
+# "modify the parameters of a DB parameter group", "of a DB cluster parameter group", "of a parameter group", "modify
+# parameters of a cache parameter group", "modify an existing option group": each is made with the family's own.
+SET_PARAMETERS = {
+    "AWS::DocDB::DBClusterParameterGroup": ("rds", "Parameters", "rds:ModifyDBClusterParameterGroup"),
+    "AWS::ElastiCache::ParameterGroup": ("elasticache", "Properties", "elasticache:ModifyCacheParameterGroup"),
+    "AWS::Neptune::DBClusterParameterGroup": ("rds", "Parameters", "rds:ModifyDBClusterParameterGroup"),
+    "AWS::Neptune::DBParameterGroup": ("rds", "Parameters", "rds:ModifyDBParameterGroup"),
+    "AWS::RDS::DBClusterParameterGroup": ("rds", "Parameters", "rds:ModifyDBClusterParameterGroup"),
+    "AWS::RDS::DBParameterGroup": ("rds", "Parameters", "rds:ModifyDBParameterGroup"),
+    "AWS::RDS::OptionGroup": ("rds", "OptionConfigurations", "rds:ModifyOptionGroup"),
+    "AWS::Redshift::ClusterParameterGroup": ("redshift", "Parameters", "redshift:ModifyClusterParameterGroup")}
 PAGES = {
+    **{(resource_type, CREATE): reference(service, **by(action, name)) | {"unless": {name: "{}"}}
+       for resource_type, (service, name, action) in SET_PARAMETERS.items()},
     # "Required permissions: kms:CreateKey (IAM policy)", of a request whose Policy is the key policy.
     ("AWS::KMS::Key", CREATE): {
         "page": "https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html", "covers": ("KeyPolicy",)},
@@ -660,7 +673,9 @@ PAGES = {
         "own": {"AccessControl": ("s3:PutBucketAcl",)}, "reads": INVENTORY_FIELDS,
         "writes": by("s3:PutBucketObjectLockConfiguration", "ObjectLockEnabled")},
     ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY | {"own": NAMESPACE_POLICY["own"] | {
-        "LoggingProperties": ("redshift:EnableLogging",)},
+        "LoggingProperties": ("redshift:EnableLogging",),
+        # "A Boolean indicating whether to enable the deferred maintenance window."
+        "DeferMaintenance": ("redshift:ModifyClusterMaintenance",)}, "unless": {"DeferMaintenance": "false"},
         # "SnapshotIdentifier": "The name of the snapshot from which to create the new cluster."
         "with": {"redshift:RestoreFromClusterSnapshot": ("SnapshotIdentifier",)}},
     ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY | {"writes": WAREHOUSE},
@@ -980,7 +995,8 @@ PAGES = {
     # "DBClusterSnapshotIdentifier": "The identifier for the Multi-AZ DB cluster snapshot to restore from", "If you
     # specify the UseLatestRestorableTime or RestoreTime properties in conjunction with the SourceDBInstanceIdentifier
     # property, RDS restores the DB instance to the requested point in time", and otherwise it is a read replica's.
-    ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES) | {"with": {
+    ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES, AutomaticBackupReplicationRegion=(
+        "rds:StartDBInstanceAutomatedBackupsReplication",)) | {"with": {
         "rds:RestoreDBInstanceFromDBSnapshot": ("DBSnapshotIdentifier", "DBClusterSnapshotIdentifier"),
         "rds:CreateDBInstanceReadReplica": ("SourceDBInstanceIdentifier",),
         "rds:RestoreDBInstanceToPointInTime": INSTANCE_IN_TIME},

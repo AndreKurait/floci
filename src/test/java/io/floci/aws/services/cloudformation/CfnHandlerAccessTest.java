@@ -1130,6 +1130,25 @@ class CfnHandlerAccessTest {
                 | "DesiredShardLevelMetrics": ["ALL"] | "DesiredShardLevelMetrics": []
             EFS::FileSystem | elasticfilesystem:PutLifecycleConfiguration \
                 | "LifecyclePolicies": [{"TransitionToIA": "AFTER_30_DAYS"}] | "LifecyclePolicies": []
+            DocDB::DBClusterParameterGroup | rds:ModifyDBClusterParameterGroup \
+                | "Parameters": {"tls": "disabled"} | "Parameters": {}
+            ElastiCache::ParameterGroup | elasticache:ModifyCacheParameterGroup \
+                | "Properties": {"cluster-enabled": "no"} | "Properties": {}
+            Neptune::DBClusterParameterGroup | rds:ModifyDBClusterParameterGroup \
+                | "Parameters": {"neptune_enforce_ssl": 0} | "Parameters": {}
+            Neptune::DBParameterGroup | rds:ModifyDBParameterGroup \
+                | "Parameters": {"neptune_query_timeout": 1} | "Parameters": {}
+            RDS::DBClusterParameterGroup | rds:ModifyDBClusterParameterGroup \
+                | "Parameters": {"rds.force_ssl": 0} | "Parameters": {}
+            RDS::DBParameterGroup | rds:ModifyDBParameterGroup | "Parameters": {"rds.force_ssl": 0} | "Parameters": {}
+            RDS::OptionGroup | rds:ModifyOptionGroup \
+                | "OptionConfigurations": [{"OptionName": "NNE"}] | "OptionConfigurations": []
+            Redshift::ClusterParameterGroup | redshift:ModifyClusterParameterGroup \
+                | "Parameters": [{"ParameterName": "require_ssl", "ParameterValue": "false"}] | "Parameters": []
+            Redshift::Cluster | redshift:ModifyClusterMaintenance \
+                | "DeferMaintenance": true, "DeferMaintenanceDuration": 7 | "DeferMaintenance": false
+            RDS::DBInstance | rds:StartDBInstanceAutomatedBackupsReplication \
+                | "AutomaticBackupReplicationRegion": "us-west-2" | "BackupRetentionPeriod": 7
             """)
     void aCreateNeedsTheActionThatGivesWhatItsRequestTakesNoMemberFor(String type, String action, String property,
                                                                       String without) {
