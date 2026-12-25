@@ -88,6 +88,7 @@ class OpenSearchDomainVpcTest {
         VpcOptions options = new VpcOptions();
         options.setVpcId(vpcId);
         options.setSubnetIds(List.of(subnetId));
+        options.setSecurityGroupIds(List.of("sg-" + vpcId));
         return options;
     }
 }
