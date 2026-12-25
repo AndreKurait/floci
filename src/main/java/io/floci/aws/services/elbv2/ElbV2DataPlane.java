@@ -3286,11 +3286,6 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         proxyRequest(req, host, targetPort, secure, sent, forwarded, cookies, backend, accessLog, http2Target(tg));
     }
 
-    /**
-     * Has a TLS server offer HTTP/2 through ALPN, with the quotas of an ALB: a request header may be as large as over
-     * HTTP/1.1, for which Vert.x has a setting of its own. It offers none when a listener it serves belongs to a load
-     * balancer with routing.http2.enabled set to false; a load balancer without the attribute has the default, true.
-     */
     /** Whether a listener's own HTTPS socket offers HTTP/2, which its load balancer's attribute decides. */
     private boolean dedicatedOffersHttp2(String listenerArn, ListenerBinding binding) {
         return binding.secure() && !binding.tcp() && offersHttp2(Stream.of(listenerArn));
@@ -3302,6 +3297,11 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 loadBalancerAttribute(arn, AwsArnUtils.parse(arn).region(), HTTP2_ATTRIBUTE)));
     }
 
+    /**
+     * Has a TLS server offer HTTP/2 through ALPN, with the quotas of an ALB: a request header may be as large as over
+     * HTTP/1.1, for which Vert.x has a setting of its own. It offers none when a listener it serves belongs to a load
+     * balancer with routing.http2.enabled set to false; a load balancer without the attribute has the default, true.
+     */
     private void offerHttp2(HttpServerOptions options, Stream<String> listenerArns) {
         options.setUseAlpn(offersHttp2(listenerArns));
         options.setInitialSettings(new Http2Settings(options.getInitialSettings())
@@ -3723,10 +3723,6 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Cuts an answer whose head the client has, so that it does not take the rest for complete. HTTP/1.1 can only close
-     * the connection. An HTTP/2 connection carries the client's other requests too, so only this one's stream is reset.
-     */
-    /**
      * Gives an HTTP/2 request the authority of the Host the load balancer sends, which the target reads as its Host. A
      * value that does not parse as an authority is not sent, and the connection's own address stands in for it.
      */
@@ -3737,6 +3733,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * Cuts an answer whose head the client has, so that it does not take the rest for complete. HTTP/1.1 can only close
+     * the connection. An HTTP/2 connection carries the client's other requests too, so only this one's stream is reset.
+     */
     private static void breakOff(HttpServerRequest req) {
         if (req.version() == HttpVersion.HTTP_2) {
             req.response().reset(HTTP2_INTERNAL_ERROR);
