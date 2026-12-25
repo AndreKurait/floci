@@ -347,6 +347,7 @@ AWS::Glue::SchemaVersion	own
 AWS::Glue::SchemaVersionMetadata	own
 AWS::Glue::SecurityConfiguration	own
 AWS::Glue::Table	own
+AWS::Glue::TableOptimizer	own
 AWS::Glue::Trigger	own
 AWS::Glue::UserDefinedFunction	own
 AWS::Glue::Workflow	own

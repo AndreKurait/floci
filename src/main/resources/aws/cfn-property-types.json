@@ -183,6 +183,7 @@
     "AWS::Glue::SchemaVersionMetadata": "AWS::Glue::SchemaVersionMetadata",
     "AWS::Glue::SecurityConfiguration": "AWS::Glue::SecurityConfiguration",
     "AWS::Glue::Table": "AWS::Glue::Table",
+    "AWS::Glue::TableOptimizer": "AWS::Glue::TableOptimizer",
     "AWS::Glue::Trigger": "AWS::Glue::Trigger",
     "AWS::Glue::UserDefinedFunction": "AWS::Glue::UserDefinedFunction",
     "AWS::Glue::Workflow": "AWS::Glue::Workflow",
@@ -20915,6 +20916,85 @@
         "ViewOriginalText": "String",
         "ViewExpandedText": "String",
         "ValidationConnection": "String"
+      }
+    },
+    "AWS::Glue::TableOptimizer": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "TableName": "String",
+        "Type": "String",
+        "TableOptimizerConfiguration": "AWS::Glue::TableOptimizer/TableOptimizerConfiguration",
+        "CatalogId": "String"
+      },
+      "required": [
+        "TableName",
+        "Type",
+        "DatabaseName",
+        "TableOptimizerConfiguration",
+        "CatalogId"
+      ]
+    },
+    "AWS::Glue::TableOptimizer/CompactionConfiguration": {
+      "type": "structure",
+      "members": {
+        "IcebergConfiguration": "AWS::Glue::TableOptimizer/IcebergCompactionConfiguration"
+      }
+    },
+    "AWS::Glue::TableOptimizer/IcebergCompactionConfiguration": {
+      "type": "structure",
+      "members": {
+        "Strategy": "String",
+        "MinInputFiles": "Integer",
+        "DeleteFileThreshold": "Integer"
+      }
+    },
+    "AWS::Glue::TableOptimizer/IcebergConfiguration": {
+      "type": "structure",
+      "members": {
+        "OrphanFileRetentionPeriodInDays": "Integer",
+        "Location": "String"
+      }
+    },
+    "AWS::Glue::TableOptimizer/IcebergRetentionConfiguration": {
+      "type": "structure",
+      "members": {
+        "SnapshotRetentionPeriodInDays": "Integer",
+        "NumberOfSnapshotsToRetain": "Integer",
+        "CleanExpiredFiles": "Boolean"
+      }
+    },
+    "AWS::Glue::TableOptimizer/OrphanFileDeletionConfiguration": {
+      "type": "structure",
+      "members": {
+        "IcebergConfiguration": "AWS::Glue::TableOptimizer/IcebergConfiguration"
+      }
+    },
+    "AWS::Glue::TableOptimizer/RetentionConfiguration": {
+      "type": "structure",
+      "members": {
+        "IcebergConfiguration": "AWS::Glue::TableOptimizer/IcebergRetentionConfiguration"
+      }
+    },
+    "AWS::Glue::TableOptimizer/TableOptimizerConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "RetentionConfiguration": "AWS::Glue::TableOptimizer/RetentionConfiguration",
+        "VpcConfiguration": "AWS::Glue::TableOptimizer/VpcConfiguration",
+        "RoleArn": "String",
+        "OrphanFileDeletionConfiguration": "AWS::Glue::TableOptimizer/OrphanFileDeletionConfiguration",
+        "CompactionConfiguration": "AWS::Glue::TableOptimizer/CompactionConfiguration"
+      },
+      "required": [
+        "Enabled",
+        "RoleArn"
+      ]
+    },
+    "AWS::Glue::TableOptimizer/VpcConfiguration": {
+      "type": "structure",
+      "members": {
+        "GlueConnectionName": "String"
       }
     },
     "AWS::Glue::Trigger": {

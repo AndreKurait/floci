@@ -1634,6 +1634,12 @@
     "Name",
     "TableInput/Name"
   ],
+  "AWS::Glue::TableOptimizer": [
+    "CatalogId",
+    "DatabaseName",
+    "TableName",
+    "Type"
+  ],
   "AWS::Glue::Trigger": [
     "Name",
     "Type",

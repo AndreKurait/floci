@@ -954,6 +954,13 @@
     "a": {"TableInput": {"Name": "t", "Description": "one", "TableType": "EXTERNAL_TABLE", "Parameters": {"classification": "json"}, "PartitionKeys": [{"Name": "day", "Type": "string"}], "StorageDescriptor": {"Location": "s3://audit/one", "Columns": [{"Name": "id", "Type": "int"}, {"Name": "name", "Type": "string"}], "SerdeInfo": {"SerializationLibrary": "org.openx.data.jsonserde.JsonSerDe"}}}},
     "b": {"TableInput": {"Name": "t", "Owner": "two", "Retention": 3, "StorageDescriptor": {"Location": "s3://audit/two", "Columns": [{"Name": "id", "Type": "bigint"}], "SerdeInfo": {"SerializationLibrary": "org.openx.data.jsonserde.JsonSerDe"}}}}
   },
+  "GlueTableOptimizer": {
+    "type": "AWS::Glue::TableOptimizer",
+    "extra": {"D": {"Type": "AWS::Glue::Database", "Properties": {"CatalogId": "000000000000", "DatabaseInput": {"Name": "d{S}"}}}, "T": {"Type": "AWS::Glue::Table", "Properties": {"CatalogId": "000000000000", "DatabaseName": {"Ref": "D"}, "TableInput": {"Name": "t", "Parameters": {"table_type": "ICEBERG"}}}}},
+    "fixed": {"CatalogId": "000000000000", "DatabaseName": {"Ref": "D"}, "TableName": {"Ref": "T"}, "Type": "retention"},
+    "a": {"TableOptimizerConfiguration": {"RoleArn": "@{RoleAArn}", "Enabled": true, "RetentionConfiguration": {"IcebergConfiguration": {"SnapshotRetentionPeriodInDays": 7, "NumberOfSnapshotsToRetain": 3, "CleanExpiredFiles": true}}}},
+    "b": {"TableOptimizerConfiguration": {"RoleArn": "@{RoleBArn}", "Enabled": false, "RetentionConfiguration": {"IcebergConfiguration": {"NumberOfSnapshotsToRetain": 5}}}}
+  },
   "GlueDatabase": {
     "type": "AWS::Glue::Database",
     "fixed": {"CatalogId": "000000000000"},

@@ -347,6 +347,7 @@ AWS::Glue::SchemaVersion	engine
 AWS::Glue::SchemaVersionMetadata	engine
 AWS::Glue::SecurityConfiguration	engine
 AWS::Glue::Table	engine
+AWS::Glue::TableOptimizer	engine
 AWS::Glue::Trigger	engine
 AWS::Glue::UserDefinedFunction	engine
 AWS::Glue::Workflow	engine

@@ -346,6 +346,7 @@ AWS::Glue::SchemaVersion	VersionId	Schema,SchemaDefinition
 AWS::Glue::SchemaVersionMetadata		Key,SchemaVersionId,Value
 AWS::Glue::SecurityConfiguration		EncryptionConfiguration,Name
 AWS::Glue::Table		CatalogId,DatabaseName,Name,OpenTableFormatInput,TableInput	iam:PassRole
+AWS::Glue::TableOptimizer		CatalogId,DatabaseName,TableName,TableOptimizerConfiguration,Type	iam:PassRole
 AWS::Glue::Trigger		Actions,Description,EventBatchingCondition,Name,Predicate,Schedule,StartOnCreation,Tags,Type,WorkflowName
 AWS::Glue::UserDefinedFunction	Arn	ArtifactLocation,ClassName,DatabaseName,FunctionName,FunctionType,GovernanceMode,OwnerName,OwnerType,ResourceUris
 AWS::Glue::Workflow		DefaultRunProperties,Description,MaxConcurrentRuns,Name,Tags

@@ -20955,6 +20955,55 @@
         ]
       }
     },
+    "AWS::Glue::TableOptimizer": {
+      "identifier": [
+        "TableName",
+        "DatabaseName",
+        "Type",
+        "CatalogId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "glue:CreateTableOptimizer",
+            "call": "glue:CreateTableOptimizer",
+            "members": {
+              "DatabaseName": "DatabaseName",
+              "TableName": "TableName",
+              "CatalogId": "CatalogId"
+            },
+            "conditions": {
+              "TableOptimizerConfiguration.vpcConfiguration.glueConnectionName": "TableOptimizerConfiguration/VpcConfiguration/GlueConnectionName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "glue:UpdateTableOptimizer",
+            "call": "glue:UpdateTableOptimizer",
+            "members": {
+              "DatabaseName": "DatabaseName",
+              "TableName": "TableName",
+              "CatalogId": "CatalogId"
+            },
+            "conditions": {
+              "TableOptimizerConfiguration.vpcConfiguration.glueConnectionName": "TableOptimizerConfiguration/VpcConfiguration/GlueConnectionName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "glue:DeleteTableOptimizer",
+            "call": "glue:DeleteTableOptimizer",
+            "members": {
+              "DatabaseName": "DatabaseName",
+              "TableName": "TableName",
+              "CatalogId": "CatalogId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Glue::Trigger": {
       "identifier": [
         "Name"

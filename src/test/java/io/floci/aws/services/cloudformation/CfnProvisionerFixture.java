@@ -212,6 +212,7 @@ import io.floci.aws.services.cloudformation.provisioners.GlueCatalogCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.GlueDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueSchemaRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueTableCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlueTableOptimizerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyDetectorCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyListCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
@@ -970,6 +971,7 @@ final class CfnProvisionerFixture {
             discovered.add(new ResourceExplorer2CfnProvisioner(mock(ResourceExplorer2Service.class)));
             discovered.add(new CodeGuruReviewerCfnProvisioner(mock(CodeGuruReviewerService.class)));
             discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
+            discovered.add(new GlueTableOptimizerCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueDefinitionCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class),
                     mock(CfnResourceAccess.class)));
             if (logsService != null) {

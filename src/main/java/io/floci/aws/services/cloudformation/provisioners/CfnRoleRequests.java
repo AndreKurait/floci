@@ -151,6 +151,8 @@ final class CfnRoleRequests {
             entry("AWS::Glue::DataCatalogEncryptionSettings", same("glue:PutDataCatalogEncryptionSettings", "DataCatalogEncryptionSettings")),
             entry("AWS::Glue::Job", same("glue:CreateJob", "Role")),
             entry("AWS::Glue::Table", same("glue:CreateTable", "TableInput")),
+            entry("AWS::Glue::TableOptimizer", new Roles(List.of("TableOptimizerConfiguration"),
+                    CfnRoleRequests::tableOptimizer)),
             entry("AWS::GuardDuty::MalwareProtectionPlan", same("guardduty:CreateMalwareProtectionPlan", "Role")),
             entry("AWS::IoT::Command", lower("iot:CreateCommand", "RoleArn")),
             entry("AWS::IoT::JobTemplate", lower("iot:CreateJobTemplate", "PresignedUrlConfig")),
@@ -327,6 +329,12 @@ final class CfnRoleRequests {
 
     private static JsonNode lowerCamel(JsonNode node) {
         return ApiShapeConverter.convert(node, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+    }
+
+    private static List<RoleRequest> tableOptimizer(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("TableOptimizerConfiguration", lowerCamel(props.path("TableOptimizerConfiguration")));
+        return List.of(new RoleRequest("glue:CreateTableOptimizer", body));
     }
 
     private static List<RoleRequest> account(ObjectNode props) {

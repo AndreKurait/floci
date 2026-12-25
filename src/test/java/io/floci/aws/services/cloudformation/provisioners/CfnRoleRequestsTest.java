@@ -152,6 +152,7 @@ class CfnRoleRequestsTest {
             AWS::Glue::DataCatalogEncryptionSettings | {"DataCatalogEncryptionSettings":{"EncryptionAtRest":{"CatalogEncryptionServiceRole":"@a"}}} | a>glue
             AWS::Glue::Job | {"Role":"@a"} | a>glue
             AWS::Glue::Table | {"TableInput":{"ViewDefinition":{"Definer":"@a"}}} | a>glue
+            AWS::Glue::TableOptimizer | {"TableOptimizerConfiguration":{"RoleArn":"@a"}} | a>glue
             AWS::GuardDuty::MalwareProtectionPlan | {"Role":"@a"} | a>malware-protection-plan.guardduty
             AWS::IoT::Command | {"RoleArn":"@a"} | a>iot
             AWS::IoT::JobTemplate | {"PresignedUrlConfig":{"RoleArn":"@a"}} | a>iot

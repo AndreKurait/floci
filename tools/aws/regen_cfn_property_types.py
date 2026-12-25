@@ -237,6 +237,7 @@ RESOURCE_TYPES = [
     'AWS::Glue::SchemaVersionMetadata',
     'AWS::Glue::SecurityConfiguration',
     'AWS::Glue::Table',
+    'AWS::Glue::TableOptimizer',
     'AWS::Glue::Trigger',
     'AWS::Glue::UserDefinedFunction',
     'AWS::Glue::Workflow',

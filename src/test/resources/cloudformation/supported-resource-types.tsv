@@ -347,6 +347,7 @@ AWS::Glue::SchemaVersion	GlueSchemaRegistryCfnProvisioner
 AWS::Glue::SchemaVersionMetadata	GlueSchemaRegistryCfnProvisioner
 AWS::Glue::SecurityConfiguration	GlueDefinitionCfnProvisioner
 AWS::Glue::Table	GlueTableCfnProvisioner
+AWS::Glue::TableOptimizer	GlueTableOptimizerCfnProvisioner
 AWS::Glue::Trigger	GlueDefinitionCfnProvisioner
 AWS::Glue::UserDefinedFunction	GlueCatalogCfnProvisioner
 AWS::Glue::Workflow	GlueDefinitionCfnProvisioner
