@@ -9,6 +9,7 @@ import jakarta.inject.Inject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -88,6 +89,17 @@ public class PassedRoleLookups {
                                                                   String version) {
                 return firstFound(lookup -> lookup.launchTemplateInstanceProfile(templateId, templateName, version,
                         region));
+            }
+
+            @Override
+            public List<String> launchedInstanceProfiles(String operation, Map<String, String> form) {
+                return RequestScopes.callInAccount(accountId, region, () -> {
+                    List<String> profiles = new ArrayList<>();
+                    for (PassedRoleLookup lookup : services()) {
+                        profiles.addAll(lookup.launchedInstanceProfiles(operation, form, region));
+                    }
+                    return profiles;
+                });
             }
 
             @Override

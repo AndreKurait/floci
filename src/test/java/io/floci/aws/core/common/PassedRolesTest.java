@@ -93,6 +93,13 @@ class PassedRolesTest {
         }
 
         @Override
+        public List<String> launchedInstanceProfiles(String operation, Map<String, String> form) {
+            return "ec2:CreateFleet".equals(operation) || "ec2:RunInstances".equals(operation)
+                    && "lt-web".equals(form.get("LaunchTemplate.LaunchTemplateId"))
+                    ? List.of("web-profile", PROFILE_ARN) : List.of();
+        }
+
+        @Override
         public Optional<String> launchConfigurationInstanceProfile(String instanceId) {
             return "i-arn".equals(instanceId) ? Optional.of(PROFILE_ARN) : Optional.empty();
         }
@@ -608,6 +615,12 @@ class PassedRolesTest {
                 form("LaunchSpecification.IamInstanceProfile.Arn=" + PROFILE_ARN), LOOKUPS));
         assertEquals(List.of(), PassedRoles.of("ec2:RunInstances",
                 form("ImageId=ami-1&IamInstanceProfile.Name=missing"), LOOKUPS));
+        // What its launches take from their launch templates, the owning service says.
+        List<PassedRole> launched = List.of(passed("web-instance", EC2), passed("arn-instance", EC2));
+        assertEquals(launched, PassedRoles.of("ec2:CreateFleet", form("Type=instant"), LOOKUPS));
+        assertEquals(launched, PassedRoles.ofForm("ec2:CreateFleet", Map.of("Type", "instant"), LOOKUPS));
+        assertEquals(launched, PassedRoles.ofRequest("ec2:RunInstances",
+                new SentRequest(null, Map.of("LaunchTemplate.LaunchTemplateId", "lt-web")), LOOKUPS));
         // A Spot Fleet request passes its fleet role and the profile of each launch specification.
         assertEquals(List.of(passed("fleet", EC2), passed("web-instance", EC2)), PassedRoles.of("ec2:RequestSpotFleet",
                 form("SpotFleetRequestConfig.IamFleetRole=" + ROLES + "fleet"

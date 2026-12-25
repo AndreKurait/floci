@@ -3011,9 +3011,9 @@ no override can serve is tried again later: the fleet's activity status is `erro
   other types get their tags from the launch template.
 
 Who may launch is checked when the fleet is created. For a `request` or `maintain` fleet that is every launch it can
-make, as nobody is asked later. Its On-Demand Instances use a KMS key as the service-linked role
-`AWSServiceRoleForEC2Fleet` of `ec2fleet.amazonaws.com`, which also ends its instances. Deleting an `instant` fleet
-needs `ec2:TerminateInstances` on each of its instances.
+make, as nobody is asked later, with `iam:PassRole` on the role its launch template gives the instances. Its On-Demand
+Instances use a KMS key as the service-linked role `AWSServiceRoleForEC2Fleet` of `ec2fleet.amazonaws.com`, which also
+ends its instances. Deleting an `instant` fleet needs `ec2:TerminateInstances` on each of its instances.
 
 These are accepted and shown, but have no effect: `MaxPrice`, `MaxTotalPrice`, `MinTargetCapacity`,
 `InstancePoolsToUseCount`, `SingleInstanceType`, `SingleAvailabilityZone`, `MaintenanceStrategies`,

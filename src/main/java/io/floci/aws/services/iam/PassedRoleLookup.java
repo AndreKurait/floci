@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -66,6 +67,15 @@ public interface PassedRoleLookup {
     default Optional<String> launchTemplateInstanceProfile(String templateId, String templateName, String version,
                                                            String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The instance profiles, each by its ARN or else its name, the launches a Query request for {@code operation} in
+     * {@code region} makes take from the launch template versions they launch from; empty when it makes none, or those
+     * versions name no instance profile.
+     */
+    default List<String> launchedInstanceProfiles(String operation, Map<String, String> form, String region) {
+        return List.of();
     }
 
     /**

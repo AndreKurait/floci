@@ -11,6 +11,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.FleetLaunchTemplateOverridesRequest;
+import software.amazon.awssdk.services.iam.IamClient;
 
 import java.net.URI;
 import java.time.Duration;
@@ -28,6 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class Ec2FleetIamIntegrationTest {
 
     private static final String IMAGE = "ami-12345678";
+    private static final String TRUST = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},
+            "Action":"sts:AssumeRole"}]}""";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -57,6 +61,36 @@ class Ec2FleetIamIntegrationTest {
             }
             assertEquals("UnauthorizedOperation", dryRun(policy, template, "maintain", 0, "t3.micro", "t3.large"));
         });
+    }
+
+    @Test
+    void aFleetPassesTheRoleItsLaunchTemplateGivesItsInstances() throws Exception {
+        String allowed = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"%s],"Resource":"*"}]}""";
+        String name = "fleet-" + UUID.randomUUID();
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            iam.createRole(r -> r.roleName(name).assumeRolePolicyDocument(TRUST));
+            iam.createInstanceProfile(r -> r.instanceProfileName(name));
+            iam.addRoleToInstanceProfile(r -> r.instanceProfileName(name).roleName(name));
+            withTemplate((admin, template) -> {
+                for (String type : List.of("instant", "maintain")) {
+                    assertEquals("DryRunOperation", dryRun(allowed.formatted(""), template, type, 1, "t3.micro"));
+                }
+                admin.createLaunchTemplateVersion(r -> r.launchTemplateId(template).launchTemplateData(d -> d
+                        .imageId(IMAGE).instanceType("t3.micro").iamInstanceProfile(p -> p.name(name))));
+                admin.modifyLaunchTemplate(r -> r.launchTemplateId(template).defaultVersion("2"));
+                for (String type : List.of("instant", "maintain")) {
+                    assertEquals("UnauthorizedOperation", dryRun(allowed.formatted(""), template, "$Default", type, 1,
+                            "t3.micro"));
+                    assertEquals("DryRunOperation", dryRun(allowed.formatted(",\"iam:PassRole\""), template, "$Default",
+                            type, 1, "t3.micro"));
+                }
+            });
+            iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(name));
+            iam.deleteInstanceProfile(r -> r.instanceProfileName(name));
+            iam.deleteRole(r -> r.roleName(name));
+        }
     }
 
     /** A lasting fleet's instances are ended by its own service-linked role, an instant one's by the caller. */
@@ -119,13 +153,18 @@ class Ec2FleetIamIntegrationTest {
 
     private String dryRun(String policy, String template, String type, int capacity, String... instanceTypes)
             throws Exception {
+        return dryRun(policy, template, "1", type, capacity, instanceTypes);
+    }
+
+    private String dryRun(String policy, String template, String version, String type, int capacity,
+                          String... instanceTypes) throws Exception {
         List<FleetLaunchTemplateOverridesRequest> overrides = List.of(instanceTypes).stream()
                 .map(kind -> FleetLaunchTemplateOverridesRequest.builder().instanceType(kind).build()).toList();
         try (SignedIamUsers.User user = user(policy); Ec2Client caller = client(user)) {
             return code(() -> caller.createFleet(r -> r.type(type).dryRun(true)
                     .targetCapacitySpecification(t -> t.totalTargetCapacity(capacity))
                     .launchTemplateConfigs(c -> c.launchTemplateSpecification(s -> s.launchTemplateId(template)
-                            .version("1")).overrides(overrides))));
+                            .version(version)).overrides(overrides))));
         }
     }
 

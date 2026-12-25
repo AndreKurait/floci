@@ -89,6 +89,11 @@ class PassedRoleMembersTest {
         }
 
         @Override
+        public List<String> launchedInstanceProfiles(String operation, Map<String, String> form) {
+            return List.of();
+        }
+
+        @Override
         public Optional<String> launchConfigurationInstanceProfile(String instanceId) {
             return INSTANCE.equals(instanceId) ? Optional.of(PROFILE) : Optional.empty();
         }

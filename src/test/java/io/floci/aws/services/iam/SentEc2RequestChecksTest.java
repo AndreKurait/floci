@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.iam.IamClient;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -30,6 +31,9 @@ class SentEc2RequestChecksTest {
 
     private static final String ACCOUNT = "555566668138";
     private static final String ARNS = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
+    private static final String TRUST = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},
+            "Action":"sts:AssumeRole"}]}""";
 
     @Inject
     RoleResourceAccessAuthorizer authorizer;
@@ -83,6 +87,47 @@ class SentEc2RequestChecksTest {
         assertEquals(List.of(ARNS + "launch-template/" + template), checks.get(taken).get("ec2:LaunchTemplate"));
         assertEquals(Optional.of(taken), refusal("ec2:CreateFleet", fleet, (check, context) ->
                 Optional.of(check.action() + " " + check.resource()).filter(taken::equals)));
+    }
+
+    @Test
+    void theRoleOfALaunchTemplatesInstanceProfileIsPassed() {
+        String role = "sent-" + UUID.randomUUID();
+        String own = "own-" + role;
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
+            for (String name : List.of(role, own)) {
+                iam.createRole(r -> r.roleName(name).assumeRolePolicyDocument(TRUST));
+                iam.createInstanceProfile(r -> r.instanceProfileName(name));
+                iam.addRoleToInstanceProfile(r -> r.instanceProfileName(name).roleName(name));
+            }
+        }
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template).launchTemplateData(data -> data
+                .imageId("ami-12345678").instanceType("t3.small").iamInstanceProfile(p -> p.name(role))));
+        Map<String, String> launch = Map.of("LaunchTemplate.LaunchTemplateId", template,
+                "LaunchTemplate.Version", "$Latest", "MinCount", "1", "MaxCount", "1");
+        String config = "LaunchTemplateConfigs.2.LaunchTemplateSpecification.";
+        Map<String, String> fleet = Map.of("Type", "maintain", "TargetCapacitySpecification.TotalTargetCapacity", "1",
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1",
+                config + "LaunchTemplateId", template, config + "Version", "2");
+
+        assertEquals(List.of(role), passed("ec2:RunInstances", launch));
+        assertEquals(List.of(role), passed("ec2:CreateFleet", fleet));
+        assertEquals(List.of(), passed("ec2:RunInstances", with(launch, "LaunchTemplate.Version", "1")));
+        assertEquals(List.of(own), passed("ec2:RunInstances", with(launch, "IamInstanceProfile.Name", own)));
+        assertEquals(List.of(), passed("ec2:CreateFleet", with(fleet, "Type", "instant")));
+    }
+
+    private static Map<String, String> with(Map<String, String> request, String name, String value) {
+        Map<String, String> changed = new LinkedHashMap<>(request);
+        changed.put(name, value);
+        return changed;
+    }
+
+    /** The names of the roles the request passes to EC2. */
+    private List<String> passed(String operation, Map<String, String> form) {
+        return checks(operation, form).entrySet().stream().filter(check -> check.getKey().startsWith("iam:PassRole ")
+                        && check.getValue().get("iam:PassedToService").equals(List.of("ec2.amazonaws.com")))
+                .map(check -> check.getKey().substring(check.getKey().lastIndexOf('/') + 1)).toList();
     }
 
     /** The condition keys of each check, by its action and resource. */

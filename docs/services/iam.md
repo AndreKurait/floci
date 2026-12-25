@@ -4163,10 +4163,14 @@ role each passes:
   2026"). Floci serves no Lex V2 operation yet: its routes, the resources and tags each request names and the roles it
   passes are read ahead of the service, so a Lex V2 request is checked as AWS checks it as soon as Floci serves it.
 
-Launching an instance from a launch template does not check the template's role, as on AWS: the EC2
-user guide warns that a user who can create launch template versions "can potentially update a launch
-template to pass an IAM role to an instance even if they don't have the iam:PassRole permission". An
-Auto Scaling group does check it: the EC2 Auto Scaling user guide has the permission "needed on the
+Launching from a launch template passes the role of the template's instance profile, for a request a
+service or a stack sends too: `RunInstances` that names no profile itself is checked on it, and
+`CreateFleet` on that of each launch the fleet may make. The permissions AWS lists for creating an
+`AWS::EC2::EC2Fleet` have `iam:PassRole`. A fleet that later launches from another `$Latest` or
+`$Default` version is not checked again, as on AWS: "Amazon EC2 does not re-check user permissions",
+so that a user who can create launch template versions "can potentially update a launch template to
+pass an IAM role to an instance even if they don't have the iam:PassRole permission" (EC2 user
+guide). An Auto Scaling group is checked too: the EC2 Auto Scaling user guide has the permission "needed on the
 IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template
 that specifies an instance profile", while a group using a launch configuration passes nothing, its
 role having been checked when the configuration was created. A

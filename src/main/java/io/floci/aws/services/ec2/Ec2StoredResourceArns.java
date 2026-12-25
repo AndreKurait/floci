@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
+import io.floci.aws.services.iam.PassedRoleLookup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -23,7 +24,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * Resolves EC2 names, key pair ids, attachments, and IAM instance profile and network ACL associations, the VPC a
@@ -31,7 +34,7 @@ import java.util.Optional;
  * and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
-public class Ec2StoredResourceArns implements StoredResourceArns {
+public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLookup {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder().build();
 
@@ -495,6 +498,24 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
 
     /** A launch of a CreateFleet request: one of a config's overrides, with the launch template data it names. */
     private record FleetLaunch(LaunchTemplateData template, Ec2LaunchTemplateInputs.FleetOverride override) {
+    }
+
+    /**
+     * The instance profile a RunInstances request that names none takes from the launch template version it names, and
+     * those of the versions the launches a CreateFleet request may make ({@link #fleetLaunches}) launch from.
+     */
+    @Override
+    public List<String> launchedInstanceProfiles(String operation, Map<String, String> form, String region) {
+        Stream<LaunchTemplateData> templates = switch (operation) {
+            case "ec2:RunInstances" -> isSet(form.get("IamInstanceProfile.Name"))
+                    || isSet(form.get("IamInstanceProfile.Arn")) ? Stream.empty()
+                    : Stream.ofNullable(launch(form, region).template());
+            case "ec2:CreateFleet" -> fleetLaunches(form, region).values().stream().map(FleetLaunch::template);
+            default -> Stream.empty();
+        };
+        return templates.map(LaunchTemplateData::getIamInstanceProfile).filter(Objects::nonNull)
+                .map(profile -> isSet(profile.getArn()) ? profile.getArn() : profile.getName())
+                .filter(Ec2StoredResourceArns::isSet).distinct().toList();
     }
 
     /**

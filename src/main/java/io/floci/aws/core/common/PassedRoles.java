@@ -2,8 +2,6 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.apigateway.ExecuteApiResourceType;
-import io.floci.aws.services.ec2.model.LaunchTemplate;
-import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
@@ -270,6 +268,12 @@ final class PassedRoles {
          */
         Optional<String> launchTemplateInstanceProfile(String templateId, String templateName, String version);
 
+        /**
+         * The instance profiles, each by its ARN or else its name, the launches a Query request for {@code operation}
+         * makes take from the launch template versions they launch from.
+         */
+        List<String> launchedInstanceProfiles(String operation, Map<String, String> form);
+
         /** The instance profile, by its ARN, a launch configuration made from this EC2 instance takes from it. */
         Optional<String> launchConfigurationInstanceProfile(String instanceId);
 
@@ -355,17 +359,14 @@ final class PassedRoles {
                 return apiGatewayRoles("apigateway:" + method, ctx, lookups);
             }
         }
-        // API Gateway importers and captured launch-template state require their owning service's view.
+        // API Gateway importers and launch templates require their owning service's view.
         // Other requests use the generated rules, including their conditions, defaults and role exclusions.
         return switch (operation) {
             case "apigateway:POST", "apigateway:PUT", "apigateway:PATCH" -> apiGatewayRoles(operation, ctx, lookups);
-            case "ec2:RunInstances" -> {
+            case "ec2:RunInstances", "ec2:CreateFleet" -> {
                 Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-                if (form.isEmpty() || blankToNull(form.get("IamInstanceProfile.Name")) != null
-                        || blankToNull(form.get("IamInstanceProfile.Arn")) != null) {
-                    yield fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups);
-                }
-                yield runInstancesProfile(ctx, lookups);
+                yield form.isEmpty() ? fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups)
+                        : ofForm(operation, form, lookups);
             }
             case "ecs:RegisterContainerInstance" -> containerInstanceProfile(jsonBody(ctx), lookups);
             default -> fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups);
@@ -469,22 +470,31 @@ final class PassedRoles {
         if ("ecs:RegisterContainerInstance".equals(operation)) {
             return containerInstanceProfile(request.body(), lookups);
         }
+        if (!request.form().isEmpty()) {
+            return ofForm(operation, request.form(), lookups);
+        }
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
         if (members == null) {
             return List.of();
-        }
-        if (!request.form().isEmpty()) {
-            return fromTable(operation, members, request.form(), null, null, List.of(), lookups);
         }
         String raw = request.body() == null ? null : request.body().toString();
         return fromTable(operation, members, Map.of(), request.body(), raw,
                 raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups);
     }
 
-    /** The same generated role members, read from a Query request's original parameter names. */
+    /**
+     * The same generated role members, read from a Query request's original parameter names, and the roles of the
+     * instance profiles its launches take from their launch templates
+     * ({@link Lookups#launchedInstanceProfiles}), which EC2 is passed as it is one the request names.
+     */
     static List<PassedRole> ofForm(String operation, Map<String, String> form, Lookups lookups) {
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
-        return members == null ? List.of() : fromTable(operation, members, form, null, null, List.of(), lookups);
+        Set<PassedRole> passed = new LinkedHashSet<>(members == null ? List.of()
+                : fromTable(operation, members, form, null, null, List.of(), lookups));
+        for (String profile : lookups.launchedInstanceProfiles(operation, form)) {
+            passed.addAll(passed(instanceProfileRoles(lookups, profile), EC2));
+        }
+        return List.copyOf(passed);
     }
 
     /**
@@ -1231,33 +1241,6 @@ final class PassedRoles {
         collect(node.get(path[step]), path, step + 1, found);
     }
 
-    /** A request override wins over the instance profile in the captured launch-template version. */
-    private static List<PassedRole> runInstancesProfile(ContainerRequestContext ctx, Lookups lookups) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        if (blankToNull(form.get("IamInstanceProfile.Name")) != null
-                || blankToNull(form.get("IamInstanceProfile.Arn")) != null) {
-            return fromInstanceProfile(ctx, lookups, "IamInstanceProfile");
-        }
-        LaunchTemplate template = Ec2LaunchAuthorization.capturedTemplate(ctx);
-        if (template == null) {
-            return launchTemplateRoles(form, "LaunchTemplate.", lookups);
-        }
-        LaunchTemplateData.IamInstanceProfile profile = template.getData().getIamInstanceProfile();
-        return profile == null ? List.of()
-                : passed(lookups.instanceProfileRoleArns(profile.getName(), profile.getArn()), EC2);
-    }
-
-    /** The roles of the instance profile named by {@code prefix}.Name or {@code prefix}.Arn. */
-    private static List<PassedRole> fromInstanceProfile(ContainerRequestContext ctx, Lookups lookups, String prefix) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        String name = blankToNull(form.get(prefix + ".Name"));
-        String arn = blankToNull(form.get(prefix + ".Arn"));
-        if (name == null && arn == null) {
-            return List.of();
-        }
-        return passed(lookups.instanceProfileRoleArns(name, arn), EC2);
-    }
-
     /** The roles of the instance profile {@code profile}, given by its name or its ARN. */
     /**
      * The roles the resource a member's {@code value} names holds: an instance profile's, by its name or its ARN, an
@@ -1458,18 +1441,6 @@ final class PassedRoles {
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
             return null;
         }
-    }
-
-    /**
-     * The roles of the instance profile in the launch template a request names under {@code template}.
-     */
-    private static List<PassedRole> launchTemplateRoles(Map<String, String> form, String template, Lookups lookups) {
-        String id = blankToNull(form.get(template + "LaunchTemplateId"));
-        String name = blankToNull(form.get(template + "LaunchTemplateName"));
-        if (id == null && name == null) {
-            return List.of();
-        }
-        return lookups.launchTemplateInstanceProfile(id, name, blankToNull(form.get(template + "Version"))).map(profile -> fromInstanceProfile(lookups, profile)).orElse(List.of());
     }
 
     private static List<PassedRole> fromJson(ContainerRequestContext ctx, String service, String... path) {
