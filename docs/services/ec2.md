@@ -3330,6 +3330,23 @@ State is reported settled rather than transitional, as elsewhere in this service
 
 CloudFormation creates [`AWS::EC2::IPAM`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-ipam.html), [`AWS::EC2::IPAMPool`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-ipampool.html), [`AWS::EC2::IPAMPoolCidr`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-ipampoolcidr.html) and [`AWS::EC2::IPAMAllocation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-ipamallocation.html). An IPAM and a pool change in place; a template that drops `EnablePrivateGua` or `MeteredAccount` goes back to `false` and `ipam-owner`, any other dropped setting stays. A changed `ProvisionedCidrs` deprovisions and provisions only the CIDRs it named, not those of `AWS::EC2::IPAMPoolCidr` resources of the same pool, and fails while the pool has allocations. A stack delete does not cascade: a pool with allocations or pools of its own, and an IPAM with pools, fail to delete. Besides the right to create or change the pool, `ProvisionedCidrs` needs `ec2:ProvisionIpamPoolCidr` for what it adds and `ec2:DeprovisionIpamPoolCidr` for what it removes, as does the pool's delete. The rollback of an update needs the other of the two for what it undoes. [`AWS::EC2::VPC`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html) and [`AWS::EC2::VPCCidrBlock`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpccidrblock.html) take their blocks from a pool as `CreateVpc` and `AssociateVpcCidrBlock` do; a VPC that an update replaces has another block, as the old one is only free when the old VPC is deleted. [`AWS::EC2::Subnet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-subnet.html) and [`AWS::EC2::SubnetCidrBlock`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-subnetcidrblock.html) do so too, from a pool with a `SourceResource`.
 
+## An older instance for a test
+
+A program can refuse to touch an instance until minutes after its launch, and its test then waits for a clock. With
+`FLOCI_SERVICES_EC2_INSTANCE_AGE_FOR_TESTS=true` a call of Floci's own, which AWS does not have, makes an instance older:
+
+```bash
+curl -s --aws-sigv4 aws:amz:us-east-1:ec2 --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+  -H 'Content-Type: application/json' -d '{"seconds": 900}' \
+  http://localhost:4566/_floci/ec2/instances/i-0123456789abcdef0/age
+# {"instanceId": "i-0123456789abcdef0", "launchTime": "2026-01-01T09:45:00Z"}
+```
+
+`DescribeInstances` and its filter `launch-time` have the earlier time from then on, and nothing else of the instance
+changes. The call is signed as a request to EC2 is, and finds the instances of the account and Region it is signed for.
+An unknown or terminated instance is answered with 404, `seconds` that are no whole number above 0 with 400, a call
+without a signature with 403, and each call with 404 while the setting is off.
+
 ## Configuration
 
 | Environment variable | Default | Description |
@@ -3343,6 +3360,7 @@ CloudFormation creates [`AWS::EC2::IPAM`](https://docs.aws.amazon.com/AWSCloudFo
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_START` | `2200` | Start of SSH host port range |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_END` | `2299` | End of SSH host port range |
 | `FLOCI_SERVICES_EC2_SSH_HOST_BIND_ADDRESS` | `127.0.0.1` | Host interface for published SSH ports |
+| `FLOCI_SERVICES_EC2_INSTANCE_AGE_FOR_TESTS` | `false` | Take calls that [make an instance older](#an-older-instance-for-a-test) |
 | `FLOCI_SERVICES_EC2_PUBLISH_SECURITY_GROUP_PORTS` | `true` | Publish security-group TCP ingress ports on the host via socat sidecars |
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_START` | `30000` | Start of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_END` | `30999` | End of the host-port range for published app ports |
