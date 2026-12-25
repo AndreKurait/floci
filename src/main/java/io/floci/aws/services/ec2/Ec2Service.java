@@ -30002,9 +30002,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@code accountId} through AWS RAM ({@link #sharedArn}); empty for a type {@link #heldStore} has none of.
      */
     Optional<String> sharedResourceArn(String accountId, String region, String type, String id) {
+        if (Ec2ResourceType.VPC.stem().equals(type)) {
+            return sharedVpcArn(accountId, region, id);
+        }
         StorageBackend<String, ?> store = heldStore(type);
         return store == null ? Optional.empty() : sharedArn(store, accountId, region, key(region, id),
                 owner -> AwsArnUtils.Arn.of("ec2", region, owner, type + "/" + id).toString());
+    }
+
+    /**
+     * The account storing the subnet or the VPC {@code id} names, where the account of the request stores none of that
+     * id and shares the subnet, or one of the VPC's subnets, with it through AWS RAM ({@link #sharedResourceArn}): the
+     * account the ARN of that subnet or VPC names. Empty for another type, and for a resource that is the request's own
+     * or shared with it by no one. Reads only.
+     */
+    public Optional<String> sharedOwnerAccount(String region, String type, String id) {
+        if (!Ec2ResourceType.SUBNET.stem().equals(type) && !Ec2ResourceType.VPC.stem().equals(type)) {
+            return Optional.empty();
+        }
+        return sharedResourceArn(callerAccountId(), region, type, id).map(arn -> AwsArnUtils.parse(arn).accountId());
+    }
+
+    /**
+     * The ARN, by its owner's account, of the VPC {@code vpcId} that another account stores and shares with
+     * {@code accountId} as far as one of its subnets is ({@link #sharedSubnets}): a share names the subnet and never
+     * the VPC, which AWS cannot share. Empty where {@code accountId} stores a VPC under that id itself, no other
+     * account does, or none of that account's subnets in it is shared with it.
+     */
+    private Optional<String> sharedVpcArn(String accountId, String region, String vpcId) {
+        String vpcKey = key(region, vpcId);
+        if (ramService == null || AccountAwareStorageBackend.readInAccount(vpcs, accountId, vpcKey).isPresent()) {
+            return Optional.empty();
+        }
+        return entryInAnyAccount(vpcs, accountId, vpcKey, held -> true)
+                .map(AccountAwareStorageBackend.AccountEntry::accountId)
+                .filter(owner -> sharedSubnets(accountId, region).stream()
+                        .anyMatch(subnet -> vpcId.equals(subnet.getVpcId()) && owner.equals(subnet.getOwnerId())))
+                .map(owner -> AwsArnUtils.Arn.of("ec2", region, owner, Ec2ResourceType.VPC.prefix() + vpcId)
+                        .toString());
     }
 
     /**
@@ -30032,10 +30067,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * stores itself is its own. Reads only, and fails closed: a VPC the owner no longer stores is no shared subnet.
      */
     private List<Subnet> sharedSubnets(String region) {
+        return sharedSubnets(callerAccountId(), region);
+    }
+
+    /** As {@link #sharedSubnets(String)}, for {@code caller}, the account of the request. */
+    private List<Subnet> sharedSubnets(String caller, String region) {
         if (ramService == null) {
             return List.of();
         }
-        String caller = callerAccountId();
         Set<String> sharedArns = ramService.resourceArnsSharedWithinOrganization(caller, region);
         if (sharedArns.isEmpty()) {
             return List.of();

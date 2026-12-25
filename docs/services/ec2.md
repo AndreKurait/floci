@@ -1585,6 +1585,33 @@ address of the interface, whose limit goes by its instance's type, and all its a
   instance's container answers on none of their addresses, and an Elastic IP cannot be associated with one. AWS supports
   prefixes on Nitro-based instances only, which Floci does not check.
 
+#### Subnets shared through RAM
+
+A subnet that its owner shares through [RAM](ram.md) with an account in the same AWS Organization (an organization
+share, with sharing enabled) is [usable by that account](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-sharing.html).
+A subnet of a default VPC is never shared.
+
+- **Describe:** `DescribeSubnets` and `DescribeVpcs` list the shared subnet and its VPC next to the account's own, with
+  the owner's account as `OwnerId` and the owner's ARN. Tags are not shared and read empty. Nothing else of the VPC is
+  shared: route tables, network ACLs, internet gateways, endpoints and the rest are described in the owner's account
+  only.
+- **Launch:** `RunInstances` takes the shared subnet, with the participant's own security groups in that VPC (a
+  participant makes them with `CreateSecurityGroup` and the shared VPC's ID). The instance, its network interface and
+  its groups belong to the participant; the subnet's addresses are shared, so an address another account holds is not
+  given out again. The VPC's default group and the owner's other groups are not usable, so a launch with no group
+  fails with `InvalidGroup.NotFound`; this error code is not confirmed against AWS.
+- **Owner:** the owner cannot delete the subnet or the VPC while a participant holds a network interface or a group in
+  them, with `DependencyViolation`, and this also holds once the share has ended: what a participant launched keeps
+  running.
+- **IAM:** with enforcement on, the shared subnet and its VPC are named by the owner's ARN in `Resource`, and the
+  `ec2:Subnet` and `ec2:Vpc` keys of what a launch uses or makes (the interface, and the group in the shared VPC) hold
+  the owner's ARNs. The keys of the shared VPC itself, such as `ec2:ResourceTag/<key>` and `ec2:Vpc`, are read in the
+  owner's account. A Deny written with the owner's ARN is met, and an Allow needs it.
+- **Not done yet:** a participant's network interface, route table, network ACL, load balancer and prefix list in or
+  of a shared VPC; a container started for an instance is not attached to the owner's Docker network, and with
+  security groups enforced it does not start; automatic IPv6 addresses in a shared subnet; fleets, EFS, EKS and
+  Client VPN take the account's own subnets only.
+
 ### Security Groups
 
 Each VPC's default security group starts with inbound access from members of
@@ -1615,7 +1642,8 @@ group admits members in the VPC of the interface it protects, not those in the
 group's other VPCs. Lambda, ElastiCache, EMR Studio, Transfer Family and Client
 VPN take only groups made in their VPC; AWS's list of services that support
 associations names none of them. A VPC shared by another account can't be
-associated, as Floci shares no subnets.
+associated; it is not found by this call (see
+[Subnets shared through RAM](#subnets-shared-through-ram)).
 
 | Action | Description |
 |--------|-------------|

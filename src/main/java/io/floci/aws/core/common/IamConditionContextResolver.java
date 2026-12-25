@@ -5050,9 +5050,19 @@ public class IamConditionContextResolver {
                     : structureArn(RecordMembers.member(resource, spec.member()), spec, region, account);
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
-                        : RequestResources.idArn("ec2", spec.arn(), value, partition, region, account)));
+                        : RequestResources.idArn("ec2", spec.arn(), value, partition, region,
+                        sharedOwnerOrOwn(spec.arn(), value, region, account))));
             }
         });
+    }
+
+    /**
+     * The account of the EC2 subnet or VPC {@code id}: that storing it where another account shares it with the
+     * request's, as its ARN names it ({@link Ec2Service#sharedOwnerAccount}), else {@code account}, the request's.
+     */
+    private String sharedOwnerOrOwn(String type, String id, String region, String account) {
+        return ec2Service.isResolvable()
+                ? ec2Service.get().sharedOwnerAccount(region, type, id).orElse(account) : account;
     }
 
     /**

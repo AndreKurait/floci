@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -215,6 +216,50 @@ class Ec2RamSharedLaunchTest {
         service.deleteSubnet(REGION, SHARED);
     }
 
+    @Test
+    void theVpcOfASharedSubnetHasItsOwnersArnAndAccountForTheParticipant() {
+        assertEquals(Optional.of(vpcArn(VPC)), service.sharedResourceArn(PARTICIPANT, REGION, "vpc", VPC));
+        assertEquals(Optional.of(OWNER), service.sharedOwnerAccount(REGION, "vpc", VPC));
+    }
+
+    @Test
+    void theOwnerAndAnAccountWithNoShareFindNoOwnerOfThatVpc() {
+        context.setAccountId(OWNER);
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "vpc", VPC));
+        context.setAccountId(OUTSIDER);
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "vpc", VPC));
+    }
+
+    @Test
+    void aVpcIsSharedNoFurtherThanOneOfItsSubnetsIs() {
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "vpc", DEFAULT_VPC));
+        // RAM takes any ARN, the VPC's too, and a share of that names no subnet.
+        when(ramService.resourceArnsSharedWithinOrganization(OUTSIDER, REGION))
+                .thenReturn(Set.of(vpcArn(VPC), vpcArn(DEFAULT_VPC)));
+        context.setAccountId(OUTSIDER);
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "vpc", VPC));
+        assertEquals(Optional.empty(), service.sharedResourceArn(OUTSIDER, REGION, "vpc", VPC));
+    }
+
+    @Test
+    void theOwnerOfASharedSubnetIsTheAccountStoringIt() {
+        when(ramService.isResourceSharedWithAccount(arn(SHARED), PARTICIPANT, REGION)).thenReturn(true);
+
+        assertEquals(Optional.of(OWNER), service.sharedOwnerAccount(REGION, "subnet", SHARED));
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "subnet", NOT_SHARED));
+        context.setAccountId(OWNER);
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "subnet", SHARED));
+    }
+
+    @Test
+    void onlyASubnetOrAVpcHasAnOwnerOfItsShare() {
+        String group = groupOf(OWNER, "owners");
+        context.setAccountId(PARTICIPANT);
+
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "security-group", group));
+        assertEquals(Optional.empty(), service.sharedOwnerAccount(REGION, "instance", "i-0aaaaaaaaaaaaaaa1"));
+    }
+
     private Instance launch(String groupId, String subnetId) {
         return service.runInstances(REGION, "ami-test", "t3.micro", 1, 1, null,
                 groupId == null ? List.of() : List.of(groupId), subnetId, null, List.of(), null, null)
@@ -250,6 +295,10 @@ class Ec2RamSharedLaunchTest {
 
     private static String arn(String subnetId) {
         return AwsArnUtils.Arn.of("ec2", REGION, OWNER, "subnet/" + subnetId).toString();
+    }
+
+    private static String vpcArn(String vpcId) {
+        return AwsArnUtils.Arn.of("ec2", REGION, OWNER, "vpc/" + vpcId).toString();
     }
 
     private static Vpc vpc(String id, String cidr, boolean isDefault) {
