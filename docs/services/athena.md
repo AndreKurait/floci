@@ -128,7 +128,7 @@ SQL execution, S3 authorization, result pagination or history retention.
 | `DeletePreparedStatement` | Deletes one stored statement |
 | `BatchGetPreparedStatement` | Returns up to 256 stored statements and per-name errors for missing entries |
 | `StartQueryExecution` | Submits a SQL query; executed asynchronously via DuckDB |
-| `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`) |
+| `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`), and the completion time of a query that has ended |
 | `BatchGetQueryExecution` | Returns up to 50 stored query executions and per-ID errors for absent records |
 | `GetQueryResults` | Returns the result set for a completed query |
 | `ListQueryExecutions` | Returns a list of past query executions |

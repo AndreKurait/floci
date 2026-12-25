@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -279,6 +280,17 @@ class AthenaServiceTest {
 
         assertEquals(QueryExecutionState.SUCCEEDED, service.getQueryExecution(REGION, id).getStatus().getState(),
                 "a late stop must not cancel a finished query");
+    }
+
+    @Test
+    void aFailedQueryHasACompletionTime() throws Exception {
+        doThrow(new IllegalStateException("duck failed"))
+                .when(duckClient).execute(anyString(), any(), any(), any(), any());
+
+        String id = service.startQueryExecution("SELECT 1", "primary", null, null);
+
+        awaitState(id, QueryExecutionState.FAILED);
+        assertNotNull(service.getQueryExecution(REGION, id).getStatus().getCompletionDateTime());
     }
 
     @Test

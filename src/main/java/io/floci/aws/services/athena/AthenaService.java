@@ -1378,6 +1378,7 @@ public class AthenaService {
             }
             execution.getStatus().setState(QueryExecutionState.FAILED);
             execution.getStatus().setStateChangeReason(failure.getMessage());
+            execution.getStatus().setCompletionDateTime(Instant.now());
             queryStore.put(id, execution);
         }
     }
