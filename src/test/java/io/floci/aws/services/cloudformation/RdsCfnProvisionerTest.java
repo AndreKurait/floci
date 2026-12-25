@@ -3454,6 +3454,7 @@ class RdsCfnProvisionerTest {
         when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
                 .thenReturn(reconciled);
+        when(rdsService.setDeletionProtection(eq("us-east-1"), eq("mycluster"), anyBoolean())).thenReturn(reconciled);
         StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
                 "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
                 props(previous), null, null, engine());
@@ -4342,14 +4343,14 @@ class RdsCfnProvisionerTest {
 
     /**
      * A previous password given as a literal is held in memory alone, so a record read back after a restart, whose
-     * held password is gone, rolls the update back without it: the live password stays, and nothing saved gives the
-     * old one back.
+     * held password is gone, cannot give it back: the live password stays, nothing saved gives the old one away, and
+     * the rollback puts back the rest and is not complete.
      */
     @Test
-    void aRollbackAfterARestartLeavesTheLivePasswordWhenThePreviousOneWasALiteral() {
+    void aRollbackAfterARestartIsIncompleteWhenThePreviousPasswordWasALiteral() {
         StackResource r = updateClusterInPlace(mock(DbCluster.class),
-                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"previous-Pw-1\"}",
-                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"current-Pw-2\"}");
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"previous-Pw-1\",\"DeletionProtection\":false}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"current-Pw-2\",\"DeletionProtection\":true}");
         ObjectNode saved = (ObjectNode) mapper.readTree(r.getAttributes().get(IN_PLACE_ATTR));
         assertFalse(saved.has("passwordReference"), saved.toString());
         // as after a restart: the record names a held password this process does not hold
@@ -4357,16 +4358,20 @@ class RdsCfnProvisionerTest {
         r.getAttributes().put(IN_PLACE_ATTR, saved.toString());
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
 
-        assertTrue(provisioner.rollbackUpdate(r));
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
 
+        assertTrue(refused.getMessage().contains("mycluster still has the master password of the failed update"),
+                refused.getMessage());
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
+        verify(rdsService).setDeletionProtection("us-east-1", "mycluster", false);
         verify(rdsService).modifyDbCluster(eq("mycluster"), isNull(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("us-east-1"), any());
         verify(rdsService, never()).modifyDbCluster(eq("mycluster"), eq("previous-Pw-1"), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
         assertSavedWithoutPasswords(r);
     }
 
-    /** After a restart, a previous reference that no longer resolves leaves the live password, as an update does. */
+    /** After a restart, it does not know the previous password until the reference to it resolves again. */
     @Test
-    void aRollbackAfterARestartLeavesTheLivePasswordWhenThePreviousReferenceNoLongerResolves() {
+    void aRollbackAfterARestartIsIncompleteUntilThePreviousPasswordsReferenceResolves() {
         SecretVersion version = mock(SecretVersion.class);
         when(version.getSecretString()).thenReturn("{\"password\":\"previous-Pw-1\"}");
         when(secretsManagerService.getSecretValue(any(), any(), any(), any())).thenReturn(version);
@@ -4378,12 +4383,42 @@ class RdsCfnProvisionerTest {
         saved.put("passwordHeld", UUID.randomUUID().toString());
         r.getAttributes().put(IN_PLACE_ATTR, saved.toString());
         when(secretsManagerService.getSecretValue(any(), any(), any(), any()))
-                .thenThrow(new AwsException("ResourceNotFoundException", "Secret not found.", 400));
+                .thenThrow(new AwsException("ResourceNotFoundException", "Secret not found.", 400))
+                .thenReturn(version);
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), isNull(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("us-east-1"), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("previous-Pw-1"), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("us-east-1"), any());
+    }
+
+    /** Neither a password the update left nor one that no template declared before is a rollback's to put back. */
+    @ParameterizedTest
+    @CsvSource(value = {"null, null", "null, current-Pw-2", "previous-Pw-1, previous-Pw-1"}, nullValues = "null")
+    void aRollbackAfterARestartIsCompleteWhenItHasNoPasswordToPutBack(String previous, String current) {
+        DbCluster before = mock(DbCluster.class);
+        when(before.getMasterPassword()).thenReturn("previous-Pw-1");
+        StackResource r = updateClusterInPlace(before,
+                "{" + CLUSTER_BASE + ",\"DeletionProtection\":false" + password(previous),
+                "{" + CLUSTER_BASE + ",\"DeletionProtection\":true" + password(current));
+        ObjectNode saved = (ObjectNode) mapper.readTree(r.getAttributes().get(IN_PLACE_ATTR));
+        if (saved.has("passwordHeld")) {
+            saved.put("passwordHeld", UUID.randomUUID().toString());
+        }
+        r.getAttributes().put(IN_PLACE_ATTR, saved.toString());
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(rdsService).modifyDbCluster(eq("mycluster"), isNull(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("us-east-1"), any());
+        verify(rdsService).setDeletionProtection("us-east-1", "mycluster", false);
+    }
+
+    private static String password(String declared) {
+        return declared == null ? "}" : ",\"MasterUserPassword\":\"" + declared + "\"}";
     }
 
     /** What the stack store saves of {@code r} holds neither password the update knew. */

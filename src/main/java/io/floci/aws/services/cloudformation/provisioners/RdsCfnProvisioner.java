@@ -1715,9 +1715,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow",
                 "PreferredMaintenanceWindow", "ManageMasterUserPassword", "MasterUserSecret");
 
-        /** The state of {@code c} before an update that makes {@code changes}. */
-        static DbClusterInPlaceState of(DbCluster c, DbClusterApiSettings changes) {
-            return new DbClusterInPlaceState(c.getMasterPassword(), c.isIamDatabaseAuthenticationEnabled(),
+        /** The state of {@code c} before an update that makes {@code changes}, and may change the password, too. */
+        static DbClusterInPlaceState of(DbCluster c, boolean changesPassword, DbClusterApiSettings changes) {
+            return new DbClusterInPlaceState(changesPassword ? c.getMasterPassword() : null,
+                    c.isIamDatabaseAuthenticationEnabled(),
                     c.getServerlessV2MinCapacity(), c.getServerlessV2MaxCapacity(),
                     c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
@@ -1778,6 +1779,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         /**
          * Puts the settings and roles back, {@code password} being the master password the record names
          * ({@link RdsCfnProvisioner#recordPassword}); false when a role could not be, so the rollback has not completed.
+         * A former password that is not known any more is refused after everything else is back.
          * {@code caller} is checked for a managed password it brings back, before anything is put back.
          */
         static boolean restore(RdsService rds, String id, JsonNode p, String password, Caller caller) {
@@ -1846,6 +1848,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 LOG.warnv("Could not put the settings of DB cluster {0} back while undoing a failed update: {1}",
                         id, e.getMessage());
                 restored = false;
+            }
+            if (password == null && p.has("passwordHeld") && declared(p, "MasterUserPassword")) {
+                throw new IllegalStateException("DB cluster " + id + " still has the master password of the failed"
+                        + " update, as Floci no longer knows the former one since a restart. Set it with"
+                        + " ModifyDBCluster, and name the resource in ResourcesToSkip when you continue the rollback.");
             }
             return restored;
         }
@@ -1995,10 +2002,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Integer requestedPort = parseOptionalIntProp(props, "Port", engine);
         String globalClusterId = resolveOptional(props, "GlobalClusterIdentifier", engine);
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
+        boolean changesPassword = modifies && !ctx.leaves(r.getResourceType(), props, "MasterUserPassword");
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, apiSettings), ctx, region,
-                        modifies, setsHttpEndpoint);
-        String passwordReference = modifies ? previousPasswordReference(ctx) : null;
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, changesPassword, apiSettings), ctx,
+                        region, modifies, changesPassword, setsHttpEndpoint);
+        String passwordReference = changesPassword ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
         TagUndo tagUndo = null;
@@ -2216,7 +2224,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, ProvisionContext ctx,
                                                              String region, boolean modifies,
-                                                             boolean setsHttpEndpoint) {
+                                                             boolean changesPassword, boolean setsHttpEndpoint) {
         JsonNode prior = ctx.priorProperties();
         CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
         if (prior == null) {
@@ -2229,7 +2237,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return live.declaring(null, null, null, null, null, httpEndpoint, null, null, DbClusterApiSettings.NONE);
         }
         return live.declaring(
-                ctx.previouslyDeclared("MasterUserPassword")
+                changesPassword && ctx.previouslyDeclared("MasterUserPassword")
                         ? previousPassword(prior, priorEngine, region) : null,
                 ctx.previouslyDeclared("EnableIAMDatabaseAuthentication")
                         ? parseBoolProp(prior, "EnableIAMDatabaseAuthentication", priorEngine) : null,

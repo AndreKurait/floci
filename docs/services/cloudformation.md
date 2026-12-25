@@ -2367,7 +2367,8 @@ create-only.
   one in memory for the update, and the record keeps only the previous template's dynamic reference
   to it, when it gave one. Both go when the update commits or rolls back. After a restart during the
   update, a previous password given as a dynamic reference is resolved again, and one given as a
-  literal or a parameter is gone, so the rollback leaves the live password.
+  literal or a parameter is gone. The rollback then puts back the rest, leaves the live password and
+  ends in `UPDATE_ROLLBACK_FAILED`, as it does while the reference does not resolve.
   Its tags go back as [RDS tags](#rds-tags) describes.
 - `StorageEncrypted` is createOnly, so changing it, including dropping `StorageEncrypted: true`,
   replaces the instance under a new generated name. The old instance is deleted once the update
