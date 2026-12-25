@@ -23,6 +23,7 @@ import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@code AWS::RDS::DBProxyTargetGroup}: it moves with a renamed proxy, and a failed update puts it back. */
 @QuarkusTest
@@ -81,6 +82,32 @@ class CloudFormationRdsDbProxyTargetGroupIntegrationTest {
             assertEquals(Map.of("env", "dev"), tags(proxy));
         }
         assertThrows(DbProxyNotFoundException.class, () -> group(stack.name() + "-two"));
+    }
+
+    @Test
+    void anUpdateLeavesWhatTheTemplateDidNotChange() {
+        Stack created = stack.create(template("one", CREATED, ""));
+        String proxy = output(created, "Proxy");
+        String second = output(created, "Second");
+        rds().modifyDBProxyTargetGroup(request -> request.dbProxyName(proxy).targetGroupName("default")
+                .connectionPoolConfig(pool -> pool.maxConnectionsPercent(30).maxIdleConnectionsPercent(10)));
+        String outside = pool(proxy);
+        assertTrue(outside.startsWith("30 10 "), outside);
+
+        String retargeted = CREATED.replace("First", "Second");
+        stack.update(template("one", retargeted, ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(second), targets(proxy));
+        assertEquals(outside, pool(proxy));
+
+        rds().deregisterDBProxyTargets(request -> request.dbProxyName(proxy).dbInstanceIdentifiers(second));
+        String pooled = retargeted.replace("\"MaxConnectionsPercent\": 90", "\"MaxConnectionsPercent\": 80");
+        stack.update(template("one", pooled, ""), "UPDATE_COMPLETE");
+        assertEquals("80 40 17 SET x=1 [EXCLUDE_VARIABLE_SETS]", pool(proxy));
+        assertEquals(List.of(), targets(proxy));
+
+        stack.update(template("one", pooled.replace("\"dev\"", "\"prod\""), ""), "UPDATE_COMPLETE");
+        assertEquals(Map.of("env", "prod"), tags(proxy));
+        assertEquals(List.of(), targets(proxy));
     }
 
     private String template(String suffix, String properties, String more) {

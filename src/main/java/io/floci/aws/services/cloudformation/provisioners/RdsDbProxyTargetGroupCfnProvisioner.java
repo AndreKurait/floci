@@ -72,18 +72,31 @@ public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle impleme
         DbProxyTargetGroup before = !ctx.isUpdate() || stub || ctx.changes(TYPE, props).requiresReplacement() ? null
                 : rds.getDbProxyTargetGroupByArn(ctx.priorPhysicalId(), region);
 
+        // The proxy's name can also move where the change cannot see it, through a dynamic reference.
+        boolean keeps = before != null && Objects.equals(before.getDbProxyName(), proxyName);
+        // The targets and the pool have actions of their own, so those the update leaves are the ones the group has.
+        boolean leavesTargets = keeps && ctx.leaves(TYPE, props, "DBClusterIdentifiers", "DBInstanceIdentifiers");
+        boolean leavesPool = keeps && ctx.leavesAllBut(TYPE, props, "DBClusterIdentifiers", "DBInstanceIdentifiers",
+                "Tags");
         Runnable reconcile = () -> {
+            List<String> wantedClusters = leavesTargets ? targets(before, "TRACKED_CLUSTER") : clusters;
+            List<String> wantedInstances = leavesTargets ? targets(before, "RDS_INSTANCE") : instances;
             int connections = maxConnections != null ? maxConnections
                     : "SQLSERVER".equals(rds.getDbProxy(proxyName, region).getEngineFamily()) ? 10 : 100;
-            DbProxyTargetGroup group = rds.reconcileDbProxyTargetGroup(proxyName, GROUP_NAME, clusters, instances,
-                    connections, maxIdle != null ? maxIdle : connections / 2,
-                    borrowTimeout != null ? borrowTimeout : DEFAULT_BORROW_TIMEOUT, initQuery, pinningFilters, region);
+            DbProxyTargetGroup group = leavesPool
+                    ? rds.reconcileDbProxyTargetGroup(proxyName, GROUP_NAME, wantedClusters, wantedInstances,
+                            before.getMaxConnectionsPercent(), before.getMaxIdleConnectionsPercent(),
+                            before.getConnectionBorrowTimeout(), before.getInitQuery(),
+                            before.getSessionPinningFilters(), region)
+                    : rds.reconcileDbProxyTargetGroup(proxyName, GROUP_NAME, wantedClusters, wantedInstances,
+                            connections, maxIdle != null ? maxIdle : connections / 2,
+                            borrowTimeout != null ? borrowTimeout : DEFAULT_BORROW_TIMEOUT, initQuery,
+                            pinningFilters, region);
             r.setPhysicalId(group.getTargetGroupArn());
             r.getAttributes().put("TargetGroupArn", group.getTargetGroupArn());
             r.getAttributes().put("DBProxyName", group.getDbProxyName());
         };
-        // The proxy's name can also move where the change cannot see it, through a dynamic reference.
-        if (before != null && Objects.equals(before.getDbProxyName(), proxyName)) {
+        if (keeps) {
             updateInPlace(r, ctx, proxyName, before.getTargetGroupArn(), new HashMap<>(before.getTags()), tags,
                     snapshot -> {
                         snapshot.set("targets", MAPPER.valueToTree(before.getTargets()));
@@ -106,6 +119,11 @@ public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle impleme
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
+    }
+
+    private static List<String> targets(DbProxyTargetGroup group, String type) {
+        return group.getTargets().stream().filter(target -> type.equals(target.getType()))
+                .map(DbProxyTarget::getRdsResourceId).toList();
     }
 
     @Override

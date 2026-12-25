@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -2787,10 +2788,12 @@ class RdsCfnProvisionerTest {
         createDbClusterEchoesRequestedId();
         StackResource created = provision("Cluster", "AWS::RDS::DBCluster", json);
         assertEquals("CREATE_COMPLETE", created.getStatus(), created.getStatusReason());
+        String id = created.getPhysicalId();
         DbCluster existing = mock(DbCluster.class);
+        when(existing.getDbClusterIdentifier()).thenReturn(id);
         when(rdsService.getDbCluster(any(), any())).thenReturn(existing);
         DbCluster reconciled = mock(DbCluster.class);
-        when(reconciled.getDbClusterIdentifier()).thenReturn(created.getPhysicalId());
+        when(reconciled.getDbClusterIdentifier()).thenReturn(id);
         when(rdsService.modifyDbCluster(eq(created.getPhysicalId()), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("us-east-1"), any())).thenReturn(reconciled);
         return created;
     }
@@ -3176,10 +3179,15 @@ class RdsCfnProvisionerTest {
      * As {@link #updateInstance(Created, String)}, with {@code json} resolved by {@code current}; the
      * previous template still resolves with {@link #engine()}, as the stack was deployed.
      */
+    /** The update with the changes the engine finds, which are those of the values and not of the text. */
     private StackResource updateInstance(Created created, String json, CloudFormationTemplateEngine current) {
-        return provisioner.provision("Db", "AWS::RDS::DBInstance", props(json), current, "us-east-1",
+        JsonNode before = props(created.template());
+        JsonNode now = props(json);
+        PropertyChanges changes = PropertyChanges.between("AWS::RDS::DBInstance", true, before, now,
+                engine().resolveNodeOmittingNoValue(before), current.resolveNodeOmittingNoValue(now));
+        return provisioner.provision("Db", "AWS::RDS::DBInstance", now, current, "us-east-1",
                 "000000000000", "my-stack", created.id(), created.resource().getAttributes(), event -> { },
-                props(created.template()), null, null, engine());
+                before, changes, null, engine());
     }
 
     /**
@@ -3334,6 +3342,7 @@ class RdsCfnProvisionerTest {
      * on file being {@code onFile} at the update; the update's own call is not what these tests read.
      */
     private StackResource updateClusterInPlace(DbCluster onFile, String previous, String current) {
+        when(onFile.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
         DbCluster reconciled = mock(DbCluster.class);
         when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
@@ -3408,7 +3417,9 @@ class RdsCfnProvisionerTest {
 
     /** An UpdateStack of cluster {@code mycluster} that may fail, to {@code current} from {@code previous}. */
     private StackResource tryUpdatingCluster(String previous, String current) {
-        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
         DbCluster reconciled = mock(DbCluster.class);
         when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
@@ -3926,7 +3937,9 @@ class RdsCfnProvisionerTest {
 
     /** An in-place UpdateStack of {@code created} from {@code previous} to {@code current}. */
     private StackResource updateClusterOf(StackResource created, String previous, String current) {
-        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
         DbCluster reconciled = mock(DbCluster.class);
         when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
@@ -4022,7 +4035,9 @@ class RdsCfnProvisionerTest {
 
     @Test
     void anUpdateThatFailsOnARoleAttachedByHandPutsTheSettingsBackAtOnce() {
-        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
         DbCluster reconciled = mock(DbCluster.class);
         when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
@@ -4043,7 +4058,9 @@ class RdsCfnProvisionerTest {
 
     @Test
     void aFailedUpdateWhoseOwnRestoreFailsLeavesTheRecordForContinueUpdateRollback() {
-        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
         DbCluster reconciled = mock(DbCluster.class);
         when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))

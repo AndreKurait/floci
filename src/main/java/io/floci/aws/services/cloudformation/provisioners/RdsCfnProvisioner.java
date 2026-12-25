@@ -194,6 +194,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final List<String> DB_CLUSTER_RESTORED = List.of("DatabaseName", "EngineMode", "StorageEncrypted");
 
+    /** The cluster properties that an update changes without ModifyDBCluster, each by actions of its own. */
+    private static final String[] DB_CLUSTER_NOT_MODIFIED = {"AssociatedRoles", "DeleteAutomatedBackups",
+            "EnableHttpEndpoint", "GlobalClusterIdentifier", "Tags"};
+
+    /** The instance properties that an update changes without ModifyDBInstance, each by actions of its own. */
+    private static final String[] DB_INSTANCE_NOT_MODIFIED = {"AssociatedRoles", "AutomaticBackupReplicationKmsKeyId",
+            "AutomaticBackupReplicationRegion", "AutomaticBackupReplicationRetentionPeriod",
+            "DeleteAutomatedBackups", "Tags"};
+
     private static final List<String> BACKUP_REPLICATION = List.of("AutomaticBackupReplicationRegion",
             "AutomaticBackupReplicationRetentionPeriod", "AutomaticBackupReplicationKmsKeyId");
     private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
@@ -802,7 +811,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // A renamed group is created first; the one it displaces goes once the update commits.
         boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
-            group = rdsService.modifyDbSubnetGroup(name, subnetIds, region);
+            group = ctx.leavesAllBut(r.getResourceType(), props, "Tags") ? existing
+                    : rdsService.modifyDbSubnetGroup(name, subnetIds, region);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);
@@ -1093,7 +1103,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // Worked out and checked against the VPC the update leaves the instance in before anything
         // changes, so that nothing can fail between the changes a rollback cannot undo and the groups,
         // which it can.
-        List<String> desiredGroups = created ? null
+        // The settings all go to ModifyDBInstance, so an update that changes none of them leaves each as it is.
+        boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_INSTANCE_NOT_MODIFIED);
+        // A member Floci made before it applied the groups has none on file, and is given its template's all the same.
+        boolean regroups = modifies || (!created && instance.getVpcSecurityGroupIds().isEmpty());
+        List<String> desiredGroups = !regroups ? null
                 : desiredVpcSecurityGroups(vpcSecurityGroups, clusterMember, id, subnetGroupName, ctx);
         if (desiredGroups != null) {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
@@ -1126,17 +1140,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 rdsService.promoteReadReplica(id, parseOptionalIntProp(props, "BackupRetentionPeriod", engine),
                         blankToNull(resolveOptional(props, "PreferredBackupWindow", engine)), region);
             }
-            instance = rdsService.modifyDbInstance(
-                    id,
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
-                    parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
-                    subnetGroupName, null, changedValue(props, "OptionGroupName", ctx), region,
-                    changedBoolean(props, "AutoMinorVersionUpgrade", ctx), changes,
-                    publiclyAccessible != null ? publiclyAccessible
-                            : ctx.previouslyDeclared("PubliclyAccessible") ? Boolean.FALSE : null,
-                    changedScaling(props, ctx),
-                    // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
-                    deletionProtection, changedValue(props, "DBParameterGroupName", ctx));
+            if (modifies) {
+                instance = rdsService.modifyDbInstance(
+                        id,
+                        masterPassword(props, engine, region),
+                        parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
+                        subnetGroupName, null, changedValue(props, "OptionGroupName", ctx), region,
+                        changedBoolean(props, "AutoMinorVersionUpgrade", ctx), changes,
+                        publiclyAccessible != null ? publiclyAccessible
+                                : ctx.previouslyDeclared("PubliclyAccessible") ? Boolean.FALSE : null,
+                        changedScaling(props, ctx),
+                        // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
+                        deletionProtection, changedValue(props, "DBParameterGroupName", ctx));
+            }
         } else if (copies) {
             DbInstanceSettings settings = instanceSettings(props, engine, true)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
@@ -1155,7 +1171,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     engineName,
                     resolveOptional(props, "EngineVersion", engine),
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false),
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
+                    masterPassword(props, engine, region),
                     resolveOptional(props, "DBName", engine),
                     firstNonBlank(resolveOptional(props, "DBInstanceClass", engine), "db.t3.micro"),
                     parseIntProp(props, "AllocatedStorage", engine, 20),
@@ -1170,7 +1186,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     publiclyAccessible, parseOptionalIntProp(props, "Port", engine), deletionProtection,
                     operationCaller.caller(region));
         }
-        if (promotionTier != null && promotionTier != instance.getPromotionTier()) {
+        if ((created || modifies) && promotionTier != null && promotionTier != instance.getPromotionTier()) {
             instance = rdsService.setInstancePromotionTier(region, id, promotionTier);
         }
         if (networkType != null) {
@@ -1178,7 +1194,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         // A refused list deletes only the new instance: the one it replaces, whether the template
         // renamed it or changed what only a new instance can have, stands until the update commits.
-        instance = reconcileInstanceRoles(r, instance, roles, created, region);
+        if (created || !ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
+            instance = reconcileInstanceRoles(r, instance, roles, created, region);
+        }
         if (created && replication != null) {
             replicateNewInstanceBackups(instance, replication, region);
         }
@@ -1844,6 +1862,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         MAPPER.createObjectNode().put("DBClusterIdentifier", id));
             }
         }
+        // The settings all go to ModifyDBCluster, so an update that changes none of them leaves each as it is.
+        boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_CLUSTER_NOT_MODIFIED);
+        boolean setsHttpEndpoint = created || !ctx.leaves(r.getResourceType(), props, "EnableHttpEndpoint");
         String backupWindow = resolveOptional(props, "PreferredBackupWindow", engine);
         String maintenanceWindow = resolveOptional(props, "PreferredMaintenanceWindow", engine);
         if (created) {
@@ -1851,7 +1872,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             String[] windows = BackupWindows.effectiveWindows(true, backupWindow, maintenanceWindow, null, null);
             backupWindow = windows[0];
             maintenanceWindow = windows[1];
-        } else {
+        } else if (modifies) {
             // validated against the stored windows before the modify, so a bad window changes nothing
             BackupWindows.effectiveWindows(false, backupWindow, maintenanceWindow,
                     cluster.getPreferredBackupWindow(), cluster.getPreferredMaintenanceWindow());
@@ -1859,28 +1880,33 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
-        apiSettings.validate(rdsService, region, id, created,
-                created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
+        if (created || modifies) {
+            apiSettings.validate(rdsService, region, id, created,
+                    created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
+        }
         // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
         Integer requestedPort = parseOptionalIntProp(props, "Port", engine);
         String globalClusterId = resolveOptional(props, "GlobalClusterIdentifier", engine);
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region);
-        String passwordReference = cluster == null ? null : previousPasswordReference(ctx);
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region, modifies,
+                        setsHttpEndpoint);
+        String passwordReference = modifies ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
         TagUndo tagUndo = null;
         try {
             if (cluster != null) {
-                cluster = rdsService.modifyDbCluster(
-                        id,
-                        resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
-                        parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
-                        parseServerlessV2Capacity(props, "MinCapacity", engine),
-                        parseServerlessV2Capacity(props, "MaxCapacity", engine),
-                        parseServerlessV2SecondsUntilAutoPause(props, engine), manageOnUpdate, secretKmsKeyId,
-                        null, false, false, region, operationCaller.caller(region));
+                if (modifies) {
+                    cluster = rdsService.modifyDbCluster(
+                            id,
+                            masterPassword(props, engine, region),
+                            parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
+                            parseServerlessV2Capacity(props, "MinCapacity", engine),
+                            parseServerlessV2Capacity(props, "MaxCapacity", engine),
+                            parseServerlessV2SecondsUntilAutoPause(props, engine), manageOnUpdate, secretKmsKeyId,
+                            null, false, false, region, operationCaller.caller(region));
+                }
             } else if (restores) {
                 cluster = restoredDbCluster(id, props, ctx, availabilityZones, requestedPort, declaredTags,
                         Boolean.TRUE.equals(requestedManage), secretKmsKeyId);
@@ -1894,8 +1920,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
                 String masterUsername = resolveDynamicReferences(
                         resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);
-                String masterPassword = resolveDynamicReferences(
-                        resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true);
+                String masterPassword = masterPassword(props, engine, region);
                 boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
                 String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
                 String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
@@ -1922,7 +1947,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-            if (securityGroupIds.isEmpty()) {
+            if (!created && !modifies) {
+                securityGroupIds = null;
+                backupWindow = null;
+                maintenanceWindow = null;
+            } else if (securityGroupIds.isEmpty()) {
                 // A list the previous template declared and this one drops puts the cluster on its VPC's
                 // default group, as AWS's handler does, and leaves them when there is none. Groups the
                 // stack never declared, and the other settings, keep what is stored.
@@ -1933,7 +1962,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
             rdsService.setDbClusterRequestSettings(cluster.getDbClusterIdentifier(), region,
                     securityGroupIds, backupWindow, maintenanceWindow);
-            RoleReconcile roleChange = reconcileClusterRoles(r, cluster, roles, created, region, roleChanges);
+            RoleReconcile roleChange = created || !ctx.leaves(r.getResourceType(), props, "AssociatedRoles")
+                    ? reconcileClusterRoles(r, cluster, roles, created, region, roleChanges)
+                    : new RoleReconcile(cluster, List.of(), List.of());
             cluster = roleChange.cluster();
             if (!created) {
                 // Recorded after the roles settle, not before: restore() undoes exactly what this
@@ -1944,13 +1975,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
             ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
             // EnableHttpEndpoint updates with no interruption; a template that leaves it out wants it off.
-            if (httpEndpoint != cluster.isHttpEndpointEnabled()) {
+            if (setsHttpEndpoint && httpEndpoint != cluster.isHttpEndpointEnabled()) {
                 cluster = rdsService.setHttpEndpoint(region, cluster.getDbClusterIdentifier(), httpEndpoint);
             }
-            if (requestedDeletionProtection != null && deletionProtection != cluster.isDeletionProtection()) {
-                cluster = rdsService.setDeletionProtection(region, cluster.getDbClusterIdentifier(), deletionProtection);
+            if (created || modifies) {
+                if (requestedDeletionProtection != null && deletionProtection != cluster.isDeletionProtection()) {
+                    cluster = rdsService.setDeletionProtection(region, cluster.getDbClusterIdentifier(),
+                            deletionProtection);
+                }
+                apiSettings.apply(rdsService, region, cluster.getDbClusterIdentifier(), created);
             }
-            apiSettings.apply(rdsService, region, cluster.getDbClusterIdentifier(), created);
             // The last change of the update, after every other one has been accepted: a refused retag
             // changes no tag, and the catch below puts the other settings back. A kept cluster's tags
             // change in place; a created one, a replacement included, had them at its first write.
@@ -2068,14 +2102,23 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * {@code live} with the settings the previous template declared taken from that template, resolved
      * with the previous deployment's parameters, so a rollback puts back what CloudFormation sends and
-     * not a value changed outside the stack. A setting it did not declare keeps the live value.
+     * not a value changed outside the stack. A setting it did not declare keeps the live value, and so do the ones
+     * the update leaves: all but the HTTP endpoint unless it {@code modifies} the cluster, and that endpoint unless it
+     * {@code setsHttpEndpoint}.
      */
     private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, ProvisionContext ctx,
-                                                             String region) {
+                                                             String region, boolean modifies,
+                                                             boolean setsHttpEndpoint) {
         JsonNode prior = ctx.priorProperties();
         CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
         if (prior == null) {
             return live;
+        }
+        // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
+        boolean httpEndpoint = setsHttpEndpoint ? ctx.previouslyDeclared("EnableHttpEndpoint")
+                && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine) : live.httpEndpoint();
+        if (!modifies) {
+            return live.declaring(null, null, null, null, null, httpEndpoint, null, null, DbClusterApiSettings.NONE);
         }
         return live.declaring(
                 ctx.previouslyDeclared("MasterUserPassword")
@@ -2088,9 +2131,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         ? resolveOptional(prior, "PreferredMaintenanceWindow", priorEngine) : null,
                 ctx.previouslyDeclared("DeletionProtection")
                         ? parseOptionalStrictBoolProp(prior, "DeletionProtection", priorEngine) : null,
-                // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
-                ctx.previouslyDeclared("EnableHttpEndpoint")
-                        && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine),
+                httpEndpoint,
                 ctx.previouslyDeclared("ManageMasterUserPassword")
                         ? parseOptionalStrictBoolProp(prior, "ManageMasterUserPassword", priorEngine) : null,
                 ctx.previouslyDeclared("MasterUserSecret") && prior.has("MasterUserSecret")
@@ -2146,8 +2187,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private String previousPassword(JsonNode prior, CloudFormationTemplateEngine priorEngine, String region) {
         try {
-            return resolveDynamicReferences(
-                    resolveOptionalWithoutDynamicReferences(prior, "MasterUserPassword", priorEngine), region, true);
+            return masterPassword(prior, priorEngine, region);
         } catch (AwsException | IllegalStateException ignored) {
             // an unresolvable reference (gone secret, lost JSON key, binary-only) is not this
             // update's to fail: the live password stays
@@ -2754,6 +2794,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         return engine.resolveWithoutDynamicReferences(props.get(name));
+    }
+
+    private String masterPassword(JsonNode props, CloudFormationTemplateEngine engine, String region) {
+        return resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine),
+                region, true);
     }
 
     private String resolveDynamicReferences(String value, String region, boolean allowSsmSecure) {

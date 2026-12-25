@@ -1,0 +1,233 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnRequests;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * As {@link CloudFormationUnchangedSettingsIamIntegrationTest}, for one setting of many types: it is changed outside
+ * the stack, and stays as it is when an update changes the tags alone, or a setting that has another action, for a
+ * caller who may do just that.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudFormationEnforcementFixture {
+
+    /** The services that speak version 1.0 of the JSON protocol, not 1.1. */
+    private static final Set<String> JSON_1_0 = Set.of("monitoring", "payment-cryptography", "states");
+    private static final String LIST = ",'Tags':[{'Key':'team','Value':'red'}]";
+    /** The version of the resource, which some services take with a change. */
+    private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
+
+    @ParameterizedTest
+    @MethodSource("watchers")
+    void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
+        String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
+                  "bedrock-agentcore.amazonaws.com","codedeploy.amazonaws.com","firehose.amazonaws.com",
+                  "lambda.amazonaws.com","logs.amazonaws.com","malware-protection-plan.guardduty.amazonaws.com",
+                  "pipes.amazonaws.com",
+                  "states.amazonaws.com","streams.metrics.cloudwatch.amazonaws.com","transfer.amazonaws.com"]},
+                  "Action":"sts:AssumeRole"}]}""", EnforcementFixtures.policyOf(allow("*")));
+        Names names = new Names("kept-" + suffix.toLowerCase(), account, role, "");
+        kept.before.forEach(call -> send(call, names));
+        String template = "{\"Resources\":{\"Resource\":{\"Type\":\"" + kept.type + "\",\"Properties\":{"
+                + names.in(kept.properties) + "}}" + names.in(kept.with) + "},\"Outputs\":{\"Id\":{\"Value\":"
+                + kept.id + "}}}";
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Names made = new Names(names.name, account, role, physicalId());
+        Matcher version = VERSION.matcher(send(kept.read, made));
+        send(version.find() ? kept.change.at(version.group(1)) : kept.change, made);
+        assertThat(send(kept.read, made), containsString(kept.outside));
+
+        if (kept.tagAction != null) {
+            String retagged = template.replace("\"red\"", "\"blue\"");
+            assertTrue(!retagged.equals(template));
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(kept.tagAction, "iam:PassRole")), retagged,
+                    "UPDATE_COMPLETE");
+            assertThat(send(kept.read, made), containsString(kept.outside));
+            template = retagged;
+        }
+        if (kept.action != null) {
+            String changed = template.replace(names.in(kept.given), names.in(kept.changed));
+            assertTrue(!changed.equals(template));
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(kept.action, "iam:PassRole")), changed,
+                    "UPDATE_COMPLETE");
+            assertThat(send(kept.read, made), containsString(kept.outside));
+        }
+    }
+
+    private String physicalId() {
+        return CfnRequests.cfn("DescribeStacks", stack).headers(root).when().post("/").then().statusCode(200).extract()
+                .xmlPath().getString("DescribeStacksResponse.DescribeStacksResult.Stacks.member.Outputs.member"
+                        + ".OutputValue");
+    }
+
+    static Stream<Kept> watchers() {
+        return Stream.of(
+                kept("AWS::RDS::EventSubscription", """
+                        'SubscriptionName':'{name}','Enabled':true,
+                        'SnsTopicArn':'arn:aws:sns:us-east-1:{account}:{name}'""" + LIST)
+                        .before(query("sns", "CreateTopic", "Name", "{name}"))
+                        .tags("rds:AddTagsToResource")
+                        .change(query("rds", "ModifyEventSubscription", "SubscriptionName", "{name}",
+                                "Enabled", "false"))
+                        .read(query("rds", "DescribeEventSubscriptions", "SubscriptionName", "{name}"),
+                                "<Enabled>false</Enabled>"));
+    }
+
+    private static Kept kept(String type, String properties) {
+        return new Kept(type, properties);
+    }
+
+    private static Call json(String service, String target, String body) {
+        return new Call(service, "POST", "/", target, body);
+    }
+
+    private static Call query(String service, String action, String... parameters) {
+        StringBuilder form = new StringBuilder("Action=" + action);
+        for (int i = 0; i < parameters.length; i += 2) {
+            form.append('&').append(parameters[i]).append('=').append(parameters[i + 1]);
+        }
+        return new Call(service, "FORM", "/", null, form.toString());
+    }
+
+    /** The answer to {@code call} by the account itself. */
+    private String send(Call call, Names names) {
+        RequestSpecification request = given().urlEncodingEnabled(false)
+                .header("Authorization", auth(account, call.service));
+        String body = call.body == null ? null : names.in(call.body);
+        String method = call.method;
+        if ("FORM".equals(method)) {
+            request.contentType("application/x-www-form-urlencoded; charset=UTF-8")
+                    .body(encoded(names.fill(call.body)));
+            method = "POST";
+        } else if (body != null) {
+            request.contentType(body.startsWith("<") ? "application/xml"
+                    : call.target == null ? "application/json"
+                    : JSON_1_0.contains(call.service) ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1")
+                    .body(body);
+        }
+        if (call.target != null) {
+            request.header("X-Amz-Target", call.target);
+        }
+        Response response = request.request(method, names.fill(call.path));
+        String answer = response.asString();
+        assertTrue(response.statusCode() < 300, () -> call + " answered " + response.statusCode() + " " + answer);
+        return answer;
+    }
+
+    private static String encoded(String form) {
+        return Stream.of(form.split("&")).map(pair -> pair.split("=", 2)).map(pair -> pair[0] + "="
+                + URLEncoder.encode(pair[1], StandardCharsets.UTF_8)).collect(Collectors.joining("&"));
+    }
+
+    /** One request; {@code target} is the operation of a JSON service, and null for a path or a form. */
+    private record Call(String service, String method, String path, String target, String body) {
+
+        Call at(String version) {
+            return body == null ? this : new Call(service, method, path, target, body.replace("{version}", version));
+        }
+    }
+
+    /** What the braces in the requests and properties stand for. */
+    private record Names(String name, String account, String role, String ref) {
+
+        String fill(String text) {
+            return text.replace("{name}", name).replace("{account}", account).replace("{role}", role)
+                    .replace("{ref}", ref).replace("{encoded}", URLEncoder.encode(ref, StandardCharsets.UTF_8))
+                    .replace("{id}", ref.substring(ref.lastIndexOf('/') + 1));
+        }
+
+        /** As JSON, which is written with single quotes here. */
+        String in(String text) {
+            return fill(text).replace('\'', '"');
+        }
+    }
+
+    /** A type with a setting that somebody changes outside the stack, and how it reads then. */
+    static final class Kept {
+
+        private final String type;
+        private final String properties;
+        private String with = "";
+        private String id = "{\"Ref\":\"Resource\"}";
+        private List<Call> before = List.of();
+        private String tagAction;
+        private Call change;
+        private Call read;
+        private String outside;
+        private String given;
+        private String changed;
+        private String action;
+
+        private Kept(String type, String properties) {
+            this.type = type;
+            this.properties = properties;
+        }
+
+        /** What the resource needs to be there. */
+        private Kept before(Call... calls) {
+            before = List.of(calls);
+            return this;
+        }
+
+        /** Other resources of the template, and what {@code {ref}} stands for. */
+        private Kept with(String resources, String identifier) {
+            with = "," + resources;
+            id = "{\"Fn::Sub\":\"" + identifier + "\"}";
+            return this;
+        }
+
+        /** The action that an update of the tags alone asks for. */
+        private Kept tags(String tagging) {
+            tagAction = tagging;
+            return this;
+        }
+
+        private Kept change(Call call) {
+            change = call;
+            return this;
+        }
+
+        private Kept read(Call call, String expected) {
+            read = call;
+            outside = expected;
+            return this;
+        }
+
+        /** Another setting of the type, and the action that changing it asks for. */
+        private Kept then(String before, String after, String asked) {
+            given = before;
+            changed = after;
+            action = asked;
+            return this;
+        }
+
+        @Override
+        public String toString() {
+            return type;
+        }
+    }
+}

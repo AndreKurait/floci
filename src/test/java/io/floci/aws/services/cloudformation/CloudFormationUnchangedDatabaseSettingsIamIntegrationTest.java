@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
+import software.amazon.awssdk.services.rds.RdsClient;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -91,5 +92,87 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
                 retagged.replace("role/given", "role/other"), "UPDATE_COMPLETE");
         assertEquals(List.of(false, 3, 1), settings.get());
         neptune.close();
+    }
+
+    @Test
+    void aClusterKeepsWhatAnUpdateLeaves() {
+        String role = "arn:aws:iam::" + account + ":role/";
+        String template = resource("AWS::RDS::DBCluster", LOGIN + """
+                "Engine":"aurora-postgresql","DeletionProtection":true,"BackupRetentionPeriod":7,
+                "EnableHttpEndpoint":true,"AssociatedRoles":[{"RoleArn":"%sgiven","FeatureName":"s3Import"}],"""
+                .formatted(role) + TAGS);
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri);
+        String id = rds.describeDBClusters().dbClusters().getFirst().dbClusterIdentifier();
+        String arn = rds.describeDBClusters().dbClusters().getFirst().dbClusterArn();
+        rds.disableHttpEndpoint(request -> request.resourceArn(arn));
+        rds.removeRoleFromDBCluster(request -> request.dbClusterIdentifier(id).roleArn(role + "given")
+                .featureName("s3Import"));
+        Supplier<List<Object>> settings = () -> rds.describeDBClusters().dbClusters().stream()
+                .<Object>flatMap(cluster -> Stream.of(cluster.deletionProtection(), cluster.backupRetentionPeriod(),
+                        cluster.httpEndpointEnabled(), cluster.associatedRoles().size())).toList();
+
+        String backedUp = template.replace("\"BackupRetentionPeriod\":7", "\"BackupRetentionPeriod\":9");
+        deploy("UpdateStack", caller(STACKS_AND_ROLES, allow("rds:ModifyDBCluster")), backedUp, "UPDATE_COMPLETE");
+        assertEquals(List.of(true, 9, false, 0), settings.get());
+        rds.modifyDBCluster(request -> request.dbClusterIdentifier(id).deletionProtection(false)
+                .backupRetentionPeriod(3));
+
+        String retagged = backedUp.replace("\"one\"", "\"two\"");
+        deploy("UpdateStack", caller(STACKS_AND_ROLES, allow("rds:AddTagsToResource", "rds:RemoveTagsFromResource")),
+                failingAfter("Resource", retagged), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(false, 3, false, 0), settings.get());
+        deploy("UpdateStack", caller(STACKS_AND_ROLES, allow("rds:AddTagsToResource")), retagged, "UPDATE_COMPLETE");
+        assertEquals(List.of(false, 3, false, 0), settings.get());
+
+        deploy("UpdateStack", caller(STACKS_AND_ROLES, allow("rds:AddRoleToDBCluster", "rds:RemoveRoleFromDBCluster")),
+                retagged.replace("role/given", "role/other"), "UPDATE_COMPLETE");
+        assertEquals(List.of(false, 3, false, 1), settings.get());
+        rds.close();
+    }
+
+    @Test
+    void anInstanceKeepsWhatAnUpdateLeaves() {
+        String role = "arn:aws:iam::" + account + ":role/";
+        String template = resource("AWS::RDS::DBInstance", LOGIN + """
+                "Engine":"postgres","DBInstanceClass":"db.t4g.small","AllocatedStorage":20,
+                "DeletionProtection":true,"PubliclyAccessible":false,"EnableIAMDatabaseAuthentication":true,
+                "AssociatedRoles":[{"RoleArn":"%sgiven","FeatureName":"s3Import"}],""".formatted(role) + TAGS);
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri);
+        String id = rds.describeDBInstances().dbInstances().getFirst().dbInstanceIdentifier();
+        rds.modifyDBInstance(request -> request.dbInstanceIdentifier(id).deletionProtection(false)
+                .publiclyAccessible(true).enableIAMDatabaseAuthentication(false).applyImmediately(true));
+        rds.removeRoleFromDBInstance(request -> request.dbInstanceIdentifier(id).roleArn(role + "given")
+                .featureName("s3Import"));
+        Supplier<List<Object>> settings = () -> rds.describeDBInstances().dbInstances().stream()
+                .<Object>flatMap(instance -> Stream.of(instance.deletionProtection(), instance.publiclyAccessible(),
+                        instance.iamDatabaseAuthenticationEnabled(), instance.associatedRoles().size())).toList();
+
+        String retagged = template.replace("\"one\"", "\"two\"");
+        deploy("UpdateStack", caller(STACKS_AND_ROLES, allow("rds:AddTagsToResource")), retagged, "UPDATE_COMPLETE");
+        assertEquals(List.of(false, true, false, 0), settings.get());
+
+        deploy("UpdateStack", caller(STACKS_AND_ROLES,
+                allow("rds:AddRoleToDBInstance", "rds:RemoveRoleFromDBInstance")),
+                retagged.replace("role/given", "role/other"), "UPDATE_COMPLETE");
+        assertEquals(List.of(false, true, false, 1), settings.get());
+        rds.close();
+    }
+
+    @Test
+    void aGlobalClusterKeepsWhatAnUpdateLeaves() {
+        String template = resource("AWS::RDS::GlobalCluster", """
+                "Engine":"aurora-postgresql","EngineVersion":"16.3","DeletionProtection":true,""" + TAGS);
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri);
+        String id = rds.describeGlobalClusters().globalClusters().getFirst().globalClusterIdentifier();
+        rds.modifyGlobalCluster(request -> request.globalClusterIdentifier(id).deletionProtection(false));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("rds:AddTagsToResource")),
+                template.replace("\"one\"", "\"two\""), "UPDATE_COMPLETE");
+
+        assertEquals(false, rds.describeGlobalClusters().globalClusters().getFirst().deletionProtection());
+        rds.close();
     }
 }

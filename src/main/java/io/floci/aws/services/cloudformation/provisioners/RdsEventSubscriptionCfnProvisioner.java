@@ -70,8 +70,12 @@ public class RdsEventSubscriptionCfnProvisioner extends RdsCfnLifecycle implemen
                         snapshot.set("categories", MAPPER.valueToTree(before.getEventCategoriesList()));
                         snapshot.put("enabled", before.isEnabled());
                     }, () -> {
-                        rds.modifyEventSubscription(region, name, topic, sourceType, categories, enabled);
-                        moveSourceIds(region, name, priorIds, sourceIds);
+                        if (!ctx.leavesAllBut(TYPE, props, "SourceIds", "Tags")) {
+                            rds.modifyEventSubscription(region, name, topic, sourceType, categories, enabled);
+                        }
+                        if (!ctx.leaves(TYPE, props, "SourceIds")) {
+                            moveSourceIds(region, name, priorIds, sourceIds);
+                        }
                     });
         } else {
             create(r, ctx, stub, () -> rds.createEventSubscription(region, name, topic, sourceType, sourceIds,
