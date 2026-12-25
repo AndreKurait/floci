@@ -182,6 +182,24 @@ class CloudFormationOnFailureTest {
         assertGone();
     }
 
+    /** What no delete takes away, as a custom resource whose handler is gone, does not hold the stack for good. */
+    @Test
+    void whatCannotBeDeletedIsLeftOutAfterARestartToo() throws Exception {
+        refuseDeletes = true;
+        create(FAILING, OnFailure.DELETE);
+        CloudFormationService restarted =
+                CloudFormationServiceFixture.create(dispatcher, s3, Clock.systemUTC(), storage);
+        restarted.loadPersistedState();
+        assertEquals("DELETE_FAILED", restarted.stackStatus(STACK, REGION, ACCOUNT));
+
+        restarted.deleteStackForRequest(STACK, List.of("KeptOnceCreated", "Queue"), REGION, null)
+                .get(10, TimeUnit.SECONDS);
+
+        assertNull(restarted.stackStatus(STACK, REGION, ACCOUNT));
+        assertEquals(List.of(), deleted);
+        restarted.stop();
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void theNextUpdateDeletesWhatTheFailedCreateLeftWhereItMay(boolean allowed) throws Exception {

@@ -214,8 +214,9 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
         assertEquals(List.of("Create:1", "Delete:1", "Delete:1"), requests());
     }
 
-    @Test
-    void aDeleteWhoseFunctionIsGoneLeavesTheResource() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDeleteWhoseFunctionIsGoneLeavesTheResource(boolean comesBack) {
         String stackName = "cr-function-gone-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stackName, template("1", false));
         awaitStatus(stackId, "CREATE_COMPLETE");
@@ -226,10 +227,30 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
         awaitStatus(stackId, "DELETE_FAILED");
         assertDeleteFailed(stackId, "Function not found");
 
-        stubHandler();
-        deleteStack(stackName);
+        if (comesBack) {
+            stubHandler();
+            deleteStack(stackName);
+        } else {
+            postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName,
+                    "RetainResources.member.1", "Probe"));
+        }
         awaitStatus(stackId, "DELETE_COMPLETE");
-        assertEquals(List.of("Delete:1"), requests());
+        assertEquals(comesBack ? List.of("Delete:1") : List.of("Create:1"), requests());
+    }
+
+    @Test
+    void anUpdateThatTakesAResourceOutCompletesAndKeepsWhatItsHandlerDoesNotDelete() {
+        failOn("Delete:1", "still in use");
+        String stackName = "cr-taken-out-" + Long.toString(System.nanoTime(), 36);
+        String stackId = createStack(stackName, template("1", false));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        updateStack(stackName, "{\"Resources\": {\"Kept\": {\"Type\": \"AWS::SQS::Queue\"}}}");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
+
+        assertDeleteFailed(stackId, "still in use");
+        assertEquals("rollback-probe", physicalIdUnauthenticated(stackName, "Probe"));
+        assertEquals(List.of("Create:1", "Delete:1", "Delete:1"), requests());
     }
 
     @Test

@@ -3394,8 +3394,11 @@ Under `UpdateReplacePolicy: Retain` the replaced id gets no `Delete`.
 `DeleteStack` leaves a custom resource and its stack `DELETE_FAILED`, with the reason, when the handler answers its
 `Delete` with `FAILED` or not at all, as when its function is gone: ["If a FAILED response or no response is returned,
 the operation fails"](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html).
-A second `DeleteStack` sends the `Delete` again, or leaves the resource out when `RetainResources` names it. The
-rollback of a stack's create ends in `ROLLBACK_FAILED` then.
+It waits for the answer as long as a create does, so without a `ServiceTimeout` only seconds once the function
+returned, and not at all for one that is gone. A second `DeleteStack` sends the `Delete` again, or leaves the resource
+out when `RetainResources` names it. The rollback of a stack's create ends in `ROLLBACK_FAILED` then. An update that
+takes the resource out of the template sends the `Delete` twice at most, and still ends in `UPDATE_COMPLETE`, with the
+resource kept as `DELETE_FAILED`.
 
 A failed stack update rolls back a custom resource whose handler was sent an `Update`, as
 CloudFormation does. This holds whether the handler applied the update and a later resource failed,
