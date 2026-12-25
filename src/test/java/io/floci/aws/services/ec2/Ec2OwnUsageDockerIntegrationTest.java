@@ -81,6 +81,9 @@ class Ec2OwnUsageDockerIntegrationTest {
             assertEquals(List.of("cpu", "cpu0", "cpu1"), read(guest, "/proc/stat").lines()
                     .map(line -> line.split(" ")[0]).filter(name -> name.startsWith("cpu")).toList());
             assertTrue(read(guest, "/proc/meminfo").startsWith("MemTotal:         262144 kB\nMemFree: "));
+            // The root volume alone, which counts nothing, and not one of the Docker host's other disks.
+            String disks = read(guest, "/proc/diskstats");
+            assertTrue(disks.matches(" *[0-9]+ +[0-9]+ [^ ]+( 0){17}\n"), disks);
         }
         double busyLoad = Double.parseDouble(read(busy, "/proc/loadavg").split(" ")[0]);
         assertTrue(busyLoad > 0 && busyLoad <= 2, "load " + busyLoad);
@@ -202,8 +205,8 @@ class Ec2OwnUsageDockerIntegrationTest {
         if (swapGib > 0) {
             container.withMemorySwapBytes((type.memoryMib + swapGib * 1024L) * 1024 * 1024);
         }
-        Map<String, String> files = usage.files(instance, type, "/dev/sdc", swapGib);
-        assertEquals(4, files.size());
+        Map<String, String> files = usage.files(instance, type, "/dev/sdc", swapGib, List.of());
+        assertEquals(5, files.size());
         files.forEach(container::withReadOnlyBind);
         ContainerSpec spec = container.build();
         guests.add(new Guest(instance, lifecycle.create(spec), spec));

@@ -1281,12 +1281,15 @@ class Ec2VolumeBlockDeviceManagerTest {
                 dockerClient, HELPER_ID, 0, "1 /dev/loop7 0", "");
         List<List<String>> guestCommands = ContainerExecStubs.completeEveryExec(
                 dockerClient, "guest-container", 0, "", "");
+        Ec2OwnUsage ownUsage = mock(Ec2OwnUsage.class);
+        manager.ownUsage(ownUsage);
 
         assertEquals(privileged ? Optional.of("/dev/xvdf") : Optional.empty(),
                 manager.attachVolume(volume, instance, "/dev/xvdf"));
 
         assertEquals(privileged ? 1 : 0, helperCommands.size());
         assertEquals(privileged ? 1 : 0, guestCommands.size());
+        verify(ownUsage, times(privileged ? 1 : 0)).attached("i-hot-attach", "vol-hot-attach");
 
         manager.detachVolume(volume, instance, "/dev/xvdf");
 

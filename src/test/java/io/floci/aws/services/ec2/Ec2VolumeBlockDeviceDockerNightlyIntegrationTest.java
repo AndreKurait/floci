@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
+import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager.IoCounters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -113,6 +114,9 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     @Inject
     CloudWatchMetricsService cloudWatch;
 
+    @Inject
+    Ec2OwnUsage usage;
+
     @InjectMock
     AmiImageResolver images;
 
@@ -194,16 +198,20 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     }
 
     private Instance createRunningTestInstance(String suffix) {
+        return createRunningTestInstance(suffix, Map.of());
+    }
+
+    private Instance createRunningTestInstance(String suffix, Map<String, String> readOnlyBinds) {
         String containerName = "floci-test-instance-" + suffix;
-        ContainerSpec spec = containerBuilder.newContainer("alpine:3.21")
+        ContainerBuilder.Builder container = containerBuilder.newContainer("alpine:3.21")
                 .withName(containerName)
                 .withPrivileged(true)
                 // PID 1 gets no default SIGTERM handler, so a bare "sleep 3600" sits out the whole
                 // grace period of every stop: 30 seconds when stopInstances stops it, 2 in cleanup.
-                .withEntrypoint(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"))
-                .build();
+                .withEntrypoint(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"));
+        readOnlyBinds.forEach(container::withReadOnlyBind);
 
-        String containerId = lifecycleManager.createAndStart(spec).containerId();
+        String containerId = lifecycleManager.createAndStart(container.build()).containerId();
         containersToClean.add(containerId);
         execIn(containerId, "apk add --no-cache e2fsprogs");
 
@@ -275,6 +283,8 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
                         .filter(mapping -> "/dev/sdf".equals(mapping.deviceName()))
                         .findFirst().orElseThrow().ebs().volumeId();
                 String uuid = successfulOutput(instance, "blkid -s UUID -o value /dev/sdf");
+                assertEquals(successfulOutput(instance, "basename $(findmnt -n -o SOURCE /data)"),
+                        writtenSectors(instance).replaceFirst(" .*", ""));
                 String before = successfulOutput(instance, "stat -f -c '%b %S' /data");
                 assertFalse(Boolean.TRUE.equals(dockerClient.inspectContainerCmd(instance.getDockerContainerId())
                         .exec().getHostConfig().getPrivileged()));
@@ -350,6 +360,61 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         // Such a write can take less than a tick of the kernel's clock.
         assertEquals(60, metric("VolumeIdleTime", volume.getVolumeId(), minute), 5);
         assertEquals(60, metric("VolumeIdleTime", instance.getRootVolumeId(), minute));
+    }
+
+    /** In its own /proc/diskstats, which Docker lays over that of the Docker host. */
+    @Test
+    void anInstanceSeesItsOwnVolumesAmongTheDisksOfTheDockerHost() {
+        Assumptions.assumeTrue(Files.exists(Path.of("/sys/fs/cgroup/cgroup.controllers")), "needs cgroup v2");
+        List<Instance> instances = new ArrayList<>();
+        try {
+            for (int each = 0; each < 2; each++) {
+                String suffix = UUID.randomUUID().toString().substring(0, 8);
+                Map<String, String> files = usage.files("i-" + suffix, null, null, 0, List.of());
+                Instance instance = createRunningTestInstance(suffix, files);
+                instances.add(instance);
+                usage.follow(instance.getInstanceId(), instance.getDockerContainerId(), false);
+            }
+            List<String> volumeIds = new ArrayList<>();
+            for (Instance instance : instances) {
+                String volumeId = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null,
+                        null).getVolumeId();
+                volumesToClean.add(volumeId);
+                volumeIds.add(volumeId);
+                assertEquals("", writtenSectors(instance));
+                ec2Service.attachVolume("us-east-1", volumeId, instance.getInstanceId(), "/dev/sdf");
+            }
+            Instance writes = instances.getFirst();
+            successfulOutput(writes, "dd if=/dev/zero of=/dev/sdf bs=1M count=8 conv=fsync");
+
+            Map<String, IoCounters> counted = volumeBlockDeviceManager.ioCounters();
+            for (int each = 0; each < 2; each++) {
+                Instance instance = instances.get(each);
+                IoCounters own = counted.get(volumeIds.get(each));
+                await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                        own.device() + " " + own.writtenBytes() / 512, writtenSectors(instance)));
+            }
+            assertTrue(counted.get(volumeIds.getFirst()).writtenBytes() >= 8 * 1024 * 1024);
+
+            ec2Service.detachVolume("us-east-1", volumeIds.getFirst(), writes.getInstanceId(), "/dev/sdf", false);
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("", writtenSectors(writes)));
+            Instance other = instances.getLast();
+            assertEquals(1, writtenSectors(other).lines().count());
+            ec2Service.attachVolume("us-east-1", volumeIds.getFirst(), other.getInstanceId(), "/dev/sdg");
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(
+                    () -> assertEquals(2, writtenSectors(other).lines().count()));
+            assertEquals("", writtenSectors(writes));
+        } finally {
+            instances.forEach(instance -> {
+                lifecycleManager.removeIfExists(instance.getDockerContainerId());
+                usage.forget(instance.getInstanceId());
+            });
+        }
+    }
+
+    /** A line for each loop device that the instance sees: its name, and the sectors written to it. */
+    private String writtenSectors(Instance instance) {
+        return successfulOutput(instance, "awk '$3 ~ /^loop/ { print $3, $10 }' /proc/diskstats");
     }
 
     private double metric(String name, String volumeId, Instant minute) {

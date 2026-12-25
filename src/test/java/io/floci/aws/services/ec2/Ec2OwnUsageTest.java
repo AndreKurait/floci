@@ -9,14 +9,25 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -57,8 +68,10 @@ class Ec2OwnUsageTest {
         assertEquals(Map.of("/volumes/usage/_data/i-1/stat", "/proc/stat",
                 "/volumes/usage/_data/i-1/loadavg", "/proc/loadavg",
                 "/volumes/usage/_data/i-1/meminfo", "/proc/meminfo",
-                "/volumes/usage/_data/i-1/swaps", "/proc/swaps"), usage.files("i-1", small, null, 0));
-        assertEquals(4, usage.files("i-2", null, null, 0).size());
+                "/volumes/usage/_data/i-1/swaps", "/proc/swaps",
+                "/volumes/usage/_data/i-1/diskstats", "/proc/diskstats"),
+                usage.files("i-1", small, null, 0, List.of()));
+        assertEquals(5, usage.files("i-2", null, null, 0, List.of()).size());
         verify(containers).createAndStart(any());
 
         when(containers.isContainerRunning("helper")).thenReturn(false);
@@ -67,14 +80,57 @@ class Ec2OwnUsageTest {
     }
 
     @Test
+    void theHelperKnowsWhichVolumesAnInstanceHas() throws IOException {
+        // No instance has files of its own yet.
+        usage.attached("i-1", "vol-1");
+        verify(docker, never()).execCreateCmd(anyString());
+
+        usage.files("i-1", small, null, 0, List.of("vol-1"));
+        ArgumentCaptor<InputStream> archive = ArgumentCaptor.forClass(InputStream.class);
+        verify(docker.copyArchiveToContainerCmd("helper").withRemotePath("/instances"))
+                .withTarInputStream(archive.capture());
+        List<String> names = new ArrayList<>();
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(archive.getValue())) {
+            for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
+                names.add(entry.getName());
+            }
+        }
+        assertTrue(names.containsAll(List.of("i-1/diskstats", "i-1/volumes/", "i-1/volumes/vol-1")), names.toString());
+
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper", 0L, "", "");
+        usage.attached("i-1", "vol-2");
+        assertEquals(List.of("/instances", "vol-2", "i-1"), commands.getFirst().subList(4, 7));
+    }
+
+    /** It is attached to one instance at a time. */
+    @Test
+    void aVolumeIsNamedOnlyForTheInstanceThatHasItNow(@TempDir Path instances) throws Exception {
+        Files.createDirectories(instances.resolve("i-1/volumes"));
+        Files.createDirectories(instances.resolve("i-2/volumes"));
+        Files.createDirectories(instances.resolve("i-of-an-earlier-floci"));
+        Path before = Files.createFile(instances.resolve("i-1/volumes/vol-1"));
+        usage.files("i-2", small, null, 0, List.of());
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper", 0L, "", "");
+
+        for (String instance : List.of("i-2", "i-of-an-earlier-floci")) {
+            usage.attached(instance, "vol-1");
+            List<String> command = new ArrayList<>(commands.getLast());
+            command.set(4, instances.toString());
+            assertEquals(0, new ProcessBuilder(command).inheritIO().start().waitFor());
+            assertFalse(Files.exists(before));
+            assertEquals("i-2".equals(instance), Files.exists(instances.resolve("i-2/volumes/vol-1")));
+        }
+    }
+
+    @Test
     void whereItDoesNotWorkInstancesSeeTheDockerHostsUsageAsBefore() {
         when(containers.createAndStart(any())).thenThrow(new IllegalStateException("Docker is busy"))
                 .thenReturn(new ContainerInfo("helper", Map.of()));
         ContainerExecStubs.completeEveryExec(docker, "helper", 1L, "", "No cgroup v2");
 
-        assertEquals(Map.of(), usage.files("i-1", small, null, 0));
-        assertEquals(Map.of(), usage.files("i-2", small, null, 0));
-        assertEquals(Map.of(), usage.files("i-3", small, null, 0));
+        assertEquals(Map.of(), usage.files("i-1", small, null, 0, List.of()));
+        assertEquals(Map.of(), usage.files("i-2", small, null, 0, List.of()));
+        assertEquals(Map.of(), usage.files("i-3", small, null, 0, List.of()));
 
         // Once more after a fault of Docker's, but not on a host that cannot do it.
         verify(containers, times(2)).createAndStart(any());
@@ -83,8 +139,8 @@ class Ec2OwnUsageTest {
 
     @Test
     void itEndsWithTheLastInstance() {
-        usage.files("i-1", small, null, 0);
-        usage.files("i-2", small, null, 0);
+        usage.files("i-1", small, null, 0, List.of());
+        usage.files("i-2", small, null, 0, List.of());
         when(containers.ownContainerId(anyString(), any())).thenReturn(Optional.of("helper"));
 
         ContainerExecStubs.completeEveryExec(docker, "helper", 0L, "i-2\n", "");
@@ -99,7 +155,7 @@ class Ec2OwnUsageTest {
 
     @Test
     void whenFlociStopsItStaysWithAnInstanceThatRuns() {
-        usage.files("i-1", small, null, 0);
+        usage.files("i-1", small, null, 0, List.of());
         when(containers.ownContainerId(anyString(), any())).thenReturn(Optional.of("helper"));
 
         instances(container("i-1", "running"), container("volume-helper", "running"));
@@ -131,7 +187,7 @@ class Ec2OwnUsageTest {
 
     @Test
     void aShutdownDropsAllFilesAtOnce() {
-        usage.files("i-1", small, null, 0);
+        usage.files("i-1", small, null, 0, List.of());
         clearInvocations(docker);
         usage.beginShutdown();
         usage.forget("i-1");
