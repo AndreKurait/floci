@@ -290,8 +290,7 @@ public class GlueJsonHandler {
                             ? "TableInput is required: an Iceberg table's OpenTableFormatInput alone is not supported"
                             : "CreateIcebergTableInput cannot be equal to null");
                 }
-                Table table = mapper.treeToValue(request.get("TableInput"), Table.class);
-                glueService.createTable(dbName, table);
+                glueService.createTable(dbName, tableInput(request));
                 yield Response.ok().build();
             }
             case "GetTable" -> {
@@ -345,8 +344,7 @@ public class GlueJsonHandler {
                 if (!request.hasNonNull("TableInput")) {
                     throw GlueErrors.invalidInput("TableInput is required");
                 }
-                Table table = mapper.treeToValue(request.get("TableInput"), Table.class);
-                glueService.updateTable(dbName, table, JsonNodes.asText(request.path("VersionId"), null),
+                glueService.updateTable(dbName, tableInput(request), JsonNodes.asText(request.path("VersionId"), null),
                         JsonNodes.asBoolean(request.path("SkipArchive"), false));
                 yield Response.ok().build();
             }
@@ -1579,6 +1577,16 @@ public class GlueJsonHandler {
                 : null;
         glueService.untagResource(arn, tagsToRemove, region);
         return Response.ok().build();
+    }
+
+    /** The table a request describes. Its own {@code Name}, where it has one, is the one IAM decided the request on. */
+    private Table tableInput(JsonNode request) {
+        Table table = request.hasNonNull("TableInput") ? mapper.treeToValue(request.get("TableInput"), Table.class)
+                : new Table();
+        if (request.hasNonNull("Name")) {
+            table.setName(JsonNodes.asText(request.get("Name")));
+        }
+        return table;
     }
 
     private Response handleCreateConnection(JsonNode request, Caller caller, String region) throws Exception {

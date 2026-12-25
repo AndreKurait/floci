@@ -70,7 +70,7 @@ public class GlueTableCfnProvisioner extends GlueCfnLifecycle {
 
     private void table(StackResource r, JsonNode props, JsonNode values, boolean stub, ProvisionContext ctx) {
         ObjectNode input = structure(values, "TableInput");
-        String name = text(input, "Name") == null ? text(values, "Name") : text(input, "Name");
+        String name = text(values, "Name") == null ? text(input, "Name") : text(values, "Name");
         if (name == null) {
             boolean kept = ctx.isUpdate() && !stub && !ctx.changes(TABLE, props).requiresReplacement();
             name = kept ? referenceValue(ctx.priorPhysicalId())
