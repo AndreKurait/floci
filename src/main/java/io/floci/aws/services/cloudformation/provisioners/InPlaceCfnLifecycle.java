@@ -153,15 +153,8 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
      */
     void change(StackResource r, String arn, Map<String, String> tags, ProvisionContext ctx, Runnable write) {
         String region = ctx.region();
-        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
-        snapshot.set("held", MAPPER.valueToTree(held(r.getResourceType(), r.getPhysicalId(), region)));
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
-        if (arn != null) {
-            snapshot.put("arn", arn);
-            CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), heldTags(arn, region));
-            owned.forEach(snapshot.putArray("ownedTagKeys")::add);
-        }
-        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot(r, arn, tags, owned, region).toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             if (arn == null || !ctx.changesTagsAlone(r)) {
                 write.run();
@@ -169,7 +162,31 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
             if (arn != null && !ctx.leavesTags(r)) {
                 retag(arn, region, owned, tags);
             }
-        });
+        }, () -> unchanged(r, arn, tags, owned, region));
+    }
+
+    /** Whether the resource still is what the snapshot holds, so there is nothing to undo: that ends the snapshot. */
+    private boolean unchanged(StackResource r, String arn, Map<String, String> tags, Set<String> owned,
+                              String region) {
+        ObjectNode now = snapshot(r, arn, tags, owned, region);
+        release(now.path("held"));
+        if (!now.toString().equals(r.getAttributes().get(SNAPSHOT_ATTR))) {
+            return false;
+        }
+        dropSnapshot(r);
+        return true;
+    }
+
+    private ObjectNode snapshot(StackResource r, String arn, Map<String, String> tags, Set<String> owned,
+                                String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
+        snapshot.set("held", MAPPER.valueToTree(held(r.getResourceType(), r.getPhysicalId(), region)));
+        if (arn != null) {
+            snapshot.put("arn", arn);
+            CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), heldTags(arn, region));
+            owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        }
+        return snapshot;
     }
 
     /** Adds {@code value} to what {@link #restore} is given, for a {@link #change} whose own steps it needs to know. */

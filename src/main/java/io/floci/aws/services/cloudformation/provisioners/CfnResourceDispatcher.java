@@ -324,7 +324,8 @@ public class CfnResourceDispatcher {
                         () -> provision(owner, resource, properties, ctx));
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
-                boolean owed = owner.requiresUpdateRecovery(resource);
+                boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
+                CfnHandlerWork.endOwedUndo(resource);
                 boolean recovers = (asksForWork || asksItself) && owed;
                 if (unfinished || owed) {
                     handlerWork.writeAll();
@@ -842,15 +843,18 @@ public class CfnResourceDispatcher {
                 .orElse(null);
     }
 
-    /** Only an opted-in provisioner may keep a failed update attempt in place of the previous resource. */
+    /**
+     * A failed update attempt is kept in place of the previous resource by an opted-in provisioner alone, and where
+     * the provisioner was not allowed to undo it.
+     */
     public boolean retainsFailedUpdateState(StackResource resource) {
-        return registry.forType(resource.getResourceType())
+        return CfnHandlerWork.owesUndo(resource) || registry.forType(resource.getResourceType())
                 .map(owner -> owner.retainsFailedUpdateState(resource))
                 .orElse(false);
     }
 
     public boolean requiresUpdateRecovery(StackResource resource) {
-        return registry.forType(resource.getResourceType())
+        return CfnHandlerWork.owesUndo(resource) || registry.forType(resource.getResourceType())
                 .map(owner -> owner.requiresUpdateRecovery(resource))
                 .orElse(false);
     }
@@ -923,6 +927,9 @@ public class CfnResourceDispatcher {
                 : owner.rollbackUpdate(resource, progress, peers);
         if (refused.isPresent()) {
             ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
+        }
+        if (rolledBack) {
+            CfnHandlerWork.endOwedUndo(resource);
         }
         return rolledBack;
     }

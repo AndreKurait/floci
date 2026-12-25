@@ -185,7 +185,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             putRuleKeys(r, INGRESS_RULES_ATTR, ingress.declaredKeys());
             putRuleKeys(r, EGRESS_RULES_ATTR, egress.declaredKeys());
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
-        });
+        }, () -> !r.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR));
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 

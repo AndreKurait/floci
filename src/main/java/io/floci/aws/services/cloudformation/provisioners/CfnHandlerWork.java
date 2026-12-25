@@ -15,6 +15,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -40,6 +41,8 @@ import java.util.function.UnaryOperator;
  */
 public final class CfnHandlerWork {
 
+    private static final Logger LOG = Logger.getLogger(CfnHandlerWork.class);
+
     /** The {@link Work} undoing the update in flight needs beside what it writes, comma separated, or {@link #NONE}. */
     static final String WORK_ATTR = "__FlociHandlerWork";
     /**
@@ -61,6 +64,8 @@ public final class CfnHandlerWork {
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
     private static final String UNFINISHED_ATTR = "__FlociHandlerUnfinished";
+    /** The update failed and undoing it was refused, so the resource still has what that update changed. */
+    private static final String UNDO_OWED_ATTR = "__FlociHandlerUndoOwed";
 
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
@@ -563,6 +568,35 @@ public final class CfnHandlerWork {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether a provisioner may put back what the update in flight changed before it failed, which takes what the
+     * rollback of the stack does ({@link #requireUndo}). Where it may not, nothing is put back and the resource is
+     * left to that rollback, which asks again and reports the refusal. A check that fails counts as a refusal.
+     */
+    boolean mayUndo(StackResource resource, String region) {
+        if (restores) {
+            return true;
+        }
+        try {
+            requireUndo(resource, region);
+            return true;
+        } catch (RuntimeException refused) {
+            LOG.warnv("The failed update of {0} is not undone: {1}", resource.getLogicalId(), refused.getMessage());
+            resource.getAttributes().put(UNDO_OWED_ATTR, "true");
+            return false;
+        }
+    }
+
+    /** Whether undoing the last update was refused ({@link #mayUndo}). */
+    static boolean owesUndo(StackResource resource) {
+        return resource.getAttributes().containsKey(UNDO_OWED_ATTR);
+    }
+
+    /** The rollback has undone the update, or another one writes every property. */
+    static void endOwedUndo(StackResource resource) {
+        resource.getAttributes().remove(UNDO_OWED_ATTR);
     }
 
     /**

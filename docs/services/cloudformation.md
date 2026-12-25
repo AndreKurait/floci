@@ -563,6 +563,11 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 - A rollback acts with the same permissions, so it also needs those that undo a change. A role that may put an inline
   policy but not delete one can end in `UPDATE_ROLLBACK_FAILED`. The rollback needs what an update the other way round
   would: after one that disabled a KMS key, `kms:EnableKey`.
+- The same holds when one resource's own update fails half way. Where the caller may not undo it, nothing of it is put
+  back and the stack ends in `UPDATE_ROLLBACK_FAILED`, as AWS describes for
+  [insufficient permissions](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html#troubleshooting-errors-update-rollback-failed):
+  allow the action and call `ContinueUpdateRollback`. An update that is refused before it writes anything needs nothing
+  for its undo, and neither does one that Floci can tell changed nothing: AWS does not say what it asks there.
 - A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
   (`cloudformation.amazonaws.com`); one made as the service role does not. For Cloud Control no AWS page says what
   `aws:CalledVia` names, so there an Allow that depends on it does not hold and a Deny does.

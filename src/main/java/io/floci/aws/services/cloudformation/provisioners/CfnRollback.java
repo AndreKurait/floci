@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -786,9 +787,20 @@ public final class CfnRollback {
      * and the reason lands in {@link #UPDATE_ROLLBACK_FAILURE_ATTR}, which the engine copies onto
      * the committed resource so the rollback walker reports UPDATE_ROLLBACK_FAILED instead of
      * claiming the prior state is live.
+     *
+     * <p>Putting a reused entity back takes what the rollback of the stack does ({@link ProvisionContext#mayUndo}).
      */
     public static void guarded(StackResource r, ProvisionContext ctx, boolean created, Runnable undoCreate,
                                Runnable undoInPlace, Runnable steps) {
+        guarded(r, ctx, created, undoCreate, undoInPlace, steps, () -> false);
+    }
+
+    /**
+     * As above, for a provisioner that can tell whether the steps failed before they changed the reused entity: then
+     * nothing is put back, and nothing asked for. That it needs no permission is Floci's reading, AWS does not say.
+     */
+    static void guarded(StackResource r, ProvisionContext ctx, boolean created, Runnable undoCreate,
+                        Runnable undoInPlace, Runnable steps, BooleanSupplier unchanged) {
         if (created) {
             r.getAttributes().put(ROLLBACK_OWNED_ATTR, "true");
         }
@@ -814,7 +826,7 @@ public final class CfnRollback {
                         ReplacementCleanup.recordOrphan(r, r.getPhysicalId(), r.getResourceType(), ctx.region());
                     }
                 }
-            } else {
+            } else if (!isUnchanged(unchanged) && ctx.mayUndo(r)) {
                 try {
                     undoInPlace.run();
                 } catch (RuntimeException undo) {
@@ -828,6 +840,16 @@ public final class CfnRollback {
                 }
             }
             throw e;
+        }
+    }
+
+    /** One that cannot be read, as it is gone, counts as changed. */
+    private static boolean isUnchanged(BooleanSupplier unchanged) {
+        try {
+            return unchanged.getAsBoolean();
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not tell whether a failed update changed anything: {0}", e.getMessage());
+            return false;
         }
     }
 

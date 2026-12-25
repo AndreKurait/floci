@@ -317,6 +317,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /**
+     * Whether a provisioner may undo its own update after a step of it failed ({@link CfnHandlerWork#mayUndo}): asked
+     * before it writes anything. Where it may not, it leaves the resource and the snapshot of the update as they are.
+     */
+    boolean mayUndo(StackResource resource) {
+        return handlerWork == null || handlerWork.mayUndo(resource, region);
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {
