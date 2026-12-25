@@ -15,6 +15,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -40,6 +41,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -60,6 +62,7 @@ class CfnFailedUpdateUndoTest {
     private static final String REPLACED = "replaces the resource";
     private static final String UNASKED = "asks for nothing";
     private static final String UNWRITTEN = "is not made";
+    private static final String SNAPSHOT = "__FlociTestUpdateSnapshot";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> done = new ArrayList<>();
@@ -67,6 +70,7 @@ class CfnFailedUpdateUndoTest {
     private String afterTheWrite;
     /** Whether the provisioner leaves the undo to the rollback of the stack. */
     private boolean leaves;
+    private int failingUndos;
     private AwsException failure;
     /** What the updates of a type came to that do not reach the undo. */
     private final Set<String> others = new TreeSet<>();
@@ -80,6 +84,7 @@ class CfnFailedUpdateUndoTest {
         policy = allow("*");
         afterTheWrite = null;
         leaves = false;
+        failingUndos = 0;
         failure = new AwsException("InternalFailure", "Half way", 500);
         done.clear();
     }
@@ -145,6 +150,30 @@ class CfnFailedUpdateUndoTest {
         service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
         assertEquals(List.of("write", "undo"), done);
+    }
+
+    /** The first undo is the provisioner's own, or that of the stack. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUndoThatFailedIsTriedAgainWithWhatItTakes(boolean leftToTheStack) throws Exception {
+        String type = "AWS::SQS::Queue";
+        String stack = "tried-again-" + leftToTheStack;
+        leaves = leftToTheStack;
+        run(stack, "CREATE", type, "{\"VisibilityTimeout\": \"1\"}");
+
+        afterTheWrite = allow("*");
+        failingUndos = 1;
+        run(stack, "UPDATE", type, "{\"VisibilityTimeout\": \"2\"}");
+        StackResource resource = stack(stack).getResources().get("One");
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+        assertTrue(resource.getStatusReason().contains("Not now"), resource.getStatusReason());
+        assertTrue(dispatcher.requiresUpdateRecovery(resource), "the next update writes every property");
+        assertEquals(List.of("write"), done);
+
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals(List.of("write", "undo"), done);
+        assertFalse(dispatcher.requiresUpdateRecovery(stack(stack).getResources().get("One")));
     }
 
     /** Such a type asks before it writes, so there is nothing to undo, and nobody is asked for the right to. */
@@ -320,10 +349,22 @@ class CfnFailedUpdateUndoTest {
                         : "write RetentionInDays");
                 return;
             }
+            resource.getAttributes().put(SNAPSHOT, "before");
             if (leaves) {
                 writeAndFail();
             }
-            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> done.add("undo"), this::writeAndFail);
+            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> undo(resource), this::writeAndFail);
+        }
+
+        /** As the provisioners do, which have nothing to undo without the snapshot. */
+        private void undo(StackResource resource) {
+            if (resource.getAttributes().remove(SNAPSHOT) == null) {
+                return;
+            }
+            if (failingUndos-- > 0) {
+                throw new AwsException("InternalFailure", "Not now", 500);
+            }
+            done.add("undo");
         }
 
         private void writeAndFail() {
@@ -342,7 +383,7 @@ class CfnFailedUpdateUndoTest {
             if (CfnRollbackPolicy.replays(resource.getResourceType())) {
                 return false;
             }
-            done.add("undo");
+            undo(resource);
             return true;
         }
 

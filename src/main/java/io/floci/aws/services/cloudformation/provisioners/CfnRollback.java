@@ -12,9 +12,11 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.SortedSet;
 import java.util.TreeSet;
@@ -51,9 +53,9 @@ public final class CfnRollback {
 
     /**
      * Carries the reason a provisioner's own restoration attempt did not complete after a failed
-     * update. {@code CloudFormationService} copies it onto the committed resource so the rollback
-     * walker reports UPDATE_ROLLBACK_FAILED with that reason instead of claiming the prior entity
-     * is live. Lives here for the same reason as the marker above.
+     * update, so the rollback walker of {@code CloudFormationService} reports UPDATE_ROLLBACK_FAILED
+     * with that reason instead of claiming the prior entity is live. Lives here for the same reason
+     * as the marker above.
      */
     public static final String UPDATE_ROLLBACK_FAILURE_ATTR = "__FlociUpdateRollbackFailure";
 
@@ -790,9 +792,8 @@ public final class CfnRollback {
      * deleted again by {@code undoCreate}, a reused one is put back by {@code undoInPlace}, which
      * restores the provisioner's snapshot and is a no-op when there is none. The engine only removes
      * a failed create it can see, and on a failed update it restores the previous resource metadata
-     * and discards the attempted one, snapshot included, so the undo has to happen here. A
-     * provisioner whose snapshot a ContinueUpdateRollback still needs after an undo that failed
-     * carries it in {@link CfnResourceProvisioner#mergeFailedUpdateResourceTracking}.
+     * and discards the attempted one, so the undo has to happen here. Where that fails, the engine
+     * keeps the attempted one with its snapshot instead, for the next operation to undo.
      *
      * <p>A compensation that fails is reported, never hidden, and is attached to the failure as
      * suppressed unless it rethrows that same exception. A created entity carries
@@ -800,9 +801,8 @@ public final class CfnRollback {
      * (and reports that failing) if the undo here could not, and during an update the entity is
      * also listed in the cleanup record, which the engine carries onto the restored resource and
      * runs before the next committed update or the stack delete; a reused entity keeps its snapshot
-     * and the reason lands in {@link #UPDATE_ROLLBACK_FAILURE_ATTR}, which the engine copies onto
-     * the committed resource so the rollback walker reports UPDATE_ROLLBACK_FAILED instead of
-     * claiming the prior state is live.
+     * and the reason lands in {@link #UPDATE_ROLLBACK_FAILURE_ATTR}, so the rollback walker reports
+     * UPDATE_ROLLBACK_FAILED instead of claiming the prior state is live.
      *
      * <p>Putting a reused entity back takes what the rollback of the stack does ({@link ProvisionContext#mayUndo}).
      */
@@ -828,7 +828,10 @@ public final class CfnRollback {
                 removeCreated(r, ctx, r.getPhysicalId(), e, undoCreate);
             } else if (!isUnchanged(unchanged) && ctx.mayUndo(r)) {
                 try {
-                    undoInPlace.run();
+                    keepingRecords(r, () -> {
+                        undoInPlace.run();
+                        return true;
+                    });
                 } catch (RuntimeException undo) {
                     if (undo != e) {
                         e.addSuppressed(undo);
@@ -838,6 +841,25 @@ public final class CfnRollback {
                     LOG.warn(reason);
                     r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
                 }
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Runs {@code undo}, and where it throws gives {@code r} back the records that it had taken from it: only they tell
+     * the next try what to put back. One that it wrote again stays as written.
+     */
+    static boolean keepingRecords(StackResource r, BooleanSupplier undo) {
+        String physicalId = r.getPhysicalId();
+        Map<String, String> records = new HashMap<>(r.getAttributes());
+        records.keySet().removeIf(key -> ReplacementCleanup.restoredOnRevert(key)
+                || REPLACEMENT_CLEANUP_ATTR.equals(key));
+        try {
+            return undo.getAsBoolean();
+        } catch (RuntimeException e) {
+            if (Objects.equals(physicalId, r.getPhysicalId())) {
+                records.forEach(r.getAttributes()::putIfAbsent);
             }
             throw e;
         }

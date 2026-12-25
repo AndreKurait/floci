@@ -447,7 +447,8 @@ public class CfnResourceDispatcher {
             }
             owner.undoFailedCreate(resource, ctx, e);
             if (!restores && keptItsPlace(resource, properties, ctx)) {
-                if (owner.leavesUndoToTheStack(resource)) {
+                if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
+                        || owner.leavesUndoToTheStack(resource)) {
                     CfnHandlerWork.oweUndo(resource);
                 } else if (CfnRollbackPolicy.replays(resource.getResourceType())
                         && !(e instanceof CfnRequestRefusedException)) {
@@ -460,14 +461,17 @@ public class CfnResourceDispatcher {
         CfnHandlerAccess.keep(resource, told);
     }
 
-    /** Whether a failed update changed the resource in place, as far as it got, and its provisioner undid none of it. */
+    /**
+     * Whether a failed update changed the resource in place, as far as it got, and its provisioner has not undone it.
+     * One made again under the same physical ID is owed to the next cleanup instead.
+     */
     private static boolean keptItsPlace(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         Map<String, String> attributes = resource.getAttributes();
         return ctx.isUpdate() && !isStub(ctx.priorPhysicalId(), attributes)
                 && ctx.priorPhysicalId().equals(resource.getPhysicalId())
                 && !ctx.changes(resource.getResourceType(), properties).requiresReplacement()
                 && !attributes.containsKey(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR)
-                && !attributes.containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+                && !ReplacementCleanup.owedPhysicalIds(resource).contains(resource.getPhysicalId());
     }
 
     /**
@@ -960,8 +964,8 @@ public class CfnResourceDispatcher {
         if (refused.isPresent()) {
             ReplacementCleanup.keepReplacement(resource);
         }
-        boolean rolledBack = peers == null ? owner.rollbackUpdate(resource, progress)
-                : owner.rollbackUpdate(resource, progress, peers);
+        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> peers == null
+                ? owner.rollbackUpdate(resource, progress) : owner.rollbackUpdate(resource, progress, peers));
         if (refused.isPresent()) {
             ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
         }
