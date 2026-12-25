@@ -1080,7 +1080,7 @@ class ElbV2CfnProvisionerTest {
         doAnswer(invocation -> {
             existing.setAvailabilityZones(loadBalancerOn("web", subnets).getAvailabilityZones());
             return null;
-        }).when(elb).setSubnets(REGION, LB_ARN, List.of(subnets), Map.of());
+        }).when(elb).setSubnets(REGION, LB_ARN, List.of(subnets), Map.of(), null);
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         ArrayNode subnetList = props.putArray("Subnets");
         for (String subnet : subnets) {
@@ -1097,7 +1097,7 @@ class ElbV2CfnProvisionerTest {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web", "subnet-1", "subnet-2"),
                 "subnet-1", "subnet-3");
 
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of());
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of(), null);
         assertEquals(LB_ARN, lb.getPhysicalId());
 
         assertTrue(provisioner.rollbackUpdate(lb));
@@ -1153,7 +1153,7 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(Set.of("subnet-1", "subnet-2"), usedSubnets(lb));
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     /**
@@ -1164,7 +1164,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aRollbackMovesALoadBalancerSavedWithoutSubnetsBackOntoNone() {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web"), "subnet-1", "subnet-2");
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of(), null);
 
         assertTrue(provisioner.rollbackUpdate(lb));
 
@@ -1178,7 +1178,7 @@ class ElbV2CfnProvisionerTest {
                 "subnet-2", "subnet-1");
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     @Test
@@ -1190,7 +1190,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.completeUpdate(lb);
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of());
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of(), null);
         verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
@@ -1243,7 +1243,7 @@ class ElbV2CfnProvisionerTest {
 
         provisioner.provision(resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb"), props, ctx());
 
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     @Test
@@ -1299,7 +1299,7 @@ class ElbV2CfnProvisionerTest {
         assertTrue(e.getMessage().contains("#/SubnetMappings/1: required key [SubnetId] not found"), e.getMessage());
         verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
                 any(), anyMap());
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     /**
@@ -1332,7 +1332,7 @@ class ElbV2CfnProvisionerTest {
         kept.setType("network");
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(kept));
         doThrow(new AwsException("SubnetNotFound", "The subnet ID ' ' does not exist", 400))
-                .when(elb).setSubnets(REGION, LB_ARN, List.of(" "), Map.of());
+                .when(elb).setSubnets(REGION, LB_ARN, List.of(" "), Map.of(), null);
         ObjectNode props = mapper.createObjectNode().put("Name", "web").put("Type", "network");
         props.putArray("SubnetMappings").addObject().put("SubnetId", " ");
         StackResource lb = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Nlb");
@@ -1392,7 +1392,7 @@ class ElbV2CfnProvisionerTest {
         assertEquals("ValidationError", e.getErrorCode());
         verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
                 any(), anyMap());
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     @Test

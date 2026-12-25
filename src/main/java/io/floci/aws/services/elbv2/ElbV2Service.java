@@ -808,8 +808,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         lb.setRegion(region);
         if (securityGroups != null) lb.setSecurityGroups(new ArrayList<>(securityGroups));
 
+        List<AvailabilityZone> zones = resolveAvailabilityZones(region, subnets);
+        requireIpv6Blocks(region, lb, ipType, zones);
         ElbV2MappedAddresses.requireSupported(lb, ipType, addresses.values());
-        giveAddresses(region, lb, resolveAvailabilityZones(region, subnets), addresses, () -> {
+        giveAddresses(region, lb, zones, addresses, () -> {
             regionLbs.put(arn, lb);
             loadBalancers.put(region, regionLbs);
         });
@@ -1502,9 +1504,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         setSubnets(region, arn, subnets, Map.of(), IpSettings.UNCHANGED, false);
     }
 
-    /** With the {@code addresses} that {@code SubnetMappings} give the subnets, by subnet. */
-    public void setSubnets(String region, String arn, List<String> subnets, Map<String, SubnetAddresses> addresses) {
-        setSubnets(region, arn, subnets, addresses, IpSettings.UNCHANGED, false);
+    /**
+     * With the {@code addresses} that {@code SubnetMappings} give the subnets, by subnet, and the IP address type that
+     * changes with them, null to leave it.
+     */
+    public void setSubnets(String region, String arn, List<String> subnets, Map<String, SubnetAddresses> addresses,
+                           String ipAddressType) {
+        setSubnets(region, arn, subnets, addresses, new IpSettings(ipAddressType, null), false);
     }
 
     /**
@@ -1602,6 +1608,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
             Map<String, SubnetAddresses> wanted = new HashMap<>(addresses);
             if (!restoreSnapshot) {
+                requireIpv6Blocks(region, lb, settings.ipAddressTypeOf(lb), after);
                 ElbV2MappedAddresses.requireSupported(lb, settings.ipAddressTypeOf(lb), addresses.values());
                 ElbV2MappedAddresses.of(before).forEach(wanted::putIfAbsent);
                 wanted.keySet().retainAll(after.stream().map(AvailabilityZone::getSubnetId).toList());
@@ -1630,10 +1637,21 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     public void setIpAddressType(String region, String arn, String ipAddressType,
                                  String enablePrefixForIpv6SourceNat) {
+        setIpSettings(region, arn, new IpSettings(ipAddressType, enablePrefixForIpv6SourceNat), false);
+    }
+
+    /** Puts back the type from before a failed CloudFormation update, also on subnets that could not be given it now. */
+    public void restoreIpAddressType(String region, String arn, String previous) {
+        setIpSettings(region, arn, new IpSettings(previous, null), true);
+    }
+
+    private void setIpSettings(String region, String arn, IpSettings settings, boolean restoreSnapshot) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         synchronized (lb) {
-            IpSettings settings = new IpSettings(ipAddressType, enablePrefixForIpv6SourceNat);
             settings.requireSupported(lb);
+            if (!restoreSnapshot) {
+                requireIpv6Blocks(region, lb, settings.ipAddressTypeOf(lb), lb.getAvailabilityZones());
+            }
             IpSettings previous = IpSettings.of(lb);
             updateBackendNetwork(region, lb, () -> settings.applyTo(lb), () -> previous.restoreTo(lb));
         }
@@ -1685,6 +1703,34 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             throw new AwsException("InvalidConfigurationRequest", "The specified IP address type is not supported on"
                     + " load balancers with type '" + lb.getType() + "'.", 400);
         }
+    }
+
+    /**
+     * Refuses a type with IPv6 for a load balancer in {@code zones} whose subnets have no IPv6 block. AWS's answer to
+     * SetIpAddressType is
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/elbv2/check_set_ip_address_type_dualstack_without_ipv6_rejected.py">
+     * recorded</a>; CreateLoadBalancer and SetSubnets give the same one here, as the
+     * <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-ip-address-type.html">
+     * guide</a> asks for the blocks whenever the type is set. A load balancer that has such a type keeps it on the
+     * subnets it is in: an earlier version may have given it to them unasked.
+     */
+    private void requireIpv6Blocks(String region, LoadBalancer lb, String ipAddressType, List<AvailabilityZone> zones) {
+        if (!hasIpv6(ipAddressType)) {
+            return;
+        }
+        Set<String> kept = !hasIpv6(lb.getIpAddressType()) ? Set.of() : lb.getAvailabilityZones().stream()
+                .map(AvailabilityZone::getSubnetId).collect(Collectors.toSet());
+        List<String> asked = zones.stream().map(AvailabilityZone::getSubnetId).filter(id -> !kept.contains(id)).toList();
+        if (!asked.isEmpty() && resolveSubnetsById(region, asked).values().stream().anyMatch(subnet ->
+                subnet.getIpv6CidrBlockAssociationSet().stream()
+                        .noneMatch(block -> "associated".equalsIgnoreCase(block.getIpv6CidrBlockState())))) {
+            throw new AwsException("ValidationError",
+                    "You must specify subnets with an associated IPv6 CIDR block.", 400);
+        }
+    }
+
+    private static boolean hasIpv6(String ipAddressType) {
+        return ipAddressType != null && !"ipv4".equals(ipAddressType);
     }
 
     private static void requirePrefixForIpv6SourceNat(String value, String ipAddressType) {

@@ -463,7 +463,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String arn = resource.getPhysicalId();
-        elbV2Service.setIpAddressType(AwsArnUtils.parse(arn).region(), arn, prior);
+        elbV2Service.restoreIpAddressType(AwsArnUtils.parse(arn).region(), arn, prior);
         resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR);
     }
 
@@ -698,6 +698,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             // The engine has checked this one: the caller needs SetSubnets or SetIpAddressType for it.
             if (retypes) {
                 r.getAttributes().put(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR, hadType);
+            }
+            // With the subnets, when they change too: neither the old ones nor the new ones need suit both types.
+            if (retypes && !moves) {
                 elbV2Service.setIpAddressType(ctx.region(), arn, ipAddressType);
             }
             if (moves) {
@@ -708,7 +711,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     r.getAttributes().put(CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
                             subnetMappings(hasAddresses).toString());
                 }
-                elbV2Service.setSubnets(ctx.region(), arn, subnets, network.addresses());
+                elbV2Service.setSubnets(ctx.region(), arn, subnets, network.addresses(),
+                        retypes ? ipAddressType : null);
             }
             if (regroups) {
                 ctx.undoneBy(r, SET_SECURITY_GROUPS, networkRequest(arn, "SecurityGroups", inGroups));

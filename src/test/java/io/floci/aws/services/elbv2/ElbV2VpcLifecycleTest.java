@@ -6,6 +6,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.SubnetAddresses;
@@ -448,6 +449,8 @@ class ElbV2VpcLifecycleTest {
         subnet.setSubnetId(id);
         subnet.setAvailabilityZone(zone);
         subnet.setVpcId("vpc-native");
+        subnet.getIpv6CidrBlockAssociationSet().add(
+                new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-" + id, "2001:db8::/64", "us-east-1"));
         return subnet;
     }
 

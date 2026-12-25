@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Address;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AvailabilityZone;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerAddress;
 
 import java.util.List;
@@ -142,21 +143,12 @@ class CloudFormationElbV2SubnetMappingAddressIntegrationTest {
     /** An IPv6 address needs a dualstack load balancer, so the update has to change the type first. */
     @Test
     void anUpdateMakesTheLoadBalancerDualstackWithAnIpv6AddressAndAFailedOneTakesBothBack() {
-        String vpc = ec2.createVpc(request -> request.cidrBlock("10.95.0.0/16").amazonProvidedIpv6CidrBlock(true))
-                .vpc().vpcId();
-        String block = ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
-                .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock().replace("/56", "/64");
-        String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.95.1.0/24")
-                .ipv6CidrBlock(block)).subnet().subnetId();
-        afterTheStack = () -> {
-            ec2.deleteSubnet(request -> request.subnetId(subnet));
-            ec2.deleteVpc(request -> request.vpcId(vpc));
-        };
-        String address = block.replace("::/64", "::1234");
+        String vpc = ipv6Vpc();
+        String subnet = subnet(vpc, "10.95.1.0/24", true);
+        String address = ipv6Block(vpc).replace("::/64", "::1234");
         String alone = template("internet-facing", List.of(), "{\"SubnetId\": \"" + subnet + "\"}");
         String dualstack = template("internet-facing", List.of(), "{\"SubnetId\": \"" + subnet
-                + "\", \"IPv6Address\": \"" + address + "\"}")
-                .replace("\"Type\": \"network\"", "\"Type\": \"network\", \"IpAddressType\": \"dualstack\"");
+                + "\", \"IPv6Address\": \"" + address + "\"}", "dualstack");
 
         String arn = created(alone);
 
@@ -168,6 +160,62 @@ class CloudFormationElbV2SubnetMappingAddressIntegrationTest {
 
         assertEquals(arn, updated(dualstack, "UPDATE_COMPLETE"));
         assertEquals(Map.of(subnet, address), addresses(LoadBalancerAddress::iPv6Address));
+    }
+
+    /** The subnet that the load balancer leaves has no block for the new type, so the type changes with the subnets. */
+    @Test
+    void anUpdateMovesTheLoadBalancerToASubnetWithAnIpv6BlockAndMakesItDualstack() {
+        String vpc = ipv6Vpc();
+        String ipv4Only = subnet(vpc, "10.95.2.0/24", false);
+        String subnet = subnet(vpc, "10.95.1.0/24", true);
+        String before = template("internet-facing", List.of(), "{\"SubnetId\": \"" + ipv4Only + "\"}", "ipv4");
+        String after = template("internet-facing", List.of(), "{\"SubnetId\": \"" + subnet + "\"}", "dualstack");
+        String arn = created(before);
+
+        updated(failing(after), "UPDATE_ROLLBACK_COMPLETE");
+        assertIsIn(arn, ipv4Only, "ipv4");
+        assertEquals(arn, updated(after, "UPDATE_COMPLETE"));
+        assertIsIn(arn, subnet, "dualstack");
+
+        updated(failing(before), "UPDATE_ROLLBACK_COMPLETE");
+        assertIsIn(arn, subnet, "dualstack");
+        assertEquals(arn, updated(before, "UPDATE_COMPLETE"));
+        assertIsIn(arn, ipv4Only, "ipv4");
+
+        updated(before.replace("\"ipv4\"", "\"dualstack\""), "UPDATE_ROLLBACK_COMPLETE");
+        assertBalancerFailed("You must specify subnets with an associated IPv6 CIDR block.");
+        assertIsIn(arn, ipv4Only, "ipv4");
+    }
+
+    private void assertIsIn(String arn, String subnet, String ipAddressType) {
+        LoadBalancer balancer = balancers.describeLoadBalancers(request -> request.loadBalancerArns(arn))
+                .loadBalancers().getFirst();
+        assertEquals(List.of(subnet), balancer.availabilityZones().stream().map(AvailabilityZone::subnetId).toList());
+        assertEquals(ipAddressType, balancer.ipAddressTypeAsString());
+    }
+
+    private String ipv6Vpc() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.95.0.0/16").amazonProvidedIpv6CidrBlock(true))
+                .vpc().vpcId();
+        afterTheStack = () -> ec2.deleteVpc(request -> request.vpcId(vpc));
+        return vpc;
+    }
+
+    /** The first /64 of the VPC's block. */
+    private String ipv6Block(String vpc) {
+        return ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst().ipv6CidrBlockAssociationSet()
+                .getFirst().ipv6CidrBlock().replace("/56", "/64");
+    }
+
+    private String subnet(String vpc, String cidr, boolean ipv6) {
+        String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidr)
+                .ipv6CidrBlock(ipv6 ? ipv6Block(vpc) : null)).subnet().subnetId();
+        Runnable later = afterTheStack;
+        afterTheStack = () -> {
+            ec2.deleteSubnet(request -> request.subnetId(subnet));
+            later.run();
+        };
+        return subnet;
     }
 
     @Test
@@ -199,6 +247,11 @@ class CloudFormationElbV2SubnetMappingAddressIntegrationTest {
                 "Outputs": {"Arn": {"Value": {"Ref": "Balancer"}}}}""".formatted(
                 made.stream().map(name -> elasticIp(name) + ",").collect(Collectors.joining()), stack, scheme,
                 mappings);
+    }
+
+    private String template(String scheme, List<String> made, String mappings, String ipAddressType) {
+        return template(scheme, made, mappings).replace("\"Type\": \"network\"",
+                "\"Type\": \"network\", \"IpAddressType\": \"" + ipAddressType + "\"");
     }
 
     private String elasticIp(String name) {

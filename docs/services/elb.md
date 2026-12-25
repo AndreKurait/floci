@@ -90,7 +90,7 @@ the resolver does not synthesize an IPv6 address.
 | DescribeProvisionedCapacity | Legacy capacity view for an application load balancer without a reservation. |
 | SetSecurityGroups | Replaces the security groups associated with a load balancer. Refused without a security group, and for a Network Load Balancer that was [created without one](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_SetSecurityGroups.html). |
 | SetSubnets | Replaces the subnets associated with a load balancer, with the `IpAddressType` and `EnablePrefixForIpv6SourceNat` it names, and returns its Availability Zones. |
-| SetIpAddressType | Updates the IP address type stored for a load balancer. `dualstack-without-public-ipv4` is refused for a Network or Gateway Load Balancer. |
+| SetIpAddressType | Updates the IP address type stored for a load balancer. `dualstack-without-public-ipv4` is refused for a Network or Gateway Load Balancer, and a type with IPv6 for subnets [without an IPv6 CIDR block](#dualstack-load-balancers). |
 
 ### Target Groups
 
@@ -588,6 +588,18 @@ No allowed/denied traffic checks are claimed for these unimplemented controls.
 Use host firewalls, Docker network isolation, and published-port restrictions to
 control access to the emulator. Test AWS security-group and PrivateLink enforcement
 against AWS when that behavior is part of the application contract.
+
+### Dualstack load balancers
+
+The subnets of a load balancer with the IP address type `dualstack` or `dualstack-without-public-ipv4`
+[must have an associated IPv6 CIDR block](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-ip-address-type.html).
+`CreateLoadBalancer`, `SetIpAddressType` and `SetSubnets` refuse others with `ValidationError` and
+change nothing: `You must specify subnets with an associated IPv6 CIDR block.` This is AWS's answer to
+`SetIpAddressType`; Floci gives it for the other two as well. The subnets of the default VPC have no
+IPv6 block. A load balancer that an earlier Floci version made `dualstack` on such subnets stays as it
+is, and `SetSubnets` can keep those subnets, but adds none without a block.
+
+A stack update that changes both `IpAddressType` and the subnets changes them together.
 
 ### Static addresses
 

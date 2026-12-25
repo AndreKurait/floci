@@ -125,11 +125,15 @@ class CloudFormationElbV2SourceNatIntegrationTest {
                 {
                   "Resources":{
                     "Vpc":{"Type":"AWS::EC2::VPC","Properties":{"CidrBlock":"10.97.0.0/16"}},
-                    "SubnetA":{"Type":"AWS::EC2::Subnet","Properties":{
-                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.97.0.0/24",
+                    "VpcIpv6":{"Type":"AWS::EC2::VPCCidrBlock","Properties":{
+                      "VpcId":{"Ref":"Vpc"},"AmazonProvidedIpv6CidrBlock":true}},
+                    "SubnetA":{"Type":"AWS::EC2::Subnet","DependsOn":"VpcIpv6","Properties":{
+                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.97.0.0/24","Ipv6CidrBlock":{"Fn::Select":[0,{"Fn::Cidr":[
+                        {"Fn::Select":[0,{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}]},2,"64"]}]},
                       "AvailabilityZone":{"Fn::Select":[0,{"Fn::GetAZs":""}]}}},
-                    "SubnetB":{"Type":"AWS::EC2::Subnet","Properties":{
-                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.97.1.0/24",
+                    "SubnetB":{"Type":"AWS::EC2::Subnet","DependsOn":"VpcIpv6","Properties":{
+                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.97.1.0/24","Ipv6CidrBlock":{"Fn::Select":[1,{"Fn::Cidr":[
+                        {"Fn::Select":[0,{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}]},2,"64"]}]},
                       "AvailabilityZone":{"Fn::Select":[1,{"Fn::GetAZs":""}]}}},
                     "Balancer":{"Type":"AWS::ElasticLoadBalancingV2::LoadBalancer","Properties":{
                       "Name":"%s","Type":"network","IpAddressType":"%s",

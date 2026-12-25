@@ -17,6 +17,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -826,6 +827,37 @@ class ElbV2ServiceTest {
         assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
         service.setIpAddressType(REGION, created.getLoadBalancerArn(), "dualstack");
         assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
+    }
+
+    /** An earlier version made such load balancers: one keeps its subnets, but gets no other one without a block. */
+    @Test
+    void aDualstackLoadBalancerOnSubnetsWithoutAnIpv6BlockKeepsThem() {
+        LoadBalancer legacy = service.createLoadBalancerRequest(REGION, "legacy", null, "network", "dualstack",
+                List.of("subnet-a", "subnet-b"), List.of(), Map.of());
+        String arn = legacy.getLoadBalancerArn();
+        when(ec2Service.describeSubnets(eq(REGION), anyList(), eq(Map.of()))).thenAnswer(invocation ->
+                invocation.<List<String>>getArgument(1).stream().map(id -> {
+                    Subnet ipv4Only = subnet(id, REGION + id.charAt(id.length() - 1));
+                    ipv4Only.getIpv6CidrBlockAssociationSet().clear();
+                    return ipv4Only;
+                }).toList());
+
+        service.setIpAddressType(REGION, arn, "dualstack", "on");
+        service.setSubnets(REGION, arn, List.of("subnet-a"));
+        assertEquals("on", legacy.getEnablePrefixForIpv6SourceNat());
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> service.setSubnets(REGION, arn, List.of("subnet-a", "subnet-c")));
+        assertEquals("ValidationError", refusal.getErrorCode());
+        assertEquals(List.of("subnet-a"),
+                legacy.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
+
+        service.setIpAddressType(REGION, arn, "ipv4", "off");
+        assertThrows(AwsException.class, () -> service.setIpAddressType(REGION, arn, "dualstack"));
+        assertEquals("ipv4", legacy.getIpAddressType());
+        service.restoreIpAddressType(REGION, arn, "dualstack");
+        assertEquals("dualstack", legacy.getIpAddressType());
+        service.restoreSubnetSnapshot(REGION, arn, List.of("subnet-a", "subnet-c"), Map.of());
+        assertEquals(2, legacy.getAvailabilityZones().size());
     }
 
     @Test
@@ -2751,6 +2783,8 @@ class ElbV2ServiceTest {
         subnet.setSubnetId(subnetId);
         subnet.setAvailabilityZone(availabilityZone);
         subnet.setVpcId("vpc-a");
+        subnet.getIpv6CidrBlockAssociationSet().add(
+                new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-" + subnetId, "2001:db8::/64", "us-east-1"));
         return subnet;
     }
 
