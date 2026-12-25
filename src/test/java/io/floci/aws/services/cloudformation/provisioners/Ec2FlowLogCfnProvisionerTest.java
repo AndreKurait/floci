@@ -189,7 +189,8 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void anAggregationIntervalGivenAsAParameterReachesTheFlowLog() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0def"));
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-9");
         ObjectNode intervalRef = props.putObject("MaxAggregationInterval").put("Ref", "Interval");
@@ -198,7 +199,8 @@ class Ec2FlowLogCfnProvisionerTest {
 
         provisioner.provision(resource(), props, updateCtx(null, null, engine, null));
 
-        verify(flowLogs).createFlowLog("us-east-1", "vpc-9", null, null, null, null, null, null, null, 60, null, null, null);
+        verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-9"), isNull(), isNull(), isNull(), isNull(),
+                isNull(), isNull(), isNull(), eq(60), isNull(), isNull(), isNull(), eq(FlowLogExtras.NONE), any());
     }
 
     @Test
