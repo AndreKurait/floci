@@ -99,15 +99,37 @@ class TlsProxyPeerLifecycleTest {
         close.getValue().handle(null);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"front", "stop"})
-    void lateBackendConnectCannotPublishAfterCloseOrStop(String reason) {
+    // Catches: what a client sent dropped because it closed before the backend was connected.
+    @Test
+    void aFrontThatClosesWhileItsBackendConnectsIsStillForwarded() {
         dispatch();
-        if (reason.equals("front")) {
-            closeFront();
-        } else {
-            proxy.stop();
-        }
+        closeFront();
+        verify(front, never()).close();
+        connected.complete(back);
+        assertEquals(original, peers.resolve(client, server));
+        verify(back).write(any(Buffer.class));
+        verify(front).pipeTo(back);
+        frontPipe.complete();
+        backPipe.complete();
+        assertEquals(client, peers.resolve(client, server));
+        verify(front).close();
+        verify(back).close();
+    }
+
+    @Test
+    void aFrontThatClosesWhileItsBackendConnectsIsClosedWhenThatFails() {
+        dispatch();
+        closeFront();
+        connected.fail("connection refused");
+        assertEquals(client, peers.resolve(client, server));
+        verify(front).close();
+        verify(back, never()).write(any(Buffer.class));
+    }
+
+    @Test
+    void lateBackendConnectCannotPublishAfterStop() {
+        dispatch();
+        proxy.stop();
         connected.complete(back);
         assertEquals(client, peers.resolve(client, server));
         verify(back).close();

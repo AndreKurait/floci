@@ -676,7 +676,7 @@ public class TlsProxyServer {
                 connection.close();
                 return;
             }
-            frontSocket.closeHandler(ignored -> connection.closeBeforeForwarding());
+            frontSocket.closeHandler(ignored -> connection.closeBeforeConnecting());
             frontSocket.exceptionHandler(error -> {
                 LOG.debugv("TLS proxy: front socket failed: {0}", error.getMessage());
                 connection.close();
@@ -1053,6 +1053,7 @@ public class TlsProxyServer {
         private final List<Runnable> closeActions = new ArrayList<>();
         private NetSocket backSocket;
         private Runnable unregister;
+        private boolean connecting;
         private boolean closed;
         private int pendingPipes = 2;
 
@@ -1073,6 +1074,7 @@ public class TlsProxyServer {
             if (closed || stopped.get()) {
                 return;
             }
+            connecting = true;
             client.connect(port, backendHost).onComplete(ar -> {
                 if (ar.succeeded()) {
                     forward(ar.result(), buffer, port, proxyPreface, addresses, target);
@@ -1128,8 +1130,9 @@ public class TlsProxyServer {
             backend.pipeTo(frontSocket).onComplete(this::pipeFinished);
         }
 
-        private synchronized void closeBeforeForwarding() {
-            if (backSocket == null) {
+        // Once a backend is chosen, what the client sent goes there, also when the client has closed meanwhile.
+        private synchronized void closeBeforeConnecting() {
+            if (!connecting) {
                 close();
             }
         }
