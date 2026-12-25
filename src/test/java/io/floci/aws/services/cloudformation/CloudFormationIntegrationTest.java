@@ -1192,7 +1192,7 @@ class CloudFormationIntegrationTest {
                     "Tags": {"a": "changed"}""");
 
         ssmParameterTags(parameterName)
-            .body("TagList.size()", equalTo(2))
+            .body("TagList.size()", equalTo(5))
             .body("TagList.find { it.Key == 'a' }.Value", equalTo("changed"))
             .body("TagList.find { it.Key == 'ext' }.Value", equalTo("x"));
     }
@@ -1206,7 +1206,7 @@ class CloudFormationIntegrationTest {
         updateSsmParameterStack(stackName, parameterName, "");
 
         ssmParameterTags(parameterName)
-            .body("TagList.size()", equalTo(1))
+            .body("TagList.size()", equalTo(4))
             .body("TagList.find { it.Key == 'ext' }.Value", equalTo("x"));
     }
 
@@ -1342,7 +1342,7 @@ class CloudFormationIntegrationTest {
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
         ssmParameterTags(parameterName)
-            .body("TagList.size()", equalTo(2))
+            .body("TagList.size()", equalTo(5))
             .body("TagList.find { it.Key == 'a' }.Value", equalTo("1"))
             .body("TagList.find { it.Key == 'b' }.Value", equalTo("2"));
 
@@ -1371,6 +1371,7 @@ class CloudFormationIntegrationTest {
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
     }
 
+    /** The parameter's tags: beside those of the template and of other callers the three aws:cloudformation: ones. */
     private static ValidatableResponse ssmParameterTags(String parameterName) {
         return given()
             .header("X-Amz-Target", "AmazonSSM.ListTagsForResource")
