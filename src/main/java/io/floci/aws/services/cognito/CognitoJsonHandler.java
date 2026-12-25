@@ -183,8 +183,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleCreateUserPool(JsonNode request, String region) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> reqMap = objectMapper.convertValue(request, Map.class);
+        Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
         UserPool pool = service.createUserPool(reqMap, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPool", userPoolToFullNode(pool));
@@ -208,8 +207,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleUpdateUserPool(JsonNode request, String region) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> reqMap = objectMapper.convertValue(request, Map.class);
+        Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
         UserPool pool = service.updateUserPool(reqMap, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPool", userPoolToFullNode(pool));

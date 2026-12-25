@@ -88,6 +88,14 @@ public final class JsonNodes {
         return members;
     }
 
+    /** {@link #members(ObjectMapper, String)} of a {@code request} that is parsed already. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> members(ObjectMapper mapper, JsonNode request) {
+        Map<String, Object> members = mapper.convertValue(request, Map.class);
+        members.values().removeIf(Objects::isNull);
+        return members;
+    }
+
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */
     public static int intValue(JsonNode node) {
         return node.isNumber() ? node.numberValue().intValue() : 0;

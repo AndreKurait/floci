@@ -65,5 +65,6 @@ class JsonNodesTest {
         String request = "{\"none\":null," + kept.substring(1);
 
         assertEquals(mapper.readValue(kept, Map.class), JsonNodes.members(mapper, request));
+        assertEquals(mapper.readValue(kept, Map.class), JsonNodes.members(mapper, mapper.readTree(request)));
     }
 }

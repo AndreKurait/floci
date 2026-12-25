@@ -205,7 +205,20 @@ class NullSettingIntegrationTest {
                         "{'Name':null,'Description':null,'Validators':null}"),
                 new Call("GET /applications/%2$s/configurationprofiles/%3$s", null),
                 List.of("Name", "Description", "Validators"),
-                new Call("DELETE /applications/%2$s/configurationprofiles/%3$s", null));
+                new Call("DELETE /applications/%2$s/configurationprofiles/%3$s", null)),
+        USER_POOL("cognito-idp", List.of(new Call("AWSCognitoIdentityProviderService.CreateUserPool",
+                "{'PoolName':'%1$s','Policies':{'PasswordPolicy':{'MinimumLength':12}},"
+                        + "'DeletionProtection':'INACTIVE','AutoVerifiedAttributes':['email'],"
+                        + "'EmailVerificationMessage':'{####}','AdminCreateUserConfig':{'AllowAdminCreateUserOnly':true},"
+                        + "'UserPoolTags':{'stage':'test'}}", "UserPool.Id")),
+                new Call("AWSCognitoIdentityProviderService.UpdateUserPool", "{'UserPoolId':'%2$s','Policies':null,"
+                        + "'DeletionProtection':null,'AutoVerifiedAttributes':null,'EmailVerificationMessage':null,"
+                        + "'AdminCreateUserConfig':null,'MfaConfiguration':null,'UserPoolTags':null}"),
+                new Call("AWSCognitoIdentityProviderService.DescribeUserPool", "{'UserPoolId':'%2$s'}"),
+                List.of("UserPool.Policies.PasswordPolicy.MinimumLength", "UserPool.DeletionProtection",
+                        "UserPool.AutoVerifiedAttributes", "UserPool.EmailVerificationMessage",
+                        "UserPool.AdminCreateUserConfig", "UserPool.MfaConfiguration", "UserPool.UserPoolTags"),
+                new Call("AWSCognitoIdentityProviderService.DeleteUserPool", "{'UserPoolId':'%2$s'}"));
 
         private final String service;
         private final List<Call> create;
@@ -328,7 +341,16 @@ class NullSettingIntegrationTest {
                         "{'limit':null}")),
                 new Call("GET /applications/%2$s/configurationprofiles/%3$s/hostedconfigurationversions/1", null),
                 "{'limit':null}",
-                new Call("DELETE /applications/%2$s/configurationprofiles/%3$s/hostedconfigurationversions/1", null));
+                new Call("DELETE /applications/%2$s/configurationprofiles/%3$s/hostedconfigurationversions/1", null)),
+        LOGIN_BRANDING("cognito-idp", List.of(
+                new Call("AWSCognitoIdentityProviderService.CreateUserPool", "{'PoolName':'%1$s'}", "UserPool.Id"),
+                new Call("AWSCognitoIdentityProviderService.CreateUserPoolClient",
+                        "{'UserPoolId':'%2$s','ClientName':'%1$s'}", "UserPoolClient.ClientId"),
+                new Call("AWSCognitoIdentityProviderService.CreateManagedLoginBranding", "{'UserPoolId':'%2$s',"
+                        + "'ClientId':'%3$s','Settings':{'components':{'favicon':null}}}")),
+                new Call("AWSCognitoIdentityProviderService.DescribeManagedLoginBrandingByClient",
+                        "{'UserPoolId':'%2$s','ClientId':'%3$s'}"), "'components':{'favicon':null}",
+                new Call("AWSCognitoIdentityProviderService.DeleteUserPool", "{'UserPoolId':'%2$s'}"));
 
         private final String service;
         private final List<Call> create;
