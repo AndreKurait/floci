@@ -6,6 +6,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.efs.EfsClient;
+import software.amazon.awssdk.services.efs.model.FileSystemDescription;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketAccelerateStatus;
 import software.amazon.awssdk.services.s3.model.BucketCannedACL;
@@ -69,6 +71,44 @@ class CloudFormationUnchangedSettingsIamIntegrationTest extends CloudFormationEn
         assertEquals("home.html", s3.getBucketWebsite(request -> request.bucket(name)).indexDocument().suffix());
         assertEquals(outside, settings(s3, name));
         s3.close();
+    }
+
+    @Test
+    void aFileSystemKeepsTheSettingsThatAnUpdateLeaves() {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"%s\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::" + account + ":root\"}}]}";
+        String template = resource("AWS::EFS::FileSystem", """
+                "ThroughputMode":"bursting","BackupPolicy":{"Status":"ENABLED"},"FileSystemPolicy":%s,
+                "LifecyclePolicies":[{"TransitionToIA":"AFTER_30_DAYS"}],
+                "FileSystemProtection":{"ReplicationOverwriteProtection":"ENABLED"},
+                "FileSystemTags":[{"Key":"team","Value":"red"}]"""
+                .formatted(policy.formatted("elasticfilesystem:ClientMount")));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        EfsClient efs = AwsTestClients.create(EfsClient.builder(), account, Region.US_EAST_1, baseUri);
+        String id = efs.describeFileSystems().fileSystems().getFirst().fileSystemId();
+        efs.putBackupPolicy(request -> request.fileSystemId(id).backupPolicy(backup -> backup.status("DISABLED")));
+        efs.putFileSystemPolicy(request -> request.fileSystemId(id)
+                .policy(policy.formatted("elasticfilesystem:ClientWrite")));
+        efs.putLifecycleConfiguration(request -> request.fileSystemId(id)
+                .lifecyclePolicies(lifecycle -> lifecycle.transitionToIA("AFTER_90_DAYS")));
+        efs.updateFileSystemProtection(request -> request.fileSystemId(id).replicationOverwriteProtection("DISABLED"));
+        efs.tagResource(request -> request.resourceId(id).tags(tag -> tag.key("team").value("blue")));
+        List<String> outside = settings(efs, id);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("elasticfilesystem:UpdateFileSystem")),
+                template.replace("bursting", "elastic"), "UPDATE_COMPLETE");
+
+        assertEquals("elastic", efs.describeFileSystems().fileSystems().getFirst().throughputModeAsString());
+        assertEquals(outside, settings(efs, id));
+        efs.close();
+    }
+
+    private static List<String> settings(EfsClient efs, String id) {
+        FileSystemDescription system = efs.describeFileSystems().fileSystems().getFirst();
+        return Stream.of(system.fileSystemProtection(), system.tags(),
+                efs.describeBackupPolicy(request -> request.fileSystemId(id)),
+                efs.describeFileSystemPolicy(request -> request.fileSystemId(id)),
+                efs.describeLifecycleConfiguration(request -> request.fileSystemId(id))).map(Object::toString).toList();
     }
 
     private static List<String> settings(S3Client s3, String name) {

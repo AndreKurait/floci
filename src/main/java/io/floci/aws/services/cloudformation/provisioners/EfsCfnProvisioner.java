@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * CloudFormation provisioning for EFS: {@code AWS::EFS::FileSystem}, {@code AWS::EFS::MountTarget}
@@ -89,6 +90,19 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                            List<LifecyclePolicy> lifecyclePolicies, String policy,
                            ReplicationOverwriteProtection protection, EfsCfnReplication.Declared replication,
                            Map<String, String> tags) {
+
+        /** The same without the properties that are {@code left}: null, or no replication before and now. */
+        Desired without(Predicate<String> left) {
+            boolean leavesThroughput = left.test("ThroughputMode") && left.test("ProvisionedThroughputInMibps");
+            return new Desired(leavesThroughput ? null : throughputMode,
+                    leavesThroughput ? null : provisionedThroughput,
+                    left.test("BackupPolicy") ? null : backupStatus,
+                    left.test("LifecyclePolicies") ? null : lifecyclePolicies,
+                    left.test("FileSystemPolicy") ? null : policy,
+                    left.test("FileSystemProtection") ? null : protection,
+                    left.test("ReplicationConfiguration") ? new EfsCfnReplication.Declared(null, null) : replication,
+                    left.test("FileSystemTags") ? null : tags);
+        }
     }
 
     @Override
@@ -192,8 +206,8 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         PerformanceMode performanceMode = parseEnum(PerformanceMode.class,
                 ctx.resolveOptional(props, "PerformanceMode"), "PerformanceMode");
         String availabilityZone = blankToNull(ctx.resolveOptional(props, "AvailabilityZoneName"));
-        Desired desired = desired(props, ctx, availabilityZone != null);
-        requireProvisionedThroughput(desired);
+        Desired declared = desired(props, ctx, availabilityZone != null);
+        requireProvisionedThroughput(declared);
 
         // Encrypted, KmsKeyId, PerformanceMode and AvailabilityZoneName are create-only, so a change
         // to any of them, or a file system that is gone, is a replacement: a new file system is
@@ -202,6 +216,9 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         boolean reuse = prior != null
                 && !createOnlyChanged(prior, encrypted, kmsKeyId, performanceMode, availabilityZone);
 
+        // CloudFormation changes only what the template changed. Any other setting stays as it is on the file system,
+        // though it was changed outside the stack: nobody was asked whether they may write that one.
+        Desired desired = reuse ? declared.without(property -> ctx.leaves(FILE_SYSTEM, props, property)) : declared;
         FileSystem fileSystem;
         if (reuse) {
             fileSystem = prior;
@@ -629,7 +646,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             protection.setReplicationOverwriteProtection(desired.protection());
             efsService.updateFileSystemProtection(region, fileSystemId, protection);
         }
-        if (existing) {
+        if (existing && desired.tags() != null) {
             reconcileTags(fileSystemId, desired.tags(), region);
         }
         replications.reconcile(region, fileSystemId, desired.replication());
