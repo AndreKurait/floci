@@ -827,7 +827,7 @@ are all it may need, more than one request takes, so Floci asks for less:
   and the `Endpoint` of each `Subscription` of a topic. An update is checked with those of each subscription it adds.
   The first webhook of a project needs `codebuild:CreateWebhook` in an update too, as
   [`UpdateWebhook`](https://docs.aws.amazon.com/codebuild/latest/APIReference/API_UpdateWebhook.html) changes one the
-  project has.
+  project has. So does a rollback that makes a removed webhook again.
 - A hosted zone is created with the first of its `VPCs`, and each other one is asked for as the
   [`AssociateVPCWithHostedZone`](https://docs.aws.amazon.com/Route53/latest/APIReference/API_AssociateVPCWithHostedZone.html)
   it takes, so `route53:VPCs` holds for each. So is one that an update adds, and one it takes away as

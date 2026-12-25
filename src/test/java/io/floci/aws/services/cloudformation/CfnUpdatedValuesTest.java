@@ -409,6 +409,38 @@ class CfnUpdatedValuesTest {
         assertDoesNotThrow(() -> update(mayUpdate, type, "Triggers", Grant.TAKE, off, none));
     }
 
+    /** The rollback of an update that took the webhook away makes it again with all it had. */
+    @Test
+    void aWebhookTakenAwayIsMadeAgainOnlyByWhoMayCreateIt() {
+        String type = "AWS::CodeBuild::Project";
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "codebuild:*", "Resource": "*",
+                 "Condition": {"StringEquals": {"codebuild:scopeConfiguration.scope": "GITHUB_GLOBAL"}}}""";
+        String mayUpdate = "{\"Effect\": \"Allow\", \"Action\": \"codebuild:UpdateWebhook\", \"Resource\": \"*\"}";
+        Function<String, JsonNode> none = name -> null;
+        Function<String, JsonNode> on = triggers("true", "BUILD");
+        JsonNode bare = tree("{\"Webhook\": true}");
+
+        for (Function<String, JsonNode> taken : List.of(none, triggers("false", "BUILD"))) {
+            assertThrows(AwsException.class, () -> undo(deny, type, on, taken));
+            assertThrows(AwsException.class, () -> undo(mayUpdate, type, on, taken));
+            assertDoesNotThrow(() -> undo(allowed(), type, on, taken));
+        }
+        assertThrows(AwsException.class,
+                () -> undo(mayUpdate, type, name -> CfnPropertyValues.part(name, bare).get(""), none));
+        assertDoesNotThrow(() -> undo(mayUpdate, type, on, triggers("true", "BUILD_BATCH")));
+    }
+
+    /** Undoes the change of a project's triggers from {@code before} to {@code after}. */
+    private static void undo(String statements, String type, Function<String, JsonNode> before,
+                             Function<String, JsonNode> after) {
+        CfnUpdatedValues undone = CfnUpdatedValues.undoing(new CfnUpdatedValues(before, after, false).undo(type));
+        assertTrue(undone.gives(type, "Triggers"));
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing("{\"Version\": \"2012-10-17\", \"Statement\": ["
+                + statements + "]}")).requireGrants(type, Map.of("Triggers", List.of(Grant.GIVE)), null,
+                UnaryOperator.identity(), "a", Map.of(), undone, REGION);
+    }
+
     private static Function<String, JsonNode> triggers(String webhook, String buildType) {
         JsonNode triggers = tree("""
                 {"Webhook": %s, "BuildType": "%s",

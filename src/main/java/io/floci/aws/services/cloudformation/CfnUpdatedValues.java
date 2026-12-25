@@ -11,7 +11,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -72,15 +74,23 @@ public final class CfnUpdatedValues {
     /**
      * What {@link #undoing} needs of a resource of {@code resourceType} to put its values back, or null for nothing. A
      * secret is not kept, so putting one back is asked for without its value. A property that had none is kept where
-     * the request that takes it away again gives a condition key the value it has without one.
+     * the request that takes it away again gives a condition key the value it has without one. What the update takes
+     * away whole is made again, with all the values it had.
      */
     public String undo(String resourceType) {
         ObjectNode kept = JacksonConfig.jsonMapper().createObjectNode();
+        CfnUpdatedValues reversed = new CfnUpdatedValues(after, before, again);
+        Set<String> gone = CfnHandlerRequests.changing(resourceType).stream().filter(reversed::givesFirst)
+                .flatMap(need -> need.with().stream()).filter(property -> isOn(before.apply(property)))
+                .collect(Collectors.toSet());
+        gone.forEach(property -> kept.putObject(property).set(AFTER, before.apply(property)));
+        Set<String> anew = gone.stream().map(CfnPropertyValues::property).collect(Collectors.toSet());
         CfnHandlerRequests.changing(resourceType).stream().flatMap(Need::changing)
                 .map(CfnHandlerRequests::whole).distinct()
                 .filter(property -> !CfnHandlerRequests.secret(resourceType, property)).forEach(property -> {
                     JsonNode prior = before.apply(property);
-                    JsonNode current = again ? null : after.apply(property);
+                    JsonNode current = again || anew.contains(CfnPropertyValues.property(property)) ? null
+                            : after.apply(property);
                     if (!isValue(prior) && isValue(current) && isDefaulted(resourceType, property)) {
                         kept.putObject(property).set(BEFORE, current);
                     } else if (isValue(prior) && !prior.equals(current)) {
@@ -124,12 +134,16 @@ public final class CfnUpdatedValues {
         return isValue(value) && !CfnPropertyValues.isOff(value);
     }
 
-    /** Whether a request gives {@code property}, or the part of one, a value that a condition key reads or it names. */
+    /**
+     * Whether a request gives {@code property}, or the part of one, a value that a condition key reads or it names, or
+     * makes what the resource did not have.
+     */
     public boolean gives(String resourceType, String property) {
         String whole = CfnPropertyValues.property(property);
         return CfnHandlerRequests.changing(resourceType).stream()
                 .anyMatch(need -> need.added().values().stream().anyMatch(named -> CfnPropertyValues.property(named)
                         .equals(whole) && !added(named).isEmpty())
+                        || givesFirst(need) && need.with().stream().map(CfnPropertyValues::property).anyMatch(whole::equals)
                         || CfnHandlerRequests.entries(resourceType, whole, need.action()) != Grant.DROP
                         && need.changed().entrySet().stream()
                                 .anyMatch(read -> CfnPropertyValues.property(read.getValue()).equals(whole)

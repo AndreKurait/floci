@@ -55,6 +55,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationHandlerAccessIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+    private static final String NO_GLOBAL_WEBHOOK = """
+            ,{"Effect": "Deny", "Action": "codebuild:*", "Resource": "*",
+              "Condition": {"StringEquals": {"codebuild:scopeConfiguration.scope": "GITHUB_GLOBAL"}}}""";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -467,9 +470,7 @@ class CloudFormationHandlerAccessIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "GITHUB_GLOBAL"})
     void aProjectIsGivenItsFirstWebhookOnlyWithAScopeItsCallerMayGiveIt(String before) {
-        grantStatements(statement("Allow", "*", "*") + """
-                ,{"Effect": "Deny", "Action": "codebuild:*", "Resource": "*",
-                  "Condition": {"StringEquals": {"codebuild:scopeConfiguration.scope": "GITHUB_GLOBAL"}}}""");
+        grantStatements(statement("Allow", "*", "*") + NO_GLOBAL_WEBHOOK);
         CfnStackWaits.createStack(root, stack, project(before.isEmpty() ? "" : triggers(false, before)),
                 "CREATE_COMPLETE");
 
@@ -477,6 +478,22 @@ class CloudFormationHandlerAccessIntegrationTest {
                 "UPDATE_ROLLBACK_COMPLETE");
         assertReason("UPDATE_FAILED", "codebuild:CreateWebhook");
         CfnStackWaits.updateStack(deployer, stack, project(triggers(true, "GITHUB_ORGANIZATION")), "UPDATE_COMPLETE");
+    }
+
+    /** The rollback of an update asks for the webhook it makes again. */
+    @ParameterizedTest
+    @CsvSource({"GITHUB_ORGANIZATION, UPDATE_ROLLBACK_COMPLETE", "GITHUB_GLOBAL, UPDATE_ROLLBACK_FAILED"})
+    void aProjectGetsItsEarlierWebhookBackOnlyFromWhoMayCreateIt(String scope, String status) {
+        grantStatements(statement("Allow", "*", "*") + NO_GLOBAL_WEBHOOK);
+        CfnStackWaits.createStack(root, stack, project(triggers(true, scope)), "CREATE_COMPLETE");
+
+        String without = project("");
+        CfnStackWaits.updateStack(deployer, stack, without.substring(0, without.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Set") + "}}", status);
+
+        if ("UPDATE_ROLLBACK_FAILED".equals(status)) {
+            assertReason("UPDATE_FAILED", "codebuild:CreateWebhook");
+        }
     }
 
     private String project(String triggers) {
