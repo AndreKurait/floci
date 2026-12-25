@@ -32402,10 +32402,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             "Interface: '" + each.getNetworkInterfaceId() + "' is currently in use.", 400);
                 }
             } else {
-                subnet = isSet(each.getSubnetId()) ? requireSubnet(region, each.getSubnetId()) : placed;
-                if (subnet == null) {
+                // Of the caller's own subnets only: one another account shares has the primary interface alone.
+                String subnetId = isSet(each.getSubnetId()) ? each.getSubnetId()
+                        : placed == null ? null : placed.getSubnetId();
+                if (subnetId == null) {
                     throw new AwsException("MissingParameter", "The request must contain the parameter SubnetId", 400);
                 }
+                subnet = requireSubnet(region, subnetId);
                 resolveSecurityGroups(region, subnet.getVpcId(), each.getGroups(), subnet.getSubnetId());
             }
             FurtherInterface.requireZone(held == null ? subnet.getAvailabilityZone() : held.getAvailabilityZone(),

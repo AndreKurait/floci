@@ -1599,7 +1599,9 @@ A subnet of a default VPC is never shared.
   participant makes them with `CreateSecurityGroup` and the shared VPC's ID). The instance, its network interface and
   its groups belong to the participant; the subnet's addresses are shared, so an address another account holds is not
   given out again. The VPC's default group and the owner's other groups are not usable, so a launch with no group
-  fails with `InvalidGroup.NotFound`; this error code is not confirmed against AWS.
+  fails with `InvalidGroup.NotFound`; this error code is not confirmed against AWS. A launch gives an instance its
+  primary interface alone there: a second interface, or secondary addresses, IPv6 addresses or prefixes on the primary
+  one, fail with `InvalidSubnetID.NotFound` and leave nothing behind: only the account's own subnets take them.
 - **Owner:** the owner cannot delete the subnet or the VPC while a participant holds a network interface or a group in
   them, with `DependencyViolation`, and this also holds once the share has ended: what a participant launched keeps
   running.

@@ -12,10 +12,12 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.Instance;
+import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterfaceSpecification;
 import software.amazon.awssdk.services.ram.RamClient;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -124,6 +126,41 @@ class Ec2RamSharedLaunchIntegrationTest {
         assertAwsError("InvalidSubnetID.NotFound", 400, () -> memberEc2.runInstances(request -> request
                 .imageId("ami-amazonlinux2023").instanceType("t2.micro").minCount(1).maxCount(1)
                 .subnetId(network.kept())));
+    }
+
+    /** A launch lists the primary interface, with an address of its own or a second interface: none is made. */
+    @Test
+    void aSharedSubnetHoldsTheOnePrimaryInterfaceOfALaunchAndNothingBesideIt() {
+        Network network = network("10.96");
+        share(network.sharedArn());
+        String group = memberGroup(network.vpc(), "mine");
+        Consumer<InstanceNetworkInterfaceSpecification.Builder> primary = specification -> specification
+                .deviceIndex(0).subnetId(network.shared()).groups(group);
+
+        refusedInterfaces(primary, second -> second.deviceIndex(1).groups(group));
+        refusedInterfaces(primary, second -> second.deviceIndex(1).subnetId(network.shared()).groups(group));
+        refusedInterfaces(specification -> primary.accept(specification.secondaryPrivateIpAddressCount(1)));
+
+        assertEquals(0, memberInstanceCount());
+        assertEquals(251, freeAddressesOf(network.shared()));
+        Instance launched = memberEc2.runInstances(request -> request.imageId("ami-amazonlinux2023")
+                .instanceType("t2.micro").minCount(1).maxCount(1).networkInterfaces(primary)).instances().getFirst();
+        cleanup.register(() -> memberEc2.terminateInstances(request -> request
+                .instanceIds(launched.instanceId())));
+        assertEquals(network.shared(), launched.subnetId());
+        assertEquals(250, freeAddressesOf(network.shared()));
+    }
+
+    @SafeVarargs
+    private void refusedInterfaces(Consumer<InstanceNetworkInterfaceSpecification.Builder>... interfaces) {
+        assertAwsError("InvalidSubnetID.NotFound", 400, () -> memberEc2.runInstances(request -> request
+                .imageId("ami-amazonlinux2023").instanceType("t2.micro").minCount(1).maxCount(1)
+                .networkInterfaces(interfaces)));
+    }
+
+    private int freeAddressesOf(String subnet) {
+        return ownerEc2.describeSubnets(request -> request.subnetIds(subnet)).subnets().getFirst()
+                .availableIpAddressCount();
     }
 
     private int memberInstanceCount() {
