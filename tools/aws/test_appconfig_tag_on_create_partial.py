@@ -32,8 +32,8 @@ def partial_document(monkeypatch, tmp_path):
                  **TAG_SHAPES}, protocol="rest-json")
     monkeypatch.setattr(r, "NAMESPACES", ("appconfig",))
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"appconfig": sdk} if "appconfig" in clients else {})
-    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "MADE_TAG_SOURCES", "QUERY_SERVICES",
-                 "MEASURED_ON_OPERATION"):
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "REQUEST_TAG_ACTION_SOURCES", "MADE_TAG_SOURCES",
+                 "QUERY_SERVICES", "MEASURED_ON_OPERATION"):
         monkeypatch.setattr(r, name, {})
     descriptions(monkeypatch, tmp_path)
     query_names(monkeypatch, tmp_path, {})

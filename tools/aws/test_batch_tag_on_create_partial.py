@@ -10,10 +10,12 @@ import regen_iam_tag_on_create as r
 
 @pytest.fixture
 def batch_alone(monkeypatch):
-    """For the documents below that hold Batch alone: the operations measured in other namespaces are not theirs to
-    carry. Without this each fails validation for one it lacks, and a test that only asks for some failure would pass
-    whatever it was written to refuse. The regeneration test reads the vendored table, which carries them."""
+    """For the documents below that hold Batch alone: the operations measured in other namespaces, and the keys other
+    namespaces have for the tags of a request, are not theirs to carry. Without this each fails validation for one it
+    lacks, and a test that only asks for some failure would pass whatever it was written to refuse. The regeneration
+    test reads the vendored table, which carries them."""
     monkeypatch.setattr(r, "MEASURED_ON_OPERATION", {})
+    monkeypatch.setattr(r, "REQUEST_TAG_ACTION_SOURCES", {})
 
 
 def document():
@@ -85,6 +87,7 @@ def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypat
     monkeypatch.setattr(r, "entry_for", lambda operation, value, models, listed:
                         copy.deepcopy(vendored["operations"].get(operation, document()["operations"]["batch:CreateSchedulingPolicy"])))
     monkeypatch.setattr(r, "resource_arns", lambda documents, namespaces: vendored["resourceArns"])
+    monkeypatch.setattr(r, "request_tag_actions", lambda documents, operations: vendored["requestTagActions"])
     documents = [{"Name": "s3", "Actions": [{"Name": "TagResource",
                   "Annotations": {"Properties": {"IsTaggingOnly": True}}}]}]
     generated = r.build(documents, "fixture", tmp_path, "fixture")
