@@ -293,6 +293,6 @@ final class ApsAlertManagerDefinitionRules {
     }
 
     private static AwsException invalid(String message) {
-        return new AwsException("ValidationException", message, 400);
+        return ApsRequestShapes.invalidField("data", message);
     }
 }

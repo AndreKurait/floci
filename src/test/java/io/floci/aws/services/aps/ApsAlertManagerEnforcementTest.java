@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -239,6 +240,16 @@ class ApsAlertManagerEnforcementTest {
                 () -> service.createAlertManagerDefinition(REGION, workspaceId, NOTIFYING));
         assertFalse(refused.getMessage().contains(keys.last().secretAccessKey()), refused.getMessage());
         assertTrue(refused.getMessage().contains("<secret>"), refused.getMessage());
+        assertInvalidField("data", refused);
+
+        when(cortex.putAlertManagerDefinition(eq(CORTEX), eq(tenant), anyString())).thenAnswer(call -> {
+            String handed = call.getArgument(2);
+            throw ApsRequestShapes.invalidField("data", "not expected: " + handed);
+        });
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> service.createAlertManagerDefinition(REGION, workspaceId, NOTIFYING));
+        assertFalse(thrown.getMessage().contains(keys.last().secretAccessKey()), thrown.getMessage());
+        assertInvalidField("data", thrown);
 
         when(cortex.putAlertManagerDefinition(eq(CORTEX), eq(tenant), anyString())).thenAnswer(call -> {
             String handed = call.getArgument(2);

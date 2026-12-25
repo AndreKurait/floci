@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -88,6 +87,8 @@ public class ApsScraperService {
     private static final int DEFAULT_PAGE = 100;
     private static final int MAX_PAGE = 1000;
     private static final int MAX_STATUS_REASON = 256;
+    /** The member a scraper's configuration is, as the model's paths name it. */
+    private static final String CONFIGURATION_BLOB = "scrapeConfiguration.configurationBlob";
     private static final Set<String> FILTER_KEYS = Set.of("status", "sourceArn", "destinationArn", "alias");
     private static final String DEFAULT_CONFIGURATION = "aws/aps-default-scraper-configuration.json";
     private static final long TICK_SECONDS = 60;
@@ -242,8 +243,7 @@ public class ApsScraperService {
                             return value != null && filter.getValue().contains(value);
                         }))
                 .toList();
-        return Pagination.paginate(kept, Scraper::getScraperId, maxResults, nextToken, DEFAULT_PAGE, MAX_PAGE,
-                "ValidationException");
+        return ApsRequestShapes.page(kept, Scraper::getScraperId, maxResults, nextToken, DEFAULT_PAGE, MAX_PAGE);
     }
 
     /**
@@ -660,9 +660,9 @@ public class ApsScraperService {
             requireRunnableKafkaExporter(region, exporter.configuration());
         }
         if (!ManagedExporter.hasJob(configurationBlob, exporter.kind().job())) {
-            throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
-                    + exporter.kind().job() + " for the managed " + exporter.kind().title() + " exporter.",
-                    "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, "The scrape configuration must have a"
+                    + " scrape_configs job named " + exporter.kind().job() + " for the managed "
+                    + exporter.kind().title() + " exporter.");
         }
         // Last, so a request AWS refuses too is told AWS's reason. Floci's own: the exporter would reach its broker or
         // domain node only over Floci's shared network, and collectors run on their VPC network alone.
@@ -674,7 +674,7 @@ public class ApsScraperService {
         for (String filter : List.of("topicFilter", "consumerGroupFilter")) {
             Optional<String> invalid = KafkaExporter.invalidFilter("kafkaConfiguration." + filter, text(kafka, filter));
             if (invalid.isPresent()) {
-                throw ApsRequestShapes.validation(invalid.get(), "FIELD_VALIDATION_FAILED");
+                throw ApsRequestShapes.invalidField("exporters.kafkaConfiguration." + filter, invalid.get());
             }
         }
         String accountId = regionResolver.getAccountId();
@@ -682,7 +682,7 @@ public class ApsScraperService {
         Optional<String> unmet = KafkaExporter.unmetPrerequisite(clusterArn,
                 mskClusters.apply(accountId, clusterArn).orElse(null), accountId, region);
         if (unmet.isPresent()) {
-            throw ApsRequestShapes.validation(unmet.get(), "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField("exporters.kafkaConfiguration.clusterArn", unmet.get());
         }
     }
 
@@ -719,18 +719,16 @@ public class ApsScraperService {
     private static String configurationBlob(JsonNode scrapeConfiguration) {
         String blob = text(scrapeConfiguration, "configurationBlob");
         if (blob == null || blob.isEmpty()) {
-            throw ApsRequestShapes.validation("scrapeConfiguration.configurationBlob must not be empty.",
-                    "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, CONFIGURATION_BLOB + " must not be empty.");
         }
         try {
             Base64.getDecoder().decode(blob);
         } catch (IllegalArgumentException e) {
-            throw ApsRequestShapes.validation("scrapeConfiguration.configurationBlob must be base64-encoded.",
-                    "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, CONFIGURATION_BLOB + " must be base64-encoded.");
         }
         Optional<String> violation = ScraperLimits.violation(blob);
         if (violation.isPresent()) {
-            throw ApsRequestShapes.validation(violation.get(), "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, violation.get());
         }
         return blob;
     }

@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -285,8 +285,7 @@ class ApsAlertManagerDefinitionRulesTest {
     private static AwsException refusal(String definition) {
         AwsException refused = assertThrows(AwsException.class,
                 () -> ApsAlertManagerDefinitionRules.require(definition.getBytes(StandardCharsets.UTF_8)), definition);
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
+        assertInvalidField("data", refused);
         return refused;
     }
 }

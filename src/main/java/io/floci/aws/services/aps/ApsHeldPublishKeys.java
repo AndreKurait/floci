@@ -86,12 +86,18 @@ final class ApsHeldPublishKeys {
         return text.replace(key.secretAccessKey(), MASK);
     }
 
-    /** {@code e} with {@code key}'s secret replaced in its message, or {@code e} itself when it holds none. */
+    /**
+     * {@code e} with {@code key}'s secret replaced in its message, or {@code e} itself when it holds none. A refusal of
+     * the definition stays one of its {@code data}, whose field list repeats the message.
+     */
     static RuntimeException redact(ApsPublishKeys.Key key, RuntimeException e) {
         String message = e.getMessage();
         String redacted = redact(key, message);
         if (redacted == null || redacted.equals(message)) {
             return e;
+        }
+        if (e instanceof AwsException aws && "ValidationException".equals(aws.getErrorCode())) {
+            return ApsRequestShapes.invalidField("data", redacted);
         }
         return e instanceof AwsException aws
                 ? new AwsException(aws.getErrorCode(), redacted, aws.getHttpStatus())

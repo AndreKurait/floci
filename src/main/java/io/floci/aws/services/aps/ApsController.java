@@ -5,7 +5,6 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.LabelSetLimit;
@@ -122,8 +121,7 @@ public class ApsController {
                                    @QueryParam("maxResults") String maxResultsParam,
                                    @QueryParam("nextToken") String nextToken) {
         PaginatedResult<PrometheusWorkspace> result = service.listWorkspaces(
-                regionResolver.getRegion(), alias,
-                Pagination.parseMaxResults(maxResultsParam, "ValidationException"), nextToken);
+                regionResolver.getRegion(), alias, ApsRequestShapes.maxResults(maxResultsParam), nextToken);
 
         Map<String, Object> response = new HashMap<>();
         response.put("workspaces", result.items().stream().map(this::toWorkspaceSummary).toList());
@@ -182,8 +180,8 @@ public class ApsController {
                                              @QueryParam("maxResults") String maxResultsParam,
                                              @QueryParam("nextToken") String nextToken) {
         PaginatedResult<RuleGroupsNamespace> result = service.listRuleGroupsNamespaces(
-                regionResolver.getRegion(), workspaceId, name,
-                Pagination.parseMaxResults(maxResultsParam, "ValidationException"), nextToken);
+                regionResolver.getRegion(), workspaceId, name, ApsRequestShapes.maxResults(maxResultsParam),
+                nextToken);
 
         Map<String, Object> response = new HashMap<>();
         response.put("ruleGroupsNamespaces", result.items().stream().map(this::toNamespaceSummary).toList());
@@ -602,7 +600,7 @@ public class ApsController {
             return null;
         }
         if (!(value instanceof String s)) {
-            throw new AwsException("ValidationException", fieldName + " must be a string.", 400);
+            throw ApsRequestShapes.invalidField(fieldName, fieldName + " must be a string.");
         }
         return s;
     }
@@ -612,7 +610,7 @@ public class ApsController {
             return null;
         }
         if (!(value instanceof Integer number)) {
-            throw new AwsException("ValidationException", fieldName + " must be an integer.", 400);
+            throw ApsRequestShapes.invalidField(fieldName, fieldName + " must be an integer.");
         }
         return number;
     }
@@ -621,23 +619,17 @@ public class ApsController {
         if (value == null) {
             return null;
         }
-        if (!(value instanceof List<?> entries)) {
-            throw new AwsException("ValidationException", "limitsPerLabelSet must be a list.", 400);
-        }
+        // The model's shape check refuses a list whose entry is not an object, misses its limits or labelSet, or holds
+        // a value of another type, naming the member by its path, so what is read below is already of its shape.
+        ApsRequestShapes.checkMember("UpdateWorkspaceConfiguration", "limitsPerLabelSet",
+                objectMapper.valueToTree(value));
         List<LabelSetLimit> limits = new ArrayList<>();
-        for (Object entry : entries) {
-            if (!(entry instanceof Map<?, ?> members) || !(members.get("limits") instanceof Map<?, ?> limit)
-                    || members.get("labelSet") == null) {
-                throw new AwsException("ValidationException",
-                        "Each entry of limitsPerLabelSet must have limits and a labelSet.", 400);
-            }
-            Long maxSeries = switch (limit.get("maxSeries")) {
-                case null -> null;
-                case Integer number -> number.longValue();
-                case Long number -> number;
-                default -> throw new AwsException("ValidationException", "maxSeries must be an integer.", 400);
-            };
-            limits.add(new LabelSetLimit(asStringMap(members.get("labelSet"), "labelSet"), maxSeries));
+        for (Object entry : (List<?>) value) {
+            Map<?, ?> members = (Map<?, ?>) entry;
+            Long maxSeries = ((Map<?, ?>) members.get("limits")).get("maxSeries") instanceof Number number
+                    ? number.longValue() : null;
+            limits.add(new LabelSetLimit(asStringMap(members.get("labelSet"), "limitsPerLabelSet.labelSet"),
+                    maxSeries));
         }
         return limits;
     }
@@ -648,7 +640,7 @@ public class ApsController {
         }
         if (!(value instanceof Map<?, ?> map)
                 || map.entrySet().stream().anyMatch(e -> !(e.getKey() instanceof String) || !(e.getValue() instanceof String))) {
-            throw new AwsException("ValidationException", fieldName + " must be a map of strings.", 400);
+            throw ApsRequestShapes.invalidField(fieldName, fieldName + " must be a map of strings.");
         }
         Map<String, String> result = new HashMap<>();
         map.forEach((k, v) -> result.put((String) k, (String) v));
