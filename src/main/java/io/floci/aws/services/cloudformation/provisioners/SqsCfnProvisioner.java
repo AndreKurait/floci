@@ -344,9 +344,13 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         // the queue URL SetQueueAttributes addresses. A replacing update derives a different name
         // and still creates.
         String queueUrl;
+        boolean leavesTags = false;
         if (ctx.isUpdate() && queueName.equals(priorName)) {
+            leavesTags = ctx.leaves("AWS::SQS::Queue", props, "Tags");
             attrs.remove("FifoQueue");
             resetDroppedAttributes(attrs, fifo);
+            // Each property is the attribute of its name. One the update does not change stays as the queue has it.
+            attrs.keySet().removeIf(attribute -> ctx.leaves("AWS::SQS::Queue", props, attribute));
             Map<String, String> currentAttrs = sqsService.getQueueAttributes(ctx.priorPhysicalId(), List.of("All"), ctx.region());
             Map<String, String> currentTags = sqsService.listQueueTags(ctx.priorPhysicalId(), ctx.region());
             ObjectNode snapshot = MAPPER.createObjectNode();
@@ -360,7 +364,9 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             currentTags.forEach(tagsNode::put);
             r.getAttributes().put(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
 
-            sqsService.setQueueAttributes(ctx.priorPhysicalId(), attrs, ctx.region());
+            if (!attrs.isEmpty()) {
+                sqsService.setQueueAttributes(ctx.priorPhysicalId(), attrs, ctx.region());
+            }
             queueUrl = ctx.priorPhysicalId();
         } else {
             Queue queue = sqsService.createQueue(queueName, attrs, ctx.region());
@@ -370,7 +376,9 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         // Queue object, so build it here from region + accountId + queueName. Without this,
         // Fn::GetAtt [Queue, Arn] references resolve to an empty string.
         String queueArn = AwsArnUtils.Arn.of("sqs", ctx.region(), ctx.accountId(), queueName).toString();
-        reconcileTags(queueUrl, ctx.resolveTags(props, "Tags"), ctx.region());
+        if (!leavesTags) {
+            reconcileTags(queueUrl, ctx.resolveTags(props, "Tags"), ctx.region());
+        }
         r.setPhysicalId(queueUrl);
         r.getAttributes().put("Arn", queueArn);
         r.getAttributes().put("QueueName", queueName);

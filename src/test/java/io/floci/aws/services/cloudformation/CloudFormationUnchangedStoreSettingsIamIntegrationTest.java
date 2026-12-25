@@ -82,6 +82,28 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
         kinesis.close();
     }
 
+    @Test
+    void aQueueKeepsTheSettingsThatAnUpdateLeaves() {
+        String template = resource("AWS::SQS::Queue", """
+                "VisibilityTimeout":30,"MessageRetentionPeriod":86400,"Tags":[{"Key":"team","Value":"red"}]""");
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        SqsClient sqs = AwsTestClients.create(SqsClient.builder(), account, Region.US_EAST_1, baseUri);
+        String url = sqs.listQueues().queueUrls().getFirst();
+        sqs.setQueueAttributes(request -> request.queueUrl(url).attributes(Map.of(
+                QueueAttributeName.MESSAGE_RETENTION_PERIOD, "1209600", QueueAttributeName.DELAY_SECONDS, "5")));
+
+        String retagged = template.replace("\"red\"", "\"blue\"");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("sqs:TagQueue")), retagged, "UPDATE_COMPLETE");
+        assertEquals(List.of("30", "1209600", "5"), settings(sqs, url));
+
+        sqs.tagQueue(request -> request.queueUrl(url).tags(Map.of("team", "green")));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("sqs:SetQueueAttributes")),
+                retagged.replace("\"VisibilityTimeout\":30", "\"VisibilityTimeout\":60"), "UPDATE_COMPLETE");
+        assertEquals(List.of("60", "1209600", "5"), settings(sqs, url));
+        assertEquals(Map.of("team", "green"), sqs.listQueueTags(request -> request.queueUrl(url)).tags());
+        sqs.close();
+    }
+
     /** A policy that lets the account do {@code action}, on {@code resource} where the service has it name one. */
     private String accountPolicy(String action, String resource) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
