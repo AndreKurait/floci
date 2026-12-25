@@ -166,6 +166,53 @@ class ElbV2SubnetMappingAddressIntegrationTest {
                 addresses(zones(balancer)));
     }
 
+    /** The first address that EC2 would take from the smallest subnet is the load balancer's until it leaves it. */
+    @Test
+    void ec2DoesNotGiveAwayAPrivateAddressOfALoadBalancer() {
+        String subnet = subnet(vpc(false), "10.96.1.0/28", null);
+        LoadBalancer balancer = create(name, "network", "internal", List.of(internal(subnet, "10.96.1.4")));
+
+        assertEquals(10, freeAddresses(subnet));
+        refused("InvalidIPAddress.InUse", "Address 10.96.1.4 is in use.",
+                () -> networkInterface(subnet, "10.96.1.4"));
+        for (int address = 0; address < 10; address++) {
+            networkInterface(subnet, null);
+        }
+        assertEquals(0, freeAddresses(subnet));
+        assertThrows(AwsServiceException.class, () -> networkInterface(subnet, null));
+
+        delete(balancer);
+        assertEquals(1, freeAddresses(subnet));
+        networkInterface(subnet, "10.96.1.4");
+    }
+
+    @Test
+    void ec2DoesNotGiveAwayAnIpv6AddressOfALoadBalancer() {
+        Ipv6Subnet subnet = ipv6Subnet();
+        String address = subnet.address("::1234");
+        LoadBalancer balancer = elb.createLoadBalancer(request -> request.name(name).type("network")
+                .ipAddressType("dualstack").subnetMappings(ipv6(subnet.id(), address))).loadBalancers().getFirst();
+        cleanup.register(() -> delete(balancer));
+        String eni = networkInterface(subnet.id(), null);
+        String association = ec2(client -> client.describeSubnets(request -> request.subnetIds(subnet.id())).subnets()
+                .getFirst().ipv6CidrBlockAssociationSet().getFirst().associationId());
+
+        refused("InvalidIPAddress.InUse", "Address " + address + " is in use.", () -> ec2(client ->
+                client.assignIpv6Addresses(request -> request.networkInterfaceId(eni).ipv6Addresses(address))));
+        refused("DependencyViolation", null, () -> ec2(client -> client.disassociateSubnetCidrBlock(
+                request -> request.associationId(association))));
+
+        elb.setSubnets(request -> request.loadBalancerArn(balancer.loadBalancerArn())
+                .subnetMappings(ipv6(subnet.id(), subnet.address("::1235"))));
+        assertEquals(List.of(address), ec2(client -> client.assignIpv6Addresses(request -> request
+                .networkInterfaceId(eni).ipv6Addresses(address)).assignedIpv6Addresses()));
+    }
+
+    private static int freeAddresses(String subnet) {
+        return ec2(client -> client.describeSubnets(request -> request.subnetIds(subnet)).subnets().getFirst()
+                .availableIpAddressCount());
+    }
+
     @Test
     void aDualstackNetworkLoadBalancerTakesAnIpv6AddressOfItsSubnet() {
         Ipv6Subnet subnet = ipv6Subnet();
