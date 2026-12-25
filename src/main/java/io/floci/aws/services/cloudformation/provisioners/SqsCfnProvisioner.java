@@ -144,6 +144,11 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);

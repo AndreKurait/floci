@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationServiceFixture;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -63,6 +65,9 @@ class CfnFailedUpdateUndoTest {
     private final List<String> done = new ArrayList<>();
     private String policy;
     private String afterTheWrite;
+    /** Whether the provisioner leaves the undo to the rollback of the stack. */
+    private boolean leaves;
+    private AwsException failure;
     /** What the updates of a type came to that do not reach the undo. */
     private final Set<String> others = new TreeSet<>();
     private final CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper,
@@ -74,6 +79,8 @@ class CfnFailedUpdateUndoTest {
     void allowEverything() {
         policy = allow("*");
         afterTheWrite = null;
+        leaves = false;
+        failure = new AwsException("InternalFailure", "Half way", 500);
         done.clear();
     }
 
@@ -106,8 +113,69 @@ class CfnFailedUpdateUndoTest {
         done.clear();
         afterTheWrite = allow(actions.toArray(String[]::new));
         run(stack, "UPDATE", type, update.after());
-        assertEquals(List.of("write", "undo"), done);
+        // The rollback of the stack writes the previous properties of some types once more.
+        assertEquals(CfnRollbackPolicy.replays(type) ? List.of("write", "undo", "undo") : List.of("write", "undo"),
+                done);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AWS::WAFv2::RuleGroup, Description, wafv2:UpdateRuleGroup",
+            "AWS::SQS::Queue, VisibilityTimeout, sqs:SetQueueAttributes"})
+    void theStackUndoesWhatAProvisionerLeavesToIt(String type, String property, String action) throws Exception {
+        String stack = "left-" + type.replace("::", "-");
+        String before = "{\"%s\": \"1\"}".formatted(property);
+        String after = "{\"%s\": \"2\"}".formatted(property);
+        leaves = true;
+        run(stack, "CREATE", type, before);
+
+        afterTheWrite = allow("*");
+        run(stack, "UPDATE", type, after);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals(List.of("write", "undo"), done);
+
+        done.clear();
+        policy = allow("*");
+        afterTheWrite = allow();
+        run(stack, "UPDATE", type, after);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+        assertEquals(List.of("write"), done);
+
+        policy = allow(action);
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals(List.of("write", "undo"), done);
+    }
+
+    /** Such a type asks before it writes, so there is nothing to undo, and nobody is asked for the right to. */
+    @Test
+    void anUpdateOfAResourceThatIsRefusedARequestIsNotUndone() throws Exception {
+        String type = "AWS::WAFv2::RuleGroup";
+        leaves = true;
+        run("refused", "CREATE", type, "{\"Description\": \"1\"}");
+
+        failure = new CfnRequestRefusedException("It may not.");
+        afterTheWrite = allow();
+        run("refused", "UPDATE", type, "{\"Description\": \"2\"}");
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("refused").getStatus());
+        assertEquals(List.of("write"), done);
+    }
+
+    /** Nothing says that it changed anything, and its previous properties may have another value now. */
+    @Test
+    void aResourceThatCannotBeWrittenAgainStaysAsItsProvisionerLeftIt() throws Exception {
+        String type = "AWS::WAFv2::RuleGroup";
+        leaves = true;
+        String before = "{\"Description\": {\"Fn::GetStackOutput\": {\"StackName\": \"other\", \"OutputName\": \"One\"}}}";
+        run("other", "CREATE", type, "{\"Description\": \"1\"}", "{\"One\": {\"Value\": \"1\"}}");
+        run("looked-up", "CREATE", type, before);
+
+        afterTheWrite = allow("*");
+        run("looked-up", "UPDATE", type, "{\"Description\": \"2\"}");
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("looked-up").getStatus());
+        assertEquals(List.of("write"), done);
     }
 
     @Test
@@ -203,7 +271,12 @@ class CfnFailedUpdateUndoTest {
     }
 
     private void run(String stack, String kind, String type, String properties) throws Exception {
+        run(stack, kind, type, properties, "{}");
+    }
+
+    private void run(String stack, String kind, String type, String properties, String outputs) throws Exception {
         ObjectNode template = mapper.createObjectNode();
+        template.set("Outputs", mapper.readTree(outputs));
         template.putObject("Resources").putObject("One").put("Type", type)
                 .set("Properties", mapper.readTree(properties));
         String name = kind.toLowerCase() + done.size() + (afterTheWrite == null ? "" : afterTheWrite.length());
@@ -234,6 +307,10 @@ class CfnFailedUpdateUndoTest {
                 resource.getAttributes().put("Arn", "one");
                 return;
             }
+            if (ctx.restoresPrevious()) {
+                done.add("undo");
+                return;
+            }
             if (ctx.changes(resource.getResourceType(), properties).requiresReplacement()) {
                 done.add("replacement");
                 return;
@@ -243,15 +320,28 @@ class CfnFailedUpdateUndoTest {
                         : "write RetentionInDays");
                 return;
             }
-            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> rollbackUpdate(resource), () -> {
-                done.add("write");
-                policy = afterTheWrite;
-                throw new AwsException("InternalFailure", "Half way", 500);
-            });
+            if (leaves) {
+                writeAndFail();
+            }
+            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> done.add("undo"), this::writeAndFail);
+        }
+
+        private void writeAndFail() {
+            done.add("write");
+            policy = afterTheWrite;
+            throw failure;
+        }
+
+        @Override
+        public boolean leavesUndoToTheStack(StackResource resource) {
+            return leaves && !CfnRollbackPolicy.replays(resource.getResourceType());
         }
 
         @Override
         public boolean rollbackUpdate(StackResource resource) {
+            if (CfnRollbackPolicy.replays(resource.getResourceType())) {
+                return false;
+            }
             done.add("undo");
             return true;
         }

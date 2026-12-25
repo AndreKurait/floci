@@ -4830,6 +4830,7 @@ public class CloudFormationService implements ResourceProvider {
             CloudFormationTemplateEngine previousEngine = previous.engine();
             rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previous, resources,
                     comparedProperties, engineFor.apply(physicalIds, resourceAttrs), false);
+            RollbackDeployment ownRollback = rollbackDeployment;
 
             List<StackResource> failedResources = List.of();
             if (resources.isObject()) {
@@ -5072,7 +5073,7 @@ public class CloudFormationService implements ResourceProvider {
                         // its own rollback is not restored here; the rollback walker owns it.
                         if (!isCreate && previousResource != null
                                 && !creationSignalFailed
-                                && !dispatcher.retainsFailedUpdateState(resource)) {
+                                && !isLeftToRollback(previousResource, resource, ownRollback)) {
                             // Provisioners work on a copy of the stored resource metadata. Keep the
                             // last known-good identity and status when an update attempt fails so a
                             // later retry or stack deletion still manages the original resource.
@@ -6505,6 +6506,16 @@ public class CloudFormationService implements ResourceProvider {
                               CloudFormationTemplateEngine attemptedEngine, boolean retry) {}
 
     /**
+     * Whether the rollback goes over a resource whose own update failed. One that takes its previous properties to be
+     * put back is left as its provisioner left it where they cannot be written again: nothing says whether the failed
+     * update changed it, and most fail before they do.
+     */
+    private boolean isLeftToRollback(StackResource previous, StackResource resource, RollbackDeployment deployment) {
+        return dispatcher.retainsFailedUpdateState(resource) && (!dispatcher.owesReplay(resource)
+                || canRestorePreviousProperties(previous, resource, deployment));
+    }
+
+    /**
      * Replay resolves the previous properties again, so anything read live at that point could target another
      * resource or restore a newer value than the one the update replaced: {@code Fn::GetStackOutput} and
      * {@code Fn::ImportValue} in the raw properties or in the Mappings entries a {@code Fn::FindInMap} of the
@@ -6520,8 +6531,9 @@ public class CloudFormationService implements ResourceProvider {
             return false;
         }
         JsonNode previousProperties = deployment.previous().resources().path(resource.getLogicalId()).path("Properties");
-        boolean retryingFailedResource = deployment.retry() && "UPDATE_FAILED".equals(resource.getStatus());
-        if (!("UPDATE_COMPLETE".equals(resource.getStatus()) || retryingFailedResource)
+        boolean ownUpdateFailed = "UPDATE_FAILED".equals(resource.getStatus())
+                && (deployment.retry() || dispatcher.retainsFailedUpdateState(resource));
+        if (!("UPDATE_COMPLETE".equals(resource.getStatus()) || ownUpdateFailed)
                 || !resource.getResourceType().equals(previous.getResourceType()) || !dispatcher.rollsBackByPreviousProperties(previous)
                 || !ProvisionContext.isUpdate(previous.getPhysicalId()) || !previous.getPhysicalId().equals(resource.getPhysicalId())
                 || CfnResolvedChanges.containsExternalLookup(previousProperties)

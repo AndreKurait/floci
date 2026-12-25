@@ -289,8 +289,14 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CREATE_ONLY_PRIOR_ATTR);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 

@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 /**
  * Provisions AWS::ElastiCache::CacheCluster, ReplicationGroup, SubnetGroup, User and UserGroup. A cache cluster needs
@@ -218,6 +219,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             }
             delete(resourceType, physicalId, region);
         });
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return Stream.of(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR, USER_UPDATE_SNAPSHOT_ATTR,
+                USER_GROUP_UPDATE_SNAPSHOT_ATTR).anyMatch(resource.getAttributes()::containsKey);
     }
 
     @Override

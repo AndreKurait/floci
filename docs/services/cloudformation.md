@@ -3591,9 +3591,14 @@ deleted or its delete failed.
 
 ## Failed update rollbacks
 
-When an update fails, Floci rolls back the resources it changed. A resource it had replaced is the original
-again, and the next update compares the template with what the stack gave that original: its security group rules,
-SSH keys, table policy and the like. A resource whose rollback fails
+When an update fails, Floci rolls back the resources it changed, the one that failed too, as its own update can fail
+half way: a queue has its settings back when its tags were refused. This takes the permissions any rollback takes, and
+none where Floci can tell that the failed update changed nothing. Some types are rolled back by writing their previous
+properties again. When these cannot be written again, because a dynamic reference or another stack's output is in them,
+such a resource stays as its own failed update left it.
+
+A resource an update had replaced is the original again, and the next update compares the template with what the stack
+gave that original: its security group rules, SSH keys, table policy and the like. A resource whose rollback fails
 is left `UPDATE_FAILED`, and the stack settles in `UPDATE_ROLLBACK_FAILED`. That includes a replaced
 Kinesis stream or Auto Scaling group whose original was deleted outside the stack: the replacement
 stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with `ValidationError`

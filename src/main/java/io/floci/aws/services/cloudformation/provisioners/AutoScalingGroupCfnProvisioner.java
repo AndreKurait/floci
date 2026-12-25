@@ -221,6 +221,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
@@ -618,6 +623,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     notificationSnapshots(region, name, touchedTopics),
                     touchedTopics
             );
+            if (ctx.writes(GROUP, props)) {
+                requireLaunches(props, ctx, subnetIds, availabilityZones);
+            }
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             } catch (JacksonException e) {
@@ -625,9 +633,6 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         r.getLogicalId(), e.getMessage());
             }
 
-            if (ctx.writes(GROUP, props)) {
-                requireLaunches(props, ctx, subnetIds, availabilityZones);
-            }
             autoScalingService.updateAutoScalingGroup(region, name,
                     blankToNull(launchConfigName),
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),

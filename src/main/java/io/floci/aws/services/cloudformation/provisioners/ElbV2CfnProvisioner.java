@@ -241,6 +241,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return LOAD_BALANCER.equals(resource.getResourceType())
+                && UPDATE_SNAPSHOTS.stream().anyMatch(resource.getAttributes()::containsKey);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         UPDATE_SNAPSHOTS.forEach(resource.getAttributes()::remove);
         clearTargetUpdateRecords(resource);

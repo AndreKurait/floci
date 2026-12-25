@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -322,7 +323,7 @@ public class CfnResourceDispatcher {
                 String chosenId = ctx.isUpdate() ? null
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
                 Runnable provision = () -> ChosenResourceId.during(chosenId,
-                        () -> provision(owner, resource, properties, ctx));
+                        () -> provision(owner, resource, properties, ctx, restores));
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
                 boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
@@ -434,7 +435,7 @@ public class CfnResourceDispatcher {
     }
 
     private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
-                                  ProvisionContext ctx) {
+                                  ProvisionContext ctx, boolean restores) {
         ObjectNode told = CfnHandlerAccess.told(resource.getResourceType(), properties,
                 value -> ctx.engine().resolveNode(value));
         try {
@@ -444,9 +445,28 @@ public class CfnResourceDispatcher {
                 CfnHandlerAccess.keep(resource, told);
             }
             owner.undoFailedCreate(resource, ctx, e);
+            if (!restores && keptItsPlace(resource, properties, ctx)) {
+                if (owner.leavesUndoToTheStack(resource)) {
+                    CfnHandlerWork.oweUndo(resource);
+                } else if (CfnRollbackPolicy.replays(resource.getResourceType())
+                        && !(e instanceof CfnRequestRefusedException)) {
+                    // These types ask for all they need before they write, so a refusal left nothing to undo.
+                    CfnHandlerWork.oweReplay(resource);
+                }
+            }
             throw e;
         }
         CfnHandlerAccess.keep(resource, told);
+    }
+
+    /** Whether a failed update changed the resource in place, as far as it got, and its provisioner undid none of it. */
+    private static boolean keptItsPlace(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        Map<String, String> attributes = resource.getAttributes();
+        return ctx.isUpdate() && !isStub(ctx.priorPhysicalId(), attributes)
+                && ctx.priorPhysicalId().equals(resource.getPhysicalId())
+                && !ctx.changes(resource.getResourceType(), properties).requiresReplacement()
+                && !attributes.containsKey(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR)
+                && !attributes.containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
     }
 
     /**
@@ -862,6 +882,11 @@ public class CfnResourceDispatcher {
     /** Has the next update write all of a resource whose failed update could not be undone. */
     public void oweUndo(StackResource resource) {
         CfnHandlerWork.oweUndo(resource);
+    }
+
+    /** Whether only writing the previous properties of the resource undoes its failed update. */
+    public boolean owesReplay(StackResource resource) {
+        return CfnHandlerWork.owesReplay(resource);
     }
 
     public boolean requiresUpdateRecovery(StackResource resource) {

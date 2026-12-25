@@ -96,6 +96,12 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return "AWS::Batch::JobQueue".equals(resource.getResourceType())
+                && resource.getAttributes().containsKey(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);

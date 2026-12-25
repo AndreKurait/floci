@@ -67,6 +67,7 @@ public final class CfnHandlerWork {
     private static final String UNFINISHED_ATTR = "__FlociHandlerUnfinished";
     /** The update failed and could not be undone, so the resource may still have what that update changed. */
     private static final String UNDO_OWED_ATTR = "__FlociHandlerUndoOwed";
+    private static final String REPLAY = "replay";
 
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
@@ -615,6 +616,15 @@ public final class CfnHandlerWork {
         }
         undo.run();
         replaceNeeded(resource, current);
+    }
+
+    /** As {@link #oweUndo}, where only writing the previous properties undoes the update, and nothing refused it yet. */
+    static void oweReplay(StackResource resource) {
+        resource.getAttributes().putIfAbsent(UNDO_OWED_ATTR, REPLAY);
+    }
+
+    static boolean owesReplay(StackResource resource) {
+        return REPLAY.equals(resource.getAttributes().get(UNDO_OWED_ATTR));
     }
 
     /** Whether the last update failed and is not undone, as where that was refused ({@link #mayUndo}). */

@@ -292,6 +292,15 @@ public interface CfnResourceProvisioner {
         return false;
     }
 
+    /**
+     * Whether an update that failed half way changed {@code resource} in place, and nothing here undoes it. The
+     * rollback of the stack then runs {@link #rollbackUpdate}, as for an update that succeeded, so the attempt has to
+     * carry what that takes.
+     */
+    default boolean leavesUndoToTheStack(StackResource resource) {
+        return false;
+    }
+
     /** Whether a prior failed rollback must be retried before even an outputs-only update commits. */
     default boolean requiresUpdateRecovery(StackResource resource) {
         return false;

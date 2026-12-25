@@ -325,6 +325,6 @@ public class CfnResourceAccess {
     }
 
     static AwsException denied(String reason) {
-        return new AwsException("AccessDenied", reason, 403);
+        return new CfnRequestRefusedException(reason);
     }
 }
