@@ -54,6 +54,7 @@ public class RoleResourceAccessAuthorizer {
     private static final Logger LOG = Logger.getLogger(RoleResourceAccessAuthorizer.class);
     private static final String ANY_RESOURCE = "*";
     private static final String REQUEST_TAG = "aws:RequestTag/";
+    private static final String RESOURCE_TAG = "aws:ResourceTag/";
 
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
@@ -165,10 +166,13 @@ public class RoleResourceAccessAuthorizer {
      * Floci knows in part: each check of the action the request gives is decided by {@code decision} on the resource it
      * names, one of those held where that is the only one the rest of the ARN can be, and otherwise with the rest open
      * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own, or of a resource nothing holds,
-     * is open unless it is known: a tag that a resource its service holds does not have is absent. An operation AWS
-     * gives no resource type is checked on {@code *}, and one AWS is recorded to refuse on every resource of a type on
-     * those ({@link RequestResources#recordedOn}), as the request made directly is. What the request passes by its name,
-     * as a Glue connection, needs the action passing it too ({@link IamAuthorizedActions.Companion#named}).
+     * is open unless it is known: a tag that a resource its service holds does not have is absent. What the request
+     * makes ({@link RequestChecks#makes}) has the request's tags as its own: {@code aws:ResourceTag/<key>} is known,
+     * open and absent where {@code aws:RequestTag/<key>} is, and what may be there already is checked both ways, as for
+     * the request made directly. An operation AWS gives no resource type is checked on {@code *}, and one AWS is
+     * recorded to refuse on every resource of a type on those ({@link RequestResources#recordedOn}), as the request
+     * made directly is. What the request passes by its name, as a Glue connection, needs the action passing it too
+     * ({@link IamAuthorizedActions.Companion#named}).
      */
     public Optional<String> neededRefusal(Needed needed, SentRequest request, String partition, String region,
                                           String accountId, CheckDecision decision) {
@@ -176,8 +180,9 @@ public class RoleResourceAccessAuthorizer {
         boolean own = needed.tags() == null && operation != null;
         List<RequestChecks.Check> passed = own ? passedByName(operation, request, partition, region, accountId)
                 : List.of();
-        for (RequestChecks.Check check : Stream.concat(
-                neededChecks(needed, request, partition, region, accountId).stream(), passed.stream()).toList()) {
+        List<RequestChecks.Check> asked = neededChecks(needed, request, partition, region, accountId);
+        List<String> resources = asked.stream().map(RequestChecks.Check::resource).toList();
+        for (RequestChecks.Check check : Stream.concat(asked.stream(), passed.stream()).toList()) {
             String action = passed.contains(check) ? check.action() : needed.decided();
             boolean anyResource = own && (RequestResources.takesNoResource(operation)
                     && RequestResources.actsOnNoResource(operation)
@@ -195,6 +200,10 @@ public class RoleResourceAccessAuthorizer {
                                             accountId)))
                     : operation == null || needed.tags() != null ? List.of(Map.of())
                     : checkContexts(operation, request, region, accountId, check);
+            // What a further request is on was made by the one before it, with the tags of that.
+            Optional<Boolean> makes = operation == null || needed.further() != null || passed.contains(check)
+                    ? Optional.of(false) : RequestChecks.makes(operation, needed.tags(), check.resource(), resources,
+                            request, partition, region, accountId, conditionContext::held);
             for (Map<String, List<String>> keys : carried) {
                 Map<String, List<String>> known = action.startsWith("ec2:")
                         ? conditionContext.withEc2EntryContext(action, resource, region, accountId, keys) : keys;
@@ -213,16 +222,23 @@ public class RoleResourceAccessAuthorizer {
                     context.put(IamPolicyEvaluator.OPEN_RESOURCE, List.of());
                     open.add("aws:Resource*");
                 } else if (!anyResource && !conditionContext.holds(resource)) {
-                    open.add("aws:ResourceTag/*");
+                    open.add(RESOURCE_TAG + "*");
                 } else if (!anyResource) {
                     conditionContext.resourceTagPrefixes(resource)
                             .forEach(prefix -> open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*"));
                 }
-                context.put(IamPolicyEvaluator.OPEN_KEYS, open);
-                Optional<String> refused = decision.refusal(new RequestChecks.Check(action, resource,
-                        check.context(), check.part()), context);
-                if (refused.isPresent()) {
-                    return refused;
+                for (boolean made : makes.map(List::of).orElse(List.of(false, true))) {
+                    Map<String, List<String>> each = new LinkedHashMap<>(context);
+                    List<String> openOfEach = new ArrayList<>(open);
+                    if (made) {
+                        asRequestTags(RESOURCE_TAG, needed, each, openOfEach);
+                    }
+                    each.put(IamPolicyEvaluator.OPEN_KEYS, openOfEach);
+                    Optional<String> refused = decision.refusal(new RequestChecks.Check(action, resource,
+                            check.context(), check.part()), each);
+                    if (refused.isPresent()) {
+                        return refused;
+                    }
                 }
             }
         }
@@ -231,7 +247,8 @@ public class RoleResourceAccessAuthorizer {
 
     /**
      * Adds the request's tags under {@code prefix}, the key of its namespace the action takes them as beside
-     * {@code aws:RequestTag/}: known, open and absent where they are so as that.
+     * {@code aws:RequestTag/}, or that of the tags of what the request makes: known, open and absent where they are so
+     * as {@code aws:RequestTag/}.
      */
     private static void asRequestTags(String prefix, Needed needed, Map<String, List<String>> context,
                                       List<String> open) {

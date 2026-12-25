@@ -1253,40 +1253,68 @@ final class TagOnCreate {
     }
 
     /**
-     * {@code contexts}, for a resource the request makes with its tags also as those of the resource,
+     * {@code contexts}, for a resource the request makes ({@link #makes}) with its tags also as those of the resource,
      * {@code aws:ResourceTag/<key>}: the IAM User Guide has that key in the context of "requests that create a resource
-     * with an attached tag" too. One it makes is of one of {@code types} and among {@code created}, or, for a request
-     * whose new resource isn't told from the others ({@code created} empty), the one resource of {@code resources} of
-     * those types, or {@code *}. A resource there already has the tags its service holds and none of these: the one a
-     * create names is where {@code held} says so, as a create made again names what the first made. One that may be
-     * either is checked both ways: where {@code held} can't tell, one of several of those types, {@code *} with
-     * {@code any}, and what an operation may be checked on that is there already ({@link TagOnCreateMembers.Made}).
+     * with an attached tag" too. One that may be there already is checked both ways.
      */
     private static List<Map<String, List<String>>> asMade(String namespace, Set<String> types,
                                                           TagOnCreateMembers.Made made, boolean any, String resource,
                                                           List<String> resources, List<String> created,
                                                           List<Map<String, List<String>>> contexts,
                                                           Function<String, Optional<Boolean>> held) {
+        Optional<Boolean> makes = makes(namespace, types, made, any, resource, resources, created, held);
+        if (!makes.orElse(true)) {
+            return contexts;
+        }
+        Set<Map<String, List<String>>> own = new LinkedHashSet<>(makes.isEmpty() ? contexts : List.of());
+        contexts.forEach(context -> own.add(withTagsAsOwn(context)));
+        return List.copyOf(own);
+    }
+
+    /**
+     * Whether a request makes {@code resource}, with its tags as the resource's own, or empty where it may be there
+     * already. One it makes is of one of {@code types} and among {@code created}, or, for a request whose new resource
+     * isn't told from the others ({@code created} empty), the one resource of {@code resources} of those types, or
+     * {@code *}. A resource there already has the tags its service holds and none of the request's: the one a create
+     * names is where {@code held} says so, as a create made again names what the first made. It may be either where
+     * {@code held} can't tell, and so may one of several of those types, {@code *} with {@code any}, and what an
+     * operation may be checked on that is there already ({@link TagOnCreateMembers.Made}).
+     */
+    private static Optional<Boolean> makes(String namespace, Set<String> types, TagOnCreateMembers.Made made,
+                                           boolean any, String resource, List<String> resources, List<String> created,
+                                           Function<String, Optional<Boolean>> held) {
         Predicate<String> ofTypes = each -> {
             String type = IamConditionContextResolver.resourceType(namespace, each);
             return type == null ? "*".equals(each) : types.contains(type);
         };
         if (!ofTypes.test(resource) || !created.isEmpty() && !created.contains(resource)) {
-            return contexts;
+            return Optional.of(false);
         }
         boolean either = any || made.mayExist(created)
                 || created.isEmpty() && resources.stream().filter(ofTypes).count() > 1;
         if (!created.isEmpty() || !either || made.mayExist()) {
             Optional<Boolean> there = held.apply(resource);
             if (there.orElse(false)) {
-                return contexts;
+                return Optional.of(false);
             }
             // A wildcard stands for the id the service will give what it makes, which nothing there already has.
             either = resource.indexOf('*') < 0 ? there.isEmpty() : either;
         }
-        Set<Map<String, List<String>>> own = new LinkedHashSet<>(either ? contexts : List.of());
-        contexts.forEach(context -> own.add(withTagsAsOwn(context)));
-        return List.copyOf(own);
+        return either ? Optional.empty() : Optional.of(true);
+    }
+
+    /**
+     * Whether a request for {@code operation} makes {@code resource}, one of the {@code resources} its own action or,
+     * with {@code tagging}, its tagging action is checked on, with its tags as the resource's own, or empty where that
+     * may be there already ({@link #makes(String, Set, TagOnCreateMembers.Made, boolean, String, List, List,
+     * Function)}).
+     */
+    static Optional<Boolean> makes(String operation, boolean tagging, String resource, List<String> resources,
+                                   List<String> created, Function<String, Optional<Boolean>> held) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        Set<String> types = entry == null ? Set.of() : tagging ? entry.made().tagged() : entry.made().own();
+        return types.isEmpty() ? Optional.of(false) : makes(operation.substring(0, operation.indexOf(':')), types,
+                entry.made(), !tagging && "*".equals(resource), resource, resources, created, held);
     }
 
     /**

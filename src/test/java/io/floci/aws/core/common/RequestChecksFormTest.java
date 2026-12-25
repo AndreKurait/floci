@@ -23,8 +23,11 @@ class RequestChecksFormTest {
 
         assertEquals(json("sns:CreateTopic", """
                 {"Name":"topic","Tags":[{"Key":"team","Value":"ws"}]}"""), checks);
-        assertEquals(List.of("sns:CreateTopic", "sns:TagResource"),
+        // Nothing says whether the topic is there, so each action is checked without its tags as the topic's and with.
+        assertEquals(List.of("sns:CreateTopic", "sns:CreateTopic", "sns:TagResource", "sns:TagResource"),
                 checks.stream().map(RequestChecks.Check::action).toList());
+        assertEquals(List.of(List.of(), List.of("ws"), List.of(), List.of("ws")), checks.stream()
+                .map(check -> check.context().getOrDefault("aws:ResourceTag/team", List.of())).toList());
         checks.forEach(check -> {
             assertEquals(TOPIC, check.resource());
             assertEquals(List.of("ws"), check.context().get("aws:RequestTag/team"));

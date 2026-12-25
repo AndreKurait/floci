@@ -234,15 +234,16 @@ class RequestChecksTest {
     /**
      * A create whose tags need either of two tagging actions has each one's checks marked as one of those any one of
      * which will do: CreateLogGroup's API reference has "you must have either the logs:TagResource or
-     * logs:TagLogGroup permission". Its own action is checked as always. One carrying no tags needs neither.
+     * logs:TagLogGroup permission". Its own action is checked as always. One carrying no tags needs neither. Nothing
+     * says here whether the group is there, so each is checked without its tags as the group's and with them.
      */
     @Test
     void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsChecksEachAsAnyOne() throws Exception {
         Map<String, List<Boolean>> anyAction = new TreeMap<>();
         checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}").forEach(check ->
                 anyAction.computeIfAbsent(check.action(), action -> new ArrayList<>()).add(check.anyAction()));
-        assertEquals(Map.of("logs:CreateLogGroup", List.of(false), "logs:TagLogGroup", List.of(true),
-                "logs:TagResource", List.of(true)), anyAction);
+        assertEquals(Map.of("logs:CreateLogGroup", List.of(false, false), "logs:TagLogGroup", List.of(true, true),
+                "logs:TagResource", List.of(true, true)), anyAction);
         assertEquals(List.of("logs:CreateLogGroup"), checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\"}").stream()
                 .map(RequestChecks.Check::action).toList());
     }
@@ -693,7 +694,8 @@ class RequestChecksTest {
     /**
      * A Query request's form is read as the filter reads the same request made directly: a CreateTopic's numbered
      * tags need {@code sns:TagResource} with them as {@code aws:RequestTag}, and the role an entry of its
-     * {@code Attributes} map names needs {@code iam:PassRole}.
+     * {@code Attributes} map names needs {@code iam:PassRole}. Nothing says here whether the topic is there, so its
+     * tags are checked as not the topic's and as the topic's.
      */
     @Test
     void aQueryFormIsReadAsTheSameRequestMadeDirectly() {
@@ -703,8 +705,12 @@ class RequestChecksTest {
                 "Attributes.entry.1.key", "HTTPSuccessFeedbackRoleArn", "Attributes.entry.1.value", role)),
                 "aws", "us-east-1", "000000000000", null, new PassedRoleLookups(null, List.of()));
 
-        assertEquals(List.of(List.of("data")), checks.stream().filter(check -> check.action().equals("sns:TagResource"))
-                .map(check -> check.context().get("aws:RequestTag/team")).toList());
+        List<Map<String, List<String>>> tagged = checks.stream()
+                .filter(check -> check.action().equals("sns:TagResource")).map(RequestChecks.Check::context).toList();
+        assertEquals(List.of(List.of("data"), List.of("data")),
+                tagged.stream().map(context -> context.get("aws:RequestTag/team")).toList());
+        assertEquals(List.of(List.of(), List.of("data")),
+                tagged.stream().map(context -> context.getOrDefault("aws:ResourceTag/team", List.of())).toList());
         assertEquals(List.of(role), checks.stream().filter(check -> check.action().equals("iam:PassRole"))
                 .map(RequestChecks.Check::resource).toList());
     }

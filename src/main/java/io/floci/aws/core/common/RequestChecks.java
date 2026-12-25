@@ -667,6 +667,21 @@ public final class RequestChecks {
                 entries, held(stored)));
     }
 
+    /**
+     * Whether a {@code request} for {@code operation} makes {@code resource}, one of the {@code resources} its own
+     * action is checked on, or its action {@code tagging} where that is not null, with its tags as those of the
+     * resource ({@code aws:ResourceTag/<key>}), or empty where that may be there already ({@link TagOnCreate#makes}).
+     * {@code held} says whether a resource is there.
+     */
+    public static Optional<Boolean> makes(String operation, String tagging, String resource, List<String> resources,
+                                          SentRequest request, String partition, String region, String accountId,
+                                          Function<String, Optional<Boolean>> held) {
+        List<String> created = tagging == null
+                ? RequestResources.created(operation, null, request, partition, region, accountId)
+                : made(operation, tagging, request, partition, region, accountId);
+        return TagOnCreate.makes(operation, tagging != null, resource, resources, created, held);
+    }
+
     /** Whether {@code stored} holds a resource already, unknown for a namespace without one. */
     private static Function<String, Optional<Boolean>> held(StoredResourceArns stored) {
         return resource -> stored == null ? Optional.empty() : stored.holds(resource);

@@ -928,6 +928,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   is missing, so a `Deny` of creates without it holds in a stack too. The stack's own tags decide nothing and ask for no
   tagging action, since [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
   "varies by resource type". Nor do `aws:TagKeys` and the `aws:cloudformation:` tags.
+- What a create makes has those tags as its own `aws:ResourceTag/<key>` too, as for
+  [the request made directly](iam.md): a `Deny` on `aws:ResourceTag/team` refuses a queue whose template gives it that
+  tag, and an `Allow` that requires the tag allows no queue without it. Where a type is made by one of several requests
+  and its properties don't tell which, as `AWS::EC2::KeyPair`, the condition holds for the create and decides nothing
+  for its tagging action.
 - `AWS::WAFv2::WebACLAssociation` needs `wafv2:AssociateWebACL` on the web ACL, which is all that
   [AWS WAF's policies](https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html) name
   for it. Deleting it needs `wafv2:DisassociateWebACL`, or for a REST API, a load balancer or a GraphQL API the

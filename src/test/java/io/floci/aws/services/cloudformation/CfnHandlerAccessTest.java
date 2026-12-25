@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftStoredResourceArns;
 import io.floci.aws.services.wafv2.WafV2Service;
@@ -871,6 +872,63 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(ofNone, type, untagged, Set.of("cost")));
         assertDoesNotThrow(() -> create(ofNone, type, red, Set.of()));
         assertDoesNotThrow(() -> create(ofNone, type, untagged, Set.of("team")));
+    }
+
+    /**
+     * What a create makes has its request's tags as its own, on the create and on its tagging action: known, open and
+     * missing where they are so as the request's, with a name of the template's and with a generated one.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SQS::Queue | sqs:CreateQueue | sqs:TagQueue | "QueueName": "orders"
+            SQS::Queue | sqs:CreateQueue | sqs:TagQueue | "DelaySeconds": 5
+            SNS::Topic | sns:CreateTopic | sns:TagResource | "TopicName": "orders"
+            WAFv2::IPSet | wafv2:CreateIPSet | wafv2:TagResource | "Name": "blocked", "Scope": "REGIONAL"
+            ECS::Cluster | ecs:CreateCluster | ecs:TagResource | "ClusterName": "orders"
+            """)
+    void whatACreateMakesHasTheTagsOfItsRequest(String type, String creates, String tags, String property) {
+        String resource = "AWS::" + type;
+        String untagged = "{" + property + "}";
+        String red = "{" + property + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]}";
+        String blue = red.replace("red", "blue");
+        String allow = """
+                {"Effect": "Allow", "Action": ["%s", "%s"], "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:ResourceTag/team": "red"}}}""".formatted(creates, tags);
+        String deny = statement("Allow", "*") + """
+                , {"Effect": "Deny", "Action": "%s", "Resource": "*",
+                 "Condition": {"%s": {"aws:ResourceTag/team": "%s"}}}""";
+
+        assertDoesNotThrow(() -> create(allow, resource, red, Set.of()));
+        assertRefused(() -> create(allow, resource, blue, Set.of("team")));
+        assertRefused(() -> create(allow, resource, untagged, Set.of("cost")));
+        assertDoesNotThrow(() -> create(allow, resource, untagged, Set.of("team")));
+        assertDoesNotThrow(() -> create(allow, resource, untagged, null));
+        for (String action : List.of(creates, tags)) {
+            String ofRed = deny.formatted(action, "StringEquals", "red");
+            AwsException refused = assertRefused(() -> create(ofRed, resource, red, Set.of()));
+            assertTrue(refused.getMessage().contains("is not authorized to perform: " + action),
+                    refused.getMessage());
+            assertDoesNotThrow(() -> create(ofRed, resource, blue, Set.of()));
+            assertDoesNotThrow(() -> create(ofRed, resource, untagged, Set.of("team")));
+        }
+        String ofNone = deny.formatted(creates, "Null", "true");
+        assertRefused(() -> create(ofNone, resource, untagged, Set.of("cost")));
+        assertDoesNotThrow(() -> create(ofNone, resource, red, Set.of()));
+        assertDoesNotThrow(() -> create(ofNone, resource, untagged, Set.of("team")));
+    }
+
+    /** The tags of a new schema are not those of the registry it is made in, so what that has decides nothing here. */
+    @Test
+    void whatACreateIsCheckedOnBesideWhatItMakesHasNoneOfItsTags() {
+        String own = "arn:aws:glue:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String schema = """
+                {"Name": "orders", "Registry": {"Name": "main"}, "Tags": [{"Key": "team", "Value": "red"}]}""";
+        String deny = statement("Allow", "*") + """
+                , {"Effect": "Deny", "Action": "glue:CreateSchema", "Resource": "%s",
+                 "Condition": {"StringEquals": {"aws:ResourceTag/team": "red"}}}""";
+
+        assertDoesNotThrow(() -> create(deny.formatted(own + "registry/main"), "AWS::Glue::Schema", schema, Set.of()));
+        assertRefused(() -> create(deny.formatted(own + "schema/*"), "AWS::Glue::Schema", schema, Set.of()));
     }
 
     @Test

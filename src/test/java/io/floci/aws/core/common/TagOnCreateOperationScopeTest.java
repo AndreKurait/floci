@@ -60,7 +60,10 @@ class TagOnCreateOperationScopeTest {
                 checks.getFirst().context());
     }
 
-    /** The control: a create the table does not mark is checked on what it makes, as a CreateTableBucket its bucket. */
+    /**
+     * The control: a create the table does not mark is checked on what it makes, as a CreateTableBucket its bucket,
+     * without its tags as the bucket's and with them, as nothing says here whether that is there.
+     */
     @Test
     void aCreateTheTableDoesNotMarkIsCheckedOnTheResourceItMakes() {
         Tagging tagging = tagging("s3tables:CreateTableBucket", A_TAGGED_BUCKET);
@@ -68,8 +71,9 @@ class TagOnCreateOperationScopeTest {
         List<TagCheck> checks = checks("s3tables:CreateTableBucket", tagging, List.of(BUCKET), List.of("*"));
 
         assertFalse(tagging.onOperation());
-        assertEquals(1, checks.size());
-        assertEquals(List.of(BUCKET), checks.getFirst().resources());
+        assertEquals(List.of(List.of(BUCKET), List.of(BUCKET)), checks.stream().map(TagCheck::resources).toList());
+        assertEquals(List.of(List.of(), List.of("data")), checks.stream()
+                .map(check -> check.context().getOrDefault("aws:ResourceTag/team", List.of())).toList());
     }
 
     /** A create whose request names nothing it makes is checked on the operation's own resources, marked or not. */
