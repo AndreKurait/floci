@@ -1565,11 +1565,12 @@ public final class RequestResources {
     /**
      * The resources that what each of {@code values} names records by default
      * ({@link RequestResourceMembers.KeyDefault} of {@code resource}), as {@code stored} reads them, for a request
-     * leaving out each member a default gives ({@link #givesNone}): a send naming no configuration set is checked on
-     * its sending identity's default, which SES's own reading leaves out for a delegate sender's send or one whose raw
-     * message names a set ({@link StoredResourceArns#describedByKey}). {@code stored} is given only the members
-     * {@code naming} holds of the request, those naming the resource instead ({@link #namingInstead}), so a member
-     * the operation does not read (a {@code RawMessage.Data} on a v1 SendEmail) withholds no default its send uses.
+     * leaving out each member a default gives, or giving it spaces, which a service may read as none: a send naming
+     * no configuration set is checked on its sending identity's default, which SES's own reading leaves out for a
+     * delegate sender's send or one whose raw message names a set ({@link StoredResourceArns#describedByKey}).
+     * {@code stored} is given only the members {@code naming} holds of the request, those naming the resource instead
+     * ({@link #namingInstead}), so a member the operation does not read (a {@code RawMessage.Data} on a v1 SendEmail)
+     * withholds no default its send uses.
      */
     private static void defaulted(Set<String> arns, RequestResourceMembers.KeyResource resource, List<String> values,
                                   Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
@@ -1578,7 +1579,8 @@ public final class RequestResources {
             return;
         }
         for (RequestResourceMembers.KeyDefault given : resource.defaults()) {
-            if (!given.absent().stream().allMatch(member -> givesNone(form, body, member))) {
+            if (!given.absent().stream().allMatch(member -> nullOnPath(body, member)
+                    || values(form, body, member).stream().findFirst().orElse("").isBlank())) {
                 continue;
             }
             RequestResourceMembers.ArnFormat format = formats.get(given.type());
@@ -2503,13 +2505,19 @@ public final class RequestResources {
     /**
      * Whether each member the resource is named {@code when} by, among those that are a field of each of a list's
      * structures or among the others as {@code elementWise} says, has one of its values as {@code read} reads it, and
-     * none it is named {@code unless} by has one of those ({@link #among}).
+     * none it is named {@code unless} by has one of those ({@link #among}). A value of spaces may be read as a value
+     * or as none, as each handler does, so it names the resource {@code when} the member is absent too, beside the one
+     * it names itself.
      */
     private static boolean holds(RequestResourceMembers.Resource resource, boolean elementWise,
                                  UnaryOperator<String> read) {
         for (Map.Entry<String, List<String>> member : resource.when().entrySet()) {
-            if (RequestResourceMembers.elementWise(member.getKey()) == elementWise
-                    && !among(member.getValue(), read.apply(member.getKey()))) {
+            if (RequestResourceMembers.elementWise(member.getKey()) != elementWise) {
+                continue;
+            }
+            String given = read.apply(member.getKey());
+            if (!among(member.getValue(), given)
+                    && !(member.getValue().contains("") && given != null && given.isBlank())) {
                 return false;
             }
         }
@@ -2541,8 +2549,7 @@ public final class RequestResources {
 
     /**
      * Whether a request gives {@code member} no value: none, an empty first one, or a JSON null on its path. The one
-     * reading of a member left out, for a resource named {@code when} it is {@code [null]} ({@link #applies}) and for
-     * a default ({@link #defaulted}).
+     * reading of a member left out, for a resource named {@code when} it is {@code [null]} ({@link #applies}).
      */
     private static boolean givesNone(Map<String, String> form, JsonNode body, RequestResourceMembers.Member member) {
         return nullOnPath(body, member) || values(form, body, member).stream().findFirst().orElse("").isEmpty();

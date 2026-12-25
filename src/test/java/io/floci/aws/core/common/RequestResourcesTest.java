@@ -715,6 +715,27 @@ class RequestResourcesTest {
                 "us-east-1", "000000000000", templatesByName(prefix), Map.of()));
     }
 
+    /**
+     * A handler may read a value of spaces as none, so a resource named only where a member is absent is named beside
+     * one of spaces too: a point in time restore by resource ID is checked on the DB instance it makes, and a
+     * description of every DB instance on all of them.
+     */
+    @Test
+    void aMemberOfSpacesNamesTheResourceOfAnAbsentOneToo() {
+        String db = "arn:aws:rds:us-east-1:000000000000:db:";
+        String restore = "Action=RestoreDBInstanceToPointInTime&TargetDBInstanceIdentifier=made&SourceDbiResourceId=db-1";
+        for (String source : List.of("", "&SourceDBInstanceIdentifier=", "&SourceDBInstanceIdentifier=%20")) {
+            List<String> named = RequestResources.of("rds:RestoreDBInstanceToPointInTime", form(restore + source), "aws",
+                    "us-east-1", "000000000000");
+            assertTrue(named.contains(db + "made"), source + named);
+        }
+        assertFalse(RequestResources.of("rds:RestoreDBInstanceToPointInTime",
+                form(restore + "&SourceDBInstanceIdentifier=held"), "aws", "us-east-1", "000000000000")
+                .contains(db + "made"));
+        assertTrue(RequestResources.of("rds:DescribeDBInstances", form("Action=DescribeDBInstances&DBInstanceIdentifier=%20"),
+                "aws", "us-east-1", "000000000000").contains(db + "*"));
+    }
+
     /** A row of an operation no table reads, finding a template by each config's {@code Spec.Name} {@code beside}. */
     private static RequestResourceMembers.Resource configured(String beside) throws Exception {
         String table = """

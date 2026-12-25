@@ -2949,6 +2949,8 @@ request also carries names nothing, and as its handler reads them: a list only f
 and answers with every repository, names no repository, and a number as its text. A null member is one
 left out, for the check and for the service: AWS's protocols have a server [drop
 it](https://github.com/smithy-lang/smithy/blob/main/smithy-aws-protocol-tests/model/awsJson1_1/null.smithy). A
+resource named only where a member is absent is named beside one that holds only spaces too, as a service
+may read that as none. A
 member whose botocore shape is an account id, in the body or in a REST request's path or query, gives the account
 the type is in: ECR's `registryId` selects the registry its handler acts in, so `repository/<name>` is checked in that
 account, as CodeArtifact's `domain-owner` is the account of the domain and what is in it. A resource that member
