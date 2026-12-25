@@ -182,6 +182,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                             "CloudFormation undo " + resource.getLogicalId(), "NoSuchHostedZone");
                 } catch (RuntimeException cleanupFailure) {
                     failure.addSuppressed(cleanupFailure);
+                    ProvisionContext.report(ctx.progress(), name, "DELETE_FAILED", cleanupFailure.getMessage());
                 }
                 throw failure;
             }

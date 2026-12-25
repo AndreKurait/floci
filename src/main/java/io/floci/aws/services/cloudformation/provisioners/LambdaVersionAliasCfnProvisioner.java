@@ -469,25 +469,19 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         r.setPhysicalId(alias.getAliasArn());
         r.getAttributes().put("AliasArn", alias.getAliasArn());
-        Runnable reconcileCapacity = () -> {
-            try {
-                reconcileProvisionedConcurrency(functionName, aliasName, provisionedCount, ctx, true, props);
-            } catch (RuntimeException failure) {
-                if (!ctx.isUpdate() && !ctx.retainFailedResources()) {
-                    deleteCreatedAlias(ctx.region(), functionName, aliasName, failure);
-                }
-                throw failure;
-            }
-        };
-        if (ctx.isUpdate()) {
+        Runnable reconcileCapacity = () -> reconcileProvisionedConcurrency(functionName, aliasName, provisionedCount,
+                ctx, true, props);
+        if (!ctx.isUpdate() && ctx.retainFailedResources()) {
+            reconcileCapacity.run();
+        } else {
             CfnRollback.guarded(r, ctx, true,
                     () -> delete("AWS::Lambda::Alias", r.getPhysicalId(), ctx.region()),
                     () -> { }, reconcileCapacity);
+        }
+        if (ctx.isUpdate()) {
             // Name and FunctionName are replacement properties: the new alias exists and is ready, so
             // the displaced one is deleted once the stack update commits and put back if it rolls back.
             ReplacementCleanup.record(r, ctx, attributesBefore);
-        } else {
-            reconcileCapacity.run();
         }
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
     }
@@ -767,16 +761,6 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     private void deleteAlias(String region, String functionName, String aliasName) {
         functions.run("DeleteAlias", region, functionName, Map.of("Name", aliasName),
                 () -> lambdaService.deleteAlias(region, functionName, aliasName));
-    }
-
-    private void deleteCreatedAlias(String region, String functionName, String aliasName, RuntimeException cause) {
-        try {
-            deleteAlias(region, functionName, aliasName);
-        } catch (RuntimeException cleanup) {
-            LOG.warnv(cleanup, "Could not delete alias {0} of {1} after its provisioned concurrency failed",
-                    aliasName, functionName);
-            cause.addSuppressed(cleanup);
-        }
     }
 
     /**
