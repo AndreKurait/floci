@@ -1721,10 +1721,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         new DbInstanceScalingChanges(null, null, null, null,
                 member ? null : changedBoolean(previous, "MultiAZ", undo),
                 member ? null : changedInteger(previous, "Port", undo)).applyTo(back);
-        if (blankToNull(resolveOptional(previous, "StorageType", undo.engine())) == null) {
-            // The handler sends the Iops of a rollback only with a storage type that has them.
-            back.setIops(live.getIops());
-        }
         if (undo.previouslyDeclared("MaxAllocatedStorage")
                 && blankToNull(resolveOptional(previous, "MaxAllocatedStorage", undo.engine())) == null) {
             back.setMaxAllocatedStorage(live.getAllocatedStorage());

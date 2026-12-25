@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
 import tools.jackson.databind.JsonNode;
@@ -301,10 +302,10 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals(80, onFile.getAllocatedStorage());
     }
 
-    /** A storage type outside of the previous template stays, and what it carries with it. */
+    /** Also when the previous template names no storage type, which is io1 with Iops. */
     @ParameterizedTest
-    @CsvSource({"'\"StorageType\":\"io1\",', 1000", "'', 2000"})
-    void aRollbackPutsTheIopsBackWithTheStorageTypeOfThePreviousTemplate(String storageType, int iops) {
+    @ValueSource(strings = {"\"StorageType\":\"io1\",", ""})
+    void aRollbackPutsBackTheIopsOfThePreviousTemplate(String storageType) {
         String template = "{\"Engine\":\"postgres\"," + storageType + "\"Iops\":%d}";
         onFile.setStorageType("io1");
         onFile.setIops(1000);
@@ -314,7 +315,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(updated));
 
-        assertEquals(iops, onFile.getIops());
+        assertEquals(1000, onFile.getIops());
         assertEquals("io1", onFile.getStorageType());
     }
 
