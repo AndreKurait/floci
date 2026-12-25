@@ -241,6 +241,8 @@ def test_an_update_gives_the_member_associating_its_resource_with_another_and_an
     ("AWS::EC2::Subnet", "ec2:ModifySubnetAttribute", "EnableResourceNameDnsARecordOnLaunch.Value",
      "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord"),
     ("AWS::EC2::VPC", "ec2:ModifyVpcAttribute", "EnableDnsSupport.Value", "EnableDnsSupport"),
+    ("AWS::EC2::NetworkInterface", "ec2:ModifyPublicIpDnsNameOptions", "HostnameType",
+     "PublicIpDnsHostnameTypeSpecification"),
     ("AWS::S3::Bucket", "s3:PutInventoryConfiguration", "InventoryConfiguration.OptionalFields[]",
      "InventoryConfigurations[]/OptionalFields")])
 def test_an_update_gives_the_new_value_of_what_its_requests_name_otherwise(resource_type, action, member, given):

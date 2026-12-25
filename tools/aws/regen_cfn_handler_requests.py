@@ -357,7 +357,9 @@ INTERFACE_ATTRIBUTES = {
     # "Groups": "Changes the security groups for the network interface."
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html",
     "members": {"Groups[]": "GroupSet"},
-    "own": {name: ("ec2:ModifyNetworkInterfaceAttribute",) for name in ("GroupSet", "SourceDestCheck")}}
+    "own": {name: ("ec2:ModifyNetworkInterfaceAttribute",) for name in ("GroupSet", "SourceDestCheck")},
+    # "The public hostname type", which ModifyPublicIpDnsNameOptions takes under a shorter name.
+    "reads": {"HostnameType": "PublicIpDnsHostnameTypeSpecification"}}
 SUBNET_ATTRIBUTES = {
     # "MapPublicIpOnLaunch": "Specify true to indicate that network interfaces attached to instances created in the
     # specified subnet should be assigned a public IPv4 address." CreateSubnet has no such member.

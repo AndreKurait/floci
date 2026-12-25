@@ -12940,6 +12940,9 @@
             "call": "ec2:ModifyPublicIpDnsNameOptions",
             "members": {
               "NetworkInterfaceId": "Id"
+            },
+            "changed": {
+              "HostnameType": "PublicIpDnsHostnameTypeSpecification"
             }
           }
         ],

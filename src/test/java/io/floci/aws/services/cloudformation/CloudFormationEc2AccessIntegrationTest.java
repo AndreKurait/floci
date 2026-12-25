@@ -532,12 +532,15 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
             Instance | ModifyInstanceAttribute | DisableApiTermination | true | false | "DisableApiTermination":%s
             VPC | ModifyVpcAttribute | EnableDnsSupport | true | false | "EnableDnsSupport":%s
             Subnet | ModifySubnetAttribute | PrivateDnsHostnameTypeOnLaunch | ip-name | resource-name | "PrivateDnsNameOptionsOnLaunch":{"HostnameType":"%s"}
+            NetworkInterface | ModifyPublicIpDnsNameOptions | HostnameType | public-ipv4-dns-name | public-dual-stack-dns-name | "PublicIpDnsHostnameTypeSpecification":"%s"
             """)
     void anAttributeGetsOnlyAValueItsCallerMayGiveIt(String type, String action, String attribute, String from,
                                                      String to, String property) {
         String made = switch (type) {
             case "Instance" -> "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\",";
             case "VPC" -> "\"CidrBlock\":\"10.8.0.0/16\",";
+            case "NetworkInterface" -> "\"SubnetId\":\"" + subnet(ec2.createVpc(request ->
+                    request.cidrBlock("10.9.0.0/16")).vpc().vpcId(), "10.9.1.0/24", "us-east-1a") + "\",";
             default -> "\"CidrBlock\":\"10.9.1.0/24\",\"VpcId\":\"" + ec2.createVpc(request ->
                     request.cidrBlock("10.9.0.0/16")).vpc().vpcId() + "\",";
         };
