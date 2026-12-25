@@ -5601,12 +5601,22 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /**
      * Puts the settings {@code prior} holds back on a DB instance, as a CloudFormation rollback does, a setting the
-     * instance did not have included.
+     * instance did not have included. ModifyDBInstance's checks of a parameter and an option group are made here too:
+     * a group can be gone, and an option group is of one engine version, which a rollback does not put back.
      */
     public synchronized DbInstance restoreDbInstanceSettings(String region, String instanceId,
                                                              DbInstanceStoredSettings prior) {
         String effectiveRegion = effectiveRegion(region);
         DbInstance instance = getDbInstance(instanceId, effectiveRegion);
+        if (!Objects.equals(instance.getParameterGroupName(), prior.parameterGroupName())) {
+            validateInstanceParameterGroup(prior.parameterGroupName(), engineName(instance),
+                    instance.getEngineVersion(), effectiveRegion);
+        }
+        if (!Objects.equals(instance.getOptionGroupName(), prior.optionGroupName())) {
+            validateInstanceOptionGroup(prior.optionGroupName(),
+                    instance.getEngine() == null ? null : instance.getEngine().name().toLowerCase(Locale.ROOT),
+                    instance.getEngineVersion(), effectiveRegion);
+        }
         boolean portChanges = !Objects.equals(instance.getRequestedPort(), prior.requestedPort());
         prior.restoreTo(instance);
         if (portChanges) {

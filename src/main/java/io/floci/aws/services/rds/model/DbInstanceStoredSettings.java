@@ -6,8 +6,7 @@ import java.util.List;
 
 /**
  * The settings of a DB instance that ModifyDBInstance changes with no effect on its data, as the instance holds them:
- * a null member is one it does not have. A CloudFormation rollback puts them back as they were, which no request can
- * ask for, as a member a request leaves out keeps its value.
+ * a null member is one it does not have. A CloudFormation rollback leaves the instance with those it is given.
  */
 @RegisterForReflection
 public record DbInstanceStoredSettings(int backupRetentionPeriod,

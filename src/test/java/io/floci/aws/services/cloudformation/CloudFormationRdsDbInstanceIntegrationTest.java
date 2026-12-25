@@ -142,7 +142,10 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshots.getFirst()));
     }
 
-    /** RDS cannot make a storage smaller, so a template that asks for it fails, and a rollback keeps the larger one. */
+    /**
+     * RDS cannot make a storage smaller, so a template that asks for it fails. A rollback keeps the larger one, and the
+     * engine version that it finds.
+     */
     @Test
     void anUpdateChangesTheClassStorageAndVersionAndAFailedOnePutsTheClassBack() {
         String id = output(stack.create(sized("db.t3.micro", 20, "16.3", false)), "DbId");
@@ -156,6 +159,28 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         stack.update(sized("db.t3.small", 25, "16.4", false), "UPDATE_ROLLBACK_COMPLETE");
         assertTrue(failedResourceReason(stack.name()).contains("Invalid storage size"));
         assertSize(id, "db.t3.small", 40, "16.4");
+
+        stack.update(sized("db.t3.medium", 40, "16.5", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSize(id, "db.t3.small", 40, "16.5");
+    }
+
+    /** As AWS's handler, which sends the update the other way round: what the first template leaves out stays. */
+    @Test
+    void aRollbackPutsBackWhatThePreviousTemplateDeclaresAndLeavesTheRest() {
+        String id = output(stack.create(withSettings(", \"CopyTagsToSnapshot\": false", false)), "DbId");
+        List<String> groups = vpcSecurityGroupIds(rds(), id);
+
+        stack.update(withSettings("""
+                , "CopyTagsToSnapshot": true, "EnableIAMDatabaseAuthentication": true, "BackupRetentionPeriod": 6,
+                "MultiAZ": true, "MaxAllocatedStorage": 200, "EnableCloudwatchLogsExports": ["postgresql"],
+                "VPCSecurityGroups": [{"Fn::GetAtt": ["Second", "GroupId"]}]""", true)
+                .replace("password123", "changed-Pw-2"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertSignIn(id, 6, "password123");
+        DBInstance instance = instance(id);
+        assertEquals(List.of(false, true, 100, List.of(), groups), List.of(instance.copyTagsToSnapshot(),
+                instance.multiAZ(), instance.maxAllocatedStorage(), instance.enabledCloudwatchLogsExports(),
+                vpcSecurityGroupIds(rds(), id)));
     }
 
     @Test

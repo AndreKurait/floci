@@ -426,6 +426,15 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
+     * The update to {@code props} the other way round, as its rollback makes it: from {@code props} to the previous
+     * properties, which its {@link #engine} resolves as the previous deployment did.
+     */
+    ProvisionContext reversed(JsonNode props) {
+        return new ProvisionContext(priorEngine, region, accountId, stackName, priorPhysicalId, progress, props, null,
+                delegatedRoleBoundaryArn, engine);
+    }
+
+    /**
      * A copy of this context for a resource that is provisioned as one of {@code resourceType}, which its previous
      * template gives {@code priorProperties} and this one {@code properties}. What the update changes is what differs
      * between the values of those. The engine alone knows that an export or a dynamic reference moved under the same

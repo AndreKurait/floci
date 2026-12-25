@@ -2307,6 +2307,53 @@ class RdsCfnProvisionerTest {
         assertFalse(provisioner.retainsFailedUpdateState(r));
     }
 
+    /** Neither goes to what it was before the update, but to what the previous template declares, or it stays. */
+    @ParameterizedTest
+    @CsvSource({"true, previous-Pw-1, false", "false, current-Pw-2, true"})
+    void aRollbackPutsBackTheSignInToAnInstanceThatThePreviousTemplateDeclares(boolean declared, String password,
+                                                                               boolean iamAuthentication) {
+        DbInstance onFile = instanceOnFile();
+        onFile.setMasterPassword("operator-changed");
+        StackResource r = changeTheSignIn(declared
+                ? "\"MasterUserPassword\":\"previous-Pw-1\",\"EnableIAMDatabaseAuthentication\":false" : "");
+        assertEquals("current-Pw-2", onFile.getMasterPassword());
+        assertTrue(onFile.isIamDatabaseAuthenticationEnabled());
+        assertSavedWithoutPasswords(r);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(password, onFile.getMasterPassword());
+        assertEquals(iamAuthentication, onFile.isIamDatabaseAuthenticationEnabled());
+    }
+
+    /** As for a cluster, a literal password is held in memory alone, so it is not known after a restart. */
+    @Test
+    void aRollbackOfAnInstanceAfterARestartIsIncompleteWithoutTheFormerPassword() {
+        DbInstance onFile = instanceOnFile();
+        StackResource r = changeTheSignIn(
+                "\"MasterUserPassword\":\"previous-Pw-1\",\"EnableIAMDatabaseAuthentication\":false");
+        ObjectNode saved = (ObjectNode) mapper.readTree(r.getAttributes().get(IN_PLACE_ATTR));
+        saved.put("passwordHeld", UUID.randomUUID().toString());
+        r.getAttributes().put(IN_PLACE_ATTR, saved.toString());
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        assertEquals("current-Pw-2", onFile.getMasterPassword());
+        assertFalse(onFile.isIamDatabaseAuthenticationEnabled(), "the rest is back");
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
+    }
+
+    /** An update of {@code mydb}, whose template had {@code previous}, to another password and IAM authentication. */
+    private StackResource changeTheSignIn(String previous) {
+        String template = "{\"DBInstanceIdentifier\":\"mydb\",\"Engine\":\"postgres\"%s}";
+        StackResource r = provisioner.provision("Db", "AWS::RDS::DBInstance", props(template.formatted(
+                        ",\"MasterUserPassword\":\"current-Pw-2\",\"EnableIAMDatabaseAuthentication\":true")), engine(),
+                "us-east-1", "000000000000", "my-stack", "mydb", Map.of("DBInstanceIdentifier", "mydb"), event -> { },
+                props(template.formatted(previous.isEmpty() ? "" : "," + previous)), null, null, engine());
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        return r;
+    }
+
     /** A DB instance {@code mydb} on file that a modify gives another master password and IAM authentication. */
     private DbInstance instanceOnFile() {
         DbInstance onFile = new DbInstance();
@@ -3376,12 +3423,13 @@ class RdsCfnProvisionerTest {
         assertTrue(r.getStatusReason().contains("StorageEncrypted must be true or false"), r.getStatusReason());
     }
 
-    /** Every group the instance had comes back, however many, and an instance that had none gets none. */
+    /** Every group the previous template declares comes back, however many, and none that was set outside of it. */
     @ParameterizedTest
-    @ValueSource(strings = {"sg-first", "sg-first,sg-other", ""})
-    void anUpdateMovesTheInstanceToTheNewGroupsLastAndARollbackPutsTheOldOnesBack(String groupsOnFile) {
-        String[] before = groupsOnFile.isEmpty() ? new String[0] : groupsOnFile.split(",");
-        StackResource r = updateInstance(createInstance(PLAIN, before), SG_SECOND);
+    @ValueSource(strings = {"sg-first", "sg-first,sg-other"})
+    void anUpdateMovesTheInstanceToTheNewGroupsLastAndARollbackPutsTheOldOnesBack(String declared) {
+        String[] before = declared.split(",");
+        StackResource r = updateInstance(createInstance("{\"Engine\":\"postgres\",\"VPCSecurityGroups\":[\""
+                + String.join("\",\"", before) + "\"]}", "sg-outside"), SG_SECOND);
 
         assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
         InOrder order = inOrder(rdsService);
@@ -3393,6 +3441,22 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).setDbInstanceVpcSecurityGroups("us-east-1", r.getPhysicalId(), List.of(before));
         assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    /** As an update that drops the groups does, and as there, the groups stay where the VPC has no default one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sg-default", ""})
+    void aRollbackPutsAnInstanceWhoseTemplateHadNoGroupsOnItsVpcsDefaultGroup(String defaultGroup) {
+        List<String> defaultGroups = defaultGroup.isEmpty() ? List.of() : List.of(defaultGroup);
+        vpcDefaultGroups(defaultGroups);
+        StackResource r = updateInstance(createInstance(PLAIN, "sg-outside"), SG_SECOND);
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService, times(defaultGroups.size())).setDbInstanceVpcSecurityGroups(any(), any(), any());
+        verify(rdsService, times(defaultGroups.size())).setDbInstanceVpcSecurityGroups("us-east-1", r.getPhysicalId(),
+                defaultGroups);
     }
 
     /**
@@ -4585,13 +4649,13 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
-    void aRollbackOfAnUpdateThatAlsoChangedTheEngineVersionPutsTheGroupsBackButIsNotComplete() {
+    void aRollbackOfAnUpdateThatAlsoChangedTheEngineVersionPutsTheGroupsBackAndLeavesTheVersion() {
         // The instance reports the old version when the update starts and the new one once modified.
         StackResource r = updateFromFirstGroup("""
                 {"Engine":"postgres","VPCSecurityGroups":["sg-second"],"EngineVersion":"16.4"}
                 """, created -> when(created.onFile().getEngineVersion()).thenReturn("16.3", "16.4"));
 
-        assertFalse(provisioner.rollbackUpdate(r), "the engine version has no rollback here");
+        assertTrue(provisioner.rollbackUpdate(r), "AWS sends no engine version for a rollback either");
         verify(rdsService).setDbInstanceVpcSecurityGroups("us-east-1", r.getPhysicalId(), List.of("sg-first"));
     }
 

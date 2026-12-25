@@ -2202,7 +2202,8 @@ changed outside the stack stays until the template changes it. The source is AWS
 October 2025, which
 [sends only what the template changes](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L452-L590).
 A changed `DBInstanceClass`, `AllocatedStorage` or `EngineVersion` is applied at once. A smaller storage fails the
-update, and a rollback keeps the larger one, as on AWS.
+update. A rollback keeps the larger storage and the newer engine version, as AWS's handler sends neither, and is
+complete.
 
 ### Managed passwords under IAM enforcement
 
@@ -2235,8 +2236,8 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
 
 An update sends the ones the template changed, as AWS's handler does, and applies them at once. One the template drops
 keeps its value, with two exceptions: dropping `MaxAllocatedStorage` sets the limit to the storage the instance has,
-which turns storage autoscaling off, and dropping log types stops their export. A failed update puts the changed ones
-back.
+which turns storage autoscaling off, and dropping log types stops their export. A rollback is the same update from the
+failed template to the previous one, as [below](#rds-db-instance-security-groups-and-encryption).
 
 - A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it.
 - With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs
@@ -2360,11 +2361,18 @@ create-only.
   standalone instance is put on its VPC's default security group, as AWS's handler does; a cluster
   member, or an instance whose VPC has no default group, keeps its groups. While the template never
   declares groups, groups set outside the stack are kept.
-- A failed update puts the groups back, with the instance class, settings, master password, IAM authentication,
-  tags, `AssociatedRoles` and backup replication, also when it was the instance's own update that failed after a part of
-  it. A change to the engine version or subnet group, or the promotion of a read replica, is still reported as not
-  rolled back. So is a password that a restart of Floci since the update leaves unknown, unless the previous template
-  gave it as a dynamic reference.
+- A rollback puts back what the failed update changed and the previous template declares: the groups, instance class,
+  settings, master password and IAM authentication. What only the failed template declared stays on the instance, IAM
+  authentication and a password included, as AWS's handler
+  [sends nothing](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L452-L590)
+  for it. The exceptions are groups, for which the instance goes to its VPC's default group, `MaxAllocatedStorage`,
+  whose limit goes to the storage the instance has, and log types, whose export stops. The tags, `AssociatedRoles` and
+  backup replication go back to what they were before the update. All of it is so too when the instance's own update
+  failed after a part of it.
+- A changed subnet group or the promotion of a read replica is not put back, and the stack ends in
+  `UPDATE_ROLLBACK_FAILED`. So it does when a restart of Floci since the update leaves the previous password unknown,
+  unless the previous template gave it as a dynamic reference, and when RDS refuses the parameter or option group of the
+  previous template, such as an option group of an engine version before the one that the instance keeps.
 - A failed update of a kept `AWS::RDS::DBCluster` puts back what the update changed in place, as AWS
   sends the previous template's declared values on rollback: the master password, IAM authentication,
   backup and maintenance windows and `DeletionProtection` when that template declared them,

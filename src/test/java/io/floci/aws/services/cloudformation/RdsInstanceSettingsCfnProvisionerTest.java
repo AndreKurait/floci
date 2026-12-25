@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,8 +49,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * The backup, storage, monitoring and placement settings of {@code AWS::RDS::DBInstance}: a create sends what the
- * template declares, an update what it changed, and a failed update puts back what the instance had. An instance whose
- * template names a source of its data is created from that and then given the settings.
+ * template declares, an update what it changed, and a rollback the same with the two templates swapped. An instance
+ * whose template names a source of its data is created from that and then given the settings.
  */
 class RdsInstanceSettingsCfnProvisionerTest {
 
@@ -64,6 +65,26 @@ class RdsInstanceSettingsCfnProvisionerTest {
              "LicenseModel":"postgresql-license","Iops":12000,"StorageThroughput":500,
              "DatabaseInsightsMode":"standard","AvailabilityZone":"us-east-1b","MultiAZ":true,
              "OptionGroupName":"options","AutoMinorVersionUpgrade":false,"Port":6000}""".formatted(ROLE);
+    private static final String PLAIN = """
+            {"Engine":"postgres","AllocatedStorage":50,"AvailabilityZone":"us-east-1b"}""";
+    /** {@link #SETTINGS} with the ones that go to RDS by themselves. */
+    private static final String ALL_SETTINGS = SETTINGS.replace("\"Port\":6000", """
+            "Port":6000,"DeletionProtection":true,"PubliclyAccessible":true,"PromotionTier":3,"NetworkType":"DUAL",
+            "DBParameterGroupName":"params","CACertificateIdentifier":"rds-ca-rsa4096-g1",
+            "PerformanceInsightsKMSKeyId":"alias/one\"""");
+    /** Another value for each of {@link #ALL_SETTINGS}. */
+    private static final String OTHER_SETTINGS = """
+            {"Engine":"postgres","AllocatedStorage":50,"BackupRetentionPeriod":14,
+             "PreferredBackupWindow":"05:00-06:00","PreferredMaintenanceWindow":"mon:07:00-mon:08:00",
+             "CopyTagsToSnapshot":false,"MonitoringInterval":15,"MonitoringRoleArn":"%s-2",
+             "EnablePerformanceInsights":false,"PerformanceInsightsRetentionPeriod":62,
+             "EngineLifecycleSupport":"open-source-rds-extended-support",
+             "EnableCloudwatchLogsExports":["postgresql"],"MaxAllocatedStorage":300,"StorageType":"io2",
+             "LicenseModel":"bring-your-own-license","Iops":2000,"DatabaseInsightsMode":"advanced",
+             "AvailabilityZone":"us-east-1b","MultiAZ":false,"OptionGroupName":"others",
+             "AutoMinorVersionUpgrade":true,"Port":6001,"DeletionProtection":false,"PubliclyAccessible":false,
+             "PromotionTier":5,"NetworkType":"IPV4","DBParameterGroupName":"others",
+             "CACertificateIdentifier":"rds-ca-ecc384-g1","PerformanceInsightsKMSKeyId":"alias/two"}""".formatted(ROLE);
 
     private static final String ARN = "arn:aws:rds:us-east-1:000000000000:db:db";
     private static final String START = "startDbInstanceAutomatedBackupsReplication";
@@ -247,26 +268,119 @@ class RdsInstanceSettingsCfnProvisionerTest {
     }
 
     @Test
-    void aRollbackPutsBackTheSettingsTheInstanceHad() {
-        String before = "{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":3}";
-        StackResource created = create(before);
-        onFile.setBackupRetentionPeriod(3);
-        onFile.setMultiAz(false);
-        DbInstanceStoredSettings prior = DbInstanceStoredSettings.of(onFile);
-        when(rds.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class),
-                any(), any(), any(), any())).thenAnswer(call -> {
-                    onFile.setBackupRetentionPeriod(9);
-                    onFile.setMultiAz(true);
-                    onFile.setMonitoringRoleArn(ROLE);
-                    return onFile;
-                });
-        StackResource updated = update(created, before, """
-                {"Engine":"postgres","BackupRetentionPeriod":9,"MultiAZ":true,"MonitoringInterval":60,
-                 "MonitoringRoleArn":"%s"}""".formatted(ROLE));
+    void aRollbackPutsBackEverySettingThePreviousTemplateDeclares() {
+        StackResource created = createThatFollowsItsUpdates();
+        update(created, PLAIN, ALL_SETTINGS);
+        DbInstanceStoredSettings first = DbInstanceStoredSettings.of(onFile);
+
+        StackResource updated = update(created, ALL_SETTINGS, OTHER_SETTINGS);
+        JsonNode second = mapper.valueToTree(DbInstanceStoredSettings.of(onFile));
+        mapper.<JsonNode>valueToTree(first).properties().forEach(setting ->
+                assertNotEquals(setting.getValue(), second.get(setting.getKey()), setting.getKey()));
 
         assertTrue(provisioner.rollbackUpdate(updated), "the settings were all the update changed");
 
-        verify(rds).restoreDbInstanceSettings("us-east-1", created.getPhysicalId(), prior);
+        assertEquals(first, DbInstanceStoredSettings.of(onFile));
+    }
+
+    /** AWS's handler sends nothing for them, but turns the log types off and sets the limit to the storage there is. */
+    @Test
+    void aRollbackLeavesTheSettingsThePreviousTemplateDoesNotDeclareButTheLogTypesAndTheStorageLimit() {
+        StackResource created = createThatFollowsItsUpdates();
+        StackResource updated = update(created, PLAIN,
+                ALL_SETTINGS.replace("\"AllocatedStorage\":50", "\"AllocatedStorage\":80"));
+        DbInstance expected = new DbInstance();
+        DbInstanceStoredSettings.of(onFile).restoreTo(expected);
+        assertEquals(200, expected.getMaxAllocatedStorage());
+        expected.setMaxAllocatedStorage(80);
+        expected.setEnabledCloudwatchLogsExports(List.of());
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(DbInstanceStoredSettings.of(expected), DbInstanceStoredSettings.of(onFile));
+        assertEquals(80, onFile.getAllocatedStorage());
+    }
+
+    /** A storage type outside of the previous template stays, and what it carries with it. */
+    @ParameterizedTest
+    @CsvSource({"'\"StorageType\":\"io1\",', 1000", "'', 2000"})
+    void aRollbackPutsTheIopsBackWithTheStorageTypeOfThePreviousTemplate(String storageType, int iops) {
+        String template = "{\"Engine\":\"postgres\"," + storageType + "\"Iops\":%d}";
+        onFile.setStorageType("io1");
+        onFile.setIops(1000);
+        StackResource updated = update(createThatFollowsItsUpdates(), template.formatted(1000),
+                template.formatted(2000));
+        assertEquals(2000, onFile.getIops());
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(iops, onFile.getIops());
+        assertEquals("io1", onFile.getStorageType());
+    }
+
+    @Test
+    void aRollbackThatMovesOneWindowIntoTheWayOfTheOtherPutsThatBackToo() {
+        String backupWindow = "{\"Engine\":\"postgres\",\"PreferredBackupWindow\":\"%s\"%s}";
+        onFile.setPreferredBackupWindow("03:00-04:00");
+        onFile.setPreferredMaintenanceWindow("mon:05:00-mon:06:00");
+        StackResource updated = update(createThatFollowsItsUpdates(), backupWindow.formatted("03:00-04:00", ""),
+                backupWindow.formatted("05:00-06:00", ",\"PreferredMaintenanceWindow\":\"mon:03:00-mon:04:00\""));
+        assertEquals("mon:03:00-mon:04:00", onFile.getPreferredMaintenanceWindow());
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals("03:00-04:00", onFile.getPreferredBackupWindow());
+        assertEquals("mon:05:00-mon:06:00", onFile.getPreferredMaintenanceWindow());
+    }
+
+    /** What the cluster decides for its members no update of a member changes, so no rollback does. */
+    @Test
+    void aRollbackLeavesAClusterMemberWhatItsClusterDecides() {
+        String member = "{\"Engine\":\"aurora-postgresql\",\"DBClusterIdentifier\":\"cluster\",\"MultiAZ\":%s,"
+                + "\"Port\":%d,\"StorageType\":\"%s\",\"MasterUserPassword\":\"password%d\"}";
+        onFile.setDbClusterIdentifier("cluster");
+        onFile.setMasterPassword("of-the-cluster");
+        String before = member.formatted(true, 5433, "aurora", 1);
+        StackResource updated = update(create(before), before, member.formatted(false, 5432, "aurora-iopt1", 2));
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(1, arguments("modifyDbInstance").size(), "the update's own");
+        assertEquals(List.of(), arguments("restoreDbInstanceSettings"));
+    }
+
+    /** An instance of {@link #PLAIN} that RdsService gives the settings it is asked for. */
+    private StackResource createThatFollowsItsUpdates() {
+        when(rds.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class),
+                any(), any(), any(), any())).thenAnswer(call -> {
+                    call.<DbInstanceSettings>getArgument(8).applyTo(onFile);
+                    call.<DbInstanceScalingChanges>getArgument(10).applyTo(onFile);
+                    ifSent(call.getArgument(5), onFile::setOptionGroupName);
+                    ifSent(call.getArgument(7), onFile::setAutoMinorVersionUpgrade);
+                    ifSent(call.getArgument(9), onFile::setPubliclyAccessible);
+                    ifSent(call.getArgument(11), onFile::setDeletionProtection);
+                    ifSent(call.getArgument(12), onFile::setParameterGroupName);
+                    return onFile;
+                });
+        when(rds.setInstancePromotionTier(any(), any(), anyInt())).thenAnswer(call -> {
+            onFile.setPromotionTier(call.<Integer>getArgument(2));
+            return onFile;
+        });
+        when(rds.setInstanceNetworkType(any(), any(), any())).thenAnswer(call -> {
+            onFile.setNetworkType(call.getArgument(2));
+            return onFile;
+        });
+        when(rds.restoreDbInstanceSettings(any(), any(), any())).thenAnswer(call -> {
+            call.<DbInstanceStoredSettings>getArgument(2).restoreTo(onFile);
+            return onFile;
+        });
+        return create(PLAIN);
+    }
+
+    private static <T> void ifSent(T value, Consumer<T> setter) {
+        if (value != null) {
+            setter.accept(value);
+        }
     }
 
     /** In the order AWS's handler looks at them: a point in time, the source of a replica, a snapshot. */

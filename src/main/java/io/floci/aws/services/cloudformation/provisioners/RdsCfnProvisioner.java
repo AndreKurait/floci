@@ -50,6 +50,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -528,8 +529,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * record the update was in place: the settings, roles and VPC security groups of a cluster or an
      * instance are put back from its snapshot. A role that cannot be put back fails the rollback and
      * keeps the record, so a retry tries again. The tags an in-place update changed are put back
-     * first, whichever type it kept. An instance's engine version, subnet group and place as a read
-     * replica are not put back, so the engine reports such an update as not rolled back.
+     * first, whichever type it kept. An instance keeps its storage and engine version, as CloudFormation
+     * sends neither for a rollback. Its subnet group and place as a read replica are not put back either,
+     * and the engine reports such an update as not rolled back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -1102,9 +1104,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException failure) {
             DbInstance live = sameNameExistingResource(id, id, name -> rdsService.getDbInstance(name, region));
             if (live != null) {
-                DbInstanceInPlaceState now = DbInstanceInPlaceState.of(live);
-                boolean regrouped = !Set.copyOf(before.vpcSecurityGroups()).equals(Set.copyOf(now.vpcSecurityGroups()));
-                recordInPlaceUpdate(r, before, now, regrouped, true, ctx);
+                recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, ctx);
             }
             throw failure;
         }
@@ -1338,7 +1338,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (backupReplicationChanges(props, ctx)) {
                 changeBackupReplication(r, instance, replication, ctx);
             }
-            reconcileInstanceSecurityGroups(r, instance, desiredGroups, stateBefore, ctx);
+            reconcileInstanceSecurityGroups(r, props, instance, desiredGroups, stateBefore, ctx);
         }
         DB_INSTANCE_STORAGE_ENCRYPTED.record(r, ctx, attributesBefore, encryptionRecord);
         DB_INSTANCE_KMS_KEY_ID.record(r, ctx, attributesBefore, kmsKeyIdRecord);
@@ -1612,45 +1612,52 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * Brings a kept instance's VPC security groups to {@code desired}, the last change of the update, once the resource
      * has what undoing all of it takes.
      */
-    private void reconcileInstanceSecurityGroups(StackResource r, DbInstance instance, List<String> desired,
-                                                 DbInstanceInPlaceState stateBefore, ProvisionContext ctx) {
+    private void reconcileInstanceSecurityGroups(StackResource r, JsonNode props, DbInstance instance,
+                                                 List<String> desired, DbInstanceInPlaceState stateBefore,
+                                                 ProvisionContext ctx) {
         boolean groupsChange = desired != null
                 && !Set.copyOf(desired).equals(Set.copyOf(stateBefore.vpcSecurityGroups()));
-        recordInPlaceUpdate(r, stateBefore, DbInstanceInPlaceState.of(instance), groupsChange, false, ctx);
+        recordInPlaceUpdate(r, props, stateBefore, instance,
+                groupsChange ? desired : stateBefore.vpcSecurityGroups(), false, ctx);
         if (groupsChange) {
             rdsService.setDbInstanceVpcSecurityGroups(ctx.region(), instance.getDbInstanceIdentifier(), desired);
         }
     }
 
     /**
-     * Saves for {@link #rollbackUpdate} what of {@code before} the update changed, and whether it changed anything that
-     * is not put back. The groups of an instance that the update moved to another VPC are left out: a rollback does not
-     * move it back, and the old VPC's groups cannot go on it in the new one. A failed update that changed nothing
-     * leaves no record, so its rollback asks for nothing.
+     * Saves for {@link #rollbackUpdate} what it puts back on the instance, {@code live} with {@code groups} after the
+     * update, and whether the update changed anything that is not put back. The groups of an instance that the update
+     * moved to another VPC are left out: a rollback does not move it back, and the old VPC's groups cannot go on it in
+     * the new one. A failed update with nothing to put back leaves no record, so its rollback asks for nothing.
      */
-    private void recordInPlaceUpdate(StackResource r, DbInstanceInPlaceState before, DbInstanceInPlaceState now,
-                                     boolean regrouped, boolean failed, ProvisionContext ctx) {
+    private void recordInPlaceUpdate(StackResource r, JsonNode props, DbInstanceInPlaceState before, DbInstance live,
+                                     List<String> groups, boolean failed, ProvisionContext ctx) {
+        DbInstanceInPlaceState now = DbInstanceInPlaceState.of(live);
+        // Without the previous template, all goes back to what it was.
+        DbInstanceInPlaceState back = ctx.priorProperties() == null || failed && before.sameSettingsAs(now)
+                ? before : afterRollback(r, props, before, live, groups, ctx);
         ObjectNode saved = MAPPER.createObjectNode();
         JsonNode replication = inPlaceRecord(r).path("backupReplication");
         if (replication.isObject()) {
             saved.set("backupReplication", replication);
         }
         dropInPlaceRecord(r);
-        if (regrouped && Objects.equals(before.vpcId(), now.vpcId())) {
-            ArrayNode groups = saved.putArray("vpcSecurityGroups");
-            before.vpcSecurityGroups().forEach(groups::add);
+        if (!Set.copyOf(back.vpcSecurityGroups()).equals(Set.copyOf(groups))
+                && Objects.equals(before.vpcId(), now.vpcId())) {
+            ArrayNode groupsBack = saved.putArray("vpcSecurityGroups");
+            back.vpcSecurityGroups().forEach(groupsBack::add);
         }
-        if (!Objects.equals(before.instanceClass(), now.instanceClass())) {
-            saved.put("instanceClass", before.instanceClass());
+        if (!Objects.equals(back.instanceClass(), now.instanceClass())) {
+            saved.put("instanceClass", back.instanceClass());
         }
-        if (!before.settings().equals(now.settings())) {
-            saved.set("instanceSettings", MAPPER.valueToTree(before.settings()));
+        if (!back.settings().equals(now.settings())) {
+            saved.set("instanceSettings", MAPPER.valueToTree(back.settings()));
         }
-        if (before.iamAuthentication() != now.iamAuthentication()) {
-            saved.put("iamAuthentication", before.iamAuthentication());
+        if (back.iamAuthentication() != now.iamAuthentication()) {
+            saved.put("iamAuthentication", back.iamAuthentication());
         }
-        if (before.masterPassword() != null && !before.masterPassword().equals(now.masterPassword())) {
-            holdPassword(saved, before.masterPassword(), previousPasswordReference(ctx));
+        if (back.masterPassword() != null && !back.masterPassword().equals(now.masterPassword())) {
+            holdPassword(saved, back.masterPassword(), previousPasswordReference(ctx));
         }
         putRoles(saved, "rolesAdded", rolesWithout(now.roles(), before.roles()));
         putRoles(saved, "rolesRemoved", rolesWithout(before.roles(), now.roles()));
@@ -1660,6 +1667,87 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         saved.put("region", ctx.region()).put("otherChanges", otherChanges);
         r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
+    }
+
+    /**
+     * What the rollback leaves the instance with, which is {@code live} with {@code groups} after the update. AWS's
+     * handler makes the same update the other way round: what the previous template declares and this one changed goes
+     * back to its value there, and what that template leaves out stays as the update set it. But the log types this one
+     * added are turned off, a storage limit it added goes to the storage there is, and groups it added to the VPC's
+     * default group:
+     * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L452-L590
+     */
+    private DbInstanceInPlaceState afterRollback(StackResource r, JsonNode props, DbInstanceInPlaceState before,
+                                                 DbInstance live, List<String> groups, ProvisionContext ctx) {
+        JsonNode previous = ctx.priorProperties();
+        ProvisionContext undo = ctx.reversed(props);
+        CloudFormationTemplateEngine engine = undo.engine();
+        DbInstanceInPlaceState now = DbInstanceInPlaceState.of(live);
+        boolean member = blankToNull(live.getDbClusterIdentifier()) != null;
+        String instanceClass = changedValue(previous, "DBInstanceClass", undo);
+        Boolean iamAuthentication = ctx.leaves(r.getResourceType(), props, "EnableIAMDatabaseAuthentication")
+                ? null : parseOptionalStrictBoolProp(previous, "EnableIAMDatabaseAuthentication", engine);
+        String password = now.masterPassword();
+        if (!member && ctx.previouslyDeclared("MasterUserPassword")
+                && !ctx.leaves(r.getResourceType(), props, "MasterUserPassword")) {
+            String declared = previousPassword(previous, engine, ctx.region());
+            password = declared != null ? declared : before.masterPassword();
+        }
+        List<String> groupsBack = null;
+        List<String> declaredGroups = resolveStringList(previous, "VPCSecurityGroups", engine);
+        if (!member && !Set.copyOf(declaredGroups)
+                .equals(Set.copyOf(resolveStringList(props, "VPCSecurityGroups", ctx.engine())))) {
+            groupsBack = desiredVpcSecurityGroups(declaredGroups, null, live.getDbInstanceIdentifier(), null, undo);
+        }
+        return new DbInstanceInPlaceState(instanceClass != null ? instanceClass : now.instanceClass(), password,
+                iamAuthentication != null ? iamAuthentication : now.iamAuthentication(), now.subnetGroup(),
+                now.replicaSource(), now.vpcId(), now.roles(), groupsBack != null ? groupsBack : groups,
+                settingsAfterRollback(previous, undo, before.settings(), live, member));
+    }
+
+    /** The settings of {@link #afterRollback}: those of {@code live} with the changes that {@code undo} makes. */
+    private DbInstanceStoredSettings settingsAfterRollback(JsonNode previous, ProvisionContext undo,
+                                                           DbInstanceStoredSettings before, DbInstance live,
+                                                           boolean member) {
+        DbInstance back = new DbInstance();
+        DbInstanceStoredSettings.of(live).restoreTo(back);
+        DbInstanceSettings changes = changedInstanceSettings(previous, undo, live)
+                .withCaCertificateIdentifier(changedValue(previous, "CACertificateIdentifier", undo))
+                // the instance has the ARN of the key, which a template may name otherwise
+                .withPerformanceInsightsKmsKeyId(changedValue(previous, "PerformanceInsightsKMSKeyId", undo) == null
+                        ? null : before.performanceInsightsKmsKeyId());
+        // A cluster places its members, and has their storage and port.
+        (member ? changes.withStorageType(null) : changes).applyTo(back);
+        new DbInstanceScalingChanges(null, null, null, null,
+                member ? null : changedBoolean(previous, "MultiAZ", undo),
+                member ? null : changedInteger(previous, "Port", undo)).applyTo(back);
+        if (blankToNull(resolveOptional(previous, "StorageType", undo.engine())) == null) {
+            // The handler sends the Iops of a rollback only with a storage type that has them.
+            back.setIops(live.getIops());
+        }
+        if (undo.previouslyDeclared("MaxAllocatedStorage")
+                && blankToNull(resolveOptional(previous, "MaxAllocatedStorage", undo.engine())) == null) {
+            back.setMaxAllocatedStorage(live.getAllocatedStorage());
+        }
+        if (DbClusterInPlaceState.overlap(back.getPreferredBackupWindow(), back.getPreferredMaintenanceWindow())) {
+            // A declared window goes back, and with it the other one that the update moved into its way.
+            back.setPreferredBackupWindow(before.preferredBackupWindow());
+            back.setPreferredMaintenanceWindow(before.preferredMaintenanceWindow());
+        }
+        setIfChanged(changedBoolean(previous, "AutoMinorVersionUpgrade", undo), back::setAutoMinorVersionUpgrade);
+        setIfChanged(changedBoolean(previous, "DeletionProtection", undo), back::setDeletionProtection);
+        setIfChanged(changedBoolean(previous, "PubliclyAccessible", undo), back::setPubliclyAccessible);
+        setIfChanged(changedInteger(previous, "PromotionTier", undo), back::setPromotionTier);
+        setIfChanged(changedValue(previous, "NetworkType", undo), back::setNetworkType);
+        setIfChanged(changedValue(previous, "OptionGroupName", undo), back::setOptionGroupName);
+        setIfChanged(changedValue(previous, "DBParameterGroupName", undo), back::setParameterGroupName);
+        return DbInstanceStoredSettings.of(back);
+    }
+
+    private static <T> void setIfChanged(T value, Consumer<T> setter) {
+        if (value != null) {
+            setter.accept(value);
+        }
     }
 
     private static List<DbRoleAssociation> rolesWithout(List<DbRoleAssociation> roles, List<DbRoleAssociation> others) {
@@ -1677,28 +1765,34 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * What an update that keeps a DB instance can change on it: the settings it hands
      * {@code modifyDbInstance}, the roles, and the VPC security groups, copied so the instance's later
-     * changes do not reach them. Storage cannot become smaller again, so CloudFormation leaves it as it is on a
-     * rollback.
+     * changes do not reach them. The storage and the engine version are not among them, as CloudFormation leaves both
+     * as they are on a rollback.
      */
-    private record DbInstanceInPlaceState(String instanceClass, String engineVersion, String masterPassword,
+    private record DbInstanceInPlaceState(String instanceClass, String masterPassword,
                                           boolean iamAuthentication, String subnetGroup, String replicaSource,
                                           String vpcId, List<DbRoleAssociation> roles,
                                           List<String> vpcSecurityGroups,
                                           DbInstanceStoredSettings settings) {
 
         static DbInstanceInPlaceState of(DbInstance instance) {
-            return new DbInstanceInPlaceState(instance.getDbInstanceClass(), instance.getEngineVersion(),
-                    instance.getMasterPassword(),
+            return new DbInstanceInPlaceState(instance.getDbInstanceClass(), instance.getMasterPassword(),
                     instance.isIamDatabaseAuthenticationEnabled(), instance.getDbSubnetGroupName(),
                     instance.getReadReplicaSourceDbInstanceIdentifier(), instance.getVpcId(),
                     List.copyOf(instance.getAssociatedRoles()), List.copyOf(instance.getVpcSecurityGroupIds()),
                     DbInstanceStoredSettings.of(instance));
         }
 
+        /** Whether {@code other} is the same in all that {@code modifyDbInstance} changes. */
+        boolean sameSettingsAs(DbInstanceInPlaceState other) {
+            return Objects.equals(instanceClass, other.instanceClass)
+                    && Objects.equals(masterPassword, other.masterPassword)
+                    && iamAuthentication == other.iamAuthentication
+                    && vpcSecurityGroups.equals(other.vpcSecurityGroups) && settings.equals(other.settings);
+        }
+
         /** Whether {@code other} is the same in all that has no rollback here. */
         boolean sameInWhatStaysAs(DbInstanceInPlaceState other) {
-            return Objects.equals(engineVersion, other.engineVersion)
-                    && Objects.equals(subnetGroup, other.subnetGroup)
+            return Objects.equals(subnetGroup, other.subnetGroup)
                     && Objects.equals(replicaSource, other.replicaSource);
         }
 
