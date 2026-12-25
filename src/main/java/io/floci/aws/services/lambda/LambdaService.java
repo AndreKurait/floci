@@ -4057,6 +4057,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 .anyMatch(fn -> namesSubnet(fn, subnetId));
     }
 
+    /**
+     * Whether a function of another account, or a version of one, names the subnet: a subnet shared with that
+     * account through RAM holds the function's interface in the owner's subnet, so the owner's DeleteSubnet is
+     * refused while it exists, also after the share ended.
+     */
+    @Override
+    public boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId) {
+        String caller = regionResolver.getAccountId();
+        return functionStore.listAll().stream()
+                .filter(fn -> region.equals(AwsArnUtils.regionOrDefault(fn.getFunctionArn(), "")))
+                .filter(fn -> !caller.equals(ownerAccount(fn)))
+                .anyMatch(fn -> namesSubnet(fn, subnetId));
+    }
+
     /** Whether a function of the caller's account, or a version of one, is configured in the VPC. */
     @Override
     public boolean hasVpcDependency(String region, String vpcId) {
@@ -4117,7 +4131,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (ec2Service == null) {
             throw new IllegalStateException("Lambda VPC configuration requires EC2");
         }
-        List<Subnet> subnets = ec2Service.describeSubnets(region, subnetIds, Map.of());
+        List<Subnet> subnets = ec2Service.describeSubnetsForNewResources(region, subnetIds);
         if (!Set.copyOf(subnetIds).equals(
                 subnets.stream().map(Subnet::getSubnetId).collect(Collectors.toSet()))) {
             throw new AwsException("InvalidParameterValueException",

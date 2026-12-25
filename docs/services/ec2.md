@@ -1617,19 +1617,21 @@ A subnet of a default VPC is never shared.
   no group fails with `InvalidParameterException`, as the group lookup fails), and so does a Route 53 Resolver
   endpoint. Floci's tests cover the task only. An interface a service makes for itself under its own allocation
   token, for a Classic Load Balancer or a SageMaker notebook, takes the account's own subnets only.
-- **Load balancers:** an ELBv2 load balancer (`CreateLoadBalancer`, `SetSubnets`) takes a shared subnet. The load
-  balancer belongs to the participant, and so do the interfaces Floci makes for it when VPC networks are enabled,
-  through the call above and with the same address rules. Its security groups are the participant's own in that VPC, as
-  for an instance: the owner's groups and the VPC's default group are refused as invalid
-  (`InvalidConfigurationRequest`). A load balancer in a shared subnet takes no IPv6 address and no private address a
-  request names for it (`InvalidConfigurationRequest`), because the subnet's addresses belong to its owner. A subnet
-  that is not shared with the account is `SubnetNotFound`. The owner's `DeleteSubnet` fails with `DependencyViolation`
-  while a load balancer of a participant names the subnet, also once the share has ended; this answer is inferred
-  from the AWS documentation and not confirmed against AWS. When the share ends the load balancer keeps working
-  and can be changed in other ways, and a new one, or a call that names the subnet again, is refused as for a subnet
-  that does not exist. With VPC networks enabled a load balancer with no security group cannot make its interface in a
-  shared subnet and ends in the state `failed`; this follows the interface call and is not run in Floci's tests, which
-  have no Docker.
+- **Lambda functions and load balancers:** a function with a `VpcConfig` (`CreateFunction`,
+  `UpdateFunctionConfiguration`) and an ELBv2 load balancer (`CreateLoadBalancer`, `SetSubnets`) take a shared subnet.
+  The function or load balancer belongs to the participant, and so do the interfaces Floci makes for it, through the
+  call above and with the same address rules. The security groups are the participant's own in that VPC, as for an
+  instance: the owner's groups and the VPC's default group are refused, as a group that does not exist for a function
+  (`InvalidParameterValueException`) and as invalid for a load balancer (`InvalidConfigurationRequest`). A load
+  balancer in a shared subnet takes no IPv6 address and no private address a request names for it
+  (`InvalidConfigurationRequest`), because the subnet's addresses belong to its owner. A subnet that is not shared with
+  the account is `SubnetNotFound` for a load balancer and "One or more subnet IDs in VpcConfig do not exist" for a
+  function. The owner's `DeleteSubnet` fails with `DependencyViolation` while a function or load balancer of a
+  participant names the subnet, also once the share has ended; this answer is inferred from the AWS documentation and
+  not confirmed against AWS. When the share ends the function and the load balancer keep working and can be changed in
+  other ways, and a new one, or a call that names the subnet again, is refused as for a subnet that does not exist.
+  With VPC networks enabled a load balancer with no security group cannot make its interface in a shared subnet and
+  ends in the state `failed`; this follows the interface call and is not run in Floci's tests, which have no Docker.
 - **Owner:** the owner cannot delete the subnet or the VPC while a participant holds a network interface or a group in
   them, with `DependencyViolation`, and this also holds once the share has ended: what a participant launched keeps
   running.
@@ -1640,10 +1642,9 @@ A subnet of a default VPC is never shared.
 - **Not done yet:** the owner describing a participant's interfaces and groups, a route table, network ACL and
   prefix list in or of a shared VPC; a container started for an instance is not attached to the owner's Docker
   network, and with security groups enforced it does not start, and the same holds, by reading the code and not by a
-  run, for a participant's load balancer when VPC networks are enabled (it ends `failed`); automatic IPv6 addresses in
-  a shared subnet; fleets, EFS, EKS, Client VPN and the other services that take subnets by id take the account's own
-  subnets only. A Lambda function names the account's own subnets only too: a subnet shared with the account is
-  refused as one that does not exist (`InvalidParameterValueException`), and nothing is made.
+  run, for a participant's Lambda function and load balancer when VPC networks are enabled (an invoke of the function
+  fails, the load balancer ends `failed`); automatic IPv6 addresses in a shared subnet; fleets, EFS, EKS, Client VPN
+  and the other services that take subnets by id take the account's own subnets only.
 
 ### Security Groups
 

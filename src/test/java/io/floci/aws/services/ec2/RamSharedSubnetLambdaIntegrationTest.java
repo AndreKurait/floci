@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.FunctionCode;
 import software.amazon.awssdk.services.lambda.model.Runtime;
 import software.amazon.awssdk.services.lambda.model.VpcConfig;
+import software.amazon.awssdk.services.lambda.model.VpcConfigResponse;
 
 import java.util.List;
 
@@ -21,9 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A Lambda function names the subnet that another member of the organization shares through AWS RAM. Lambda does not
- * take a shared subnet yet: it answers as for a subnet that is not there, and makes no network interface in the
- * owner's subnet. The owner is not refused for its own subnet, so it is the share that is not taken, not the request.
+ * A Lambda function that a member of the organization makes in a subnet that another member shares with it through AWS
+ * RAM. It goes in the owner's subnet and VPC, takes the member's own security groups of that VPC and not the owner's,
+ * and pins the subnet against the owner's DeleteSubnet while it exists, also once the share has ended. A subnet that is
+ * not shared, and a subnet whose share has ended, take no new function.
  */
 @QuarkusTest
 class RamSharedSubnetLambdaIntegrationTest extends RamSharedSubnetFixture {
@@ -42,22 +44,74 @@ class RamSharedSubnetLambdaIntegrationTest extends RamSharedSubnetFixture {
     }
 
     @Test
-    void aFunctionOfAMemberIsNotPutInASubnetSharedWithIt() {
+    void aMemberPutsAFunctionInASubnetSharedWithItAndNamesItsOwnGroupOfTheVpc() {
         Network network = network("10.97", false);
         share(network);
         String group = group(memberEc2, network.vpc());
         String ownersGroup = group(ownerEc2, network.vpc());
 
+        String function = createFunction(memberLambda, member, network.shared(), group);
+
+        VpcConfigResponse vpcConfig = memberLambda.getFunctionConfiguration(request -> request.functionName(function))
+                .vpcConfig();
+        assertEquals(List.of(network.shared()), vpcConfig.subnetIds());
+        assertEquals(List.of(group), vpcConfig.securityGroupIds());
+        assertEquals(network.vpc(), vpcConfig.vpcId());
+        assertEquals(0, ownerLambda.listFunctions().functions().size());
+
         AwsServiceException refused = assertAwsError("InvalidParameterValueException", 400,
-                () -> createFunction(memberLambda, member, network.shared(), group));
+                () -> createFunction(memberLambda, member, network.shared(), ownersGroup));
+        assertTrue(refused.getMessage().contains("One or more security group IDs in VpcConfig do not exist"),
+                refused.getMessage());
+        assertEquals(1, memberLambda.listFunctions().functions().size());
+    }
+
+    @Test
+    void aSubnetThatIsNotSharedTakesNoFunctionOfAMember() {
+        Network network = network("10.96", false);
+        share(network);
+        String group = group(memberEc2, network.vpc());
+
+        AwsServiceException refused = assertAwsError("InvalidParameterValueException", 400,
+                () -> createFunction(memberLambda, member, network.unshared(), group));
         assertTrue(refused.getMessage().contains("One or more subnet IDs in VpcConfig do not exist"),
                 refused.getMessage());
-        assertEquals(0, memberLambda.listFunctions().functions().size());
 
-        String owned = createFunction(ownerLambda, OWNER, network.shared(), ownersGroup);
-        assertEquals(List.of(network.shared()), ownerLambda.getFunctionConfiguration(request -> request
-                .functionName(owned)).vpcConfig().subnetIds());
-        assertEquals(0, memberEc2.describeNetworkInterfaces().networkInterfaces().size());
+        assertEquals(0, memberLambda.listFunctions().functions().size());
+    }
+
+    @Test
+    void theOwnerKeepsASubnetWhileAFunctionOfAMemberIsInItAlsoAfterTheShareEnds() {
+        Network network = network("10.95", false);
+        String share = share(network);
+        String group = group(memberEc2, network.vpc());
+        String function = createFunction(memberLambda, member, network.shared(), group);
+
+        assertKept(network.shared());
+        unshare(share);
+        assertKept(network.shared());
+
+        memberLambda.deleteFunction(request -> request.functionName(function));
+        ownerEc2.deleteSubnet(request -> request.subnetId(network.shared()));
+    }
+
+    @Test
+    void aFunctionOfAMemberKeepsWorkingWhenTheShareEndsAndNothingNewGoesIn() {
+        Network network = network("10.92", false);
+        String share = share(network);
+        String group = group(memberEc2, network.vpc());
+        String function = createFunction(memberLambda, member, network.shared(), group);
+
+        unshare(share);
+
+        assertEquals(List.of(network.shared()), memberLambda.getFunctionConfiguration(request -> request
+                .functionName(function)).vpcConfig().subnetIds());
+        memberLambda.updateFunctionConfiguration(request -> request.functionName(function).description("kept"));
+        assertEquals("kept", memberLambda.getFunctionConfiguration(request -> request.functionName(function))
+                .description());
+        assertAwsError("InvalidParameterValueException", 400,
+                () -> createFunction(memberLambda, member, network.shared(), group));
+        assertEquals(1, memberLambda.listFunctions().functions().size());
     }
 
     private String createFunction(LambdaClient client, String account, String subnet, String group) {

@@ -120,7 +120,7 @@ class LambdaServiceTest {
             SecurityGroup group = new SecurityGroup();
             group.setGroupId("sg-0123456789abcdef" + suffix);
             group.setVpcId(subnet.getVpcId());
-            when(ec2.describeSubnets(REGION, List.of(subnet.getSubnetId()), Map.of()))
+            when(ec2.describeSubnetsForNewResources(REGION, List.of(subnet.getSubnetId())))
                     .thenReturn(List.of(subnet));
             when(ec2.describeSecurityGroups(REGION, List.of(group.getGroupId()), List.of(), Map.of()))
                     .thenReturn(List.of(group));
