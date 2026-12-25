@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -648,6 +649,39 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(policy.formatted("team"), IP_SET, UNTAGGED, Set.of("team")));
         assertDoesNotThrow(() -> create(policy.formatted("aws:cloudformation:stack-name"), IP_SET, UNTAGGED,
                 Set.of()));
+    }
+
+    /** RDS reads a request's tags as its own key too, known, open and missing where they are as AWS's. */
+    @ParameterizedTest
+    @ValueSource(strings = {"aws:RequestTag/", "rds:req-tag/"})
+    void aTagIsReadUnderTheServicesOwnKeyAsUnderAwss(String key) {
+        String type = "AWS::RDS::DBParameterGroup";
+        String group = "{\"DBParameterGroupName\": \"orders\", \"Family\": \"mysql8.0\", \"Description\": \"d\"%s}";
+        String untagged = group.formatted("");
+        String red = group.formatted(", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]");
+        String blue = red.replace("red", "blue");
+        String allow = """
+                {"Effect": "Allow", "Action": ["rds:CreateDBParameterGroup", "rds:AddTagsToResource"], "Resource": "*",
+                 "Condition": {"StringEquals": {"%steam": "red"}}}""".formatted(key);
+        String deny = statement("Allow", "*") + """
+                , {"Effect": "Deny", "Action": "%s", "Resource": "*",
+                 "Condition": {"%s": {"%steam": "%s"}}}""";
+
+        assertDoesNotThrow(() -> create(allow, type, red, Set.of()));
+        assertRefused(() -> create(allow, type, blue, Set.of("team")));
+        assertRefused(() -> create(allow, type, untagged, Set.of("cost")));
+        assertDoesNotThrow(() -> create(allow, type, untagged, Set.of("Team")));
+        assertDoesNotThrow(() -> create(allow, type, untagged, null));
+        for (String action : List.of("rds:CreateDBParameterGroup", "rds:AddTagsToResource")) {
+            String ofBlue = deny.formatted(action, "StringEquals", key, "blue");
+            assertRefused(() -> create(ofBlue, type, blue, Set.of()));
+            assertDoesNotThrow(() -> create(ofBlue, type, red, Set.of()));
+            assertDoesNotThrow(() -> create(ofBlue, type, untagged, Set.of("team")));
+        }
+        String ofNone = deny.formatted("rds:CreateDBParameterGroup", "Null", key, "true");
+        assertRefused(() -> create(ofNone, type, untagged, Set.of("cost")));
+        assertDoesNotThrow(() -> create(ofNone, type, red, Set.of()));
+        assertDoesNotThrow(() -> create(ofNone, type, untagged, Set.of("team")));
     }
 
     @Test

@@ -47,6 +47,7 @@ import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Evaluates IAM policy documents against a requested action and resource.
@@ -282,7 +283,7 @@ public class IamPolicyEvaluator {
      * taken to hold for an Allow and not for a Deny, so an open key alone never refuses. It is for a check beside the
      * one that serves a request, never in its place. It is no condition key: it has no colon, so that no key a request
      * carries, an identity provider's claim for one, can be it. A name after {@link #NOT_OPEN} is of keys that are not
-     * open whatever the others say.
+     * open. Where several name a key the longest decides, and of two as long the one after {@link #NOT_OPEN}.
      */
     public static final String OPEN_KEYS = "floci-open-keys";
     /** What a name in {@link #OPEN_KEYS} starts with for the keys it excepts. */
@@ -2362,8 +2363,18 @@ public class IamPolicyEvaluator {
 
         boolean has(String key) {
             String lowered = key.toLowerCase(Locale.ROOT);
-            return !given.contains(lowered) && names.stream().anyMatch(name -> names(name, lowered))
-                    && names.stream().noneMatch(name -> name.startsWith(NOT_OPEN) && names(name.substring(1), lowered));
+            if (given.contains(lowered)) {
+                return false;
+            }
+            int listed = longest(names.stream().filter(name -> !name.startsWith(NOT_OPEN)), lowered);
+            int excepted = longest(names.stream().filter(name -> name.startsWith(NOT_OPEN))
+                    .map(name -> name.substring(NOT_OPEN.length())), lowered);
+            return listed > excepted;
+        }
+
+        /** The length of the longest of {@code names} that names {@code key}, or -1 when none does. */
+        private static int longest(Stream<String> names, String key) {
+            return names.filter(name -> names(name, key)).mapToInt(String::length).max().orElse(-1);
         }
 
         private static boolean names(String name, String key) {

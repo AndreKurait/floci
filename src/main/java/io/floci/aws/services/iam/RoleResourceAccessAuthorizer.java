@@ -49,6 +49,7 @@ public class RoleResourceAccessAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(RoleResourceAccessAuthorizer.class);
     private static final String ANY_RESOURCE = "*";
+    private static final String REQUEST_TAG = "aws:RequestTag/";
 
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
@@ -177,6 +178,8 @@ public class RoleResourceAccessAuthorizer {
                 needed.known().forEach(context::putIfAbsent);
                 List<String> open = new ArrayList<>(needed.open());
                 open.add(action.substring(0, action.indexOf(':') + 1) + "*");
+                IamConditionContextResolver.ownRequestTagKeys(action).forEach(prefix ->
+                        asRequestTags(prefix, needed, context, open));
                 if (!anyResource && resource.contains(ANY_RESOURCE)) {
                     context.put(IamPolicyEvaluator.OPEN_RESOURCE, List.of());
                     open.add("aws:Resource*");
@@ -195,6 +198,25 @@ public class RoleResourceAccessAuthorizer {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Adds the request's tags under {@code prefix}, the key of its namespace the action takes them as beside
+     * {@code aws:RequestTag/}: known, open and absent where they are so as that.
+     */
+    private static void asRequestTags(String prefix, Needed needed, Map<String, List<String>> context,
+                                      List<String> open) {
+        needed.known().forEach((key, value) -> {
+            if (key.startsWith(REQUEST_TAG)) {
+                context.putIfAbsent(prefix + key.substring(REQUEST_TAG.length()), value);
+            }
+        });
+        List<String> tags = needed.open().stream().filter(key -> key.startsWith(REQUEST_TAG))
+                .map(key -> prefix + key.substring(REQUEST_TAG.length())).toList();
+        open.addAll(tags);
+        if (!tags.contains(prefix + "*")) {
+            open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*");
+        }
     }
 
     /** The checks of the action the request gives, on any resource of the decided action's type where it names none. */

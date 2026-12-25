@@ -193,14 +193,14 @@ class CloudControlHandlerAuthorizer {
                         : JsonNodeFactory.instance.stringNode(given.get(property)),
                 CfnPropertyValues.given(desiredState, UnaryOperator.identity()));
         SentRequest sent = SentRequest.json(body);
-        Map<String, List<String>> tagKeys = desiredState == null
+        Map<String, String> tags = desiredState == null
                 || IamConditionContextResolver.taggingActions(request.call()).isEmpty() ? Map.of()
-                : IamConditionContextResolver.requestTagKeys(CfnHandlerRequests.tags(typeName, desiredState));
+                : CfnHandlerRequests.tags(typeName, desiredState);
         boolean asRole = roleArn != null && !roleArn.isBlank();
         Optional<String> refused = roleAccess.requestRefusalAs(request.call(), sent, AwsRegions.partitionFor(region),
                 region, accountId, (check, context) -> {
                     Map<String, List<String>> keys = new HashMap<>(context);
-                    keys.putAll(tagKeys);
+                    keys.putAll(IamConditionContextResolver.requestTagKeys(check.action(), tags));
                     return asRole ? roleAccess.refusal(roleArn, check.action(), check.resource(), region, keys,
                                     sent.body())
                             : enforcement.serviceRequestRefusal(check.action(), check.resource(), keys);

@@ -102,10 +102,12 @@ public final class TaggingApiActions {
         }
 
         /**
-         * The condition keys the write gives {@code action}: for a tag, {@code aws:RequestTag/<key>} for each tag and
-         * {@code aws:TagKeys} holding their keys; for an untag, {@code aws:TagKeys} holding the keys it removes; each
-         * only where the Service Reference lists it for the action or the resource's type. Nothing else: the tagging
-         * API makes nothing, so a key a create has, such as {@code ec2:CreateAction}, is not given.
+         * The condition keys the write gives {@code action}: for a tag, {@code aws:RequestTag/<key>} for each tag,
+         * the same under each key of its namespace the action takes a request's tags as
+         * ({@code rds:req-tag/<key>} for {@code rds:AddTagsToResource}), and {@code aws:TagKeys} holding their keys;
+         * for an untag, {@code aws:TagKeys} holding the keys it removes; each only where the Service Reference lists it
+         * for the action or the resource's type. Nothing else: the tagging API makes nothing, so a key a create has,
+         * such as {@code ec2:CreateAction}, is not given.
          */
         public Map<String, List<String>> conditions(String action, Map<String, String> tags, List<String> tagKeys) {
             List<String> listed = requestKeys.getOrDefault(action, List.of());
@@ -113,6 +115,9 @@ public final class TaggingApiActions {
             if (side == Side.TAG && tags != null) {
                 if (listed.contains(REQUEST_TAG)) {
                     tags.forEach((key, value) -> conditions.put(REQUEST_TAG_PREFIX + key, List.of(value)));
+                }
+                for (String prefix : TagOnCreateMembers.table().requestTagKeys(action)) {
+                    tags.forEach((key, value) -> conditions.put(prefix + key, List.of(value)));
                 }
                 if (listed.contains(TAG_KEYS)) {
                     conditions.put(TAG_KEYS, List.copyOf(tags.keySet()));

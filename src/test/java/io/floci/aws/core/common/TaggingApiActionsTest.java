@@ -170,6 +170,23 @@ class TaggingApiActionsTest {
         assertEquals(Map.of(), TaggingApiActions.needed(BUCKET, Side.TAG).conditions("s3:PutBucketTagging", tags, null));
     }
 
+    /**
+     * RDS's tagging action takes the tags as {@code rds:req-tag/<key>} too. An untag gives no value for it, as RDS's
+     * own {@code RemoveTagsFromResource} does not.
+     */
+    @Test
+    void anActionTakesTheTagsUnderItsNamespacesOwnKeyToo() {
+        String database = "arn:aws:rds:us-east-1:000000000000:db:orders";
+
+        assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "rds:req-tag/team", List.of("a"),
+                        "aws:TagKeys", List.of("team")),
+                TaggingApiActions.needed(database, Side.TAG).conditions("rds:AddTagsToResource", Map.of("team", "a"),
+                        null));
+        assertEquals(Map.of("aws:TagKeys", List.of("team")),
+                TaggingApiActions.needed(database, Side.UNTAG).conditions("rds:RemoveTagsFromResource", null,
+                        List.of("team")));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
         "{}",

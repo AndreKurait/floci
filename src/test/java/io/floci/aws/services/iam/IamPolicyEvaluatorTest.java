@@ -1967,6 +1967,26 @@ class IamPolicyEvaluatorTest {
                 allow.formatted("wafv2:ResourceTag/team"))), List.of(), "wafv2:DeleteWebACL", "*", context));
     }
 
+    /** A name longer than the exception it is under opens its keys again, wherever in the list it is. */
+    @Test
+    void theLongestNameOfAnOpenKeyDecides() {
+        String deny = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"Null\":{\"%s\":\"true\"}}}]}";
+        String except = IamPolicyEvaluator.NOT_OPEN + "wafv2:ResourceTag/*";
+
+        for (List<String> open : List.of(List.of("wafv2:*", except, "wafv2:ResourceTag/cost"),
+                List.of("wafv2:ResourceTag/cost", except, "wafv2:*"))) {
+            Map<String, List<String>> context = Map.of(IamPolicyEvaluator.OPEN_KEYS, open);
+            assertEquals(Decision.ALLOW, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                            deny.formatted("wafv2:ResourceTag/Cost"))), List.of(), "wafv2:DeleteWebACL", "*", context));
+            assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                            deny.formatted("wafv2:ResourceTag/team"))), List.of(), "wafv2:DeleteWebACL", "*", context));
+        }
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                        deny.formatted("wafv2:ResourceTag/team"))), List.of(), "wafv2:DeleteWebACL", "*",
+                Map.of(IamPolicyEvaluator.OPEN_KEYS, List.of("wafv2:ResourceTag/*", except))));
+    }
+
     private Decision decideOpen(String resource, String... policies) {
         return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "wafv2:DeleteWebACL", resource,
                 Map.of("aws:username", List.of("alice"), "wafv2:Known", List.of("alice"),

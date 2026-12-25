@@ -4586,7 +4586,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   the Service Reference gives it: `rds:AddTagsToResource` and most creates, but not `rds:CreateDBProxy` nor
   `rds:ModifyDBInstance`, whose tags are checked under it on `rds:AddTagsToResource` alone. `RemoveTagsFromResource`
   takes the key too, but its request carries tag keys without values, so the key is not set there: a policy allowing a
-  removal only under `rds:req-tag/<key>` refuses it. AWS does not say what the key holds on a removal.
+  removal only under `rds:req-tag/<key>` refuses it. AWS does not say what the key holds on a removal. The tags the
+  Resource Groups Tagging API writes, and those a stack or Cloud Control creates a resource with, are read under it too.
 - Request tag keys of a namespace's own: where an action takes no `aws:RequestTag` nor `aws:TagKeys`, the request's
   tags are checked under the keys a vendored page of the service names for them (the table's `requestTagNames`). S3
   alone has one: its user guide's page on tagging and access control policies names `s3:RequestObjectTag/<tag-key>`

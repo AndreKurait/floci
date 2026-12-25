@@ -1979,6 +1979,24 @@ public class IamConditionContextResolver {
         return tags == null || tags.isEmpty() ? Map.of() : TagOnCreate.requestTagContext(tags);
     }
 
+    /** {@link #requestTagKeys(Map)}, with the tags also under each of {@code action}'s {@link #ownRequestTagKeys}. */
+    public static Map<String, List<String>> requestTagKeys(String action, Map<String, String> tags) {
+        Map<String, List<String>> keys = new HashMap<>(requestTagKeys(tags));
+        if (tags != null) {
+            ownRequestTagKeys(action).forEach(prefix ->
+                    tags.forEach((key, value) -> keys.put(prefix + key, List.of(value))));
+        }
+        return keys;
+    }
+
+    /**
+     * The keys of its namespace {@code action} takes a request's tags as beside {@code aws:RequestTag/<key>}, as
+     * prefixes: {@code rds:req-tag/} for {@code rds:AddTagsToResource}. None for most.
+     */
+    public static List<String> ownRequestTagKeys(String action) {
+        return TagOnCreateMembers.table().requestTagKeys(action);
+    }
+
     /**
      * The tagging actions the generated tag-on-create table gives {@code operation} for the tags its request passes,
      * every one of which it needs ({@code sts:TagSession} for an AssumeRole), or none for an operation it gives none.

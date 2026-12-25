@@ -108,6 +108,26 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         }
     }
 
+    /** RDS reads them as its own key too, and a policy denying a tag under it refuses the create. */
+    @Test
+    void aConditionOnTheServicesOwnKeyReadsTheTagsOfTheDesiredState() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        String statements = statement("Allow", "rds:*", "*") + """
+                ,{"Effect":"Deny","Action":["rds:CreateDBParameterGroup","rds:AddTagsToResource"],"Resource":"*",
+                 "Condition":{"StringNotEquals":{"rds:req-tag/team":"a"}}}""";
+        putPolicy(user, policyOf(CLOUD_CONTROL + "," + statements));
+        String role = role(cloudFormationTrust(), statements);
+
+        for (String as : new String[]{null, role}) {
+            String authorization = as == null ? auth(key, "cloudcontrol") : ROOT;
+            JsonNode denied = create("AWS::RDS::DBParameterGroup", taggedParameterGroup("b"), as, authorization);
+            assertEquals("AccessDenied", denied.path("ErrorCode").asString(), denied::toString);
+            JsonNode created = create("AWS::RDS::DBParameterGroup", taggedParameterGroup("a"), as, authorization);
+            assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        }
+    }
+
     @Test
     void aConditionOnWhatACreateSendsReadsTheDesiredState() {
         String denied = "arn:aws:sns:us-east-1:" + ACCOUNT + ":" + uniqueName("cc-denied");
@@ -310,6 +330,13 @@ class CloudControlHandlerAuthorizationIntegrationTest {
                 .put("Threshold", 1).put("ComparisonOperator", "GreaterThanThreshold");
         alarm.putArray("AlarmActions").add(action);
         return alarm;
+    }
+
+    private static ObjectNode taggedParameterGroup(String team) {
+        ObjectNode group = properties("DBParameterGroupName", uniqueName("cc-group")).put("Family", "mysql8.0")
+                .put("Description", "d");
+        group.putArray("Tags").addObject().put("Key", "team").put("Value", team);
+        return group;
     }
 
     private static ObjectNode taggedQueue(String team) {
