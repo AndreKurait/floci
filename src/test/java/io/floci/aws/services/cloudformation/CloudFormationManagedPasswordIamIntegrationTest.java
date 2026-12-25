@@ -17,6 +17,7 @@ import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -152,9 +153,13 @@ class CloudFormationManagedPasswordIamIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
-        when(runtime.generatePassword()).thenReturn("Generated-1");
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
+        });
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            when(mock.generatePassword()).thenReturn("Generated-1");
+        });
         root = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
         secrets = AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT, Region.US_EAST_1);
         user = uniqueName("cfn-");

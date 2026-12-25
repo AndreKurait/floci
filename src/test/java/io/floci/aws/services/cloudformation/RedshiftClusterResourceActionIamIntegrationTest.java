@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -51,10 +52,12 @@ class RedshiftClusterResourceActionIamIntegrationTest extends CloudFormationEnfo
 
     @BeforeEach
     void aRuntime() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any())).thenAnswer(call ->
-                new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432));
-        when(containers.resume(anyString(), anyString(), anyString(), anyString())).thenAnswer(call ->
-                new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432));
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any())).thenAnswer(call ->
+                    new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432));
+            when(mock.resume(anyString(), anyString(), anyString(), anyString())).thenAnswer(call ->
+                    new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432));
+        });
     }
 
     // Catches: a role that may only resume or fail over pausing the cluster, because the table row for the property

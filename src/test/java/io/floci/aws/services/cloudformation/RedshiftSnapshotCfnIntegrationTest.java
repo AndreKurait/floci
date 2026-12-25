@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -55,13 +56,17 @@ class RedshiftSnapshotCfnIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+        containers = StubbedMocks.install(RedshiftContainerManager.class, this::stubRuntime);
+    }
+
+    private void stubRuntime(RedshiftContainerManager mock) {
+        when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
                         invocation.getArgument(1), "localhost", 5432));
         doAnswer(invocation -> {
             Files.writeString(invocation.getArgument(3, Path.class), DUMP);
             return null;
-        }).when(containers).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        }).when(mock).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
     }
 
     @Test
@@ -71,10 +76,13 @@ class RedshiftSnapshotCfnIntegrationTest {
         String target = "rs-snapshot-target";
         String snapshot = "rs-snapshot-backup";
         AtomicReference<String> restoredDump = new AtomicReference<>();
-        doAnswer(invocation -> {
-            restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
-            return null;
-        }).when(containers).restoreSnapshot(anyString(), eq(target), eq("admin"), any(Path.class));
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
+                return null;
+            }).when(mock).restoreSnapshot(anyString(), eq(target), eq("admin"), any(Path.class));
+        });
 
         try (RedshiftClient client = client()) {
             client.createCluster(request -> request.clusterIdentifier(source).nodeType("ra3.large")

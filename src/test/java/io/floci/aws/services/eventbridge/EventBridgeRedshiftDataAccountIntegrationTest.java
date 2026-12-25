@@ -7,6 +7,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Handler;
@@ -55,17 +56,19 @@ class EventBridgeRedshiftDataAccountIntegrationTest {
         RuleScheduler scheduler = new RuleScheduler(vertx, config, objectMapper, dispatcher);
         String previousAccount = regionResolver.getAccountId();
         AtomicReference<String> executionAccount = new AtomicReference<>();
-        if (batch) {
-            when(redshiftDataService.batchExecuteStatement(any(), any(), any(String.class))).thenAnswer(invocation -> {
-                executionAccount.set(regionResolver.getAccountId());
-                return JsonNodeFactory.instance.objectNode();
-            });
-        } else {
-            when(redshiftDataService.executeStatement(any(), any(), any(String.class))).thenAnswer(invocation -> {
-                executionAccount.set(regionResolver.getAccountId());
-                return JsonNodeFactory.instance.objectNode();
-            });
-        }
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
+            if (batch) {
+                when(mock.batchExecuteStatement(any(), any(), any(String.class))).thenAnswer(invocation -> {
+                    executionAccount.set(regionResolver.getAccountId());
+                    return JsonNodeFactory.instance.objectNode();
+                });
+            } else {
+                when(mock.executeStatement(any(), any(), any(String.class))).thenAnswer(invocation -> {
+                    executionAccount.set(regionResolver.getAccountId());
+                    return JsonNodeFactory.instance.objectNode();
+                });
+            }
+        });
 
         Rule rule = new Rule();
         rule.setName("scheduled-redshift-account");

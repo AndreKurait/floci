@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -47,12 +48,16 @@ class RedshiftFinalSnapshotIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        when(containerManager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, this::stubRuntime);
+    }
+
+    private void stubRuntime(RedshiftContainerManager mock) {
+        when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("mock-container", "cluster", "localhost", 5432));
         doAnswer(invocation -> {
             Files.writeString(invocation.getArgument(3, Path.class), DUMP);
             return null;
-        }).when(containerManager).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        }).when(mock).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
     }
 
     @ParameterizedTest
@@ -62,10 +67,13 @@ class RedshiftFinalSnapshotIntegrationTest {
         String backup = "sdk-final-backup";
         String restored = "sdk-final-restored";
         AtomicReference<String> restoredDump = new AtomicReference<>();
-        doAnswer(invocation -> {
-            restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
-            return null;
-        }).when(containerManager).restoreSnapshot(eq(ACCOUNT), eq(restored), eq("admin"), any(Path.class));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
+                return null;
+            }).when(mock).restoreSnapshot(eq(ACCOUNT), eq(restored), eq("admin"), any(Path.class));
+        });
         try (RedshiftClient client = client(ACCOUNT); RedshiftClient other = client("222222222222")) {
             create(client, source);
             try {
@@ -130,12 +138,15 @@ class RedshiftFinalSnapshotIntegrationTest {
         String backup = "sdk-account-backup";
         CountDownLatch dumping = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            dumping.countDown();
-            assertTrue(release.await(5, TimeUnit.SECONDS));
-            Files.writeString(invocation.getArgument(3, Path.class), DUMP);
-            return null;
-        }).when(containerManager).takeSnapshot(eq(ACCOUNT), eq(source), anyString(), any(Path.class));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                dumping.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                Files.writeString(invocation.getArgument(3, Path.class), DUMP);
+                return null;
+            }).when(mock).takeSnapshot(eq(ACCOUNT), eq(source), anyString(), any(Path.class));
+        });
         try (RedshiftClient first = client(ACCOUNT); RedshiftClient other = client("222222222222");
              ExecutorService callers = Executors.newFixedThreadPool(2)) {
             create(first, source);

@@ -7,6 +7,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.testing.QueryRequests;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -172,15 +173,19 @@ public class RedshiftOperationsTest {
     @Test
     @Order(2)
     void clusterAndSnapshotLifecycle() {
-        when(containerManager.start(any(), eq("cluster-src"), any(), any(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("c1", "cluster-src", "localhost", 5439));
-        doAnswer(invocation -> {
-            Path p = invocation.getArgument(3);
-            Files.writeString(p, "-- dump sql table test_data;");
-            return null;
-        }).when(containerManager).takeSnapshot(any(), eq("cluster-src"), eq("admin"), any(Path.class));
-        when(containerManager.start(any(), eq("cluster-restored"), any(), any(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("c2", "cluster-restored", "localhost", 5440));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(any(), eq("cluster-src"), any(), any(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("c1", "cluster-src", "localhost", 5439));
+            doAnswer(invocation -> {
+                Path p = invocation.getArgument(3);
+                Files.writeString(p, "-- dump sql table test_data;");
+                return null;
+            }).when(mock).takeSnapshot(any(), eq("cluster-src"), eq("admin"), any(Path.class));
+            when(mock.start(any(), eq("cluster-restored"), any(), any(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("c2", "cluster-restored", "localhost", 5440));
+            when(mock.getContainer(any(), eq("cluster-src")))
+                    .thenReturn(Optional.of(new RedshiftContainerHandle("c1", "cluster-src", "localhost", 5439)));
+        });
 
         // 1. CreateCluster
         given()
@@ -202,8 +207,6 @@ public class RedshiftOperationsTest {
             .body(containsString("<AvailabilityZoneRelocationStatus>disabled</AvailabilityZoneRelocationStatus>"));
 
         // 1b. RebootCluster: must preserve data (no Docker volume backs this container)
-        when(containerManager.getContainer(any(), eq("cluster-src")))
-                .thenReturn(Optional.of(new RedshiftContainerHandle("c1", "cluster-src", "localhost", 5439)));
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", AUTH_HEADER)
@@ -985,8 +988,10 @@ public class RedshiftOperationsTest {
     @Test
     @Order(3)
     void tagLifecycle() {
-        when(containerManager.start(any(), eq("cluster-tags"), any(), any(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("c3", "cluster-tags", "localhost", 5441));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(any(), eq("cluster-tags"), any(), any(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("c3", "cluster-tags", "localhost", 5441));
+        });
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -1054,8 +1059,10 @@ public class RedshiftOperationsTest {
     @Test
     @Order(3)
     void parameterGroupAndSnapshotKeepTheirCreateTags() {
-        when(containerManager.start(any(), eq("cluster-create-tags"), any(), any(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("c4", "cluster-create-tags", "localhost", 5442));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(any(), eq("cluster-create-tags"), any(), any(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("c4", "cluster-create-tags", "localhost", 5442));
+        });
         assertEquals(200, redshift("CreateCluster", "ClusterIdentifier", "cluster-create-tags", "NodeType", "dc2.large",
                 "MasterUsername", "admin", "MasterUserPassword", "password123").statusCode());
         String tag = "<Tag><Key>team</Key><Value>red</Value></Tag>";
@@ -1249,8 +1256,10 @@ public class RedshiftOperationsTest {
     @Test
     @Order(9)
     void snapshotCopyLifecycle() {
-        when(containerManager.start(any(), eq("cluster-copy"), any(), any(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("c9", "cluster-copy", "localhost", 5449));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(any(), eq("cluster-copy"), any(), any(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("c9", "cluster-copy", "localhost", 5449));
+        });
         assertEquals(200, redshift("CreateCluster", "ClusterIdentifier", "cluster-copy", "NodeType", "dc2.large",
                 "MasterUsername", "admin", "MasterUserPassword", "password123").statusCode());
 
@@ -1333,8 +1342,10 @@ public class RedshiftOperationsTest {
     @Test
     @Order(10)
     void snapshotScheduleLifecycle() {
-        when(containerManager.start(any(), eq("cluster-sched"), any(), any(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("c10", "cluster-sched", "localhost", 5450));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(any(), eq("cluster-sched"), any(), any(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("c10", "cluster-sched", "localhost", 5450));
+        });
         assertEquals(200, redshift("CreateCluster", "ClusterIdentifier", "cluster-sched", "NodeType", "dc2.large",
                 "MasterUsername", "admin", "MasterUserPassword", "password123").statusCode());
 

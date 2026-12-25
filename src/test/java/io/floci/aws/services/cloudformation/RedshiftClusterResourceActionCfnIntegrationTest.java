@@ -5,6 +5,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,12 +43,14 @@ class RedshiftClusterResourceActionCfnIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
-                        invocation.getArgument(1), "localhost", 5432));
-        when(containers.resume(anyString(), anyString(), anyString(), anyString()))
-                .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
-                        invocation.getArgument(1), "localhost", 5432));
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
+                            invocation.getArgument(1), "localhost", 5432));
+            when(mock.resume(anyString(), anyString(), anyString(), anyString()))
+                    .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
+                            invocation.getArgument(1), "localhost", 5432));
+        });
     }
 
     // Catches: a ResourceAction a stack gives that is accepted and ignored, leaving the cluster available.

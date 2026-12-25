@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -68,15 +69,17 @@ class RedshiftSnapshotEventsIntegrationTest {
         String clusterId = name + "-cluster";
         String scheduleId = name + "-schedule";
         String terminalEvent = snapshotFails ? "REDSHIFT-EVENT-3503" : "REDSHIFT-EVENT-3004";
-        when(manager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("mock", clusterId, "localhost", 5432));
-        doAnswer(invocation -> {
-            if (snapshotFails) {
-                throw new IOException("snapshot failed for " + clusterId);
-            }
-            Files.writeString(invocation.getArgument(3, Path.class), "backup contents");
-            return null;
-        }).when(manager).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        manager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("mock", clusterId, "localhost", 5432));
+            doAnswer(invocation -> {
+                if (snapshotFails) {
+                    throw new IOException("snapshot failed for " + clusterId);
+                }
+                Files.writeString(invocation.getArgument(3, Path.class), "backup contents");
+                return null;
+            }).when(mock).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        });
 
         try (Scope ownerWest = scope(OWNER, Region.US_WEST_2);
                 Scope fallback = scope(DEFAULT_ACCOUNT, Region.US_EAST_1);

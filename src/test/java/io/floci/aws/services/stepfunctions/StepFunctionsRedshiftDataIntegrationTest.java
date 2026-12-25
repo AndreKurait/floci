@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -52,7 +53,11 @@ class StepFunctionsRedshiftDataIntegrationTest {
 
     @BeforeEach
     void stubService() {
-        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, this::stubStatements);
+    }
+
+    private void stubStatements(RedshiftDataService mock) {
+        when(mock.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
                 .thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             if ("fail".equals(request.path("Sql").asString())) {
@@ -65,7 +70,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
             response.put("HasResultSet", true);
             return response;
         });
-        when(redshiftDataService.listStatements(any(JsonNode.class))).thenAnswer(invocation -> {
+        when(mock.listStatements(any(JsonNode.class))).thenAnswer(invocation -> {
             ObjectNode response = OBJECT_MAPPER.createObjectNode();
             ObjectNode statement = response.putArray("Statements").addObject();
             statement.put("Id", "stmt-1");
@@ -162,7 +167,10 @@ class StepFunctionsRedshiftDataIntegrationTest {
                  "NextToken":"retained"}
                 """);
         JsonNode original = source.deepCopy();
-        when(redshiftDataService.listStatements(any(JsonNode.class))).thenReturn(source);
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
+            stubStatements(mock);
+            when(mock.listStatements(any(JsonNode.class))).thenReturn(source);
+        });
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition, "{}"));
         JsonNode statement = result.path("Statements").path(0);
         assertEquals("2023-11-14T22:13:20.500Z", statement.path("CreatedAt").asString());

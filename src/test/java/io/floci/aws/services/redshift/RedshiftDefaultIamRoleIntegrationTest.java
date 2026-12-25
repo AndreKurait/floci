@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -38,8 +39,10 @@ class RedshiftDefaultIamRoleIntegrationTest {
         String clusterId = "sdk-default-role";
         String first = "arn:aws:iam::000000000000:role/first";
         String second = "arn:aws:iam::000000000000:role/second";
-        when(containerManager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("mock-container", clusterId, "localhost", 5432));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("mock-container", clusterId, "localhost", 5432));
+        });
         try (RedshiftClient client = RedshiftClient.builder()
                 .endpointOverride(endpoint)
                 .region(Region.US_EAST_1)

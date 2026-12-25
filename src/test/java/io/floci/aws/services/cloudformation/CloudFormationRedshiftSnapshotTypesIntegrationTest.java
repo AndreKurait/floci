@@ -10,6 +10,7 @@ import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -52,10 +53,12 @@ class CloudFormationRedshiftSnapshotTypesIntegrationTest {
 
     @BeforeEach
     void clustersRunNowhere() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any())).thenAnswer(call ->
-                new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432));
-        doAnswer(call -> Files.writeString(call.getArgument(3, Path.class), "SELECT 1;")).when(containers)
-                .takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any())).thenAnswer(call ->
+                    new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432));
+            doAnswer(call -> Files.writeString(call.getArgument(3, Path.class), "SELECT 1;")).when(mock)
+                    .takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        });
     }
 
     @Test

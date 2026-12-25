@@ -10,6 +10,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -98,9 +99,11 @@ class RedshiftManagedSecretIamIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
-        when(runtime.generatePassword()).thenReturn("Generated-1", "Generated-2", "Generated-3");
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
+        });
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, this::stubPasswords);
         root = AwsTestClients.create(RedshiftClient.builder(), ACCOUNT, Region.US_EAST_1);
         serverlessRoot = AwsTestClients.create(RedshiftServerlessClient.builder(), ACCOUNT, Region.US_EAST_1);
         secrets = AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT, Region.US_EAST_1);
@@ -365,18 +368,25 @@ class RedshiftManagedSecretIamIntegrationTest {
         assertNotEquals(first, value(secret));
     }
 
+    private void stubPasswords(RedshiftServerlessRuntime mock) {
+        when(mock.generatePassword()).thenReturn("Generated-1", "Generated-2", "Generated-3");
+    }
+
     /** A namespace with a password of its own, its running workgroup and a snapshot of it that holds data. */
     private void namespaceWithASnapshot() {
         serverlessRoot.createNamespace(request -> request.namespaceName(id).adminUsername("dbadmin")
                 .adminUserPassword("The-First-1"));
-        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
-        doAnswer(dump -> Files.writeString(dump.getArgument(5), "SELECT 1;")).when(runtime)
-                .takeSnapshot(any(), any(), any(), any(), any(), any());
-        doAnswer(replay -> {
-            replay.<Runnable>getArgument(6).run();
-            return null;
-        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            stubPasswords(mock);
+            when(mock.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+                    .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+            doAnswer(dump -> Files.writeString(dump.getArgument(5), "SELECT 1;")).when(mock)
+                    .takeSnapshot(any(), any(), any(), any(), any(), any());
+            doAnswer(replay -> {
+                replay.<Runnable>getArgument(6).run();
+                return null;
+            }).when(mock).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        });
         serverlessRoot.createWorkgroup(request -> request.workgroupName(id).namespaceName(id));
         serverlessRoot.createSnapshot(request -> request.snapshotName(id).namespaceName(id));
     }

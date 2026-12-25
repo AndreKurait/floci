@@ -6,6 +6,7 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -62,9 +63,10 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        clearInvocations(redshiftDataService);
-        when(redshiftDataService.executeStatement(any(), any(), any(String.class)))
-                .thenReturn(JsonNodeFactory.instance.objectNode());
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
+            when(mock.executeStatement(any(), any(), any(String.class)))
+                    .thenReturn(JsonNodeFactory.instance.objectNode());
+        });
     }
 
     @Test

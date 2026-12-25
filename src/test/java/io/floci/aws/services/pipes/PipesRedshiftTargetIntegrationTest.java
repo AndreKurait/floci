@@ -1,6 +1,7 @@
 package io.floci.aws.services.pipes;
 
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -34,8 +35,10 @@ class PipesRedshiftTargetIntegrationTest {
 
     @Test
     void sqsMessageReachesTheDataApiAsABatch() {
-        when(redshiftDataService.batchExecuteStatement(any(), any(), any(String.class)))
-                .thenReturn(JsonNodeFactory.instance.objectNode());
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
+            when(mock.batchExecuteStatement(any(), any(), any(String.class)))
+                    .thenReturn(JsonNodeFactory.instance.objectNode());
+        });
         given().contentType(SQS_CONTENT_TYPE).formParam("Action", "CreateQueue")
                 .formParam("QueueName", "pipe-redshift-source").when().post("/").then().statusCode(200);
 

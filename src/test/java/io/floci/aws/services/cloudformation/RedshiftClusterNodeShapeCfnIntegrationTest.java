@@ -5,6 +5,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -54,9 +55,11 @@ class RedshiftClusterNodeShapeCfnIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
-                        invocation.getArgument(1), "localhost", 5432));
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
+                            invocation.getArgument(1), "localhost", 5432));
+        });
     }
 
     @Test

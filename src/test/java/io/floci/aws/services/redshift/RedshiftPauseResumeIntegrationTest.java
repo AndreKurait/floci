@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -39,9 +40,11 @@ class RedshiftPauseResumeIntegrationTest {
     void sdkRoundTripsPauseResumeAndAwsErrors() {
         String identifier = "pause-" + UUID.randomUUID().toString().substring(0, 8);
         RedshiftContainerHandle handle = new RedshiftContainerHandle("original", identifier, "localhost", 5432);
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
-                .thenReturn(handle);
-        when(containers.resume(anyString(), anyString(), anyString(), anyString())).thenReturn(handle);
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                    .thenReturn(handle);
+            when(mock.resume(anyString(), anyString(), anyString(), anyString())).thenReturn(handle);
+        });
         try (RedshiftClient client = client()) {
             Cluster original = client.createCluster(request -> request.clusterIdentifier(identifier)
                     .nodeType("dc2.large").masterUsername("admin").masterUserPassword("Secret123")).cluster();

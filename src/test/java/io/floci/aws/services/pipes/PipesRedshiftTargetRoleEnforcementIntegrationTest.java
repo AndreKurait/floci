@@ -7,6 +7,7 @@ import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -59,9 +60,10 @@ class PipesRedshiftTargetRoleEnforcementIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        clearInvocations(redshiftDataService);
-        when(redshiftDataService.batchExecuteStatement(any(), any(), any(String.class)))
-                .thenReturn(JsonNodeFactory.instance.objectNode());
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
+            when(mock.batchExecuteStatement(any(), any(), any(String.class)))
+                    .thenReturn(JsonNodeFactory.instance.objectNode());
+        });
     }
 
     @Test
