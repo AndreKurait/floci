@@ -283,6 +283,27 @@ class CodePipelineCfnProvisionerTest {
         assertEquals("Gate", request.getValue().path("stageName").asString());
     }
 
+    // Catches: with rollback disabled a failed update left the stage it had closed closed, and the next update,
+    // whose template closes none, found no record of it and left it closed, too.
+    @Test
+    void theUpdateAfterAFailedOneOpensAStageThatOneClosed() {
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 3)));
+        ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), "hold");
+        liveTransition("Gate", true, "hold");
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
+
+        provisioner.provision(r, pipelineProps("gated"),
+                ProvisionContexts.afterAFailedUpdate(ProvisionContexts.standalone("gated", failedTemplate)));
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(service).handle(eq("EnableStageTransition"), request.capture(), any(), any());
+        assertEquals("Gate", request.getValue().path("stageName").asString());
+    }
+
     // Catches: a replay that opened every stage the failed template listed also opened one an operator had
     // closed by hand before the update, which a waiting execution then went through. The update leaves such a
     // stage as the operator closed it, so its reason is not the one the failed template gave.

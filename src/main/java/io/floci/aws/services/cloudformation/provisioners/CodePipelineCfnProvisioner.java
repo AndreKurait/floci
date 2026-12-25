@@ -194,7 +194,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                     // forever after this one legacy update.
                     candidateStages.addAll(declaredStages);
                 }
-                if (ctx.restoresPrevious()) {
+                if (ctx.restoresPrevious() || ctx.writesAll()) {
                     // The record above is the one from before the failed update, so the stages that update
                     // closed are not in it.
                     candidateStages.addAll(stagesTheFailedUpdateClosed(ctx, declaredStages, live));
@@ -331,7 +331,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The declared stages that the failed update closed itself, for the replay of a rollback. The template
+     * The declared stages that the failed update closed itself, for the replay of a rollback and for the update
+     * after one that was not undone. The template
      * the update started from lists them, but the resource's own record is the one from before that update
      * and does not name them. A stage the failed template lists is the update's own only when it is closed
      * now with the reason that template gave it: one an operator had closed before keeps the operator's

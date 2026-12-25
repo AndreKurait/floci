@@ -102,6 +102,13 @@ public final class ProvisionContexts {
         assertTrue(owner.retainsFailedUpdateState(resource));
     }
 
+    /** {@code ctx} for the update after a failed one that was not undone; its former properties are those of both. */
+    static ProvisionContext afterAFailedUpdate(ProvisionContext ctx) {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        when(work.writesAll()).thenReturn(true);
+        return asking(work, ctx);
+    }
+
     private static ProvisionContext asking(CfnHandlerWork work, ProvisionContext ctx) {
         return new ProvisionContext(ctx.engine(), ctx.region(), ctx.accountId(), ctx.stackName(),
                 ctx.priorPhysicalId(), ctx.progress(), ctx.priorProperties(), ctx.changes(),
