@@ -1074,7 +1074,9 @@ the service reference, so they are checked on `*`. The others are checked on the
 `ClusterIdentifier` names, the workgroup `WorkgroupName` names, or the target of the session
 `SessionId` names, with `secretsmanager:GetSecretValue` on `SecretArn` or, without one, the action that
 issues the [temporary credentials](redshift-data.md#authentication-modes) the request connects with, as for any
-other caller of the Data API. A workgroup Floci does not hold is evaluated on `workgroup/*`.
+other caller of the Data API. A workgroup Floci does not hold is evaluated on `workgroup/*`. The database user
+AWS derives from an IAM identity, and the sessions a task opens, uses and lists, are those of the role the task calls
+the Data API with, not of whoever started the execution.
 
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its
 caller: "Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret." It

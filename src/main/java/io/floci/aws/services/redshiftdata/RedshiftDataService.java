@@ -175,9 +175,12 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
 
     // ── ExecuteStatement ────────────────────────────────────────────────────
 
-    /** As {@code caller}, whose secret the request names. */
+    /**
+     * As {@code caller}, whose secret the request names. Where the database user comes from an IAM identity it is
+     * {@code caller}'s, and so is the session the request opens or uses.
+     */
     public ObjectNode executeStatement(JsonNode request, String region, Caller caller) {
-        return execute(request, region, null, caller, false);
+        return execute(request, region, role(caller), caller, false);
     }
 
     /** As the role {@code principal}, which a target's delivery runs as. */
@@ -224,6 +227,11 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         return admission.response();
     }
 
+    /** The role a service makes a request as; null for a request its caller signed, which runs as its signer. */
+    private static String role(Caller caller) {
+        return caller instanceof Caller.Role role ? role.roleArn() : null;
+    }
+
     private RedshiftDataSessions.Scope sessionScope(String region, String principal) {
         String caller = principal;
         if (caller == null && requestContext != null && requestContext.getAccessKeyId() != null) {
@@ -237,8 +245,9 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         return new RedshiftDataSessions.Scope(store.accountId(), region, identity, role);
     }
 
-    public ObjectNode listSessions(JsonNode request, String region) {
-        return new RedshiftDataSessionListing(objectMapper, sessions).list(request, sessionScope(region, null));
+    /** The sessions of {@code caller}. */
+    public ObjectNode listSessions(JsonNode request, String region, Caller caller) {
+        return new RedshiftDataSessionListing(objectMapper, sessions).list(request, sessionScope(region, role(caller)));
     }
 
     @Override
@@ -251,11 +260,16 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         return resolver.find(type, names, region);
     }
 
-    /** The cluster or workgroup the caller's open session runs on, named by its {@code SessionId}, as it reads it. */
+    /** The cluster or workgroup the signer's open session runs on, named by its {@code SessionId}, as it reads it. */
     @Override
     public List<String> through(String member, String value, String region) {
-        return "SessionId".equals(member) ? sessions.targetArn(sessionScope(region, null), value).stream().toList()
-                : List.of();
+        return through(member, value, region, null);
+    }
+
+    /** As {@link #through(String, String, String)}, for an open session of {@code caller}. */
+    public List<String> through(String member, String value, String region, Caller caller) {
+        return "SessionId".equals(member)
+                ? sessions.targetArn(sessionScope(region, role(caller)), value).stream().toList() : List.of();
     }
 
     private Admission replay(RedshiftDataIdempotencyStore.Receipt receipt, RedshiftDataIdempotencyStore.Scope scope,
@@ -986,9 +1000,9 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
 
     // ── BatchExecuteStatement ──────────────────────────────────────────────
 
-    /** As {@code caller}, whose secret the request names. */
+    /** As {@link #executeStatement(JsonNode, String, Caller)}. */
     public ObjectNode batchExecuteStatement(JsonNode request, String region, Caller caller) {
-        return execute(request, region, null, caller, true);
+        return execute(request, region, role(caller), caller, true);
     }
 
     /** As the role {@code principal}, which a target's delivery runs as. */
@@ -1237,7 +1251,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
     // ── Schema introspection ───────────────────────────────────────────────
 
     public ObjectNode listDatabases(JsonNode request, String region, Caller caller) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, null, caller);
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         List<String> names = new ArrayList<>();
         try (Connection c = connectionFactory.open(target);
              PreparedStatement ps = c.prepareStatement(
@@ -1253,7 +1267,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
     }
 
     public ObjectNode listSchemas(JsonNode request, String region, Caller caller) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, null, caller);
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         String pattern = orLike(textOrNull(request, "SchemaPattern"));
         List<String> names = new ArrayList<>();
         try (Connection c = connectionFactory.open(target);
@@ -1273,7 +1287,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
     }
 
     public ObjectNode listTables(JsonNode request, String region, Caller caller) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, null, caller);
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         String schemaPattern = orLike(textOrNull(request, "SchemaPattern"));
         String tablePattern = orLike(textOrNull(request, "TablePattern"));
         List<ObjectNode> tables = new ArrayList<>();
@@ -1300,7 +1314,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
     }
 
     public ObjectNode describeTable(JsonNode request, String region, Caller caller) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, null, caller);
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         String schema = textOrNull(request, "Schema");
         String table = requiredText(request, "Table");
         boolean withSchema = schema != null && !schema.isBlank();

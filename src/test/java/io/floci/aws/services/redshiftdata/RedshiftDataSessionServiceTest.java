@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
@@ -31,9 +32,13 @@ import java.util.concurrent.TimeUnit;
 import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 class RedshiftDataSessionServiceTest {
+
+    private static final String ROLE = "arn:aws:iam::000000000000:role/service/TaskRole";
 
     @Test
     void sessionOnlyRequestsShareTemporaryTablesAndReportSessionMetadata() throws Exception {
@@ -485,6 +490,69 @@ class RedshiftDataSessionServiceTest {
             assertEquals(id, fixture.service.executeStatement(request, "us-east-1", SIGNER).path("Id").asString());
             verify(fixture.factory).open(any());
         }
+    }
+
+    /** A service's request runs as the role it is made as, whoever signed the request being served. */
+    @Test
+    void aRequestMadeAsARoleTakesItsDatabaseUserFromTheRole() throws Exception {
+        try (Fixture fixture = new Fixture(signedBy("starter"), signers())) {
+            RedshiftDataJsonHandler handler = new RedshiftDataJsonHandler(fixture.service);
+            doThrow(new AwsException("AsTheRole", "", 400)).when(fixture.resolver)
+                    .resolve(any(), any(), eq(ROLE), any());
+            doThrow(new AwsException("AsTheSigner", "", 400)).when(fixture.resolver)
+                    .resolve(any(), any(), isNull(), any());
+            ObjectNode request = fixture.request("SELECT 1").put("Table", "orders");
+            request.putArray("Sqls").add("SELECT 1");
+            for (String operation : List.of("ExecuteStatement", "BatchExecuteStatement", "ListDatabases",
+                    "ListSchemas", "ListTables", "DescribeTable")) {
+                assertEquals("AsTheRole", assertThrows(AwsException.class, () ->
+                        handler.handle(operation, request, "us-east-1", Caller.role(ROLE))).getErrorCode(), operation);
+                assertEquals("AsTheSigner", assertThrows(AwsException.class, () ->
+                        handler.handle(operation, request, "us-east-1", SIGNER)).getErrorCode(), operation);
+            }
+        }
+    }
+
+    @Test
+    void aSessionOpenedAsARoleIsTheRolesAlone() throws Exception {
+        try (Fixture fixture = new Fixture(signedBy("starter"), signers())) {
+            Caller role = Caller.role(ROLE);
+            RedshiftDataJsonHandler handler = new RedshiftDataJsonHandler(fixture.service);
+            String session = fixture.service.executeStatement(fixture.request("SELECT 1")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1", role).path("SessionId").asString();
+            ObjectNode everySession = fixture.mapper.createObjectNode();
+
+            assertEquals(session, fixture.service.listSessions(everySession, "us-east-1", role)
+                    .path("Sessions").get(0).path("SessionId").asString());
+            assertEquals(0, fixture.service.listSessions(everySession, "us-east-1", SIGNER).path("Sessions").size());
+            assertEquals(List.of("arn:aws:redshift:us-east-1:000000000000:cluster:warehouse"),
+                    handler.storedResourceArns(role).through("SessionId", session, "us-east-1"));
+            assertEquals(List.of(), fixture.service.through("SessionId", session, "us-east-1"));
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> fixture.service
+                    .executeStatement(fixture.reuse(session, "SELECT 2"), "us-east-1", SIGNER)).getErrorCode());
+            assertEquals(session, fixture.service.batchExecuteStatement(batch(fixture, session), "us-east-1", role)
+                    .path("SessionId").asString());
+        }
+    }
+
+    private static ObjectNode batch(Fixture fixture, String session) {
+        ObjectNode batch = fixture.reuse(session, "unused");
+        batch.remove("Sql");
+        batch.putArray("Sqls").add("SELECT 3");
+        return batch;
+    }
+
+    private static RequestContext signedBy(String accessKey) {
+        RequestContext context = new RequestContext();
+        context.setAccessKeyId(accessKey);
+        return context;
+    }
+
+    private static IamService signers() {
+        IamService iam = mock(IamService.class);
+        when(iam.resolveCallerArn("starter")).thenReturn(Optional.of("arn:aws:iam::000000000000:user/starter"));
+        when(iam.resolvePrincipalArn("starter")).thenReturn(Optional.of("arn:aws:iam::000000000000:user/starter"));
+        return iam;
     }
 
     @Test

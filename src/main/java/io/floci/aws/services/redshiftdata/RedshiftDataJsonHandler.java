@@ -8,6 +8,9 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
+import java.util.Optional;
+
 @ApplicationScoped
 public class RedshiftDataJsonHandler {
 
@@ -18,12 +21,30 @@ public class RedshiftDataJsonHandler {
         this.service = service;
     }
 
-    /** The workgroups and session targets the service finds, for a caller naming the resources of a request. */
-    public StoredResourceArns storedResourceArns() {
-        return service;
+    /** The workgroups and session targets the service finds for a request {@code caller} makes. */
+    public StoredResourceArns storedResourceArns(Caller caller) {
+        return new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return service.namespace();
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return service.find(type, names, region);
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return service.through(member, value, region, caller);
+            }
+        };
     }
 
-    /** @param caller who makes the request, its signer or the role a service makes it as: the secret is read as it */
+    /**
+     * @param caller who makes the request, its signer or the role a service makes it as: the secret is read as it, and
+     *               the database user AWS derives from an IAM identity and the sessions are its own
+     */
     public Response handle(String action, JsonNode request, String region, Caller caller) {
         return switch (action) {
             case "ExecuteStatement" -> Response.ok(service.executeStatement(request, region, caller)).build();
@@ -32,7 +53,7 @@ public class RedshiftDataJsonHandler {
             case "GetStatementResult" -> Response.ok(service.getStatementResult(request)).build();
             case "GetStatementResultV2" -> Response.ok(service.getStatementResultV2(request)).build();
             case "ListStatements" -> Response.ok(service.listStatements(request)).build();
-            case "ListSessions" -> Response.ok(service.listSessions(request, region)).build();
+            case "ListSessions" -> Response.ok(service.listSessions(request, region, caller)).build();
             case "CancelStatement" -> Response.ok(service.cancelStatement(request)).build();
             case "ListDatabases" -> Response.ok(service.listDatabases(request, region, caller)).build();
             case "ListSchemas" -> Response.ok(service.listSchemas(request, region, caller)).build();

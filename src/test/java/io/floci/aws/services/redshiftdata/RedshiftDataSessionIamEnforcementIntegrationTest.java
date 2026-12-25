@@ -5,16 +5,19 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StepFunctionsTestClient;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.h2.Driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -29,9 +32,12 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -108,6 +114,32 @@ class RedshiftDataSessionIamEnforcementIntegrationTest {
         statements.forEach((operation, sql) -> data(key, operation, "{\"SessionId\":\"" + session + "\"," + sql + "}")
                 .statusCode(400).body(containsString("AccessDeniedException"))
                 .body(containsString("not authorized to perform: redshift-data:" + operation)));
+    }
+
+    /**
+     * A Step Functions task's statements run as the role the task calls the Data API with, and so does the session
+     * they share, whoever started the execution.
+     */
+    @Test
+    void aTasksStatementsAndTheirSessionAreItsRoles() throws Exception {
+        StepFunctionsTestClient stepFunctions = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
+        String role = stepFunctions.role(ACCOUNT, "rsd-task-", StepFunctionsTestClient.STATES_TRUST,
+                EnforcementFixtures.policyOf(allow("redshift-data:ExecuteStatement", CLUSTER) + ","
+                        + allow("redshift:GetClusterCredentialsWithIAM", "*")));
+        String machine = stepFunctions.machineWithDefinition(ACCOUNT, "rsd-task-", """
+                {"StartAt":"Open","States":{
+                  "Open":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:redshiftdata:executeStatement",
+                    "Parameters":{"ClusterIdentifier":"warehouse","Database":"dev","Sql":"SELECT 1",
+                      "SessionKeepAliveSeconds":60,"WaitTimeSeconds":30},"Next":"Use"},
+                  "Use":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:redshiftdata:executeStatement",
+                    "Parameters":{"SessionId.$":"$.SessionId","Sql":"SELECT 2","WaitTimeSeconds":30},"End":true}}}
+                """, role);
+
+        Response completed = stepFunctions.terminal(ACCOUNT, stepFunctions.start(ACCOUNT, machine, "{}"), 30);
+
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        verify(resolver).resolve(any(), eq("us-east-1"), eq(role), any());
+        data(ACCOUNT, "ListSessions", "{}").statusCode(200).body("Sessions", empty());
     }
 
     private void policy(String user, String statements) {

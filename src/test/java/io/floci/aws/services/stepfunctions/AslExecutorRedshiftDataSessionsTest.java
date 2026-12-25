@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -39,7 +40,8 @@ class AslExecutorRedshiftDataSessionsTest {
         session.put("UpdatedAt", 1_700_000_001.0);
         session.put("SessionTtl", 1_700_000_060.25);
         session.put("SessionAliveSeconds", 60);
-        when(service.listSessions(any(), eq("us-east-1"))).thenReturn(response);
+        Caller role = Caller.role("arn:aws:iam::000000000000:role/list-sessions");
+        when(service.listSessions(any(), eq("us-east-1"), eq(role))).thenReturn(response);
         AslExecutor executor = AslExecutorFixture.builder()
                 .objectMapper(mapper)
                 .config(config)
@@ -49,6 +51,7 @@ class AslExecutorRedshiftDataSessionsTest {
                 .build();
         StateMachine machine = new StateMachine();
         machine.setStateMachineArn("arn:aws:states:us-east-1:000000000000:stateMachine:list-sessions");
+        machine.setRoleArn("arn:aws:iam::000000000000:role/list-sessions");
         machine.setDefinition("""
                 {"StartAt":"List","States":{"List":{"Type":"Task",
                   "Resource":"arn:aws:states:::aws-sdk:redshiftdata:listSessions","End":true}}}
@@ -69,7 +72,7 @@ class AslExecutorRedshiftDataSessionsTest {
             assertTrue(session.path("CreatedAt").isNumber());
             assertTrue(session.path("UpdatedAt").isNumber());
             assertTrue(session.path("SessionTtl").isNumber());
-            verify(service).listSessions(any(), eq("us-east-1"));
+            verify(service).listSessions(any(), eq("us-east-1"), eq(role));
         } finally {
             executor.stop();
         }

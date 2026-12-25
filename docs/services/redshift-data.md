@@ -43,7 +43,7 @@ A request identifies its target cluster or serverless workgroup one of four ways
 
 - **`WorkgroupName` + `Database`, with or without `SecretArn`.** `WorkgroupName` is a workgroup name or workgroup ARN created through [Redshift Serverless](redshift-serverless.md). `Database` must be the namespace `dbName`. Without a `SecretArn`, Floci derives the database user from the signing identity (`IAM:<user>` or `IAMR:<role>`, falling back to `IAMR:floci`), auto-creates that non-superuser PostgreSQL role if missing, and runs the session as that role; `DbUser` is not used. With a `SecretArn`, the secret must hold credentials the workgroup backend accepts. Sending `ClusterIdentifier` as well returns `ValidationException`, and so does a workgroup whose runtime is not running.
 
-A statement that an EventBridge rule, a pipe or a schedule submits for its target runs as the target's role, the identity AWS calls the Data API with. Where the database user comes from the IAM identity, on a workgroup without `SecretArn` or a cluster with neither `DbUser` nor `SecretArn`, it is `IAMR:<role name>`, whoever sent the event; a `DbUser` or `SecretArn` the target names is used as it is.
+A statement that an EventBridge rule, a pipe or a schedule submits for its target runs as the target's role, the identity AWS calls the Data API with, and a request a Step Functions task makes runs as the role the task calls it with. Where the database user comes from the IAM identity, on a workgroup without `SecretArn` or a cluster with neither `DbUser` nor `SecretArn`, it is `IAMR:<role name>`, whoever sent the event or started the execution; a `DbUser` or `SecretArn` the target or the task names is used as it is.
 
 A statement run against a workgroup reports `WorkgroupName` and omits `ClusterIdentifier`, and the reverse holds for a cluster statement. `ListDatabases`, `ListSchemas`, `ListTables` and `DescribeTable` accept `WorkgroupName` the same way.
 
@@ -98,7 +98,7 @@ sessions, shared across callers and database names.
 
 Sessions are scoped to the signing account, Region and caller independently of `WithEvent`.
 Floci resolves the caller's IAM ARN when possible and otherwise uses the access key identity;
-an internal caller can supply its captured principal. A foreign, expired or reset session returns
+a target's or a Step Functions task's session is held by the role the request is made as. A foreign, expired or reset session returns
 `ResourceNotFoundException`. These exact error choices and optional-field matching rules have
 not been compared with live AWS. A running session lasts at most 24 hours from creation;
 a one-second sweep cancels active work and closes connections at that deadline.

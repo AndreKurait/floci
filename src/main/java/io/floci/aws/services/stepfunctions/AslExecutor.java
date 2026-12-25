@@ -1688,7 +1688,9 @@ public class AslExecutor {
         }
         Optional<TaskPermissions> required = TaskPermissions.of(integration, input,
                 NestedTaskCredentials.inAccount(sm, taskAccount),
-                redshiftDataHandler == null ? null : redshiftDataHandler.storedResourceArns(), ecsService,
+                redshiftDataHandler == null ? null : redshiftDataHandler.storedResourceArns(Caller.role(
+                        credentials == null ? sm.getRoleArn() : JsonNodes.asText(credentials.path("RoleArn"), null))),
+                ecsService,
                 taskToken != null, new TaskPermissions.ControlServices(
                         cloudFormationHandler == null ? null : cloudFormationHandler.storedResourceArns(),
                         sdkManagementTaskInvoker == null ? null : sdkManagementTaskInvoker.secretsStoredResourceArns(),
