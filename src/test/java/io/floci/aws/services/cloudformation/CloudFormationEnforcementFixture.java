@@ -142,6 +142,31 @@ abstract class CloudFormationEnforcementFixture {
                 .extract().asString();
     }
 
+    /** {@code template} with a topic made after the resource {@code logicalId}, which no caller here may make. */
+    static String failingAfter(String logicalId, String template) {
+        return template.replaceFirst("\"Resources\": ?\\{", "\"Resources\": {\"Later\": {\"Type\": "
+                + "\"AWS::SNS::Topic\", \"DependsOn\": \"" + logicalId + "\"}, ");
+    }
+
+    void assertUndoRefused(Map<String, String> caller, String template, String action) {
+        assertUndoRefused(caller, "Resource", template, action);
+    }
+
+    /** The update changes the resource {@code logicalId}, a later one fails it, and it may not be undone. */
+    void assertUndoRefused(Map<String, String> caller, String logicalId, String template, String action) {
+        send("UpdateStack", caller, failingAfter(logicalId, template), null);
+        String status = terminal();
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: sns:CreateTopic"));
+        assertEquals("UPDATE_ROLLBACK_FAILED", status);
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+    }
+
+    void continueRollback(Map<String, String> caller, String expectedStatus) {
+        CfnStackWaits.continueUpdateRollback(stack, caller.get("Authorization"));
+        CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
+    }
+
     void assertCreateRefused(Map<String, String> caller, String template, String action, String part) {
         createAs(caller, template, null);
         assertEquals("ROLLBACK_COMPLETE", terminal());

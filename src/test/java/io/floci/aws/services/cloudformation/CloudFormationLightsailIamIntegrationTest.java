@@ -158,19 +158,6 @@ class CloudFormationLightsailIamIntegrationTest extends CloudFormationEnforcemen
                 containsString("is not authorized to perform: " + action));
     }
 
-    /** The update goes through as far as a later resource, which fails it, and may not be undone. */
-    private void assertUndoRefused(Map<String, String> caller, String template, String action) {
-        String failing = template.replaceFirst("\\{\"Resources\": \\{", "{\"Resources\": {\"Later\": {\"Type\": "
-                + "\"AWS::SNS::Topic\", \"DependsOn\": \"Resource\"}, ");
-        deploy("UpdateStack", caller, failing, "UPDATE_ROLLBACK_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
-    }
-
-    private void continueRollback(Map<String, String> caller, String expectedStatus) {
-        cfn("ContinueUpdateRollback", caller).when().post("/").then().statusCode(200);
-        CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
-    }
-
     private void assertInstance(int port, String diskHolder) {
         RequestScopes.runAs(account, REGION, () -> {
             JsonNode ports = lightsail.getInstance(REGION, "i-" + suffix).at("/instance/networking/ports");
