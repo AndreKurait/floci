@@ -462,6 +462,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         if (asksForReplicas) {
             requireReplicaTags(r, scope, standing, tableName, props, ctx);
+            if (desiredTtl.enabled()) {
+                requireAddedTimeToLive(standing, tableName, regions, ctx);
+            }
         }
         if (table == null) {
             if (ctx.isUpdate() && describeOrNull(scope, tableName) == null) {
@@ -1687,6 +1690,18 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             tagRequests(home, current, desired).forEach((operation, body) -> ctx.requireUpdateCall(r, operation, body));
             tagRequests(home, desired, current).forEach((operation, body) -> ctx.undoneBy(r, operation, body));
         }
+    }
+
+    /**
+     * Requires UpdateTimeToLive on the table in the Region of each replica that is added, which the table's setting is
+     * applied to as well. A change of the setting is asked for in the Regions of the replicas the table has.
+     */
+    private static void requireAddedTimeToLive(TableDefinition standing, String tableName,
+                                               DynamoDbCfnReplicas.Regions declared, ProvisionContext ctx) {
+        List<String> added = standing == null ? declared.replicas()
+                : DynamoDbCfnReplicas.changes(standing, declared).added();
+        added.forEach(region -> ctx.requireUpdateCallIn(region, "dynamodb:UpdateTimeToLive",
+                MAPPER.createObjectNode().put("TableName", tableName)));
     }
 
     /** The tags each entry of {@code Replicas} gives, by its Region. */

@@ -43,6 +43,8 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     private static final String ADD_WITNESS = "dynamodb:CreateGlobalTableWitness";
     private static final String REMOVE_WITNESS = "dynamodb:DeleteGlobalTableWitness";
     private static final String TTL = "dynamodb:UpdateTimeToLive";
+    private static final String EXPIRING =
+            "\"TimeToLiveSpecification\":{\"AttributeName\":\"until\",\"Enabled\":true},";
     private static final String TAG = "dynamodb:TagResource";
     private static final String UNTAG = "dynamodb:UntagResource";
 
@@ -150,20 +152,37 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), replica(IRELAND)), both, "UPDATE_COMPLETE");
         assertEquals(Set.of(WEST, IRELAND), replicas());
 
-        String expiring = "\"TimeToLiveSpecification\":{\"AttributeName\":\"until\",\"Enabled\":true},";
-        assertUpdateRefused(globalTable(expiring, HOME, WEST, IRELAND), TTL, arn(IRELAND), home(TTL),
+        assertUpdateRefused(globalTable(EXPIRING, HOME, WEST, IRELAND), TTL, arn(IRELAND), home(TTL),
                 statement("Allow", TTL, arn(WEST)));
         deploy("UpdateStack", caller(STACKS_ONLY, home(TTL), statement("Allow", TTL, arn(WEST)),
-                statement("Allow", TTL, arn(IRELAND))), globalTable(expiring, HOME, WEST, IRELAND), "UPDATE_COMPLETE");
+                statement("Allow", TTL, arn(IRELAND))), globalTable(EXPIRING, HOME, WEST, IRELAND), "UPDATE_COMPLETE");
         assertEquals(TimeToLiveStatus.ENABLED, dynamoDb.describeTimeToLive(request -> request.tableName(table))
                 .timeToLiveDescription().timeToLiveStatus());
 
-        String fewer = globalTable(expiring, HOME, IRELAND);
+        String fewer = globalTable(EXPIRING, HOME, IRELAND);
         assertUpdateRefused(fewer, UPDATE, arn(HOME), home("dynamodb:UpdateItem"), removed(WEST));
         assertUpdateRefused(fewer, REMOVE_REPLICA, arn(WEST), home(UPDATE), removed(IRELAND));
         assertEquals(Set.of(WEST, IRELAND), replicas());
         deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), removed(WEST)), fewer, "UPDATE_COMPLETE");
         assertEquals(Set.of(IRELAND), replicas());
+        deleteStack(root);
+    }
+
+    /** The table's setting is applied to each replica that is added. */
+    @Test
+    void aReplicaIsAddedToATableWithTimeToLiveOnlyByWhoMaySetItThere() {
+        String make = String.join(",", home(CREATE), home(UPDATE), home(TTL), replica(WEST));
+        assertCreateRefused(caller(STACKS_ONLY, make), globalTable(EXPIRING, HOME, WEST), TTL, arn(WEST));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, make, statement("Allow", TTL, arn(WEST))),
+                globalTable(EXPIRING, HOME, WEST), "CREATE_COMPLETE");
+
+        String both = globalTable(EXPIRING, HOME, WEST, IRELAND);
+        assertUpdateRefused(both, TTL, arn(IRELAND), home(UPDATE), replica(IRELAND));
+        assertEquals(Set.of(WEST), replicas());
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), replica(IRELAND),
+                statement("Allow", TTL, arn(IRELAND))), both, "UPDATE_COMPLETE");
+        assertEquals(Set.of(WEST, IRELAND), replicas());
         deleteStack(root);
     }
 
