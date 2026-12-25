@@ -1194,7 +1194,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().put("Id", id);
             resource.getAttributes().put("NameServers",
                     String.join(",", route53Service.getAssignedNameServers(id)));
-            if (isSet(queryLogGroupArn)) {
+            if (isSet(queryLogGroupArn)
+                    && (createdHere || !ctx.leaves(HOSTED_ZONE, props, "QueryLoggingConfig"))) {
                 logQueries(id, queryLogGroupArn);
             }
 
@@ -1202,7 +1203,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             Set<String> keys = tags.stream().map(tag -> tag.get("Key")).collect(Collectors.toSet());
             List<String> dropped = parseTags(prior.path("HostedZoneTags")).stream().map(tag -> tag.get("Key"))
                     .filter(key -> !keys.contains(key)).toList();
-            if (!tags.isEmpty() || !dropped.isEmpty()) {
+            if ((createdHere || !ctx.leavesTags(resource)) && (!tags.isEmpty() || !dropped.isEmpty())) {
                 route53Service.changeTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id, tags, dropped);
             }
         });

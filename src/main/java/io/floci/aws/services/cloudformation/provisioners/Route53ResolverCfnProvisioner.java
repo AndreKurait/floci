@@ -47,7 +47,7 @@ public class Route53ResolverCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case ENDPOINT -> endpoint(r, values, tags, creates, ctx);
+            case ENDPOINT -> endpoint(r, props, values, tags, creates, ctx);
             case RULE -> rule(r, values, tags, creates, ctx);
             case ASSOCIATION -> association(r, values, creates, ctx);
             case DNSSEC -> dnssec(r, values, creates, ctx);
@@ -56,8 +56,8 @@ public class Route53ResolverCfnProvisioner extends InPlaceCfnLifecycle {
         settle(r, tags, digest);
     }
 
-    private void endpoint(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                          ProvisionContext ctx) {
+    private void endpoint(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags,
+                          boolean creates, ProvisionContext ctx) {
         String region = ctx.region();
         ObjectNode request = take(values, "Name", "ResolverEndpointType", "Protocols", "RniEnhancedMetricsEnabled",
                 "TargetNameServerMetricsEnabled", "Dns64Enabled", "Ipv6InternetAccessEnabled");
@@ -69,8 +69,12 @@ public class Route53ResolverCfnProvisioner extends InPlaceCfnLifecycle {
         } else {
             String id = r.getPhysicalId();
             change(r, arnOf(ENDPOINT, id, region), tags, ctx, () -> {
-                resolver.setResolverEndpointIpAddresses(id, values.path("IpAddresses"), region);
-                resolver.updateResolverEndpoint(id, request, region);
+                if (!ctx.leaves(ENDPOINT, props, "IpAddresses")) {
+                    resolver.setResolverEndpointIpAddresses(id, values.path("IpAddresses"), region);
+                }
+                if (!ctx.leavesAllBut(ENDPOINT, props, "IpAddresses", "Tags")) {
+                    resolver.updateResolverEndpoint(id, request, region);
+                }
             });
         }
         ObjectNode endpoint = resolver.getResolverEndpoint(r.getPhysicalId(), region);

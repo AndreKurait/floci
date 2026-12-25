@@ -1934,6 +1934,17 @@ class Route53CfnProvisionerTest {
     }
 
     @Test
+    void hostedZoneUpdateDoesNotStartTheQueryLoggingThatWasEndedOutsideTheStack() throws Exception {
+        Route53Service service = serviceWithOldZone();
+        when(service.findQueryLoggingConfig("ZOLD")).thenReturn(Optional.empty());
+
+        provisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+                zoneUpdateContext(loggedZone(LOG_GROUP_A)));
+
+        verify(service, never()).createQueryLoggingConfig(any(), any());
+    }
+
+    @Test
     void hostedZoneUpdateLeavesQueryLoggingAloneWhenTheTemplateNoLongerDeclaresIt() throws Exception {
         Route53Service service = serviceWithOldZone();
         when(service.findQueryLoggingConfig("ZOLD"))

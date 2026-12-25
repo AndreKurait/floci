@@ -248,6 +248,32 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "{'AcceleratorArn':'{ref}','Enabled':false}"))
                         .read(json("globalaccelerator", "GlobalAccelerator_V20180706.DescribeAccelerator",
                                 "{'AcceleratorArn':'{ref}'}"), "\"Enabled\":false"),
+                kept("AWS::Route53Resolver::ResolverRule", """
+                        'Name':'template','RuleType':'SYSTEM','DomainName':'inside.example.com'""" + LIST)
+                        .tags("route53resolver:TagResource")
+                        .change(json("route53resolver", "Route53Resolver.UpdateResolverRule",
+                                "{'ResolverRuleId':'{ref}','Config':{'Name':'outside'}}"))
+                        .read(json("route53resolver", "Route53Resolver.GetResolverRule",
+                                "{'ResolverRuleId':'{ref}'}"), "outside"),
+                kept("AWS::Route53Resolver::ResolverEndpoint", """
+                        'Name':'template','Direction':'OUTBOUND','SecurityGroupIds':[{'Ref':'Group'}],'IpAddresses':[
+                        {'SubnetId':{'Ref':'First'},'Ip':'10.93.1.10'},
+                        {'SubnetId':{'Ref':'Second'},'Ip':'10.93.2.10'}]""" + LIST)
+                        .with("""
+                                'Vpc':{'Type':'AWS::EC2::VPC','Properties':{'CidrBlock':'10.93.0.0/16'}},
+                                'First':{'Type':'AWS::EC2::Subnet','Properties':{'VpcId':{'Ref':'Vpc'},
+                                'CidrBlock':'10.93.1.0/24'}},
+                                'Second':{'Type':'AWS::EC2::Subnet','Properties':{'VpcId':{'Ref':'Vpc'},
+                                'CidrBlock':'10.93.2.0/24'}},
+                                'Group':{'Type':'AWS::EC2::SecurityGroup','Properties':{'VpcId':{'Ref':'Vpc'},
+                                'GroupDescription':'resolver'}}""", "${Resource}")
+                        .tags("route53resolver:TagResource")
+                        .change(json("route53resolver", "Route53Resolver.UpdateResolverEndpoint",
+                                "{'ResolverEndpointId':'{ref}','Name':'outside'}"))
+                        .read(json("route53resolver", "Route53Resolver.GetResolverEndpoint",
+                                "{'ResolverEndpointId':'{ref}'}"), "outside")
+                        .then("'Ip':'10.93.2.10'", "'Ip':'10.93.2.20'",
+                                "route53resolver:*ResolverEndpointIpAddress"),
                 kept("AWS::Transfer::User", """
                         'ServerId':{'Fn::GetAtt':['Server','ServerId']},'UserName':'kept','Role':'{role}',
                         'HomeDirectory':'/template','SshPublicKeys':[]""" + LIST)
@@ -264,6 +290,15 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .then("'SshPublicKeys':[]", "'SshPublicKeys':['ssh-ed25519 "
                                 + "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl']",
                                 "transfer:ImportSshPublicKey"),
+                kept("AWS::Route53::HostedZone", """
+                        'Name':'{name}.example.com','HostedZoneConfig':{'Comment':'first'},
+                        'HostedZoneTags':[{'Key':'team','Value':'red'}]""")
+                        .change(rest("route53", "POST", "/2013-04-01/tags/hostedzone/{ref}", """
+                                <ChangeTagsForResourceRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/">
+                                <AddTags><Tag><Key>team</Key><Value>outside</Value></Tag></AddTags>
+                                </ChangeTagsForResourceRequest>"""))
+                        .read(rest("route53", "GET", "/2013-04-01/tags/hostedzone/{ref}", null), "outside")
+                        .then("'first'", "'second'", "route53:UpdateHostedZoneComment"),
                 kept("AWS::Transfer::Server", """
                         'Protocols':['SFTP'],'IdentityProviderType':'SERVICE_MANAGED','EndpointType':'PUBLIC',
                         'SecurityPolicyName':'TransferSecurityPolicy-2024-01'""" + LIST)
