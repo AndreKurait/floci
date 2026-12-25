@@ -30,6 +30,11 @@ public final class Digests {
         return cloneOrFresh(SHA512, "SHA-512");
     }
 
+    /** A fresh SHA-256 digest, for data hashed as it is read. */
+    public static MessageDigest sha256Digest() {
+        return newDigest("SHA-256");
+    }
+
     private static MessageDigest cloneOrFresh(MessageDigest prototype, String algorithm) {
         try {
             return (MessageDigest) prototype.clone();

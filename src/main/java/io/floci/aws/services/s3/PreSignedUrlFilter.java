@@ -339,15 +339,20 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                         expectedSignature.getBytes(StandardCharsets.UTF_8),
                         signature.getBytes(StandardCharsets.UTF_8));
             };
-            if (signedFor.test(authority)) {
-                return true;
-            }
-            for (String flociAuthority : relayedFlociAuthorities(requestContext, authority, hostRegion)) {
-                if (signedFor.test(flociAuthority)) {
-                    return true;
+            boolean verified = signedFor.test(authority);
+            if (!verified) {
+                for (String flociAuthority : relayedFlociAuthorities(requestContext, authority, hostRegion)) {
+                    if (signedFor.test(flociAuthority)) {
+                        verified = true;
+                        break;
+                    }
                 }
             }
-            return false;
+            if (verified) {
+                ChunkSignatures.expect(requestContext, ChunkSignatures.following(finalPayloadHash, signature,
+                        credParts[0], secretKey, amzDate, asymmetric ? null : region));
+            }
+            return verified;
 
         } catch (Exception e) {
             LOG.debugv("Presigned SigV4 signature verification failed: {0}", e.getMessage());

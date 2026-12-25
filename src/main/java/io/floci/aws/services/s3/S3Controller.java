@@ -2980,7 +2980,8 @@ public class S3Controller {
         InputStream raw = body != null ? body : InputStream.nullInputStream();
         boolean awsChunked = namesAwsChunked(contentEncoding);
         if (declaresStreamingPayload(contentSha256) || (awsChunked && trailer != null && !trailer.isBlank())) {
-            return new AwsChunkedInputStream(raw, trailerChecksumAlgorithm(trailer));
+            return new AwsChunkedInputStream(raw, trailerChecksumAlgorithm(trailer),
+                    ChunkSignatures.ofCurrentRequest());
         }
         if (awsChunked) {
             byte[] whole = S3Service.readWithin(raw, S3Service.MAX_IN_MEMORY_OBJECT_SIZE, readSoFar -> LOG.warnv(
@@ -3081,7 +3082,8 @@ public class S3Controller {
         if (declaresStreamingPayload) {
             // A streaming payload is always framed, so a body that breaks the framing is rejected
             // rather than stored with its chunk headers as the object's content.
-            try (AwsChunkedInputStream decoded = new AwsChunkedInputStream(new ByteArrayInputStream(body))) {
+            try (AwsChunkedInputStream decoded = new AwsChunkedInputStream(new ByteArrayInputStream(body), null,
+                    ChunkSignatures.ofCurrentRequest())) {
                 return decoded.readAllBytes();
             } catch (AwsException e) {
                 LOG.debugv("Rejecting malformed aws-chunked body: {0}", e.getMessage());

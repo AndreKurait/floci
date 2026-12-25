@@ -186,7 +186,8 @@ public final class S3RequestSigner implements Filter {
      * The query string of a presigned URL for {@code method} on {@code uri}, written the way an AWS
      * SDK presigner writes it: the {@code X-Amz-*} parameters, {@code X-Amz-Security-Token} when a
      * session token is given, {@code host} as the only signed header, an unsigned payload, and the
-     * signature last. Parameters already in {@code uri}'s query, such as an upload id, are signed too
+     * signature last. A payload hash of {@link #withContentSha256} is signed as the header it has to be
+     * sent as. Parameters already in {@code uri}'s query, such as an upload id, are signed too
      * and lead the result, so send it in place of that query. A {@code uri} that is already presigned
      * is refused, since signing over its signature would give a URL no verifier accepts. Send the
      * result with URL encoding off, since it is already encoded.
@@ -212,7 +213,8 @@ public final class S3RequestSigner implements Filter {
         if (sessionToken != null) {
             params.put("X-Amz-Security-Token", sessionToken);
         }
-        params.put("X-Amz-SignedHeaders", "host");
+        params.put("X-Amz-SignedHeaders",
+                contentSha256Override == null ? "host" : "host;x-amz-content-sha256");
         String query = params.entrySet().stream()
                 .map(param -> uriEncode(param.getKey()) + "=" + uriEncode(param.getValue()))
                 .collect(Collectors.joining("&"));
@@ -225,9 +227,10 @@ public final class S3RequestSigner implements Filter {
                 + rawPath + "\n"
                 + canonicalQueryString(query) + "\n"
                 + "host:" + host(uri) + "\n"
+                + (contentSha256Override == null ? "" : "x-amz-content-sha256:" + contentSha256Override + "\n")
                 + "\n"
-                + "host" + "\n"
-                + "UNSIGNED-PAYLOAD";
+                + params.get("X-Amz-SignedHeaders") + "\n"
+                + (contentSha256Override == null ? "UNSIGNED-PAYLOAD" : contentSha256Override);
         String stringToSign = ALGORITHM + "\n"
                 + amzDate + "\n"
                 + credentialScope + "\n"

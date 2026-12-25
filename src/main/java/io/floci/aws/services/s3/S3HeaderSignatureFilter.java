@@ -47,7 +47,8 @@ import java.util.Optional;
  * signature is derived with the key's secret, and the two are compared in constant time. When the
  * declared content hash is a real digest rather than an {@code UNSIGNED-PAYLOAD} or
  * {@code STREAMING-*} sentinel, the body is hashed too, so a signed request cannot be replayed
- * with a different payload.
+ * with a different payload. A streaming payload whose chunks are signed is checked chunk by chunk as the
+ * controller decodes it ({@link ChunkSignatures}).
  *
  * <p>A SigV4A ({@code AWS4-ECDSA-P256-SHA256}) header is verified over the same canonical request,
  * with the region-less scope {@code <date>/s3/aws4_request} and the signed {@code x-amz-region-set}
@@ -69,8 +70,6 @@ import java.util.Optional;
  *       {@link S3RegionRedirectFilter} answers a mismatch with {@code PermanentRedirect} before this
  *       filter runs, unless {@code floci.services.s3.region-redirect} is off. Whether the label is
  *       a region at all is checked upstream, in {@code AccountContextFilter}.</li>
- *   <li>The per-chunk signatures of an {@code aws-chunked} upload are not verified; only the seed
- *       signature over the headers is. The controller strips the chunk framing itself.</li>
  *   <li>The well-known local-dev {@code test}/{@code test} credential pair is honoured, mirroring
  *       {@link PreSignedUrlFilter} and {@link S3PostPolicySigner}.</li>
  * </ul>
@@ -143,18 +142,19 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         HeaderSignature signed;
-        String payloadHash;
+        VerifiedPayload payload;
         try {
             signed = headerSignature(authorization);
-            payloadHash = verify(signed, new ReceivedRequest(ctx));
+            payload = verify(signed, new ReceivedRequest(ctx));
         } catch (AwsException e) {
             abort(ctx, e);
             return;
         }
-        if (SigV4RequestValidator.isSha256Hex(payloadHash) && !bodyMatches(ctx, payloadHash)) {
+        if (SigV4RequestValidator.isSha256Hex(payload.hash()) && !bodyMatches(ctx, payload.hash())) {
             abort(ctx, payloadMismatch());
             return;
         }
+        ChunkSignatures.expect(ctx, payload.chunks());
         if (!signed.asymmetric()) {
             ctx.setProperty(VERIFIED_SIGV4_PROPERTY, new VerifiedSigV4(signed.accessKeyId()));
         }
@@ -228,19 +228,21 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
      * @throws AwsException the refusal S3 answers on its own endpoint
      */
     public void verifyPassedOn(String authorization, SignedRequest read) {
-        String payloadHash = verify(headerSignature(authorization), read);
+        String payloadHash = verify(headerSignature(authorization), read).hash();
         if (SigV4RequestValidator.isSha256Hex(payloadHash) && !hashMatches(new byte[0], payloadHash)) {
             throw payloadMismatch();
         }
     }
 
+    /** The payload hash a verified signature covers, and what the body's chunks have to be signed as, if they are. */
+    private record VerifiedPayload(String hash, ChunkSignatures chunks) { }
+
     /**
      * Verifies {@code signed} over {@code request}, all but the body.
      *
-     * @return the payload hash the request declares and the signature covers
      * @throws AwsException when it does not verify
      */
-    private String verify(HeaderSignature signed, SignedRequest request) {
+    private VerifiedPayload verify(HeaderSignature signed, SignedRequest request) {
         String accessKeyId = signed.accessKeyId();
         if (signed.asymmetric() && (!SigV4RequestValidator.containsHeader(signed.signedHeaders(), REGION_SET_HEADER)
                 || isBlank(request.header(REGION_SET_HEADER)))) {
@@ -289,10 +291,10 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
             matches = false;
         }
         if (!matches) {
-            throw new AwsException("SignatureDoesNotMatch", "The request signature we calculated does not "
-                    + "match the signature you provided. Check your key and signing method.", 403);
+            throw ChunkSignatures.mismatch();
         }
-        return declaredHash;
+        return new VerifiedPayload(declaredHash, ChunkSignatures.following(declaredHash, signed.signature(),
+                accessKeyId, secretKey.get(), amzDate, signed.region()));
     }
 
     /** The signature a header carries for S3; {@code region} is null for SigV4A, whose scope has no region segment. */

@@ -18,6 +18,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Locale;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
 /**
@@ -66,15 +67,32 @@ public final class SigV4aSignature {
         if (rs == null) {
             return stringToSign -> false;
         }
-        BigInteger privateScalar = derivePrivateScalar(secretKey, accessKeyId);
-        ECPublicKeyParameters publicKey =
-                new ECPublicKeyParameters(DOMAIN.getG().multiply(privateScalar).normalize(), DOMAIN);
-        return stringToSign -> {
-            ECDSASigner verifier = new ECDSASigner();
-            verifier.init(false, publicKey);
-            byte[] digest = Digests.sha256(stringToSign.getBytes(StandardCharsets.UTF_8));
-            return verifier.verifySignature(digest, rs[0], rs[1]);
+        ECPublicKeyParameters publicKey = publicKey(secretKey, accessKeyId);
+        return stringToSign -> signedBy(publicKey, stringToSign, rs);
+    }
+
+    /**
+     * Tests strings to sign, each against a signature of its own, deriving the key pair once, for a caller that checks
+     * several signatures of one key. Malformed hex or DER matches nothing.
+     */
+    public static BiPredicate<String, String> verifier(String secretKey, String accessKeyId) {
+        ECPublicKeyParameters publicKey = publicKey(secretKey, accessKeyId);
+        return (stringToSign, signatureHex) -> {
+            BigInteger[] rs = decodeSignature(signatureHex);
+            return rs != null && signedBy(publicKey, stringToSign, rs);
         };
+    }
+
+    private static ECPublicKeyParameters publicKey(String secretKey, String accessKeyId) {
+        BigInteger privateScalar = derivePrivateScalar(secretKey, accessKeyId);
+        return new ECPublicKeyParameters(DOMAIN.getG().multiply(privateScalar).normalize(), DOMAIN);
+    }
+
+    private static boolean signedBy(ECPublicKeyParameters publicKey, String stringToSign, BigInteger[] rs) {
+        ECDSASigner verifier = new ECDSASigner();
+        verifier.init(false, publicKey);
+        byte[] digest = Digests.sha256(stringToSign.getBytes(StandardCharsets.UTF_8));
+        return verifier.verifySignature(digest, rs[0], rs[1]);
     }
 
     /** The P-256 private scalar the KDF derives for a secret and access key id. */

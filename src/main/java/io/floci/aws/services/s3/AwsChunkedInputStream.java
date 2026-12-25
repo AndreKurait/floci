@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.s3.model.ChecksumAlgorithm;
 
 import java.io.BufferedInputStream;
@@ -8,13 +9,19 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Locale;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 /**
  * Decodes an aws-chunked body as it is read, so a streaming upload is never held whole. Each chunk
  * header ({@code hex-size[;chunk-signature=...]}) is consumed and only the chunk data comes out, up
- * to the final empty chunk and the trailer lines and empty line after it. Chunk signatures are not
- * checked. Only the trailing checksum named up front is kept, so the caller can compare it once
+ * to the final empty chunk and the trailer lines and empty line after it. Each chunk's signature, and
+ * that of a signed trailer, is checked where the request's own signature was, and one that is not there
+ * or does not match fails with S3's {@code SignatureDoesNotMatch}: the data is good once all of it has
+ * been read. Only the trailing checksum named up front is kept, so the caller can compare it once
  * the body has been read; any other {@code x-amz-checksum-*} line is recorded as undeclared and
  * every other trailer line is discarded. A body that breaks the framing or ends early fails with
  * S3's {@code IncompleteBody}, and one whose chunk other than the last is under 8 KiB fails with
@@ -28,9 +35,14 @@ final class AwsChunkedInputStream extends InputStream {
     // S3 requires every chunk but the last to carry at least this much data.
     private static final int MIN_CHUNK_SIZE = 8192;
     private static final String CHECKSUM_PREFIX = "x-amz-checksum-";
+    private static final String CHUNK_SIGNATURE = "chunk-signature=";
+    private static final String TRAILER_SIGNATURE = "x-amz-trailer-signature";
 
     private final InputStream in;
     private final ChecksumAlgorithm trailerAlgorithm;
+    private final ChunkSignatures signatures;
+    private final MessageDigest chunkDigest;
+    private String chunkSignature;
     private String trailerChecksum;
     private ChecksumAlgorithm undeclaredTrailer;
     private boolean undeclaredChecksum;
@@ -44,8 +56,15 @@ final class AwsChunkedInputStream extends InputStream {
 
     /** {@code trailerAlgorithm} is the checksum {@code x-amz-trailer} named, or null when it named none. */
     AwsChunkedInputStream(InputStream in, ChecksumAlgorithm trailerAlgorithm) {
+        this(in, trailerAlgorithm, null);
+    }
+
+    /** {@code signatures} is what the chunks have to be signed as, or null where no signature is checked. */
+    AwsChunkedInputStream(InputStream in, ChecksumAlgorithm trailerAlgorithm, ChunkSignatures signatures) {
         this.in = new BufferedInputStream(in);
         this.trailerAlgorithm = trailerAlgorithm;
+        this.signatures = signatures;
+        this.chunkDigest = signatures == null ? null : Digests.sha256Digest();
     }
 
     @Override
@@ -68,8 +87,14 @@ final class AwsChunkedInputStream extends InputStream {
             throw incompleteBody();
         }
         remainingInChunk -= read;
+        if (signatures != null) {
+            chunkDigest.update(buffer, offset, read);
+        }
         if (remainingInChunk == 0) {
             readLineBreak();
+            if (signatures != null) {
+                signatures.verifyChunk(HexFormat.of().formatHex(chunkDigest.digest()), chunkSignature);
+            }
         }
         return read;
     }
@@ -117,6 +142,9 @@ final class AwsChunkedInputStream extends InputStream {
         if (size < 0) {
             throw incompleteBody();
         }
+        String extension = semicolon >= 0 ? header.substring(semicolon + 1).trim() : "";
+        chunkSignature = extension.startsWith(CHUNK_SIGNATURE)
+                ? extension.substring(CHUNK_SIGNATURE.length()) : null;
         if (size > 0) {
             // Another data chunk follows, so the previous one was not the last.
             if (previousChunkSize > 0 && previousChunkSize < MIN_CHUNK_SIZE) {
@@ -128,17 +156,56 @@ final class AwsChunkedInputStream extends InputStream {
         }
         // The final chunk: trailer lines such as x-amz-checksum-crc32, if any, then the empty line
         // that ends the body. Only the declared checksum is retained.
-        String trailer = readLine();
-        while (!trailer.isEmpty()) {
-            int colon = trailer.indexOf(':');
-            if (colon > 0) {
-                retainTrailer(trailer.substring(0, colon).trim().toLowerCase(Locale.ROOT),
-                        trailer.substring(colon + 1).trim());
+        if (signatures != null) {
+            signatures.verifyFinalChunk(chunkSignature);
+        }
+        if (signatures != null && signatures.signedTrailer()) {
+            readSignedTrailer();
+        } else {
+            for (String line = readLine(); !line.isEmpty(); line = readLine()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    retainTrailer(trailerName(line, colon), line.substring(colon + 1).trim());
+                }
             }
-            trailer = readLine();
         }
         finished = true;
         return false;
+    }
+
+    /** Reads a trailer that ends in its signature, before which some clients write an empty line too. */
+    private void readSignedTrailer() throws IOException {
+        SortedMap<String, String> headers = new TreeMap<>();
+        while (true) {
+            String line = readLine();
+            int colon = line.indexOf(':');
+            String name = colon > 0 ? trailerName(line, colon) : "";
+            String value = line.substring(colon + 1).trim();
+            if (TRAILER_SIGNATURE.equals(name)) {
+                signatures.verifyTrailer(headers, value);
+                break;
+            }
+            if (!name.isEmpty()) {
+                headers.merge(name, value, (first, next) -> first + "," + next);
+                retainTrailer(name, value);
+            } else if (!line.isEmpty() || atEnd()) {
+                throw ChunkSignatures.mismatch();
+            }
+        }
+        if (!readLine().isEmpty()) {
+            throw ChunkSignatures.mismatch();
+        }
+    }
+
+    private static String trailerName(String line, int colon) {
+        return line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+    }
+
+    private boolean atEnd() throws IOException {
+        in.mark(1);
+        int next = in.read();
+        in.reset();
+        return next < 0;
     }
 
     /** Keeps the declared checksum line. Any other checksum line is undeclared; the rest are dropped. */
