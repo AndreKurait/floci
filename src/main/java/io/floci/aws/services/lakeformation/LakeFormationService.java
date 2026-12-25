@@ -49,6 +49,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 @ApplicationScoped
@@ -226,6 +227,7 @@ public class LakeFormationService {
         if (request.getPermissions() == null || request.getPermissions().isEmpty()) {
             throw new AwsException("InvalidInputException", "Permissions is required", 400);
         }
+        requirePermissions(request.getPermissions());
         requireOneScope(request.getResource().getTable());
         String catalogId = request.getCatalogId() != null ? request.getCatalogId() : regionResolver.getAccountId();
         
@@ -246,6 +248,13 @@ public class LakeFormationService {
         
         storage.grantPermissions(region, catalogId, p);
         return new GrantPermissionsResponse();
+    }
+
+    private static void requirePermissions(List<String> permissions) {
+        if (permissions.stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidInputException", " Please grant only valid Lake Formation permissions. "
+                    + "[null] are not all valid Lake Formation permissions. ", 400);
+        }
     }
 
     /**
@@ -277,6 +286,7 @@ public class LakeFormationService {
         if (request.getPermissions() == null || request.getPermissions().isEmpty()) {
             throw new AwsException("InvalidInputException", "Permissions is required", 400);
         }
+        requirePermissions(request.getPermissions());
         String catalogId = request.getCatalogId() != null ? request.getCatalogId() : regionResolver.getAccountId();
         
         PrincipalResourcePermissions p = new PrincipalResourcePermissions();
@@ -312,6 +322,10 @@ public class LakeFormationService {
         String catalogId = request.getCatalogId() != null ? request.getCatalogId() : regionResolver.getAccountId();
         if (request.getTagKey() == null) {
             throw new AwsException("InvalidInputException", "TagKey is required", 400);
+        }
+        if (request.getTagValues() == null || request.getTagValues().isEmpty()
+                || request.getTagValues().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidInputException", "TagValues is required", 400);
         }
         if (storage.getLFTag(region, catalogId, request.getTagKey()).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Tag already exists", 400);

@@ -1,0 +1,4 @@
+POST /GrantPermissions	{"Principal":{"DataLakePrincipalIdentifier":"arn:aws:iam::000000000000:role/r"},"Resource":{"Database":{"Name":"d"}}}	Permissions[]	InvalidInputException	 Please grant only valid Lake Formation permissions. [null] are not all valid Lake Formation permissions. 
+POST /RevokePermissions	{"Principal":{"DataLakePrincipalIdentifier":"arn:aws:iam::000000000000:role/r"},"Resource":{"Database":{"Name":"d"}}}	Permissions[]	InvalidInputException	 Please grant only valid Lake Formation permissions. [null] are not all valid Lake Formation permissions. 
+POST /CreateLFTag	{"TagKey":"k"}	TagValues	InvalidInputException	TagValues is required
+POST /CreateLFTag	{"TagKey":"k"}	TagValues[]	InvalidInputException	TagValues is required

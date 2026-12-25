@@ -37,6 +37,9 @@ The `lakeformation` service allows you to manage data lake settings, resources, 
 *   `AddLFTagsToResource`
 *   `RemoveLFTagsFromResource`
 
+`GrantPermissions` and `RevokePermissions` refuse a null in `Permissions`, and `CreateLFTag` a request without
+`TagValues` or with a null among them, with `InvalidInputException`.
+
 ## CloudFormation
 
 A stack makes `AWS::LakeFormation::DataLakeSettings`, `Resource`, `Tag`, `TagAssociation`, `PrincipalPermissions` and
