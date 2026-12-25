@@ -308,6 +308,24 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .change(rest("lambda", "PUT", "/2015-03-31/event-source-mappings/{ref}", "{'BatchSize':7}"))
                         .read(rest("lambda", "GET", "/2015-03-31/event-source-mappings/{ref}", null),
                                 "\"BatchSize\":7"),
+                kept("AWS::ElasticBeanstalk::Application", """
+                        'ApplicationName':'{name}','Description':'template','ResourceLifecycleConfig':{
+                        'ServiceRole':'{role}',
+                        'VersionLifecycleConfig':{'MaxCountRule':{'Enabled':true,'MaxCount':5}}}""")
+                        .change(query("elasticbeanstalk", "UpdateApplication", "ApplicationName", "{name}",
+                                "Description", "outside"))
+                        .read(query("elasticbeanstalk", "DescribeApplications", "ApplicationNames.member.1", "{name}"),
+                                "outside")
+                        .then("'MaxCount':5", "'MaxCount':6",
+                                "elasticbeanstalk:UpdateApplicationResourceLifecycle"),
+                kept("AWS::ElasticBeanstalk::Environment", """
+                        'ApplicationName':'{name}','EnvironmentName':'kept','Description':'template'""" + LIST)
+                        .before(query("elasticbeanstalk", "CreateApplication", "ApplicationName", "{name}"))
+                        .tags("elasticbeanstalk:AddTags")
+                        .change(query("elasticbeanstalk", "UpdateEnvironment", "EnvironmentName", "kept",
+                                "Description", "outside"))
+                        .read(query("elasticbeanstalk", "DescribeEnvironments", "EnvironmentNames.member.1", "kept"),
+                                "outside"),
                 kept("AWS::Lambda::CodeSigningConfig", """
                         'Description':'template','AllowedPublishers':{'SigningProfileVersionArns':[
                         'arn:aws:signer:us-east-1:{account}:/signing-profiles/p/abcdefghij']}""" + LIST)

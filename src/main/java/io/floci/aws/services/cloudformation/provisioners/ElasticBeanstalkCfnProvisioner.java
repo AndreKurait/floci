@@ -59,14 +59,15 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = APPLICATION.equals(type) ? Map.of() : ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case APPLICATION -> application(r, values, creates, ctx);
-            case ENVIRONMENT -> environment(r, values, tags, creates, changes, ctx);
+            case APPLICATION -> application(r, props, values, creates, ctx);
+            case ENVIRONMENT -> environment(r, props, values, tags, creates, changes, ctx);
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
         }
         settle(r, tags, digest);
     }
 
-    private void application(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
+    private void application(StackResource r, JsonNode props, JsonNode values, boolean creates,
+                             ProvisionContext ctx) {
         String region = ctx.region();
         String description = text(values, "Description");
         BeanstalkResourceLifecycle lifecycle = lifecycle(values.path("ResourceLifecycleConfig"));
@@ -84,8 +85,10 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
             r.setPhysicalId(name);
         } else {
             change(r, null, Map.of(), ctx, () -> {
-                beanstalk.updateApplication(region, r.getPhysicalId(), description);
-                if (lifecycle != null) {
+                if (!ctx.leaves(APPLICATION, props, "Description")) {
+                    beanstalk.updateApplication(region, r.getPhysicalId(), description);
+                }
+                if (lifecycle != null && !ctx.leaves(APPLICATION, props, "ResourceLifecycleConfig")) {
                     beanstalk.updateResourceLifecycle(region, r.getPhysicalId(), lifecycle);
                 }
             });
@@ -106,8 +109,8 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
                 flag(rule, "DeleteSourceFromS3")) : null;
     }
 
-    private void environment(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                             PropertyChanges changes, ProvisionContext ctx) {
+    private void environment(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags,
+                             boolean creates, PropertyChanges changes, ProvisionContext ctx) {
         String region = ctx.region();
         String role = text(values, "OperationsRole");
         JsonNode tier = values.path("Tier");
@@ -132,13 +135,16 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
             r.setPhysicalId(name);
         } else {
             BeanstalkEnvironment environment = required(r.getPhysicalId(), region);
-            boolean takesRole = role != null && !role.equals(environment.getOperationsRole());
+            boolean takesRole = role != null && !role.equals(environment.getOperationsRole())
+                    && !ctx.leaves(ENVIRONMENT, props, "OperationsRole");
             boolean dropsRole = role == null && ctx.previouslyDeclared("OperationsRole");
             if (takesRole) {
                 requirePassed(role, region);
             }
             change(r, environment.getEnvironmentArn(), tags, ctx, () -> {
-                beanstalk.updateEnvironment(region, r.getPhysicalId(), null, request);
+                if (!ctx.leavesAllBut(ENVIRONMENT, props, "OperationsRole", "Tags")) {
+                    beanstalk.updateEnvironment(region, r.getPhysicalId(), null, request);
+                }
                 if (takesRole || dropsRole) {
                     beanstalk.setOperationsRole(region, r.getPhysicalId(), role);
                 }
