@@ -1277,9 +1277,14 @@ FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS=111111111111/eu-west-1/network/Vpc=vp
 ```
 
 Each entry names the account, the Region, the stack and the logical id of the resource. The types are
-`AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::SecurityGroup`, `AWS::EC2::PrefixList` and `AWS::KMS::Key`. The resource
-gets its id each time the stack is created. A resource that already exists keeps its id, and one that replaces another in
-an update gets a generated id. A resource fails when its id is in use, does not fit its type, or is given to another type.
+`AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::SecurityGroup`, `AWS::EC2::PrefixList`, `AWS::EC2::EIP` and
+`AWS::KMS::Key`. The resource gets its id each time the stack is created. A resource that already exists keeps its id, and
+one that replaces another in an update gets a generated id. A resource fails when its id is in use, does not fit its type,
+or is given to another type.
+
+The id of an Elastic IP is its address. Name the addresses of your NAT gateways when another application's rules admit them
+one by one: a caller that these rules leave out is then refused in Floci, too. The address holds between VPCs in Floci only.
+A client outside them that connects to it reaches whoever has that address on the internet.
 
 A key of a deleted stack waits for its deletion, and its id is free for the stack that is made anew. The new key then takes
 the place of the old one: `CancelKeyDeletion` no longer brings the old one back, what it encrypted cannot be decrypted any
@@ -3746,7 +3751,7 @@ status from before the operation.
 | `FLOCI_SERVICES_CLOUDFORMATION_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_CLOUDFORMATION_WAIT_CONDITION_HANDLE_TRANSPORT` | `s3` | Transport for new wait handles: `s3` or `http`; existing handles keep their transport (see [Wait Conditions](#wait-conditions)) |
 | `FLOCI_SERVICES_CLOUDFORMATION_DELETED_STACK_RETENTION_SECONDS` | `30` | How long a deleted stack stays describable by its stack id and listed as `DELETE_COMPLETE` (see [Deleted Stacks](#deleted-stacks)) |
-| `FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS` | *(none)* | Physical ids for single VPCs, subnets, security groups, prefix lists and KMS keys of a stack, as comma-separated `ACCOUNT/REGION/STACK/LOGICAL_ID=ID` entries. See [Physical ids for literal references](#physical-ids-for-literal-references) |
+| `FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS` | *(none)* | Physical ids for single VPCs, subnets, security groups, prefix lists, Elastic IPs and KMS keys of a stack, as comma-separated `ACCOUNT/REGION/STACK/LOGICAL_ID=ID` entries. See [Physical ids for literal references](#physical-ids-for-literal-references) |
 | `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES` | `true` | Create a resource that sets a property Floci does not apply, naming it in the resource's status reason; `false` fails the resource instead (see [Properties Floci does not apply](#properties-floci-does-not-apply)) |
 
 ## Examples
