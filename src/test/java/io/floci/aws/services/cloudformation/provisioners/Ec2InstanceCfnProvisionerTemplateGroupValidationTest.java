@@ -46,7 +46,7 @@ class Ec2InstanceCfnProvisionerTemplateGroupValidationTest {
 
     private final Ec2Service ec2 = service();
     private final Ec2InstanceCfnProvisioner provisioner =
-            new Ec2InstanceCfnProvisioner(ec2, CfnResourceAccesses.unchecked());
+            new Ec2InstanceCfnProvisioner(ec2, null, null, CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test

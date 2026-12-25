@@ -21,9 +21,11 @@ import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
+import software.amazon.awssdk.services.ec2.model.VolumeState;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerSchemeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
+import software.amazon.awssdk.services.ssm.SsmClient;
 
 import java.net.UnknownHostException;
 import java.util.List;
@@ -346,6 +348,76 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deploy("UpdateStack", deployer(onIt), byId, "UPDATE_COMPLETE");
         assertEquals("resource-name", hostnameType(id));
         deleteStack(root);
+    }
+
+    /** A volume, and a document, may be another team's: each is joined to the instance only as its caller may. */
+    @Test
+    void anInstanceIsJoinedToAVolumeAndADocumentOnlyByWhoMayJoinThem() {
+        String template = resource("AWS::EC2::Instance",
+                "\"ImageId\":\"ami-12345678\",\"AvailabilityZone\":\"us-east-1a\"%s");
+        String volume = ec2.createVolume(request -> request.availabilityZone("us-east-1a").size(1)).volumeId();
+        String document = "joined-" + suffix;
+        SsmClient ssm = AwsTestClients.create(SsmClient.builder(), account, Region.US_EAST_1, baseUri);
+        cleanup.register(ssm::close);
+        ssm.createDocument(request -> request.name(document).documentType("Command").content("""
+                {"schemaVersion": "2.2", "description": "joined", "parameters": {"commands": {"type": "StringList"}},
+                 "mainSteps": [{"action": "aws:runShellScript", "name": "run",
+                   "inputs": {"runCommand": "{{ commands }}"}}]}
+                """));
+        cleanup.register(() -> ssm.deleteDocument(request -> request.name(document)));
+        String withVolume = template.formatted(",\"Volumes\":[{\"VolumeId\":\"" + volume
+                + "\",\"Device\":\"/dev/sdf\"}]");
+        String withDocument = template.formatted(",\"SsmAssociations\":[{\"DocumentName\":\"" + document
+                + "\",\"AssociationParameters\":[{\"Key\":\"commands\",\"Value\":[\"true\"]}]}]");
+        String attach = "ec2:AttachVolume";
+        String detach = "ec2:DetachVolume";
+        String associate = "ssm:CreateAssociation";
+        String launch = allow("ec2:RunInstances", "ec2:TerminateInstances", "ec2:CreateTags");
+
+        assertCreateRefused(deployer(launch), withVolume, attach, "");
+        deleteStack(root);
+        // Asked before the launch, when the instance has no ID yet.
+        assertCreateRefused(deployer(launch, statement("Allow", attach, arn("volume/" + volume))), withVolume, attach,
+                "instance/*");
+        deleteStack(root);
+        assertCreateRefused(deployer(launch), withDocument, associate, "");
+        deleteStack(root);
+        assertEquals(VolumeState.AVAILABLE, volumeState(volume));
+
+        deploy("CreateStack", root, template.formatted(""), "CREATE_COMPLETE");
+        String id = ec2.describeInstances(request -> request.filters(filter("instance-state-name", "running")))
+                .reservations().getFirst().instances().getFirst().instanceId();
+        for (String on : List.of("instance/" + id, "volume/" + volume)) {
+            assertUpdateRefused(withVolume, attach, allow(attach, detach), statement("Deny", attach, arn(on)));
+        }
+        assertUndoRefused(deployer(allow(attach)), withVolume, detach);
+        continueRollback(deployer(allow(detach)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(VolumeState.AVAILABLE, volumeState(volume));
+        deploy("UpdateStack", deployer(statement("Allow", attach, arn("instance/" + id)),
+                statement("Allow", attach, arn("volume/" + volume))), withVolume, "UPDATE_COMPLETE");
+        assertEquals(VolumeState.IN_USE, volumeState(volume));
+        for (String on : List.of("instance/" + id, "volume/" + volume)) {
+            assertUpdateRefused(template.formatted(""), detach, allow(attach, detach),
+                    statement("Deny", detach, arn(on)));
+        }
+
+        String separate = "ssm:DeleteAssociation";
+        deploy("UpdateStack", deployer(allow(detach)), withDocument, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + associate));
+        assertEquals(VolumeState.IN_USE, volumeState(volume));
+        deploy("UpdateStack", deployer(allow(detach, associate)), withDocument, "UPDATE_COMPLETE");
+        assertEquals(VolumeState.AVAILABLE, volumeState(volume));
+        deploy("UpdateStack", deployer(allow(detach, associate)), template.formatted(""), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + separate));
+        deploy("UpdateStack", deployer(allow(detach, separate)), template.formatted(""), "UPDATE_COMPLETE");
+        deleteStack(root);
+        ec2.deleteVolume(request -> request.volumeId(volume));
+    }
+
+    private VolumeState volumeState(String volume) {
+        return ec2.describeVolumes(request -> request.volumeIds(volume)).volumes().getFirst().state();
     }
 
     private String hostnameType(String instanceId) {

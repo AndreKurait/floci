@@ -27,6 +27,8 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssm.SsmStateManagerService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -93,6 +95,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // update also changed something with no rollback here (type, groups, user data, tags), for
     // rollbackUpdate to put back.
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
+    // The Volumes and SsmAssociations the stack joined the instance to, so an update separates only those.
+    private static final String DECLARED_JOINS_ATTR = "__FlociDeclaredJoins";
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** RunInstances' refusal of network interfaces beside instance-level groups, word for word. */
@@ -111,19 +115,22 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final Duration TERMINATE_POLL = Duration.ofMillis(250);
 
     private final Ec2Service ec2Service;
+    private final Ec2InstanceJoins joins;
     private final CfnResourceAccess access;
     private final LongSupplier nanoTime;
     private final Sleeper sleeper;
 
     @Inject
-    public Ec2InstanceCfnProvisioner(Ec2Service ec2Service, CfnResourceAccess access) {
-        this(ec2Service, access, System::nanoTime, Thread::sleep);
+    public Ec2InstanceCfnProvisioner(Ec2Service ec2Service, SsmService ssmService,
+                                     SsmStateManagerService stateManager, CfnResourceAccess access) {
+        this(ec2Service, ssmService, stateManager, access, System::nanoTime, Thread::sleep);
     }
 
     /** For tests that put the wait for termination on a timeline they control. */
-    Ec2InstanceCfnProvisioner(Ec2Service ec2Service, CfnResourceAccess access, LongSupplier nanoTime,
-                              Sleeper sleeper) {
+    Ec2InstanceCfnProvisioner(Ec2Service ec2Service, SsmService ssmService, SsmStateManagerService stateManager,
+                              CfnResourceAccess access, LongSupplier nanoTime, Sleeper sleeper) {
         this.ec2Service = ec2Service;
+        this.joins = new Ec2InstanceJoins(ec2Service, ssmService, stateManager, access);
         this.access = access;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
@@ -178,6 +185,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 props != null ? Ec2CfnMetadataOptions.read("MetadataOptions", props.get("MetadataOptions"),
                         Ec2CfnMetadataOptions.INSTANCE_SHAPE, engine) : null);
         LaunchTemplateData.PrivateDnsNameOptions hostNames = hostNames(props, ctx);
+        ObjectNode declaredJoins = props == null ? Ec2InstanceJoins.read(null) : Ec2InstanceJoins.declared(
+                engine.resolveNodeOmittingNoValue(props.get("Volumes")),
+                engine.resolveNodeOmittingNoValue(props.get("SsmAssociations")));
         // Checked before anything changes: a reused instance gets its options last, after its
         // type, groups, user data, profile and tags, so a bad value found there would leave it half
         // updated.
@@ -284,6 +294,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             if (rewritesUserData || hostnameTypeChange) {
                 requireRestart(r, prior, hostnameTypeChange, ctx);
             }
+            ObjectNode joinsBefore = Ec2InstanceJoins.read(attributesBefore.get(DECLARED_JOINS_ATTR));
+            ObjectNode joinsAfter = Ec2InstanceJoins.after(joinsBefore, declaredJoins,
+                    ctx.changes(INSTANCE, props).written());
+            List<Ec2InstanceJoins.Step> joining = Ec2InstanceJoins.steps(joinsBefore, joinsAfter);
+            requireJoins(r, prior.getInstanceId(), joining, true, ctx);
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
@@ -304,6 +319,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     : dropped.contains("DisableApiTermination") ? Boolean.FALSE : null;
             Boolean terminationBefore = wantedTermination != null
                     && wantedTermination != prior.isDisableApiTermination() ? prior.isDisableApiTermination() : null;
+            joins.make(region, prior.getInstanceId(), joining, failure -> couldNotUndo(r, failure));
+            putOrRemove(r, DECLARED_JOINS_ATTR, Ec2InstanceJoins.written(joinsAfter));
             // Saved on every update that keeps the instance, also one that changes no EC2 setting but
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
@@ -444,6 +461,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (Boolean.TRUE.equals(propagateTags) && !tags.isEmpty()) {
             tagVolumesAttachedAtLaunch(region, instance.getInstanceId(), tags);
         }
+        List<Ec2InstanceJoins.Step> joining = Ec2InstanceJoins.steps(Ec2InstanceJoins.read(null), declaredJoins);
+        requireJoins(r, instance.getInstanceId(), joining, false, ctx);
+        if (!joining.isEmpty()) {
+            // An emulated launch without a container runs from the first time somebody looks at it.
+            findInstance(region, instance.getInstanceId());
+        }
+        joins.make(region, instance.getInstanceId(), joining, failure -> { });
+        putOrRemove(r, DECLARED_JOINS_ATTR, Ec2InstanceJoins.written(declaredJoins));
         // The last change before the rollback mark is lifted: a protected instance refuses the
         // delete a failed launch step would roll back with.
         if (Boolean.TRUE.equals(disableApiTermination)) {
@@ -730,6 +755,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     private static boolean isStopped(Instance instance) {
         return instance.getState() != null && "stopped".equals(instance.getState().getName());
+    }
+
+    /** Requires the requests of {@code steps}, and has the rollback ask for those that undo them ({@code undone}). */
+    private static void requireJoins(StackResource r, String instanceId, List<Ec2InstanceJoins.Step> steps,
+                                     boolean undone, ProvisionContext ctx) {
+        for (Ec2InstanceJoins.Step step : steps) {
+            ctx.requireUpdateCall(r, step.operation(), step.request(instanceId));
+            if (undone) {
+                ctx.undoneBy(r, step.undone().operation(), step.undone().request(instanceId));
+            }
+        }
     }
 
     /**
@@ -1131,10 +1167,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             restoreInPlaceUpdate(resource);
         } catch (RuntimeException restoreFailure) {
             failure.addSuppressed(restoreFailure);
-            resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
-                    "Could not undo the failed update of " + resource.getPhysicalId() + ": "
-                            + restoreFailure.getMessage());
+            couldNotUndo(resource, restoreFailure);
         }
+    }
+
+    private static void couldNotUndo(StackResource resource, RuntimeException failure) {
+        resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
+                "Could not undo the failed update of " + resource.getPhysicalId() + ": " + failure.getMessage());
     }
 
     /**
@@ -1185,6 +1224,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             ec2Service.modifyInstanceAttribute(region, resource.getPhysicalId(), "disableApiTermination",
                     String.valueOf(JsonNodes.asBoolean(termination, false)));
         }
+        joins.make(region, resource.getPhysicalId(), Ec2InstanceJoins.steps(
+                Ec2InstanceJoins.read(resource.getAttributes().get(DECLARED_JOINS_ATTR)),
+                Ec2InstanceJoins.read(JsonNodes.asText(prior.path("declarations").path(DECLARED_JOINS_ATTR), null))),
+                failure -> { });
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
         prior.path("declarations").properties().iterator()
                 .forEachRemaining(e -> resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));

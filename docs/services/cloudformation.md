@@ -786,7 +786,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   `PrivateDnsNameOptions` needs
   [`ec2:ModifyPrivateDnsNameOptions`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyPrivateDnsNameOptions.html).
   User data and the `HostnameType` change on a stopped instance only, so an update of them on a running one also needs
-  `ec2:StopInstances` and `ec2:StartInstances`.
+  `ec2:StopInstances` and `ec2:StartInstances`. Its `Volumes` need
+  [`ec2:AttachVolume`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AttachVolume.html) or `ec2:DetachVolume`
+  on the instance and the volume, and its `SsmAssociations`
+  [`ssm:CreateAssociation`](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_CreateAssociation.html) on
+  the instance and the document, or `ssm:DeleteAssociation`.
   `MapPublicIpOnLaunch` of an `AWS::EC2::Subnet` needs
   [`ec2:ModifySubnetAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html),
   also on a create that turns it on. So does each of `AssignIpv6AddressOnCreation`, `EnableDns64`,
@@ -2748,7 +2752,7 @@ goes back to its create default, or is kept, on the AppSync resources, the EC2 n
 and a function's `Name`,
 an API key's `Expires`, a GraphQL API's `ApiType` and `Visibility`, a UNIT resolver's `DataSourceName`,
 a `NatGateway`'s `PrivateIpAddress`, a `PrefixList`'s `MaxEntries`, a `Stage`'s `StageName` and an
-`Instance`'s `SecurityGroupIds`, `NetworkInterfaces` and `LaunchTemplate`. A dropped `LaunchTemplate` keeps
+`Instance`'s `SecurityGroupIds`, `NetworkInterfaces`, `PrivateDnsNameOptions` and `LaunchTemplate`. A dropped `LaunchTemplate` keeps
 the instance, but the instance type and the `MetadataOptions` members the template supplied go back to
 their defaults, and the instance profile it supplied is disassociated. A service's `TaskDefinition`,
 `NetworkConfiguration`, `ServiceName`, `LaunchType`, `LoadBalancers`, `CapacityProviderStrategy` and

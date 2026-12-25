@@ -44,7 +44,7 @@ class Ec2InstanceCfnProvisionerTemplateGroupsTest {
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final TestTime time = TestTime.create();
     private final Ec2InstanceCfnProvisioner provisioner =
-            new Ec2InstanceCfnProvisioner(ec2, CfnResourceAccesses.unchecked(), time::nanoTime,
+            new Ec2InstanceCfnProvisioner(ec2, null, null, CfnResourceAccesses.unchecked(), time::nanoTime,
                     time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 

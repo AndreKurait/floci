@@ -22,6 +22,8 @@ import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssm.SsmStateManagerService;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -76,9 +78,11 @@ class Ec2InstanceCfnProvisionerTest {
     private static final String PROFILE_B = "arn:aws:iam::000000000000:instance-profile/web-v2";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final SsmService ssm = mock(SsmService.class);
+    private final SsmStateManagerService stateManager = mock(SsmStateManagerService.class);
     private final TestTime time = TestTime.create();
     private final Ec2InstanceCfnProvisioner provisioner =
-            new Ec2InstanceCfnProvisioner(ec2, CfnResourceAccesses.unchecked(), time::nanoTime,
+            new Ec2InstanceCfnProvisioner(ec2, ssm, stateManager, CfnResourceAccesses.unchecked(), time::nanoTime,
                     time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -681,6 +685,98 @@ class Ec2InstanceCfnProvisionerTest {
                 () -> provisioner.provision(r, after, ctx("i-1", before)));
         assertEquals("options failed", failure.getMessage());
         assertEquals("ip-name", i1.getPrivateDnsNameOptions().getHostnameType());
+    }
+
+    @Test
+    void theVolumesAndDocumentsThatChangeAreTakenAndGivenAndPutBack() throws Exception {
+        StackResource r = launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-2", "Device": "/dev/sdg"}],
+                 "SsmAssociations": [{"DocumentName": "setup"}]}
+                """));
+        InOrder order = inOrder(ec2, ssm, stateManager);
+        order.verify(ec2).awaitContainerLaunch(any());
+        order.verify(ec2).attachVolume("us-east-1", "vol-1", "i-1", "/dev/sdf");
+        order.verify(ec2).attachVolume("us-east-1", "vol-2", "i-1", "/dev/sdg");
+        verifyAssociated(order, "setup", null);
+
+        reusable("i-1");
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-3", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-2", "Device": "/dev/sdg"}],
+                 "SsmAssociations": [{"DocumentName": "setup",
+                   "AssociationParameters": [{"Key": "mode", "Value": ["fast", "safe"]}]}]}
+                """), ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
+        order.verify(ec2).detachVolume("us-east-1", "vol-1", "i-1", null, false);
+        order.verify(stateManager).deleteAssociation(null, "setup", "i-1", "us-east-1");
+        order.verify(ec2).attachVolume("us-east-1", "vol-3", "i-1", "/dev/sdf");
+        verifyAssociated(order, "setup", Map.of("mode", List.of("fast", "safe")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        order.verify(ec2).detachVolume("us-east-1", "vol-3", "i-1", null, false);
+        order.verify(stateManager).deleteAssociation(null, "setup", "i-1", "us-east-1");
+        order.verify(ec2).attachVolume("us-east-1", "vol-1", "i-1", "/dev/sdf");
+        verifyAssociated(order, "setup", null);
+        verify(ec2, times(1)).attachVolume(any(), eq("vol-2"), any(), any());
+        verify(ec2, never()).detachVolume(any(), eq("vol-2"), any(), any(), anyBoolean());
+    }
+
+    private void verifyAssociated(InOrder order, String document, Map<String, List<String>> parameters) {
+        order.verify(ssm).createAssociation(document, null, null, "i-1", null, parameters, null, "us-east-1");
+        order.verify(stateManager).onAssociationCreated(any(), eq("us-east-1"));
+    }
+
+    @Test
+    void whenOneVolumeCannotBeAttachedThoseBeforeItAreUndone() throws Exception {
+        StackResource r = launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"}]}
+                """));
+        reusable("i-1");
+        when(ec2.attachVolume("us-east-1", "vol-3", "i-1", "/dev/sdg"))
+                .thenThrow(new AwsException("VolumeInUse", "Volume 'vol-3' is already attached", 400));
+        when(ec2.detachVolume("us-east-1", "vol-1", "i-1", null, false))
+                .thenThrow(new AwsException("InvalidVolume.NotAttached", "Volume 'vol-1' is not attached", 400));
+        JsonNode after = props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-2", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-3", "Device": "/dev/sdg"}]}
+                """);
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, after,
+                ctx("i-1", props("{\"ImageId\": \"ami-1\"}"))));
+
+        assertEquals("VolumeInUse", failure.getErrorCode());
+        verify(ec2).detachVolume("us-east-1", "vol-2", "i-1", null, false);
+        // Someone detached this one before the update.
+        verify(ec2, times(1)).attachVolume("us-east-1", "vol-1", "i-1", "/dev/sdf");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    /** One launched before Floci read the property: its stack attached none of them. */
+    @Test
+    void volumesThatStayAsDeclaredAreNotAttachedLater() throws Exception {
+        reusable("i-1");
+        JsonNode props = props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"}]}
+                """);
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, props, ctx("i-1", props));
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"), ctx("i-1", props));
+
+        verify(ec2, never()).attachVolume(any(), any(), any(), any());
+        verify(ec2, never()).detachVolume(any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aVolumeNamedTwiceIsRefusedBeforeTheLaunch() {
+        assertThrows(AwsException.class, () -> launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-1", "Device": "/dev/sdg"}]}
+                """)));
+        assertThrows(AwsException.class, () -> launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1"}]}
+                """)));
+        verify(ec2, never()).awaitContainerLaunch(any());
     }
 
     /** Then the stack is told, instead of taking the instance for what it was before the update. */

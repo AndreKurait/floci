@@ -16,6 +16,13 @@ import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
 import software.amazon.awssdk.services.ec2.model.InstanceLifecycleType;
 import software.amazon.awssdk.services.ec2.model.InstanceStateName;
 import software.amazon.awssdk.services.ec2.model.PrivateDnsNameOptionsResponse;
+import software.amazon.awssdk.services.ec2.model.VolumeAttachment;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.Association;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -34,6 +41,7 @@ class CloudFormationEc2InstanceSettingsIntegrationTest {
 
     private Ec2Client ec2;
     private CloudFormationClient cfn;
+    private SsmClient ssm;
 
     @BeforeEach
     void clients() {
@@ -41,6 +49,8 @@ class CloudFormationEc2InstanceSettingsIntegrationTest {
         cleanup.register(ec2::close);
         cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, REGION);
         cleanup.register(cfn::close);
+        ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, REGION);
+        cleanup.register(ssm::close);
     }
 
     @Test
@@ -112,6 +122,71 @@ class CloudFormationEc2InstanceSettingsIntegrationTest {
         CfnStackWaits.updateStack(cfn, name, template.formatted(options.formatted(
                 "\"HostnameType\": \"host-name\""), ""), "UPDATE_ROLLBACK_COMPLETE");
         assertHostNames("resource-name", true, true, id);
+    }
+
+    @Test
+    void itsVolumesAndDocumentsChangeInPlaceAndGoBackWithTheStack() {
+        String template = """
+                {"Resources": {
+                  "Data": {"Type": "AWS::EC2::Volume", "Properties": {"AvailabilityZone": "us-west-2a", "Size": 1}},
+                  "Logs": {"Type": "AWS::EC2::Volume", "Properties": {"AvailabilityZone": "us-west-2a", "Size": 1}},
+                  "Setup": {"Type": "AWS::SSM::Document", "Properties": {"DocumentType": "Command", "Content": {
+                    "schemaVersion": "2.2", "description": "says something",
+                    "parameters": {"message": {"type": "String", "default": "none"}},
+                    "mainSteps": [{"action": "aws:runShellScript", "name": "say",
+                      "inputs": {"runCommand": ["echo {{ message }}"]}}]}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                    "ImageId": "ami-12345678", "AvailabilityZone": "us-west-2a"%s}}%s},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}, "Document": {"Value": {"Ref": "Setup"}},
+                   "Data": {"Value": {"Ref": "Data"}}, "Logs": {"Value": {"Ref": "Logs"}}}}
+                """;
+        String joined = """
+                , "Volumes": [%s], "SsmAssociations": [{"DocumentName": {"Ref": "Setup"},
+                  "AssociationParameters": [{"Key": "message", "Value": ["%s"]}]}]""";
+        String name = "cfn-instance-joins";
+        cleanup.register(() -> CfnStackWaits.deleteStack(cfn, name));
+        Stack stack = CfnStackWaits.createStack(cfn, name, template.formatted(joined.formatted(
+                volume("Data", "/dev/sdf"), "one"), ""), "CREATE_COMPLETE");
+        String id = CfnStackWaits.output(stack, "InstanceId");
+        String document = CfnStackWaits.output(stack, "Document");
+        String data = CfnStackWaits.output(stack, "Data");
+        String logs = CfnStackWaits.output(stack, "Logs");
+        assertEquals(Map.of(data, "/dev/sdf"), attached(id, data, logs));
+        assertEquals(Map.of(document, List.of("one")), associated(id));
+
+        String changed = template.formatted(joined.formatted(
+                volume("Logs", "/dev/sdf") + ", " + volume("Data", "/dev/sdg"), "two"), "%s");
+        CfnStackWaits.updateStack(cfn, name, changed.formatted(CfnStackWaits.failingResourceAfter("Server")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Map.of(data, "/dev/sdf"), attached(id, data, logs));
+        assertEquals(Map.of(document, List.of("one")), associated(id));
+
+        stack = CfnStackWaits.updateStack(cfn, name, changed.formatted(""), "UPDATE_COMPLETE");
+        assertEquals(id, CfnStackWaits.output(stack, "InstanceId"));
+        assertEquals(Map.of(logs, "/dev/sdf", data, "/dev/sdg"), attached(id, data, logs));
+        assertEquals(Map.of(document, List.of("two")), associated(id));
+
+        CfnStackWaits.updateStack(cfn, name, template.formatted("", ""), "UPDATE_COMPLETE");
+        assertEquals(Map.of(), attached(id, data, logs));
+        assertEquals(Map.of(), associated(id));
+    }
+
+    private static String volume(String logicalId, String device) {
+        return "{\"VolumeId\": {\"Ref\": \"%s\"}, \"Device\": \"%s\"}".formatted(logicalId, device);
+    }
+
+    /** The device of each of {@code volumes} that is attached to the instance. */
+    private Map<String, String> attached(String id, String... volumes) {
+        return ec2.describeVolumes(request -> request.volumeIds(volumes)).volumes().stream()
+                .flatMap(volume -> volume.attachments().stream()).filter(each -> id.equals(each.instanceId()))
+                .collect(Collectors.toMap(VolumeAttachment::volumeId, VolumeAttachment::device));
+    }
+
+    /** The {@code message} each document is associated with the instance with. */
+    private Map<String, List<String>> associated(String id) {
+        return ssm.listAssociations().associations().stream().filter(each -> id.equals(each.instanceId()))
+                .collect(Collectors.toMap(Association::name, each -> ssm.describeAssociation(request -> request
+                        .associationId(each.associationId())).associationDescription().parameters().get("message")));
     }
 
     private void assertHostNames(String type, boolean aRecord, boolean aaaaRecord, String id) {
