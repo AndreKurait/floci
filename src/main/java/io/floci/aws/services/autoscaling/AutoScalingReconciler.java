@@ -18,6 +18,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMap
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.EbsKeyUser;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.Instance;
@@ -981,6 +982,10 @@ public class AutoScalingReconciler {
                                            LaunchTemplateData.CapacityReservationSpecification capacitySpecification) {
         String launchZone = Ec2Service.isModelledAvailabilityZone(asg.getRegion(), placement.availabilityZone())
                 ? placement.availabilityZone() : null;
+        // AWS: "Tags are not propagated to Amazon EBS volumes. To add tags to Amazon EBS volumes, specify the tags in a
+        // launch template."
+        Ec2Service.validateNewResourceTags(launchSource.volumeTags());
+        Ec2Service.validateNewResourceTags(launchSource.networkInterfaceTags());
         Reservation reservation;
         try (EbsKeyUser.Scope role = launchRole(asg).enter()) {
             reservation = ec2Service.runInstances(
@@ -1001,6 +1006,18 @@ public class AutoScalingReconciler {
             if (Ec2Service.LAUNCH_REFUSED_CODE.equals(instance.getStateReasonCode())) {
                 throw new AwsException(instance.getStateReasonCode(), instance.getStateReasonMessage() + ".", 400);
             }
+        }
+        try {
+            ec2Service.tagLaunch(asg.getRegion(), reservation, launchSource.volumeTags(),
+                    launchSource.networkInterfaceTags());
+        } catch (RuntimeException failure) {
+            // The group launches another one instead, so this one would stay outside it.
+            try {
+                ec2Service.rollBackLaunch(asg.getRegion(), reservation);
+            } catch (RuntimeException left) {
+                failure.addSuppressed(left);
+            }
+            throw failure;
         }
         return reservation;
     }
@@ -1291,6 +1308,8 @@ public class AutoScalingReconciler {
                     lc.getKeyName(),
                     lc.getSecurityGroups(),
                     List.of(),
+                    List.of(),
+                    List.of(),
                     userData,
                     Boolean.TRUE.equals(lc.getUserDataBase64Encoded()) ? lc.getUserData() : null,
                     lc.getIamInstanceProfile(),
@@ -1322,6 +1341,8 @@ public class AutoScalingReconciler {
                     version.getData().getKeyName(),
                     version.getData().effectiveSecurityGroupIds(),
                     version.getData().getInstanceTags(),
+                    version.getData().tagsForResource(Ec2ResourceType.VOLUME.typeName()),
+                    version.getData().tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()),
                     Ec2UserDataDecoder.decodeIfMissing(
                             version.getData().getUserData(), version.getData().getEncodedUserData()),
                     version.getData().getEncodedUserData(),
@@ -1356,6 +1377,8 @@ public class AutoScalingReconciler {
                         version.getData().getKeyName(),
                         version.getData().effectiveSecurityGroupIds(),
                         version.getData().getInstanceTags(),
+                        version.getData().tagsForResource(Ec2ResourceType.VOLUME.typeName()),
+                        version.getData().tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()),
                         Ec2UserDataDecoder.decodeIfMissing(
                                 version.getData().getUserData(), version.getData().getEncodedUserData()),
                         version.getData().getEncodedUserData(),
@@ -1504,6 +1527,8 @@ public class AutoScalingReconciler {
             String keyName,
             List<String> securityGroupIds,
             List<Tag> instanceTags,
+            List<Tag> volumeTags,
+            List<Tag> networkInterfaceTags,
             String userData,
             String encodedUserData,
             String iamInstanceProfile,

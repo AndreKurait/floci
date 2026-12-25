@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.autoscaling.model.TagDescription;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.Instance;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationRequest;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.QueryRequests.request;
 import static org.hamcrest.Matchers.equalTo;
@@ -246,6 +248,56 @@ class AutoScalingTagPropagationIntegrationTest {
                     .resourceType("auto-scaling-group").key("delete")));
             assertEquals(Map.of("keep", retained), describeGroupTags(client, name));
         });
+    }
+
+    /**
+     * AWS: "Tags are not propagated to Amazon EBS volumes. To add tags to Amazon EBS volumes, specify the tags in a
+     * launch template."
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theLaunchTemplateTagsTheVolumesAndTheNetworkInterface(boolean mixed) {
+        String name = "template-tags-" + UUID.randomUUID();
+        try (AutoScalingClient client = AwsTestClients.create(AutoScalingClient.builder(), ACCOUNT, Region.of(REGION));
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.of(REGION))) {
+            ec2.createLaunchTemplate(request -> request.launchTemplateName(name).launchTemplateData(data -> data
+                    .imageId("ami-12345678").instanceType("t3.micro").tagSpecifications(
+                            Stream.of("instance", "volume", "network-interface").map(type ->
+                                    LaunchTemplateTagSpecificationRequest.builder().resourceType(type)
+                                            .tags(tag -> tag.key("of").value(type)).build()).toList())));
+            try {
+                client.createAutoScalingGroup(request -> {
+                    request.autoScalingGroupName(name).minSize(1).maxSize(1).availabilityZones(REGION + "a")
+                            .tags(tag -> tag.key("of").value("group").propagateAtLaunch(true));
+                    if (mixed) {
+                        request.mixedInstancesPolicy(policy -> policy.launchTemplate(template -> template
+                                .launchTemplateSpecification(launch -> launch.launchTemplateName(name))));
+                    } else {
+                        request.launchTemplate(launch -> launch.launchTemplateName(name));
+                    }
+                });
+                RequestScopes.runAs(ACCOUNT, REGION, () -> reconciler.reconcile(
+                        service.describeAutoScalingGroups(REGION, List.of(name)).getFirst()));
+                String instance = client.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
+                        .autoScalingGroups().getFirst().instances().getFirst().instanceId();
+
+                assertEquals("group", ec2.describeInstances(request -> request.instanceIds(instance)).reservations()
+                        .getFirst().instances().getFirst().tags().stream().filter(tag -> "of".equals(tag.key()))
+                        .findFirst().orElseThrow().value());
+                Filter attached = Filter.builder().name("attachment.instance-id").values(instance).build();
+                assertEquals(List.of("of=volume"), ec2.describeVolumes(request -> request.filters(attached))
+                        .volumes().stream().flatMap(volume -> volume.tags().stream())
+                        .map(tag -> tag.key() + "=" + tag.value()).toList());
+                assertEquals(List.of("of=network-interface"), ec2.describeNetworkInterfaces(request -> request
+                        .filters(attached)).networkInterfaces().stream().flatMap(made -> made.tagSet().stream())
+                        .map(tag -> tag.key() + "=" + tag.value()).toList());
+            } finally {
+                client.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name)).autoScalingGroups()
+                        .forEach(group -> client.deleteAutoScalingGroup(request -> request
+                                .autoScalingGroupName(name).forceDelete(true)));
+                ec2.deleteLaunchTemplate(request -> request.launchTemplateName(name));
+            }
+        }
     }
 
     private static void withAutoScalingGroup(List<Tag> tags, BiConsumer<AutoScalingClient, String> check) {
