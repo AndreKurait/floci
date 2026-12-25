@@ -89,7 +89,7 @@ jobs:
     # suite grew into it: on 2026-11-02 one shard was cut here twice at 25m15s and 25m26s with no
     # test having failed, which is why the suite runs in five shards rather than four. A later
     # shard's Run tests step was canceled at the 25-minute job limit; leave room for normal variance.
-    timeout-minutes: 35
+    timeout-minutes: 45
     # Drafts skip the suite to spare runners; it runs once the PR is ready for review.
     # Written on the job rather than as a gate job so it costs no runner. Pushes
     # always run; `closed` and `edited` are excluded so widening the trigger types cannot
@@ -216,7 +216,7 @@ jobs:
       # surefire.timeout bounds each pass's reused test fork from its first test set, including
       # deadlocks or blocking I/O that ignore JUnit's interrupt: 5 minutes for the plain pass, which
       # took at most two on 2026-11-23, and 25 for the Quarkus one. Their sum stays under the
-      # 35-minute job ceiling with room for compilation and report upload, so a hung pass ends with
+      # 45-minute job ceiling with room for compilation and report upload, so a hung pass ends with
       # surefire's thread dump instead of the job being cancelled.
       - name: Run tests
         run: |

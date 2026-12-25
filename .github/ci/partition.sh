@@ -9,6 +9,9 @@ assigned to the SAME shard atomically, except known slow classes: per-shard Quar
 (distinct profiles in shard) x ~5.4s, so splitting a profile group pays its
 augmentation once per shard it touches. Profile-less classes fill the remainder.
 Recorded CI timings weight classes while keeping their profile groups together.
+A profile whose classes take longer than SPLIT_GROUP_SECONDS is divided into evenly
+loaded parts: one more augmentation costs seconds, while a group that fills a shard
+alone can cost the job its time limit.
 Explicit SLOW_CLASSES overrides are separate groups when their run time would
 otherwise be invisible to a partition that balances class counts. These are
 separate groups even when they share a profile: saving one augmentation must
@@ -32,6 +35,7 @@ AUGMENTATION_WEIGHT = 10  # one augmentation ~ 5.4s ~ 10 average test classes
 # their own through PARTITION_SLOW_CLASSES, a JSON object of the same shape.
 SLOW_CLASSES = json.loads(os.environ.get('PARTITION_SLOW_CLASSES', '{}'))
 SECONDS_PER_CLASS = 1.2  # the suite's mean: 4212s over 3451 classes on 2026-11-09
+SPLIT_GROUP_SECONDS = 420  # less than half of a shard's part of the suite, 8118s over 8 on 2026-12-25
 
 def durations():
     path = Path(__file__).with_name('test-durations.json')
@@ -82,6 +86,20 @@ def profile_groups(test_root):
             mapping[cls] = m.group(1)
     return mapping
 
+def split_heavy(groups, seconds):
+    """Divide each profile group heavier than SPLIT_GROUP_SECONDS into evenly loaded parts."""
+    limit = SPLIT_GROUP_SECONDS / SECONDS_PER_CLASS
+    divided = {}
+    for (profile, slow), members in groups.items():
+        parts = min(len(members), math.ceil(sum(weight(c, seconds) for c in members) / limit))
+        load = [0] * parts
+        for c in sorted(members, key=lambda c: (-weight(c, seconds), c)):
+            part = min(range(parts), key=lambda p: (load[p], p))
+            load[part] += weight(c, seconds)
+            divided.setdefault((profile, slow, part), []).append(c)
+    return divided
+
+
 def main():
     if len(sys.argv) != 4:
         sys.exit('usage: partition.sh <all-classes.txt> <shard-total> <shard-index>')
@@ -109,6 +127,7 @@ def main():
                 key = (key, '')
             groups.setdefault(key, []).append(c)
 
+    groups = split_heavy(groups, seconds)
     load = [0] * total
     shard_of = {}
     # Heaviest first; ties broken by name for determinism.

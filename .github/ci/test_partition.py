@@ -206,6 +206,13 @@ class DurationPartitionTest(unittest.TestCase):
         self.assertLessEqual(max(sum(seconds.get(name, 1) for name in shard)
                                  for shard in shards), 310)
 
+    def test_a_profile_too_long_for_one_shard_is_divided_evenly(self):
+        self.profiles = {f'p/Long{i}Test': 'Long' for i in range(6)}
+        self.prepare(self.profiles, {name: 100 for name in self.profiles})
+        shards = [self.command(2, index).stdout.splitlines() for index in (1, 2)]
+        self.assertEqual([['p/Long0Test', 'p/Long2Test', 'p/Long4Test'],
+                          ['p/Long1Test', 'p/Long3Test', 'p/Long5Test']], shards)
+
     def test_input_order_does_not_change_complete_atomic_partition(self):
         profiles = {f'p/Example{i}Test': f'Profile{i // 3}' if i < 9 else None
                     for i in range(15)}
