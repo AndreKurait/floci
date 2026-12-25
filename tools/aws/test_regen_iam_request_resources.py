@@ -8003,6 +8003,13 @@ def test_mixed_json_targets_retain_the_named_document_and_derive_disjoint_prefix
         r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
 
 
+def test_outside_the_covered_namespaces_only_two_operations_list_resources_by_id():
+    table = json.loads(r.OUTPUT.read_text())["operations"]
+    assert [operation for operation, entry in table.items()
+            if "targets" in entry and r.namespace_of(operation) not in r.ID_TARGETS] == [
+        "ssm:DescribeInstancePatchStates", "ssm:SendCommand"]
+
+
 def test_derive_does_not_parse_the_same_models_for_every_operation(isolated, tmp_path):
     operations = {f"GetThing{number}": {"ThingName": "String"} for number in range(20)}
     write_models(tmp_path, {"svc": model(operations)})

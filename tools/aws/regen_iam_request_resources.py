@@ -130,7 +130,7 @@ the reference lists one client's operations per namespace, and
 OpenSearch Service's are the `es` client's alone, while the `opensearch` client's are named after `es` actions.
 
 `lowercaseVariables` retains canonical lowercase stored names only for request members filling an ARN.
-`MIXED_ID_TARGETS` supplements a request's named resources: SSM retains its document and typed instance IDs.
+Outside `ID_TARGETS`, an id list supplements a request's named resources: SSM retains its document and instance ids.
 
 Every operation in `NAMESPACES` is read, whether Floci serves it or not, and `NOT_COVERED` are the namespaces Floci
 serves that are not read yet, each with its reason; `RequestResourceNamespacesIntegrationTest` fails for a served
@@ -524,7 +524,7 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1284,8 +1284,6 @@ KNOWN_VARIABLES = {"Partition", "Region", "Account"}
 # without those lists is read by the ordinary rules.
 ID_TARGETS = {"ec2": ("image", "instance", "network-acl", "network-interface", "route-table", "security-group",
                       "snapshot", "volume", "vpc-endpoint")}
-# These ID lists supplement named resources rather than replacing them.
-MIXED_ID_TARGETS = {"ssm": ("instance", "managed-instance")}
 # An ARN format's account given as `${AccountId}`, the account `${Account}` gives in every other format.
 ACCOUNT_ID_SLOT_RE = re.compile(r"^(arn:[^:]*:[^:]*:[^:]*:)\$\{AccountId}:")
 VARIABLE_RE = re.compile(r"\$\{(\w+)}")
@@ -6605,18 +6603,17 @@ def documented_id_prefixes(namespace: str, models: dict[str, dict],
 def namespace_id_prefixes(namespace: str, models: dict[str, dict],
                           examples: dict[str, dict] | None = None) -> dict[str, str] | None:
     """`id_prefixes` of the types `ID_TARGETS` reads by id in the namespace; None for a namespace it reads none of."""
-    if namespace in MIXED_ID_TARGETS:
-        return patterned_id_prefixes(models, MIXED_ID_TARGETS[namespace])
     if namespace not in ID_TARGETS:
         return None
     return id_prefixes(models, ID_TARGETS[namespace], examples)
 
 
-def patterned_id_prefixes(models: dict[str, dict], kinds: tuple[str, ...]) -> dict[str, str]:
+def patterned_id_prefixes(models: dict[str, dict], kinds: Iterable[str]) -> dict[str, str]:
     """Disjoint leading id prefixes from named model shapes, removing a narrower type's alternatives.
 
     SSM's InstanceId accepts both EC2 and managed ids, while ManagedInstanceId identifies the narrower type.
-    Only anchored literal hyphen prefixes are understood; an ambiguous type is not guessed.
+    Only anchored literal hyphen prefixes are understood; an ambiguous type is not guessed, and one whose shape
+    anchors none is not read by id.
     """
     found = {}
     for kind in kinds:
@@ -6643,11 +6640,12 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
     JSON named resources coexist with it or the EC2 request names nothing else
     the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
     calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
-    reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list."""
-    configured = ID_TARGETS.get(namespace_of(operation)) or MIXED_ID_TARGETS.get(namespace_of(operation))
-    if configured is None:
-        return None
-    known = known if known is not None else namespace_id_prefixes(namespace_of(operation), models)
+    reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
+    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`)."""
+    if known is None:
+        known = namespace_id_prefixes(namespace_of(operation), models)
+    if known is None:
+        known = patterned_id_prefixes(models, formats)
     if isinstance(known, IdPrefixes):
         typed = known.typed
         known = known.prefixes
@@ -6868,8 +6866,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     members = request_members(models, operation.split(":", 1)[1])
     patterns = string_patterns(models, operation.split(":", 1)[1])
     arn_members = pattern_arn_members(patterns, types)
-    targets = (id_targets(operation, types, formats, models, known)
-               if namespace_of(operation) in ID_TARGETS or namespace_of(operation) in MIXED_ID_TARGETS else None)
+    targets = id_targets(operation, types, formats, models, known)
     if targets is not None and namespace_of(operation) in ID_TARGETS:
         # What a target-read create makes is read as every create's is: the types its targets read are named.
         made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
@@ -8510,7 +8507,7 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
     # The guide names hybrid-activated managed nodes by their own prefix, which the model's id pattern gives the
     # `managed-instance` type: a Target naming one is that type, where the reference lets the action act on it.
     hybrid = re.search(r'distinguished from Amazon EC2 instances with the prefix "([a-z]+-)"\.', prefixes)
-    managed = sorted(kind for kind, prefix in patterned_id_prefixes(models, MIXED_ID_TARGETS["ssm"]).items()
+    managed = sorted(kind for kind, prefix in patterned_id_prefixes(models, formats).items()
                      if hybrid and prefix == hybrid[1] and kind in types and kind not in instances)
     target_rule = {"types": [*instances, *managed], "through": target}
     if name != start:
@@ -13035,7 +13032,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     operations = {}
     prefixes = {namespace: documented_id_prefixes(namespace, load_models(data, set(namespaces[namespace])),
                                                   load_examples(data, set(namespaces[namespace])))
-                for namespace in (*ID_TARGETS, *MIXED_ID_TARGETS) if namespace in namespaces}
+                for namespace in ID_TARGETS if namespace in namespaces}
     for operation, value in sorted(covered.items()):
         models = told_apart(load_models(data, set(namespaces[namespace_of(operation)])), operation.split(":", 1)[1])
         if namespace_of(operation) in PERMISSION_SOURCES and namespace_of(operation) in permission_actions \
@@ -14729,7 +14726,7 @@ def derive(document: dict, data: Path) -> list[str]:
 
     prefixes = {namespace: documented_id_prefixes(namespace, namespace_models(namespace),
                                                   load_examples(data, set(document["namespaces"][namespace])))
-                for namespace in (*ID_TARGETS, *MIXED_ID_TARGETS) if namespace in document["namespaces"]}
+                for namespace in ID_TARGETS if namespace in document["namespaces"]}
     authorized = routed_actions(set(document["namespaces"]))
     if authorized - set(document["operations"]):
         return problems + [f"the file has no {operation}, which the vendored routes of its endpoint authorize"
