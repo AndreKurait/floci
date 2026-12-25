@@ -11,6 +11,8 @@ import io.restassured.parsing.Parser;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -598,6 +600,47 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         } finally {
             CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
             CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+        }
+    }
+
+    /** The nested stack is complete by then, and still part of the create or the update that made it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateStack", "UpdateStack"})
+    void theRollbackOfAStackPutsBackThePolicyItsNestedStackOverwrote(String action) throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String baseStack = "cfn-lambda-rp-nbase-" + suffix;
+        String root = "cfn-lambda-rp-nroot-" + suffix;
+        String fnName = "rp-nested-fn-" + suffix;
+        String bucket = "rp-nested-" + suffix;
+        String nested = "\"Nested\": {\"Type\": \"AWS::CloudFormation::Stack\", \"Properties\": {\"TemplateURL\": "
+                + "\"http://localhost/" + bucket + "/nested.json\"}}";
+        String first = "\"First\": {\"Type\": \"AWS::SQS::Queue\"}";
+
+        deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().contentType("application/json").body("{\"Resources\": {" + takeOver(
+                        "\"arn:aws:lambda:us-east-1:000000000000:function:" + fnName + "\"") + "}}")
+                .when().put("/" + bucket + "/nested.json").then().statusCode(200);
+        try {
+            addPreExistingGrant(fnName);
+            if ("UpdateStack".equals(action)) {
+                deploy("CreateStack", root, "{\"Resources\": {" + first + "}}", "CREATE_COMPLETE");
+            }
+            deploy(action, root, "{\"Resources\": {" + first + ", " + nested + ", " + broken(suffix, "Nested") + "}}",
+                    "CreateStack".equals(action) ? "ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(List.of("PreExisting"), policySids(fnName, null));
+
+            // Once the root is done, the policy is the nested stack's own and goes with it.
+            CfnStackWaits.deleteStack(root, CFN_AUTH);
+            deploy("CreateStack", root, "{\"Resources\": {" + first + ", " + nested + "}}", "CREATE_COMPLETE");
+            assertEquals(List.of("TakenOver"), policySids(fnName, null));
+            CfnStackWaits.deleteStack(root, CFN_AUTH);
+            given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+        } finally {
+            CfnStackWaits.deleteStack(root, CFN_AUTH);
+            CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+            given().when().delete("/" + bucket + "/nested.json");
+            given().when().delete("/" + bucket);
         }
     }
 

@@ -1368,8 +1368,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * DeleteStack's cleanup also deletes the records a failed zone-change rollback of a group could not
-     * delete, while that rollback is unfinished. A commit's cleanup never does: a nested stack's child
-     * can commit while its own rollback is still unfinished.
+     * delete, while that rollback is unfinished. A commit's cleanup never does.
      */
     @Override
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource) {

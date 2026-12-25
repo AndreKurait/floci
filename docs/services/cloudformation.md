@@ -2627,14 +2627,9 @@ Deviations from AWS:
 - A principal that names an account that does not exist is accepted. AWS refuses it.
 - The rollback of an in-place update puts back the policy as it was, a grant added outside the stack
   since included. AWS writes back the previous template's document, which drops that grant.
-- In a nested stack, the child's policy is committed when the child completes. When a parent
-  create, or a parent update that adds the child, fails later, the child is deleted with its policy,
-  and the grant the policy overwrote is gone. AWS's validation refuses a child that takes over a
-  grant through a literal ARN even when the parent sets `DisableValidation`, so the grant stays. A
-  failure later in a parent update that changes an existing child's template ends
-  `UPDATE_ROLLBACK_FAILED` with the child's new policy in place, as for any nested stack whose
-  template changed (see [nested stack tags](#nested-stack-tags)). AWS updates the child back and
-  restores the grant.
+- A nested stack may take over a grant through a literal ARN. When its parent's create, or the parent's
+  update that adds the nested stack, fails later, the grant is put back. AWS's validation refuses such a
+  nested stack even when the parent sets `DisableValidation`, so the grant stays.
 - `GetPolicy` reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says.
   AWS returns the document's own `Version` and `Id`, and no `Id` when the document has none (see
   [Lambda](lambda.md)).
@@ -3500,11 +3495,20 @@ Every update requires a readable child template URL, including an output-only pa
 If the child template is missing, the child update fails and the parent rolls back while the
 existing child's deployment remains intact.
 
-When a later resource fails the parent update, a nested stack the update re-provisioned with the
-template and the parameter values it already ran gets its prior tags back, its descendants'
-inherited tags included. A nested stack the update re-deployed with a different template or
-different parameter values, including in a descendant, is not restored: the stack ends `UPDATE_ROLLBACK_FAILED` rather than
-claiming a nested deployment rollback Floci does not implement yet.
+## Nested stack updates
+
+A nested stack that an update changed waits in `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` until the root stack's update
+is done. Only then does it delete what the update replaced or removed, since
+[AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html) "doesn't start cleaning up
+nested stack resources until all nested stacks have been updated or have rolled back".
+
+When a later resource fails the parent, the nested stacks are rolled back with it: each gets its earlier resources,
+template, parameters, tags, outputs and exports back and ends in `UPDATE_ROLLBACK_COMPLETE`. One that fails to roll
+back is `UPDATE_ROLLBACK_FAILED`, and so is every stack above it. `ContinueUpdateRollback` on the root continues the
+nested stacks, too. `ResourcesToSkip` names a resource in one of them as
+[`NestedStackName.ResourceLogicalID`](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html),
+at any depth, and `ForceRollback` skips what fails in any of them. The nested stack itself can only be skipped when it is
+deleted or its delete failed.
 
 ## Failed update rollbacks
 
@@ -3576,11 +3580,6 @@ not a resource of the stack, or not `UPDATE_FAILED`, returns the stack to `UPDAT
 with the reason, touching no resource, and a later call can still finish the rollback. `RoleARN`
 replaces the associated execution role after validation. `ClientRequestToken` is accepted and has no effect.
 
-Known difference: `ResourcesToSkip` does not support a nested stack's resource
-(`NestedStackName.ResourceLogicalID`). When the prefix names a nested stack of the stack, the
-rollback fails again with a reason saying Floci does not support it, where AWS would skip that
-resource.
-
 A stack that reached `UPDATE_ROLLBACK_FAILED` under an earlier Floci version kept no record of its
 state before the update. `ContinueUpdateRollback` then retries every `UPDATE_FAILED` resource and
 keeps the template the stack holds.
@@ -3598,7 +3597,7 @@ that a request can leave again, with a stack event such as `Floci stopped before
 | `DELETE_IN_PROGRESS` | The delete goes on, and ends in `DELETE_COMPLETE` or `DELETE_FAILED` |
 | `CREATE_IN_PROGRESS`, `ROLLBACK_IN_PROGRESS` | The create is rolled back, to `ROLLBACK_COMPLETE` or `ROLLBACK_FAILED`. With `OnFailure` set to `DELETE` the stack is deleted. With `DisableRollback` or `DO_NOTHING`, and for a nested stack, whose parent deletes it: `CREATE_FAILED` |
 | `UPDATE_IN_PROGRESS`, `UPDATE_ROLLBACK_IN_PROGRESS` | `UPDATE_ROLLBACK_FAILED`. The resources the update had started on are `UPDATE_FAILED`, and `ContinueUpdateRollback` rolls them back |
-| `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_COMPLETE`, as the update itself was done. The stack's next update or its delete removes the old resources that are left |
+| `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_COMPLETE`, as the update itself was done. The stack's next update or its delete removes the old resources that are left. A nested stack whose root was still updating is `UPDATE_ROLLBACK_FAILED` like that root, whose `ContinueUpdateRollback` rolls both back |
 | `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_ROLLBACK_COMPLETE` |
 | `IMPORT_IN_PROGRESS`, `IMPORT_ROLLBACK_IN_PROGRESS` | `IMPORT_ROLLBACK_COMPLETE`, as an import changes no resource |
 

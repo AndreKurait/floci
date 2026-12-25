@@ -51,17 +51,6 @@ public final class CfnRollback {
      */
     public static final String UPDATE_ROLLBACK_FAILURE_ATTR = "__FlociUpdateRollbackFailure";
 
-    /**
-     * Holds the child stack deployment a nested-stack resource carried before the update in flight
-     * re-provisioned it: the tags it ran with, its template body and the parameter values it was
-     * given. Descendant tags are captured too, without their deployment state. Written by
-     * {@code CloudFormationService.executeNestedStack} before it runs the child's template and
-     * spent once the update commits or the rollback restores the child's tags. A child whose live
-     * deployment no longer matches it is owed a template or parameter rollback this build defers,
-     * so the walker fails the stack honestly instead of restoring tags alone.
-     */
-    public static final String NESTED_STACK_UPDATE_SNAPSHOT_ATTR = "__FlociNestedStackUpdateSnapshot";
-
     /** The namespace, credentials, secret and attributes overwritten by a Serverless namespace update. */
     public static final String REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR =
             "__FlociRedshiftServerlessNamespaceUpdateSnapshot";
@@ -427,12 +416,11 @@ public final class CfnRollback {
     /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
      * create or update that completed, or a Cloud Control create that succeeded. A delete after
-     * that is a delete, not the rollback of the create.
+     * that is a delete, not the rollback of the create. Answers whether there was one to drop.
      */
-    public static void commitCreate(StackResource resource) {
-        if (resource != null && resource.getAttributes() != null) {
-            resource.getAttributes().remove(CREATE_UNDO_SNAPSHOT_ATTR);
-        }
+    public static boolean commitCreate(StackResource resource) {
+        return resource != null && resource.getAttributes() != null
+                && resource.getAttributes().remove(CREATE_UNDO_SNAPSHOT_ATTR) != null;
     }
 
     /**

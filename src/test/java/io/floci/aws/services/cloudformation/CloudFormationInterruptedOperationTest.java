@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
@@ -260,6 +261,77 @@ class CloudFormationInterruptedOperationTest {
             assertEquals(1, stacksIn(file));
         }
         assertEquals(List.of("First-id"), deleted);
+    }
+
+    @Test
+    void aNestedStackWhoseRootWasStillUpdatingGoesBackWithIt() throws Exception {
+        CloudFormationService first = start(directory.resolve("stacks.json"));
+        String previous = queuesWithNestedStack(first, 1, "");
+        String nestedBefore = stack(first, STACK + "-Child").getTemplateBody();
+        nestedQueues(2);
+        first.createChangeSet(STACK, "update", "UPDATE", previous + """
+                  Held:
+                    Type: AWS::SQS::Queue
+                    DependsOn: Child
+                """, null, Map.of(), List.of(), Map.of(), REGION);
+        killed = first.executeChangeSet(STACK, "update", REGION);
+        Path file = kill();
+        assertEquals("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS", stored(file, STACK + "-Child").getStatus());
+
+        CloudFormationService service = start(file);
+
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(service, STACK).getStatus());
+        Stack nested = stack(service, STACK + "-Child");
+        assertEquals("UPDATE_ROLLBACK_FAILED", nested.getStatus());
+        service.continueUpdateRollback(STACK, List.of(), false, REGION).get(10, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(service, STACK).getStatus());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", nested.getStatus());
+        assertEquals(nestedBefore, nested.getTemplateBody());
+        assertEquals(List.of("First"), rolledBack);
+    }
+
+    @Test
+    void aNestedStackWhoseRootWasCleaningUpIsUpdated() throws Exception {
+        CloudFormationService first = start(directory.resolve("stacks.json"));
+        String kept = queuesWithNestedStack(first, 1, """
+                  Dropped:
+                    Type: AWS::SQS::Queue
+                """);
+        nestedQueues(2);
+        holdDeletes = true;
+        first.createChangeSet(STACK, "update", "UPDATE", kept, null, Map.of(), List.of(), Map.of(), REGION);
+        killed = first.executeChangeSet(STACK, "update", REGION);
+        Path file = kill();
+        assertEquals("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS", stored(file, STACK + "-Child").getStatus());
+
+        CloudFormationService service = start(file);
+
+        assertEquals("UPDATE_COMPLETE", stack(service, STACK).getStatus());
+        Stack nested = stack(service, STACK + "-Child");
+        assertEquals("UPDATE_COMPLETE", nested.getStatus());
+        assertNull(nested.getUpdateRollbackSnapshot());
+        assertTrue(nested.getTemplateBody().contains("DelaySeconds: 2"), nested.getTemplateBody());
+    }
+
+    /** Creates the stack with a nested one and {@code more}, and answers its template without that. */
+    private String queuesWithNestedStack(CloudFormationService service, int delay, String more) throws Exception {
+        String template = """
+                Resources:
+                  Child:
+                    Type: AWS::CloudFormation::Stack
+                    Properties: {TemplateURL: 'http://localhost/templates/child.yaml'}
+                """;
+        nestedQueues(delay);
+        service.createChangeSet(STACK, "create", "CREATE", template + more, null, Map.of(), List.of(), Map.of(),
+                REGION);
+        service.executeChangeSet(STACK, "create", REGION).get(10, TimeUnit.SECONDS);
+        return template;
+    }
+
+    private void nestedQueues(int delay) {
+        when(s3.getObject("templates", "child.yaml")).thenReturn(new S3Object("templates", "child.yaml",
+                QUEUES.substring(0, QUEUES.indexOf("  Held")).formatted(delay).getBytes(StandardCharsets.UTF_8),
+                "application/yaml"));
     }
 
     @Test

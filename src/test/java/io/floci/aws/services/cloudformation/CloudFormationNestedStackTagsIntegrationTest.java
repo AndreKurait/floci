@@ -70,12 +70,8 @@ class CloudFormationNestedStackTagsIntegrationTest {
             assertEquals(Map.of("team", "green", "owner", "owner-b"), tags(stackName));
             assertEquals(Map.of("team", "green", "owner", "owner-b"), tags(childStack));
             assertEquals(Map.of("team", "green", "owner", "owner-b"), tags(grandchildStack));
-            // The failed update re-provisioned the child with the template and the parameter values
-            // it already ran, so only its tags moved: the rollback puts the prior tags back on the
-            // child and on the grandchild that inherited them, and every deployment stays exactly
-            // where it was. A nested stack the update re-deployed with a changed template or
-            // changed parameters is owed a deployment rollback this build defers; that one ends
-            // UPDATE_ROLLBACK_FAILED instead, covered in CloudFormationServiceRollbackTest.
+            // The failed update ran the child's template again, so the rollback puts the prior tags back
+            // on the child and on the grandchild that inherited them.
             assertEquals(previousChildTemplate, deployedTemplate(childStack));
             assertEquals(previousGrandchildTemplate, deployedTemplate(grandchildStack));
 

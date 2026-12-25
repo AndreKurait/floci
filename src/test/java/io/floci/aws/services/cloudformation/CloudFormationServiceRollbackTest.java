@@ -179,9 +179,8 @@ class CloudFormationServiceRollbackTest {
     }
 
     /**
-     * A failing update that only moved the inherited tags re-provisioned the child with the very
-     * template and parameter values it already ran, so the deployment saved before that call still
-     * matches and the rollback restores the child's prior tags and the grandchild's inherited ones.
+     * A failing update that only moved the inherited tags ran the child's template again, so its
+     * rollback restores the child's prior tags and the grandchild's inherited ones.
      */
     @Test
     void parentRollback_restoresInheritedTagsOfATagOnlyUpdate() throws Exception {
@@ -223,15 +222,9 @@ class CloudFormationServiceRollbackTest {
         assertEquals("previous", grandchild.getOutputs().get("Revision"));
     }
 
-    /**
-     * The parent's TemplateURL and the root tags never moved; the child template in S3 did. What
-     * the child runs no longer matches what was saved before the update, so the rollback reports
-     * the nested stack as not rolled back rather than claiming the prior deployment is live with
-     * only its tags put back. Restoring a moved deployment is a rollback deferred to its own
-     * change.
-     */
+    /** The parent's TemplateURL and the root tags never moved; the child template in S3 did. */
     @Test
-    void parentRollback_failsHonestlyWhenTheChildTemplateChanged() throws Exception {
+    void parentRollback_restoresAChildWhoseTemplateChanged() throws Exception {
         when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
         AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
@@ -246,14 +239,14 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), List.of(), Map.of("team", "old"), REGION, ACCOUNT);
         service.executeChangeSet("rollback-tree", "update", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_FAILED", parent.getStatus());
-        assertTrue(parent.getStatusReason().contains("failed to roll back: [Child]"), parent.getStatusReason());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", parent.getStatus());
         Stack child = service.describeStacks("rollback-tree-Child", REGION, ACCOUNT).getFirst();
-        assertTrue(child.getTemplateBody().contains("changed child"), child.getTemplateBody());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", child.getStatus());
+        assertEquals(treeChildTemplate(), child.getTemplateBody());
     }
 
     @Test
-    void parentRollback_failsHonestlyWhenTheGrandchildTemplateChanged() throws Exception {
+    void parentRollback_restoresAGrandchildWhoseTemplateChanged() throws Exception {
         when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
         AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
@@ -266,14 +259,15 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), List.of(), Map.of("team", "new"), REGION, ACCOUNT);
         service.executeChangeSet("rollback-tree", "update", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_FAILED", parent.getStatus());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", parent.getStatus());
         Stack grandchild = service.describeStacks("rollback-tree-Child-Grandchild", REGION, ACCOUNT).getFirst();
-        assertEquals("changed", grandchild.getOutputs().get("Revision"));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", grandchild.getStatus());
+        assertEquals("previous", grandchild.getOutputs().get("Revision"));
     }
 
     /** Likewise for the parameter values handed to the child, with the child template unchanged. */
     @Test
-    void parentRollback_failsHonestlyWhenTheChildParametersChanged() throws Exception {
+    void parentRollback_restoresAChildWhoseParametersChanged() throws Exception {
         when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
         AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
@@ -289,10 +283,9 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), List.of(), Map.of("team", "old"), REGION, ACCOUNT);
         service.executeChangeSet("rollback-tree", "update", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_FAILED", parent.getStatus());
-        assertTrue(parent.getStatusReason().contains("failed to roll back: [Child]"), parent.getStatusReason());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", parent.getStatus());
         Stack child = service.describeStacks("rollback-tree-Child", REGION, ACCOUNT).getFirst();
-        assertEquals("changed", child.parametersSnapshot().get("Revision"));
+        assertEquals("previous", child.parametersSnapshot().get("Revision"));
     }
 
     private void serveTreeTemplates(AtomicReference<String> childInS3, AtomicReference<String> grandchildInS3) {
@@ -344,8 +337,6 @@ class CloudFormationServiceRollbackTest {
         stack.setRegion(REGION);
         stack.setTemplateBody("{\"Resources\":{}}");
         StackResource nested = resource("Child", "missing-child", "AWS::CloudFormation::Stack", "UPDATE_COMPLETE");
-        nested.getAttributes().put(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR,
-                "{\"templateBody\":\"{}\",\"parameters\":{},\"tags\":{}}");
         stack.getResources().put("Child", nested);
         StackResource failed = resource("Failed", null, "AWS::S3::Bucket", "CREATE_FAILED");
         stack.getResources().put("Failed", failed);
@@ -360,7 +351,6 @@ class CloudFormationServiceRollbackTest {
         assertEquals("UPDATE_FAILED", nested.getStatus());
         assertTrue(nested.getStatusReason().contains("Rollback is not implemented"));
         assertEquals(List.of("Child"), stack.getUpdateRollbackResourceIds());
-        assertTrue(nested.getAttributes().containsKey(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -1470,12 +1460,11 @@ class CloudFormationServiceRollbackTest {
     }
 
     /**
-     * A skip naming a resource of a nested stack Floci holds is one AWS would act on and Floci does
-     * not support: the rollback fails again with Floci's reason, touching no resource and keeping
-     * what a later retry needs.
+     * A skip naming a resource of a nested stack that is gone fails the rollback again, touching no resource and
+     * keeping what a later retry needs.
      */
     @Test
-    void resumeUpdateRollback_skippingANestedStackResource_failsAgainWithoutTouchingAResource() {
+    void resumeUpdateRollback_skippingAResourceOfAGoneNestedStack_failsAgainWithoutTouchingAResource() {
         Stack stack = new Stack();
         stack.setStackName("nested-skip");
         stack.setStackId("stack-id");
@@ -1493,8 +1482,7 @@ class CloudFormationServiceRollbackTest {
         service.resumeUpdateRollback(stack, List.of("Nested.Child"), false, REGION);
 
         assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
-        assertEquals("Skipping a resource of a nested stack is not supported by Floci: Nested.Child",
-                stack.getStatusReason());
+        assertEquals("Stack [Nested] does not exist", stack.getStatusReason());
         assertEquals("UPDATE_FAILED", nested.getStatus());
         assertEquals(previousState, stack.getUpdateRollbackSnapshot());
         assertEquals(List.of("Nested"), stack.getUpdateRollbackResourceIds());
