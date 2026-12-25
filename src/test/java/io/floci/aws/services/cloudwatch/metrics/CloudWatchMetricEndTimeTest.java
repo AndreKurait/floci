@@ -50,7 +50,7 @@ class CloudWatchMetricEndTimeTest {
                 "Boundary", "Counter", List.of(), 60, "Sum", "Count");
         List<CloudWatchMetricsService.MetricDataResult> results = service.getMetricData(
                 List.of(new CloudWatchMetricsService.MetricDataQuery("m", metric, null, null, true)),
-                Instant.ofEpochSecond(180), end, null, "us-east-1");
+                Instant.ofEpochSecond(180), end, null, null, null, "us-east-1").items();
         assertEquals(List.of(7.0), results.getFirst().values());
     }
 }
