@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-25",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -422,6 +422,18 @@
       "SelectObjectContent": "s3:GetObject",
       "UploadPart": "s3:PutObject",
       "UploadPartCopy": "s3:PutObject"
+    },
+    "s3-object-lambda": {
+      "CompleteMultipartUpload": "s3-object-lambda:PutObject",
+      "CopyObject": "s3-object-lambda:PutObject",
+      "CreateMultipartUpload": "s3-object-lambda:PutObject",
+      "HeadObject": "s3-object-lambda:GetObject",
+      "ListMultipartUploads": "s3-object-lambda:ListBucketMultipartUploads",
+      "ListObjectVersions": "s3-object-lambda:ListBucketVersions",
+      "ListObjects": "s3-object-lambda:ListBucket",
+      "ListObjectsV2": "s3-object-lambda:ListBucket",
+      "ListParts": "s3-object-lambda:ListMultipartUploadParts",
+      "UploadPart": "s3-object-lambda:PutObject"
     },
     "s3express": {
       "AbortMultipartUpload": "s3express:CreateSession",

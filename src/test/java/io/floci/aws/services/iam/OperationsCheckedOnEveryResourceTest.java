@@ -1,6 +1,8 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -23,6 +25,8 @@ import java.util.stream.Stream;
 import static java.util.Map.entry;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
 
 /**
  * An operation whose action the Service Reference authorizes on a resource type is checked on {@code *} while
@@ -56,6 +60,12 @@ class OperationsCheckedOnEveryResourceTest {
             "glue:GetTables", "table",
             "glue:GetUserDefinedFunctions", "userdefinedfunction",
             "glue:SearchTables", "database, table");
+
+    /**
+     * The namespaces Floci serves no request of, though another service's handlers spell the names of their operations:
+     * S3 Object Lambda's are S3's, asked through an Object Lambda access point, and Floci stores none.
+     */
+    private static final Set<String> NOT_SERVED = Set.of("s3-object-lambda");
 
     /** An operation's name as a handler that dispatches by it spells it. */
     private static final Pattern NAME = Pattern.compile("\"([A-Z]\\w+)\"");
@@ -103,6 +113,11 @@ class OperationsCheckedOnEveryResourceTest {
     /** The operations Floci serves of those {@code asked} takes, by their name and their row of the table. */
     private static Set<String> served(BiPredicate<String, JsonNode> asked) throws Exception {
         Set<String> scopes = RestControllerCatalogTest.scopes();
+        ResolvedServiceCatalog catalog =
+                new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        NOT_SERVED.forEach(namespace -> assertTrue(
+                !scopes.contains(namespace) && catalog.byCredentialScope(namespace).isEmpty(),
+                namespace + " is served now, so its operations must be reviewed"));
         Set<String> routed = new HashSet<>();
         read("rest-routes.json").path("models").forEach(model -> {
             String scope = IamAuthorizedActions.namespaceOf(model.path("credentialScope").asString());
@@ -116,6 +131,9 @@ class OperationsCheckedOnEveryResourceTest {
         Set<String> served = new TreeSet<>();
         read("iam-request-resources.json").path("operations").properties().forEach(operation -> {
             String name = operation.getKey();
+            if (NOT_SERVED.contains(name.substring(0, name.indexOf(':')))) {
+                return;
+            }
             if (asked.test(name, operation.getValue()) && (routed.contains(name) ? routes.contains(name)
                     : names.contains(name.substring(name.indexOf(':') + 1)))) {
                 served.add(name);
