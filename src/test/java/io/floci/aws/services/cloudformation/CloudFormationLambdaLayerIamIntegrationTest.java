@@ -16,6 +16,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.FunctionConfiguration;
 import software.amazon.awssdk.services.lambda.model.GetFunctionConfigurationResponse;
 import software.amazon.awssdk.services.lambda.model.Layer;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
@@ -36,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * With IAM enforcement on, a stack gives a function a layer only for whoever may {@code lambda:GetLayerVersion} on that
  * layer version, as {@code CreateFunction} and {@code UpdateFunctionConfiguration} ask of their caller: the stack's own
- * role or, without one, the caller of the operation.
+ * role or, without one, the caller of the operation. The version of a runtime needs its own permission so too.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -127,6 +128,37 @@ class CloudFormationLambdaLayerIamIntegrationTest {
         assertEquals(List.of(allowed), layers());
     }
 
+    /** As PutRuntimeManagementConfig asks it of its caller for a customer-managed runtime, of a version's too. */
+    @Test
+    void aRuntimeVersionNeedsThePermissionToSetAFunctionToIt() {
+        String stacks = STACKS + "," + statement("Allow", "lambda:PutRuntimeManagementConfig", "*") + ","
+                + statement("Allow", "lambda:PublishVersion", "*");
+        String first = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":runtime/shared/version/1";
+        String second = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":runtime/shared/version/2";
+        allow(stacks + "," + statement("Allow", "lambda:AssociateRuntimeVersion", first));
+        create(runtimeTemplate(second, null), null, "ROLLBACK_COMPLETE");
+        assertRuntimeRefused(second);
+        assertThrows(ResourceNotFoundException.class, this::function);
+        CfnStackWaits.deleteStack(root, name);
+
+        create(runtimeTemplate(first, null), null, "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(caller, name, runtimeTemplate(second, null), "UPDATE_ROLLBACK_COMPLETE");
+        assertRuntimeRefused(second);
+        CfnStackWaits.updateStack(caller, name, runtimeTemplate(first, second), "UPDATE_ROLLBACK_COMPLETE");
+        assertRuntimeRefused(second);
+        assertEquals(List.of("$LATEST"), versions());
+
+        // An update that leaves the function's as it is needs no permission for it.
+        allow(stacks + "," + statement("Allow", "lambda:AssociateRuntimeVersion", second));
+        CfnStackWaits.updateStack(caller, name, runtimeTemplate(first, second), "UPDATE_COMPLETE");
+        assertEquals(List.of("$LATEST", "1"), versions());
+    }
+
+    private void assertRuntimeRefused(String runtime) {
+        assertThat(CfnStackWaits.failedResourceReason(name, auth(ACCOUNT, REGION.id(), "cloudformation")),
+                containsString("lambda:AssociateRuntimeVersion on resource: " + runtime));
+    }
+
     private void allow(String statements) {
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, REGION.id(), "iam"), user, "stacks",
                 policyOf(statements));
@@ -146,6 +178,11 @@ class CloudFormationLambdaLayerIamIntegrationTest {
         return lambda.getFunctionConfiguration(request -> request.functionName(name));
     }
 
+    private List<String> versions() {
+        return lambda.listVersionsByFunction(request -> request.functionName(name)).versions().stream()
+                .map(FunctionConfiguration::version).toList();
+    }
+
     private List<String> layers() {
         return function().layers().stream().map(Layer::arn).toList();
     }
@@ -157,5 +194,17 @@ class CloudFormationLambdaLayerIamIntegrationTest {
                   "Code": {"ZipFile": "exports.handler = async () => 'ok';"}, "MemorySize": %d,
                   "Layers": ["%s"]}}}}
                 """.formatted(name, role, memory, layer);
+    }
+
+    private String runtimeTemplate(String functions, String versions) {
+        String version = versions == null ? "" : """
+                , "Version": {"Type": "AWS::Lambda::Version", "Properties": {"FunctionName": {"Ref": "Fn"},
+                  "RuntimePolicy": {"UpdateRuntimeOn": "Manual", "RuntimeVersionArn": "%s"}}}""".formatted(versions);
+        return """
+                {"Resources": {"Fn": {"Type": "AWS::Lambda::Function", "Properties": {
+                  "FunctionName": "%s", "Runtime": "nodejs22.x", "Handler": "index.handler", "Role": "%s",
+                  "Code": {"ZipFile": "exports.handler = async () => 'ok';"},
+                  "RuntimeManagementConfig": {"UpdateRuntimeOn": "Manual", "RuntimeVersionArn": "%s"}}}%s}}
+                """.formatted(name, role, functions, version);
     }
 }

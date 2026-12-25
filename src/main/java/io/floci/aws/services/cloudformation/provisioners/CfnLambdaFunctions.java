@@ -103,6 +103,25 @@ public class CfnLambdaFunctions {
         access.require("lambda:" + operation, body.put("FunctionName", function), region);
     }
 
+    /** {@link #requireRuntimeVersion(CfnResourceAccess, String, String, String)} of the stack operation. */
+    void requireRuntimeVersion(String region, String function, String runtimeVersion) {
+        requireRuntimeVersion(access, region, function, runtimeVersion);
+    }
+
+    /**
+     * Requires {@code lambda:AssociateRuntimeVersion} on the version of the runtime that {@code function} is set to, as
+     * PutRuntimeManagementConfig needs it of its caller. One that is set to none needs none.
+     *
+     * @throws io.floci.aws.core.common.AwsException {@code AccessDenied} when it is not allowed
+     */
+    static void requireRuntimeVersion(CfnResourceAccess access, String region, String function,
+                                      String runtimeVersion) {
+        if (runtimeVersion != null) {
+            access.requireAction("lambda:AssociateRuntimeVersion", "lambda:PutRuntimeManagementConfig", MAPPER
+                    .createObjectNode().put("FunctionName", function).put("RuntimeVersionArn", runtimeVersion), region);
+        }
+    }
+
     /** Runs {@code call} in the account {@code function} names, which is the stack's own when it names none. */
     <T> T actingIn(String region, String function, Supplier<T> call) {
         return isAnotherAccounts(function) ? lambdaService.inNamedAccount(region, function, call) : call.get();

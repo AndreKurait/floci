@@ -145,6 +145,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         ctx.passRoles(r, props, List.of(new RoleRequest("lambda:CreateFunction", JsonNodeFactory.instance.objectNode()
                 .put("Role", (String) desired.createRequest().get("Role")))));
         requireLayers(region, desired, replacement ? null : existing);
+        requireRuntimeVersion(region, desired, replacement ? null : existing);
 
         LambdaFunction func;
         boolean created = existing == null || replacement;
@@ -478,6 +479,15 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         layers.forEach(requested::add);
         resourceAccess.requireAction("lambda:GetLayerVersion",
                 existing == null ? "lambda:CreateFunction" : "lambda:UpdateFunctionConfiguration", request, region);
+    }
+
+    /** As {@link #requireLayers}, for the runtime version the function is set to. */
+    private void requireRuntimeVersion(String region, LambdaDesiredState desired, LambdaFunction existing) {
+        String version = desired.runtimeManagement() == null ? null : desired.runtimeManagement().runtimeVersionArn();
+        if (version != null && (existing == null || !version.equals(lambdaService.getRuntimeManagementConfig(region,
+                existing.getFunctionName(), null).getRuntimeVersionArn()))) {
+            CfnLambdaFunctions.requireRuntimeVersion(resourceAccess, region, desired.functionName(), version);
+        }
     }
 
     /**

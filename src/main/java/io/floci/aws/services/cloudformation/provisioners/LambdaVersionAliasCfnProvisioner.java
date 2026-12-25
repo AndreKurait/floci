@@ -201,6 +201,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         boolean hasSettings = provisionedCount != null || runtimePolicy != null;
         Set<String> versionsBefore = hasSettings ? publishedVersions(ctx.region(), functionName) : Set.of();
         ctx.requireCreate(r, props);
+        if (runtimePolicy != null) {
+            functions.requireRuntimeVersion(ctx.region(), functionName, runtimePolicy.runtimeVersionArn());
+        }
         LambdaFunction version = functions.call("PublishVersion", ctx.region(), functionName, Map.of(),
                 () -> lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256));
 
