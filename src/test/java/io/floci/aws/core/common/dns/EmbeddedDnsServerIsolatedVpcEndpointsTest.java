@@ -7,13 +7,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The names an isolated workload VPC depends on: a PRIVATE_ISOLATED subnet with an S3 Gateway endpoint, and
@@ -46,7 +44,7 @@ class EmbeddedDnsServerIsolatedVpcEndpointsTest {
             "ssmmessages.eu-west-1.amazonaws.com",
             "inspector-scan.eu-west-1.amazonaws.com"})
     void serviceNameMatchesItsInterfaceEndpointPrivateName(String name) {
-        assertTrue(EmbeddedDnsServer.isInterfaceEndpointName(name, privateNames()), name);
+        assertEquals(List.of("10.87.1.21"), EmbeddedDnsServer.interfaceEndpoint(name, endpoints()), name);
         assertNull(EmbeddedDnsServer.gatewayEndpointService(name, REGION), name);
     }
 
@@ -57,12 +55,12 @@ class EmbeddedDnsServerIsolatedVpcEndpointsTest {
             "monitoring.eu-west-1.amazonaws.com",
             "ecs.us-east-1.amazonaws.com"})
     void serviceWithoutAnEndpointMatchesNone(String name) {
-        assertFalse(EmbeddedDnsServer.isInterfaceEndpointName(name, privateNames()), name);
+        assertEquals(List.of(), EmbeddedDnsServer.interfaceEndpoint(name, endpoints()), name);
         assertNull(EmbeddedDnsServer.gatewayEndpointService(name, REGION), name);
     }
 
-    /** The private DNS names the VPC's Interface endpoints report, as CreateVpcEndpoint stores them. */
-    private static Set<String> privateNames() {
+    /** The VPC's Interface endpoints by the private DNS names they report, as CreateVpcEndpoint stores them. */
+    private static Map<String, List<String>> endpoints() {
         return INTERFACE_SERVICES.stream().map(service -> {
             VpcEndpoint endpoint = new VpcEndpoint();
             endpoint.setVpcEndpointType("Interface");
@@ -70,6 +68,6 @@ class EmbeddedDnsServerIsolatedVpcEndpointsTest {
             endpoint.setServiceName("com.amazonaws." + REGION + "." + service);
             endpoint.setPrivateDnsEnabled(true);
             return Ec2Service.endpointPrivateDnsName(endpoint);
-        }).collect(Collectors.toSet());
+        }).collect(Collectors.toMap(name -> name, name -> List.of("10.87.1.21")));
     }
 }

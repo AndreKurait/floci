@@ -15787,6 +15787,63 @@ class Ec2ServiceTest {
         verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
     }
 
+    /** The namespaces of a VPC decide what its endpoint's groups let in, though none of them holds these groups. */
+    @Test
+    void aRuleChangeOfAnInterfaceEndpointsGroupRefreshesFirewalls() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = enforcingIpv6Service(manager);
+        String vpc = service.createVpc("us-east-1", "10.238.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet("us-east-1", vpc, "10.238.1.0/24", "us-east-1a").getSubnetId();
+        String given = service.createSecurityGroup("us-east-1", "given", "given", vpc).getGroupId();
+        String unused = service.createSecurityGroup("us-east-1", "unused", "unused", vpc).getGroupId();
+        String byDefault = groupNamed(service, vpc, "default").getGroupId();
+        VpcEndpoint logs = interfaceEndpoint(service, vpc, subnet, "logs", List.of(given));
+        verify(manager).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+        clearInvocations(manager);
+
+        changeEveryRule(service, unused);
+        changeEveryRule(service, byDefault);
+        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), anyMap(), anyMap());
+        changeEveryRule(service, given);
+        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+
+        VpcEndpoint scan = interfaceEndpoint(service, vpc, subnet, "inspector-scan", List.of());
+        clearInvocations(manager);
+        changeEveryRule(service, byDefault);
+        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+
+        Map<List<String>, Set<String>> groups = service.serviceEndpoints("000000000000", "us-east-1", vpc).stream()
+                .collect(Collectors.toMap(SecurityGroupNftCompiler.ServiceEndpoint::addresses,
+                        SecurityGroupNftCompiler.ServiceEndpoint::groupIds));
+        assertEquals(Map.of(List.copyOf(logs.getInterfaceAddresses().values()), Set.of(given),
+                List.copyOf(scan.getInterfaceAddresses().values()), Set.of(byDefault)), groups,
+                "Without a group of its own an endpoint has its VPC's default one");
+        assertEquals(List.of(), service.serviceEndpoints("111111111111", "us-east-1", vpc));
+        assertEquals(List.of(), service.serviceEndpoints("000000000000", "eu-west-1", vpc));
+    }
+
+    private static VpcEndpoint interfaceEndpoint(Ec2Service service, String vpc, String subnet, String name,
+                                                 List<String> groups) {
+        return service.createVpcEndpoint("us-east-1", vpc, "com.amazonaws.us-east-1." + name, "Interface", List.of(),
+                List.of(subnet), groups, true, null, List.of());
+    }
+
+    @Test
+    void anAwsPrefixListHasTheAddressOfItsServicesGatewayEndpoint() {
+        Ec2Service service = enforcingIpv6Service(mock(Ec2ContainerManager.class));
+        SecurityGroup group = new SecurityGroup();
+        IpPermission permission = cidrPermission(443);
+        permission.setPrefixListIds(List.of(new PrefixListId("pl-63a5400a", null),
+                new PrefixListId("pl-02cd2c6b", null)));
+        group.setIpPermissionsEgress(List.of(permission));
+
+        Map<String, List<String>> lists = service.policyPrefixLists("000000000000", "us-east-1", List.of(group));
+
+        assertEquals("192.0.2.3/32", lists.get("pl-63a5400a").getFirst());
+        assertEquals("192.0.2.4/32", lists.get("pl-02cd2c6b").getFirst());
+        assertTrue(lists.values().stream().allMatch(ranges -> ranges.size() > 1), lists.toString());
+    }
+
     /** Six rule changes: authorize and revoke in both directions, then a rule authorized and deleted by its id. */
     private static void changeEveryRule(Ec2Service service, String groupId) {
         service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(cidrPermission(443)));

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import jakarta.enterprise.inject.Instance;
@@ -125,6 +126,38 @@ class SecurityGroupFirewallEnforcedGroupsTest extends SecurityGroupFirewallPeerF
             second.get(10, TimeUnit.SECONDS);
         }
         assertTrue(installed.get(helper(1)).contains("203.0.113.0/24"), installed.get(helper(1)));
+    }
+
+    @Test
+    void aRuleOfAnInterfaceEndpointIsInThePoliciesOfItsVpcAndAChangeRewritesThem() {
+        SecurityGroupFirewallManager manager = manager();
+        Ec2Service ec2 = mock(Ec2Service.class);
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-endpoint");
+        IpPermission clients = new IpPermission();
+        clients.setIpProtocol("-1");
+        clients.setIpRanges(List.of(new IpRange("0.0.0.0/0")));
+        group.setIpPermissions(List.of(clients));
+        SecurityGroupNftCompiler.Endpoint caller = endpoint(0);
+        when(ec2.serviceEndpoints(ACCOUNT, REGION, caller.vpcId())).thenReturn(List.of(
+                new SecurityGroupNftCompiler.ServiceEndpoint(List.of("10.0.1.21"), Set.of("sg-endpoint"),
+                        List.of(group), Map.of())));
+        @SuppressWarnings("unchecked")
+        Instance<Ec2Service> reference = mock(Instance.class);
+        when(reference.get()).thenReturn(ec2);
+        manager.ec2 = reference;
+        SecurityGroup own = caller.groups().getFirst();
+        own.setIpPermissionsEgress(List.of(clients));
+        manager.register(caller, helper(0), Map.of());
+        manager.register(peer(1, OTHER_ACCOUNT, "sg-b"), helper(1), Map.of());
+        String verdict = "ct original ip daddr { 10.0.1.21 } ct original proto-dst 443 counter ";
+        assertTrue(installed.get(helper(0)).contains(verdict + "accept"), installed.get(helper(0)));
+        assertFalse(installed.get(helper(1)).contains("10.0.1.21"), "Another VPC has no endpoint");
+
+        group.setIpPermissions(List.of());
+        manager.refreshPolicies(ACCOUNT, REGION, Map.of(own.getGroupId(), own), Map.of());
+
+        assertTrue(installed.get(helper(0)).contains(verdict + "drop"), installed.get(helper(0)));
     }
 
     @Test

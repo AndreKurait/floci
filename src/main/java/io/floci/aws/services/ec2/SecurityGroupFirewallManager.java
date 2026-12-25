@@ -138,6 +138,8 @@ public class SecurityGroupFirewallManager
     private volatile Set<DnsOrigin> admittedOnce = Set.of();
     /** Each namespace's {@link PeerView} while one pass plans, built once; null outside a pass. */
     private Map<ProtectedEndpoint, PeerView> passViews;
+    /** The endpoints for AWS services in each VPC, read once in a pass. */
+    private Map<ClientVpc, List<SecurityGroupNftCompiler.ServiceEndpoint>> passEndpoints;
     /**
      * Hot-attached interfaces, by the primary interface whose protected namespace holds their devices. Written under
      * this monitor; concurrent so {@link #enforcesAny} can read it without.
@@ -273,14 +275,14 @@ public class SecurityGroupFirewallManager
     }
 
     @Override
-    public Set<String> interfaceEndpointNames(String clientAddress) {
+    public Map<String, List<String>> interfaceEndpoints(String clientAddress) {
         DnsOrigin origin = clientAddress == null ? null : dnsOrigins.get(clientAddress);
         ProtectedEndpoint current = origin == null ? null : endpoints.get(origin.eniId());
         if (current == null || current.dnsOrigin() != origin || vpcRouting == null || vpcRouting.isUnsatisfied()) {
-            return Set.of();
+            return Map.of();
         }
         ClientVpc vpc = origin.vpc();
-        return vpcRouting.get().interfaceEndpointNames(vpc.accountId(), vpc.region(), vpc.vpcId());
+        return vpcRouting.get().interfaceEndpoints(vpc.accountId(), vpc.region(), vpc.vpcId());
     }
 
     /**
@@ -2381,11 +2383,24 @@ public class SecurityGroupFirewallManager
         // before any plan reads them, as the plans of a round are made side by side.
         passViews = new IdentityHashMap<>();
         endpoints.values().forEach(this::peerView);
+        passEndpoints = new ConcurrentHashMap<>();
         try {
             convergeRounds(force);
         } finally {
             passViews = null;
+            passEndpoints = null;
         }
+    }
+
+    /** The Interface endpoints for AWS services in the VPC of {@code target}, whose namespace translates their use. */
+    private List<SecurityGroupNftCompiler.ServiceEndpoint> serviceEndpoints(ProtectedEndpoint target) {
+        if (ec2 == null || ec2.isUnsatisfied()) {
+            return List.of();
+        }
+        Function<ClientVpc, List<SecurityGroupNftCompiler.ServiceEndpoint>> read =
+                vpc -> ec2.get().serviceEndpoints(vpc.accountId(), vpc.region(), vpc.vpcId());
+        ClientVpc vpc = target.dnsOrigin().vpc();
+        return passEndpoints == null ? read.apply(vpc) : passEndpoints.computeIfAbsent(vpc, read);
     }
 
     private void convergeRounds(boolean force) {
@@ -2529,14 +2544,15 @@ public class SecurityGroupFirewallManager
         List<AttachedPolicy> held = inputs.held();
         List<SecurityGroupNftCompiler.AttachedDevice> devices = held.stream().map(AttachedPolicy::device).toList();
         ClosedDevices closed = closedDevices(inputs.target());
+        List<SecurityGroupNftCompiler.ServiceEndpoint> services = serviceEndpoints(inputs.target());
         List<String> emulatorAddresses = emulatorAddresses(endpoint, inputs.self());
         StringBuilder compiled = new StringBuilder(decisionsOnly
                 ? SecurityGroupNftCompiler.decisions(endpoint, inputs.peers(), inputs.target().prefixLists(),
                         inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
-                        emulatorAddresses, inputs.publicInstances(), devices, closed)
+                        emulatorAddresses, inputs.publicInstances(), devices, closed, services)
                 : SecurityGroupNftCompiler.compile(endpoint, inputs.peers(), inputs.target().prefixLists(),
                         inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
-                        emulatorAddresses, inputs.publicInstances(), devices, closed));
+                        emulatorAddresses, inputs.publicInstances(), devices, closed, services));
         for (AttachedPolicy policy : held) {
             compiled.append(decisionsOnly
                     ? SecurityGroupNftCompiler.attachedDecisions(policy.endpoint(), policy.device(), inputs.peers(),

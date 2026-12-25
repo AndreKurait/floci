@@ -12,17 +12,17 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
 
 /** Selects a native subnet route before any local packet path is admitted. */
 public final class VpcRouteSelection {
-    /** The routed destination of Interface endpoints with private DNS, which serve every subnet of their VPC. */
-    static final String INTERFACE_ENDPOINTS = "interface";
-    /** The services AWS offers as Gateway endpoints, then {@link #INTERFACE_ENDPOINTS}, in a fixed order. */
-    static final List<String> GATEWAY_SERVICES = List.of("s3", "dynamodb", INTERFACE_ENDPOINTS);
+    /** The services AWS offers as Gateway endpoints, in a fixed order. */
+    public static final List<String> GATEWAY_SERVICES = List.of("s3", "dynamodb");
 
     private VpcRouteSelection() {}
 
@@ -97,44 +97,44 @@ public final class VpcRouteSelection {
             if ("Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType()) && "available".equals(endpoint.getState())
                     && vpc.equals(endpoint.getVpcId()) && endpoint.getRouteTableIds() != null
                     && endpoint.getRouteTableIds().contains(table)) {
-                GATEWAY_SERVICES.stream().filter(service -> !INTERFACE_ENDPOINTS.equals(service)
-                        && ("com.amazonaws." + region + "." + service).equals(endpoint.getServiceName()))
+                GATEWAY_SERVICES.stream().filter(service ->
+                                ("com.amazonaws." + region + "." + service).equals(endpoint.getServiceName()))
                         .forEach(services::add);
             }
-        }
-        if (!interfaceEndpointNames(region, vpc, endpoints).isEmpty()) {
-            services.add(INTERFACE_ENDPOINTS);
         }
         return Set.copyOf(services);
     }
 
     /**
-     * The private DNS names (lower case, possibly {@code *.}-prefixed) of the Interface endpoints in this VPC that
-     * are {@link VpcEndpoint#accepted accepted}, have private DNS enabled and connect to an AWS service in
-     * {@code region}: the names their DnsEntries list with the private hosted zone. Endpoint services
-     * ({@code vpce-svc-*}) have none.
+     * The Interface endpoints in this VPC that are {@link VpcEndpoint#accepted accepted}, have private DNS enabled and
+     * connect to an AWS service in {@code region}, by private DNS name (lower case, possibly {@code *.}-prefixed): the
+     * name their DnsEntries list with the private hosted zone. Endpoint services ({@code vpce-svc-*}) have none.
      */
-    public static Set<String> interfaceEndpointNames(String region, String vpc, List<VpcEndpoint> endpoints) {
-        Set<String> names = new TreeSet<>();
+    public static Map<String, VpcEndpoint> interfaceEndpoints(String region, String vpc, List<VpcEndpoint> endpoints) {
+        Map<String, VpcEndpoint> named = new TreeMap<>();
         for (VpcEndpoint endpoint : endpoints) {
             String name = "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
                     && endpoint.accepted() && endpoint.isPrivateDnsEnabled()
                     && vpc.equals(endpoint.getVpcId()) && region.equals(endpoint.getRegion())
                     && endpoint.getServiceName() != null && endpoint.getServiceName().contains("." + region + ".")
                     ? Ec2Service.endpointPrivateDnsName(endpoint) : null;
-            if (name != null) {
-                names.add(name.toLowerCase(Locale.ROOT));
+            if (name != null && !endpoint.getInterfaceAddresses().isEmpty()) {
+                named.put(name.toLowerCase(Locale.ROOT), endpoint);
             }
         }
-        return Set.copyOf(names);
+        return named;
+    }
+
+    /** The addresses of the endpoint's interfaces, one in each of its subnets, in a fixed order. */
+    public static List<String> addresses(VpcEndpoint endpoint) {
+        return endpoint.getInterfaceAddresses().values().stream().sorted().toList();
     }
 
     /** The routed destination a VPC client's DNS answers for a Gateway endpoint service's names. */
-    static String gatewayAddress(String service) {
+    public static String gatewayAddress(String service) {
         return switch (service) {
             case "s3" -> EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS;
             case "dynamodb" -> EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS;
-            case INTERFACE_ENDPOINTS -> EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS;
             default -> throw new IllegalArgumentException("Not a Gateway endpoint service: " + service);
         };
     }

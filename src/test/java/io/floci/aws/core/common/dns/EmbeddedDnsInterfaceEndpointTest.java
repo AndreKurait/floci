@@ -10,37 +10,33 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The private DNS name of an Interface endpoint answers its routed destination to every client in its VPC. */
+/** The private DNS name of an Interface endpoint answers its interfaces' addresses to every client in its VPC. */
 class EmbeddedDnsInterfaceEndpointTest {
     private static final String CLIENT = "10.87.1.10";
     private static final String OTHER_VPC_CLIENT = "10.88.1.10";
     private static final String CONTROL = "172.17.0.1";
     private static final String API = EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
     private static final String S3 = EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS;
-    private static final String INTERFACE = "192.0.2.5";
-    private static final Set<String> NAMES = Set.of("inspector-scan.eu-west-1.amazonaws.com",
-            "logs.eu-west-1.amazonaws.com", "*.dkr.ecr.eu-west-1.amazonaws.com", "s3.eu-west-1.amazonaws.com");
+    private static final List<String> SCAN = List.of("10.87.1.21", "10.87.2.21");
+    private static final List<String> LOGS = List.of("10.87.1.22");
+    private static final List<String> REGISTRY = List.of("10.87.1.23");
+    private static final Map<String, List<String>> ENDPOINTS = Map.of("inspector-scan.eu-west-1.amazonaws.com", SCAN,
+            "logs.eu-west-1.amazonaws.com", LOGS, "*.dkr.ecr.eu-west-1.amazonaws.com", REGISTRY,
+            "s3.eu-west-1.amazonaws.com", List.of("10.87.1.24"));
     private static final DnsClientVpcSource.ClientVpc VPC =
             new DnsClientVpcSource.ClientVpc("111111111111", "eu-west-1", "vpc-isolated");
     private static final DnsClientVpcSource.ClientVpc OTHER_VPC =
             new DnsClientVpcSource.ClientVpc("111111111111", "eu-west-1", "vpc-other");
 
     @Test
-    void theDedicatedAddressIsTheOneNextToTheGatewayDestinations() {
-        assertEquals(INTERFACE, EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS);
-    }
+    void anEndpointsPrivateNameAnswersItsInterfacesAndOtherServicesKeepThePublicApi() {
+        EmbeddedDnsServer dns = server(true, ENDPOINTS, Set.of());
 
-    @Test
-    void anEndpointsPrivateNameAnswersTheInterfaceDestinationAndOtherServicesKeepThePublicApi() {
-        EmbeddedDnsServer dns = server(true, NAMES, Set.of());
-
-        assertEquals(List.of(INTERFACE), addresses(dns, "inspector-scan.eu-west-1.amazonaws.com", CLIENT));
-        assertEquals(List.of(INTERFACE), addresses(dns, "Inspector-Scan.EU-WEST-1.amazonaws.com", CLIENT));
-        assertEquals(List.of(INTERFACE), addresses(dns, "logs.eu-west-1.amazonaws.com", CLIENT));
-        assertEquals(List.of(INTERFACE), addresses(dns, "111111111111.dkr.ecr.eu-west-1.amazonaws.com", CLIENT));
+        assertEquals(SCAN, addresses(dns, "inspector-scan.eu-west-1.amazonaws.com", CLIENT));
+        assertEquals(SCAN, addresses(dns, "Inspector-Scan.EU-WEST-1.amazonaws.com", CLIENT));
+        assertEquals(LOGS, addresses(dns, "logs.eu-west-1.amazonaws.com", CLIENT));
+        assertEquals(REGISTRY, addresses(dns, "111111111111.dkr.ecr.eu-west-1.amazonaws.com", CLIENT));
         assertEquals(List.of(API), addresses(dns, "dkr.ecr.eu-west-1.amazonaws.com", CLIENT),
                 "A wildcard name covers names below it, not its apex");
         assertEquals(List.of(API), addresses(dns, "sqs.eu-west-1.amazonaws.com", CLIENT),
@@ -55,17 +51,17 @@ class EmbeddedDnsInterfaceEndpointTest {
 
     @Test
     void aGatewayEndpointStillWinsForItsOwnNames() {
-        EmbeddedDnsServer dns = server(true, NAMES, Set.of("s3"));
+        EmbeddedDnsServer dns = server(true, ENDPOINTS, Set.of("s3"));
 
         assertEquals(List.of(S3), addresses(dns, "s3.eu-west-1.amazonaws.com", CLIENT));
-        assertEquals(List.of(INTERFACE), addresses(dns, "logs.eu-west-1.amazonaws.com", CLIENT));
+        assertEquals(LOGS, addresses(dns, "logs.eu-west-1.amazonaws.com", CLIENT));
     }
 
     @Test
     void routingOffAndNoEndpointKeepTheirAnswers() {
-        assertEquals(List.of(CONTROL), addresses(server(false, NAMES, Set.of()),
+        assertEquals(List.of(CONTROL), addresses(server(false, ENDPOINTS, Set.of()),
                 "inspector-scan.eu-west-1.amazonaws.com", CLIENT), "Routing off keeps the emulator address");
-        assertEquals(List.of(API), addresses(server(true, Set.of(), Set.of()),
+        assertEquals(List.of(API), addresses(server(true, Map.of(), Set.of()),
                 "inspector-scan.eu-west-1.amazonaws.com", CLIENT));
     }
 
@@ -78,7 +74,7 @@ class EmbeddedDnsInterfaceEndpointTest {
             }
 
             @Override
-            public Set<String> interfaceEndpointNames(String clientAddress) {
+            public Map<String, List<String>> interfaceEndpoints(String clientAddress) {
                 throw new IllegalStateException("topology unavailable");
             }
         };
@@ -89,14 +85,15 @@ class EmbeddedDnsInterfaceEndpointTest {
 
     @Test
     void privateNamesMatchExactlyOrBelowAWildcard() {
-        assertTrue(EmbeddedDnsServer.isInterfaceEndpointName("logs.eu-west-1.amazonaws.com.", NAMES));
-        assertTrue(EmbeddedDnsServer.isInterfaceEndpointName("a.b.dkr.ecr.eu-west-1.amazonaws.com", NAMES));
-        assertFalse(EmbeddedDnsServer.isInterfaceEndpointName("xlogs.eu-west-1.amazonaws.com", NAMES));
-        assertFalse(EmbeddedDnsServer.isInterfaceEndpointName("a.logs.eu-west-1.amazonaws.com", NAMES));
-        assertFalse(EmbeddedDnsServer.isInterfaceEndpointName("logs.eu-west-1.amazonaws.com", Set.of()));
+        assertEquals(LOGS, EmbeddedDnsServer.interfaceEndpoint("logs.eu-west-1.amazonaws.com.", ENDPOINTS));
+        assertEquals(REGISTRY, EmbeddedDnsServer.interfaceEndpoint("a.b.dkr.ecr.eu-west-1.amazonaws.com", ENDPOINTS));
+        assertEquals(List.of(), EmbeddedDnsServer.interfaceEndpoint("xlogs.eu-west-1.amazonaws.com", ENDPOINTS));
+        assertEquals(List.of(), EmbeddedDnsServer.interfaceEndpoint("a.logs.eu-west-1.amazonaws.com", ENDPOINTS));
+        assertEquals(List.of(), EmbeddedDnsServer.interfaceEndpoint("logs.eu-west-1.amazonaws.com", Map.of()));
     }
 
-    private static EmbeddedDnsServer server(boolean enabled, Set<String> names, Set<String> gateway) {
+    private static EmbeddedDnsServer server(boolean enabled, Map<String, List<String>> endpoints,
+                                            Set<String> gateway) {
         Map<String, DnsClientVpcSource.ClientVpc> clients = Map.of(CLIENT, VPC, OTHER_VPC_CLIENT, OTHER_VPC);
         DnsClientVpcSource source = new DnsClientVpcSource() {
             @Override
@@ -110,8 +107,8 @@ class EmbeddedDnsInterfaceEndpointTest {
             }
 
             @Override
-            public Set<String> interfaceEndpointNames(String clientAddress) {
-                return CLIENT.equals(clientAddress) ? names : Set.of();
+            public Map<String, List<String>> interfaceEndpoints(String clientAddress) {
+                return CLIENT.equals(clientAddress) ? endpoints : Map.of();
             }
         };
         return new EmbeddedDnsServer(List.copyOf(TlsConfigSource.awsEndpointSuffixes()),
