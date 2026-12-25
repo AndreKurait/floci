@@ -9787,8 +9787,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *
      * @return the address, or null once all 254 are taken
      */
+    /** The addresses that {@code floci.services.cloudformation.physical-ids} keeps for Elastic IPs of stacks. */
+    private List<String> addressesNamedForStacks() {
+        EmulatorConfig.CloudFormationServiceConfig stacks = config.services().cloudformation();
+        return stacks == null ? List.of() : stacks.physicalIds().orElse(List.of()).stream()
+                .map(entry -> entry.substring(entry.indexOf('=') + 1).strip()).toList();
+    }
+
     private String documentationPublicAddress() {
         Set<String> taken = publicAddressesInUse();
+        taken.addAll(addressesNamedForStacks());
         for (int i = 0; i < 254; i++) {
             documentationHost = documentationHost % 254 + 1;
             String candidate = DOCUMENTATION_PREFIX + documentationHost;

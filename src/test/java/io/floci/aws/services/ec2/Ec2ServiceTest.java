@@ -12,6 +12,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -4043,6 +4044,31 @@ class Ec2ServiceTest {
             assertTrue(address.matches("203\\.0\\.113\\.[0-9]+"), address);
             assertTrue(seen.add(address), "a second holder of " + address);
         }
+    }
+
+    /** Catches: an address that rules admit as a service's, given to somebody else while its stack is not there. */
+    @Test
+    void anAddressNamedForAStackIsNobodyElses() {
+        EmulatorConfig config = mockConfig(true);
+        EmulatorConfig.CloudFormationServiceConfig stacks = mock(EmulatorConfig.CloudFormationServiceConfig.class);
+        when(config.services().cloudformation()).thenReturn(stacks);
+        when(stacks.physicalIds()).thenReturn(Optional.of(List.of(
+                "111111111111/us-east-1/network/Vpc=vpc-0a1b2c3d4e5f60718",
+                "111111111111/us-east-1/network/Outgoing=203.0.113.2")));
+        Ec2Service service = new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory());
+        Set<String> given = new HashSet<>();
+        for (int i = 0; i < 253; i++) {
+            given.add(service.allocateAddress("us-east-1").getPublicIp());
+        }
+        assertEquals(253, given.size());
+        assertFalse(given.contains("203.0.113.2"));
+        assertEquals("AddressLimitExceeded", assertThrows(AwsException.class,
+                () -> service.allocateAddress("us-east-1")).getErrorCode());
+
+        ChosenResourceId.during("203.0.113.2", () ->
+                assertEquals("203.0.113.2", service.allocateAddress("us-east-1").getPublicIp()));
     }
 
     @ParameterizedTest
