@@ -39,7 +39,8 @@ def test_the_format_and_its_sentences_are_copied_as_the_page_gives_them():
         "prefix": "dms:", "suffix": "-tag/", "matches": MATCHES,
         "request": {"type": "req", "sentences": [
             "In addition to tags already assigned to AWS DMS resources, policies can also be written to limit the tag "
-            "keys and values that can be applied to a given resource.", REQUEST]}}
+            "keys and values that can be applied to a given resource.", REQUEST]},
+        "requestTagKey": {"prefix": "dms:req-tag/"}}
 
 
 @pytest.mark.parametrize("arguments, problem", [
@@ -67,5 +68,6 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     assert (vendored["namespace"], vendored["prefix"], vendored["suffix"], vendored["request"]["type"]) == (
         "dms", "dms:", "-tag/", "req")
+    assert vendored["requestTagKey"] == {"prefix": "dms:req-tag/"}
     assert vendored["format"] == "dms:{resource type}-tag/{tag key}={tag value}"
     assert vendored["_source"]["fetcher"] == "tools/aws/fetch_dms_tag_keys.py"

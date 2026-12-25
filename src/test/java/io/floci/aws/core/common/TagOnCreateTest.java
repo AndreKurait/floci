@@ -626,6 +626,27 @@ class TagOnCreateTest {
                 .orElseThrow()));
     }
 
+    /**
+     * The DMS User Guide limits the tags a request applies by {@code dms:req-tag/<key>}, which the Service Reference
+     * lists on AddTagsToResource and the creates, not on ImportCertificate.
+     */
+    @Test
+    void aDmsRequestsTagsAreGivenAsItsOwnKeyOnTheActionsTakingIt() {
+        String tags = "{\"Tags\":[{\"Key\":\"stage\",\"Value\":\"qa\"}]}";
+        Map<String, List<String>> plain = Map.of("aws:RequestTag/stage", List.of("qa"),
+                "aws:TagKeys", List.of("stage"));
+        Map<String, List<String>> keyed = Map.of("aws:RequestTag/stage", List.of("qa"),
+                "dms:req-tag/stage", List.of("qa"), "aws:TagKeys", List.of("stage"));
+        for (String operation : List.of("CreateEndpoint", "CreateReplicationInstance", "AddTagsToResource")) {
+            assertEquals(List.of(keyed), TagOnCreate.requestTagContexts(TagOnCreate.of("dms:" + operation,
+                    json(tags)).orElseThrow()), operation);
+        }
+        Tagging certificate = TagOnCreate.of("dms:ImportCertificate", json(tags)).orElseThrow();
+        assertEquals(List.of(plain), TagOnCreate.requestTagContexts(certificate));
+        assertEquals(keyed, TagOnCreate.conditionContext(certificate, "dms:AddTagsToResource",
+                certificate.sets().getFirst(), "dms:ImportCertificate"));
+    }
+
     @Test
     void anOperationTheTableDoesNotReadOrARequestCarryingNoTagsNeedsNothingHere() {
         assertEquals(Optional.empty(), TagOnCreate.of("sqs:SendMessage", json("{\"tags\":{\"a\":\"b\"}}")));

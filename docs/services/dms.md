@@ -184,7 +184,8 @@ returned.
   replication instance, `dms:task-tag/<key>`, `dms:cert-tag/<key>` and `dms:subgrp-tag/<key>`,
   for the five types Floci serves. The Service Reference names such a key for the other DMS types
   too (`dms:data-provider-tag/<key>` and the rest), which Floci does not serve, so those keys hold
-  nothing. `dms:req-tag/<key>`, the tags a request applies, is not read yet.
+  nothing. The tags a request applies are read as `dms:req-tag/<key>` beside `aws:RequestTag/<key>`, on the actions
+  AWS lists the key for: `dms:AddTagsToResource` and the creates.
 - An ARN that is unparseable, names a different DMS resource type, names another account,
   Region or partition or leaves one out, or names a group that does not exist returns
   `ResourceNotFoundFault`. Tagging is not a cross-account or cross-Region operation on AWS and is

@@ -261,6 +261,31 @@ class StoredResourceTagIamIntegrationTest {
                 .statusCode(200);
     }
 
+    /** A policy limits the tags a DMS request can apply by the key the DMS User Guide prefixes with "req". */
+    @Test
+    void aDmsRequestIsCheckedWithTheTagsItAppliesUnderTheKeyTheGuideNames() {
+        String admin = auth(ACCOUNT, REGION.id(), "dms");
+        String create = """
+                {"EndpointIdentifier":"%s","EndpointType":"source","EngineName":"mysql",
+                 "Tags":[{"Key":"stage","Value":"%s"}]}""";
+        String caller = auth(userAllowedBy("""
+                {"Effect":"Allow","Action":["dms:CreateEndpoint","dms:AddTagsToResource"],"Resource":"*",
+                 "Condition":{"StringEquals":{"dms:req-tag/stage":["qa","beta"]}}}""").accessKeyId(), REGION.id(),
+                "dms");
+        json("AmazonDMSv20160101.CreateEndpoint", create.formatted("req-" + suffix(), "production"), caller)
+                .statusCode(400).body(containsString("not authorized to perform: dms:CreateEndpoint"));
+        String arn = json("AmazonDMSv20160101.CreateEndpoint", create.formatted("req-" + suffix(), "qa"), caller)
+                .statusCode(200).extract().path("Endpoint.EndpointArn");
+        cleanup.register(() -> json("AmazonDMSv20160101.DeleteEndpoint", "{\"EndpointArn\":\"" + arn + "\"}", admin));
+
+        String tag = "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"%s\",\"Value\":\"%s\"}]}";
+        json("AmazonDMSv20160101.AddTagsToResource", tag.formatted("stage", "beta"), caller).statusCode(200);
+        for (String refused : new String[]{tag.formatted("stage", "production"), tag.formatted("team", "qa")}) {
+            json("AmazonDMSv20160101.AddTagsToResource", refused, caller).statusCode(400)
+                    .body(containsString("not authorized to perform: dms:AddTagsToResource"));
+        }
+    }
+
     /**
      * A DMS subnet group a request names by its identifier, in any case, is the one DMS finds under it, and is checked
      * with its tags.

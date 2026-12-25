@@ -5,6 +5,7 @@ import io.floci.aws.core.common.TaggingApiActions.Refusal;
 import io.floci.aws.core.common.TaggingApiActions.Side;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
@@ -171,19 +172,20 @@ class TaggingApiActionsTest {
     }
 
     /**
-     * RDS's tagging action takes the tags as {@code rds:req-tag/<key>} too. An untag gives no value for it, as RDS's
-     * own {@code RemoveTagsFromResource} does not.
+     * The tagging actions of RDS and DMS take the tags as {@code rds:req-tag/<key>} and {@code dms:req-tag/<key>} too.
+     * An untag gives no value for it, as their own {@code RemoveTagsFromResource} does not.
      */
-    @Test
-    void anActionTakesTheTagsUnderItsNamespacesOwnKeyToo() {
-        String database = "arn:aws:rds:us-east-1:000000000000:db:orders";
+    @ParameterizedTest
+    @CsvSource({"rds, db:orders", "dms, endpoint:ORDERS"})
+    void anActionTakesTheTagsUnderItsNamespacesOwnKeyToo(String namespace, String resource) {
+        String arn = "arn:aws:" + namespace + ":us-east-1:000000000000:" + resource;
 
-        assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "rds:req-tag/team", List.of("a"),
+        assertEquals(Map.of("aws:RequestTag/team", List.of("a"), namespace + ":req-tag/team", List.of("a"),
                         "aws:TagKeys", List.of("team")),
-                TaggingApiActions.needed(database, Side.TAG).conditions("rds:AddTagsToResource", Map.of("team", "a"),
-                        null));
+                TaggingApiActions.needed(arn, Side.TAG).conditions(namespace + ":AddTagsToResource",
+                        Map.of("team", "a"), null));
         assertEquals(Map.of("aws:TagKeys", List.of("team")),
-                TaggingApiActions.needed(database, Side.UNTAG).conditions("rds:RemoveTagsFromResource", null,
+                TaggingApiActions.needed(arn, Side.UNTAG).conditions(namespace + ":RemoveTagsFromResource", null,
                         List.of("team")));
     }
 

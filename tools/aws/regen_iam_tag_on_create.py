@@ -135,7 +135,8 @@ A service can name a key of its own for the tags of a request, beside `aws:Reque
 of that key, every action of the file the reference lists it on, and Floci gives it each tag of the request on a check
 of one of those actions alone: the Service Authorization Reference says `rds:req-tag/${TagKey}` filters by "the set of
 tag keys and values that can be used to tag a resource", and the reference lists it on `rds:AddTagsToResource` and on
-most creates, but not on `rds:CreateDBProxy`.
+most creates, but not on `rds:CreateDBProxy`. The DMS User Guide says a policy limits "the tag keys and values that can
+be applied to a given resource" by a key whose "tag prefix is "req"": `dms:req-tag/${TagKey}`.
 
 A tag specification names the type of the resource its tags go to, as EC2's `ResourceType` does, so
 its member says which of the specification's members that is (`resourceType`), and `resourceArns`
@@ -180,6 +181,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
+import fetch_dms_tag_keys
 import fetch_query_member_names
 import fetch_rds_conditions
 import fetch_rds_tag_actions
@@ -327,13 +329,17 @@ MADE_TAG_SOURCES: dict[str, Path] = {
 # The vendored sources giving a key of a namespace's own for the tags of a request (`requestTagKey`), each granted for
 # the namespace its page is about. Granted for RDS: its row in the Service Authorization Reference says
 # `rds:req-tag/${TagKey}` "Filters access by the set of tag keys and values that can be used to tag a resource";
-# tools/aws/fetch_rds_conditions.py vendors that page. Which actions take the key is the Service Reference's to say, and
-# is not stated here.
+# tools/aws/fetch_rds_conditions.py vendors that page. Granted for DMS: its User Guide says "policies can also be
+# written to limit the tag keys and values that can be applied to a given resource. In this case, the tag prefix is
+# "req"", of the format `dms:{resource type}-tag/{tag key}`; tools/aws/fetch_dms_tag_keys.py vendors that page. Which
+# actions take the key is the Service Reference's to say, and is not stated here.
 REQUEST_TAG_ACTION_SOURCES: dict[str, Path] = {
+    "dms": REPO_ROOT / "tools/aws/sources/dms-tag-keys.json",
     "rds": REPO_ROOT / "tools/aws/sources/rds-condition-keys.json",
 }
 # The script that writes each namespace's source, whose pages `verify_vendored_sources` reads it against.
 REQUEST_TAG_ACTION_FETCHERS = {
+    "dms": fetch_dms_tag_keys,
     "rds": fetch_rds_conditions,
 }
 

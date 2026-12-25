@@ -21,11 +21,12 @@ for a tag a resource carries, and what such a key matches:
     https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Security.FineGrainedAccess.html#CHAP_Security.FineGrainedAccess.Tags
 
 The Service Reference lists each such key on the one resource type it names (`dms:rep-tag/${TagKey}` on a replication
-instance), and `dms:req-tag/${TagKey}` on none.
+instance), and `dms:req-tag/${TagKey}` on none: that one it lists on the actions taking a request's tags.
 
 This script copies those sentences and the format as they stand, with what they name: the namespace and the part of
-the format before and after the resource type, the key's name for a resource's own tags, and the word that takes the
-resource type's place in a key naming the tags of a request. A page that words any of them otherwise is refused, so a
+the format before and after the resource type, the key's name for a resource's own tags, the word that takes the
+resource type's place in a key naming the tags of a request, and the start of that key, which is the format with the
+word in that place (`requestTagKey`). A page that words any of them otherwise is refused, so a
 reworded page fails rather than giving a key. Nothing in the output is written by hand, and the generator takes the
 format as it stands, for DMS alone.
 
@@ -113,6 +114,8 @@ def build(page: str) -> dict:
         "suffix": f"-{listing.group('tag')}/",
         "matches": MATCHES,
         "request": {"type": request.group("request"), "sentences": [REQUEST_LIMITS, request.group(0)]},
+        "requestTagKey": {
+            "prefix": f"{listing.group('namespace')}:{request.group('request')}-{listing.group('tag')}/"},
     }
 
 
@@ -144,7 +147,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         vendored = json.loads(OUTPUT.read_text(encoding="utf-8"))
         if stale(vendored, page):
             print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what the AWS DMS User Guide does: run "
-                  f"tools/aws/fetch_dms_tag_keys.py and then make iam-request-resources-sync", file=sys.stderr)
+                  f"tools/aws/fetch_dms_tag_keys.py and then make iam-request-resources-sync iam-tag-on-create-sync",
+                  file=sys.stderr)
             return 1
         print(f"{OUTPUT.relative_to(REPO_ROOT)} matches the AWS DMS User Guide")
         return 0

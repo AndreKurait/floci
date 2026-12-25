@@ -4568,7 +4568,7 @@ As with passed roles, an operation Floci does not serve is in the table too.
   tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
-  than `aws:RequestTag/<key>`. DMS's own key for a request's tags, `dms:req-tag/<key>`, is not set.
+  than `aws:RequestTag/<key>`.
   S3's `CreateBucket` and S3 Control's requests are read as any REST service's are. A REST service is read once
   Floci routes its requests by operation, as Inspector2 is; one it does not route yet is not read.
 - An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
@@ -4592,6 +4592,9 @@ As with passed roles, an operation Floci does not serve is in the table too.
   takes the key too, but its request carries tag keys without values, so the key is not set there: a policy allowing a
   removal only under `rds:req-tag/<key>` refuses it. AWS does not say what the key holds on a removal. The tags the
   Resource Groups Tagging API writes, and those a stack or Cloud Control creates a resource with, are read under it too.
+  DMS has such a key as well, `dms:req-tag/<key>`: its User Guide limits "the tag keys and values that can be applied to
+  a given resource" by it, vendored by `tools/aws/fetch_dms_tag_keys.py`. The Service Reference gives it
+  `dms:AddTagsToResource` and the creates, but not `dms:ImportCertificate` nor `dms:RemoveTagsFromResource`.
 - Request tag keys of a namespace's own: where an action takes no `aws:RequestTag` nor `aws:TagKeys`, the request's
   tags are checked under the keys a vendored page of the service names for them (the table's `requestTagNames`). S3
   alone has one: its user guide's page on tagging and access control policies names `s3:RequestObjectTag/<tag-key>`

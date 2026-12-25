@@ -4,7 +4,7 @@
       "https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Security.FineGrainedAccess.html#CHAP_Security.FineGrainedAccess.Tags"
     ],
     "fetcher": "tools/aws/fetch_dms_tag_keys.py",
-    "retrieved": "2026-12-05",
+    "retrieved": "2026-12-24",
     "note": "The User Guide's sentence saying what DMS prefixes a key for a resource's tag with, the format it lists, its sentence saying what such a key matches, and its sentences naming the prefix of a key for the tags of a request, copied as they stand."
   },
   "namespace": "dms",
@@ -19,5 +19,8 @@
       "In addition to tags already assigned to AWS DMS resources, policies can also be written to limit the tag keys and values that can be applied to a given resource.",
       "In this case, the tag prefix is \"req\"."
     ]
+  },
+  "requestTagKey": {
+    "prefix": "dms:req-tag/"
   }
 }
