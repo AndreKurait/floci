@@ -81,8 +81,7 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
         String table = tableName();
         User user = userWith(allow(List.of("dynamodb:StartBulkPutItems"), "*"));
         try (DynamoDbClient starting = user.client()) {
-            assertDenied(user, "dynamodb:StartBulkOperation", ANY_BULK_OPERATION, () -> startBulkPutItems(starting,
-                    table));
+            assertDenied(user, "dynamodb:BulkPutItems", arn(table), () -> startBulkPutItems(starting, table));
         }
     }
 
