@@ -171,6 +171,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     }
 
     private void provisionVersion(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributesBefore = new LinkedHashMap<>(r.getAttributes());
         String functionName = ctx.resolveOptional(props, "FunctionName");
         if (functionName == null || functionName.isBlank()) {
             throw new IllegalArgumentException(
@@ -199,13 +200,23 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         // CodeSha256 is PublishVersion's precondition: the version is cut only while $LATEST still has that hash.
         String codeSha256 = ctx.resolveOptional(props, "CodeSha256");
         boolean hasSettings = provisionedCount != null || runtimePolicy != null;
-        Set<String> versionsBefore = hasSettings ? publishedVersions(ctx.region(), functionName) : Set.of();
+        Set<String> versionsBefore = new HashSet<>();
+        if (hasSettings) {
+            versionsBefore.addAll(publishedVersions(ctx.region(), functionName));
+        }
         ctx.requireCreate(r, props);
         if (runtimePolicy != null) {
             functions.requireRuntimeVersion(ctx.region(), functionName, runtimePolicy.runtimeVersionArn());
         }
-        LambdaFunction version = functions.call("PublishVersion", ctx.region(), functionName, Map.of(),
-                () -> lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256));
+        LambdaFunction version = functions.call("PublishVersion", ctx.region(), functionName, Map.of(), () -> {
+            if (ctx.isUpdate()) {
+                // Read for the rollback alone, so the stack needs no permission to list for it.
+                lambdaService.listVersionsByFunction(ctx.region(), functionName)
+                        .forEach(published -> versionsBefore.add(published.getVersion()));
+            }
+            return lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256);
+        });
+        boolean publishedHere = !versionsBefore.contains(version.getVersion());
 
         // Matches real CloudFormation: Ref returns the qualified ARN, GetAtt Version the version
         // number (what the Alias resource references), GetAtt FunctionArn the qualified ARN.
@@ -213,9 +224,12 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put("Version", version.getVersion());
         r.getAttributes().put("FunctionArn", version.getFunctionArn());
         if (hasSettings) {
-            applyVersionSettings(r, version, provisionedCount, runtimePolicy,
-                    !versionsBefore.contains(version.getVersion()), ctx);
+            applyVersionSettings(r, version, provisionedCount, runtimePolicy, publishedHere, ctx);
         }
+        // The version of the function named before goes once the update commits, and is the stack's again when it
+        // rolls back.
+        ReplacementCleanup.record(r, ctx, attributesBefore,
+                ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId()), publishedHere);
     }
 
     /**
@@ -480,7 +494,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     @Override
     public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         if (!"AWS::Lambda::Alias".equals(resource.getResourceType())) {
-            return false;
+            // A version is replaced or kept as it was published, never changed.
+            return !ReplacementCleanup.hasRollbackState(resource)
+                    || ReplacementCleanup.rollback(resource, this::delete);
         }
         // A replacement (new Name or FunctionName) points back at the displaced alias and deletes the
         // one this update created; an in-place update restores the snapshotted configuration.

@@ -416,7 +416,7 @@ AWS::Lambda::NetworkConnector	own
 AWS::Lambda::Permission	own
 AWS::Lambda::ResourcePolicy	own
 AWS::Lambda::Url	none:the update cannot clear every property
-AWS::Lambda::Version	none:an update changes nothing
+AWS::Lambda::Version	own
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own
 AWS::Lambda::WebFunctionRevision	none:no property is updated in place

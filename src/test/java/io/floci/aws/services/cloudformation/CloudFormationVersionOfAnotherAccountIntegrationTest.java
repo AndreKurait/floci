@@ -85,6 +85,24 @@ class CloudFormationVersionOfAnotherAccountIntegrationTest extends AnotherAccoun
         assertVersions(own, "1");
     }
 
+    @Test
+    void aVersionThatMovesToAnotherFunctionIsDeletedAsFarAsItsOwnerAllowsIt() {
+        Map<String, String> caller = caller(EVERYTHING);
+        deploy("CreateStack", caller, template(name, "first", ""), "CREATE_COMPLETE");
+        assertVersions(own, "1", "2");
+
+        grant(null, PUBLISH);
+        deploy("UpdateStack", caller, template(function, "first", ""), "UPDATE_COMPLETE");
+        assertVersions(own, "1");
+        assertVersions(theirs, "1", "2");
+
+        deploy("UpdateStack", caller, template(name, "first", ""), "UPDATE_COMPLETE");
+        cfn("DescribeStackEvents", caller).when().post("/").then().statusCode(200)
+                .body(containsString("is not authorized to perform: " + DELETE + " on resource: " + function + ":2"));
+        assertVersions(own, "1", "3");
+        assertVersions(theirs, "1", "2");
+    }
+
     /** The owner can grant the capacity of a version, and its deletion, only once there is one. */
     @Test
     void refusedCapacityLeavesTheVersionToTheRollback() {
