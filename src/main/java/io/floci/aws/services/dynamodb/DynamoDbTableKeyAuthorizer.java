@@ -1,9 +1,11 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
@@ -26,8 +28,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Checks the AWS KMS permissions a DynamoDB caller needs for a table encrypted with a KMS key of an account, as the
@@ -40,8 +46,9 @@ import java.util.Set;
  * on the KMS key that DynamoDB requires". The key is stored by its ARN: "DynamoDB resolves the alias to the underlying
  * KMS key ID at the time you set it".</li>
  * <li>One accessing the table needs {@code kms:Decrypt}: "DynamoDB needs to decrypt the table key", and "The user is the
- * principal in your AWS account who is accessing the table". AWS keeps a decrypted table key for a caller for five
- * minutes; Floci keeps none and checks every call, so a permission taken away stops the next one.</li>
+ * principal in your AWS account who is accessing the table". AWS asks KMS "once every 5 minutes per caller with active
+ * traffic", and so does Floci with {@code floci.services.dynamodb.table-key-refresh-seconds} at 300: a permission taken
+ * away stops the caller only then. At 0 it checks every call.</li>
  * </ul>
  *
  * <p>A key that is not enabled, or that KMS does not hold, refuses both, with IAM enforcement on or off: it "prevents all
@@ -61,18 +68,39 @@ public class DynamoDbTableKeyAuthorizer {
     /** The AWS managed key of a table encrypted with KMS that names no key. */
     private static final String AWS_MANAGED_KEY = KmsResourceType.ALIAS.resource("aws/dynamodb");
 
+    /** The most answers that are kept at once. One more is given without being kept. */
+    static final int MOST_KEPT = 10_000;
+
     private final ForwardedRequestAuthorizer forwarded;
     private final KmsService kms;
     private final DynamoDbTableAccess tables;
     private final RegionResolver regionResolver;
+    private final long refreshNanos;
+    private final LongSupplier nanoTime;
+    /** The callers who were allowed to use a table's key, each with the time from which it is checked again. */
+    private final Map<Access, Long> allowed = new ConcurrentHashMap<>();
 
     @Inject
     public DynamoDbTableKeyAuthorizer(ForwardedRequestAuthorizer forwarded, KmsService kms, DynamoDbTableAccess tables,
+                                      RegionResolver regionResolver, EmulatorConfig config) {
+        this(forwarded, kms, tables, regionResolver, config.services().dynamodb().tableKeyRefreshSeconds(),
+                System::nanoTime);
+    }
+
+    /** Checking every call, as with {@code table-key-refresh-seconds} at 0. */
+    public DynamoDbTableKeyAuthorizer(ForwardedRequestAuthorizer forwarded, KmsService kms, DynamoDbTableAccess tables,
                                       RegionResolver regionResolver) {
+        this(forwarded, kms, tables, regionResolver, 0, System::nanoTime);
+    }
+
+    DynamoDbTableKeyAuthorizer(ForwardedRequestAuthorizer forwarded, KmsService kms, DynamoDbTableAccess tables,
+                               RegionResolver regionResolver, int refreshSeconds, LongSupplier nanoTime) {
         this.forwarded = forwarded;
         this.kms = kms;
         this.tables = tables;
         this.regionResolver = regionResolver;
+        this.refreshNanos = TimeUnit.SECONDS.toNanos(refreshSeconds);
+        this.nanoTime = nanoTime;
     }
 
     /** {@code operations} with each call checked for {@code caller} first. */
@@ -115,14 +143,48 @@ public class DynamoDbTableKeyAuthorizer {
     }
 
     private void requireAccess(Caller caller, List<Forwarded> uses, Scope scope, String name) {
-        TableKey key = table(scope, name).flatMap(TableKey::of).orElse(null);
+        TableDefinition table = table(scope, name).orElse(null);
+        TableKey key = table == null ? null : TableKey.of(table).orElse(null);
         if (key == null) {
             return;
         }
-        switch (forwarded.decide(caller, uses, key.name(), key.tableArn())) {
-            case Decision.Allowed allowed -> requireUsable(key);
-            case Decision.Refused refused -> throw accessDenied(refused.message());
-            case Decision.NoSuchKey missing -> throw accessDenied(noSuchKey(missing.name()));
+        Access access = access(caller, uses, key, table.getTableId());
+        if (!wasAllowed(access)) {
+            switch (forwarded.decide(caller, uses, key.name(), key.tableArn())) {
+                case Decision.Allowed now -> keep(access);
+                case Decision.Refused refused -> throw accessDenied(refused.message());
+                case Decision.NoSuchKey missing -> throw accessDenied(noSuchKey(missing.name()));
+            }
+        }
+        requireUsable(key);
+    }
+
+    /**
+     * What an answer is kept for, or null where every call is checked: for {@code caller} by the access key that signed
+     * the request, which one user or one session of a role has, with the policies of that session. Another caller names
+     * nothing that stands for its policies: a role made anew under the same ARN is another principal.
+     */
+    private Access access(Caller caller, List<Forwarded> uses, TableKey key, String tableId) {
+        return refreshNanos <= 0 || !(caller instanceof Caller.Signer signer) ? null
+                : SigV4CredentialScope.accessKeyId(signer.authorization())
+                        .map(accessKeyId -> new Access(accessKeyId, uses, key, tableId)).orElse(null);
+    }
+
+    private boolean wasAllowed(Access access) {
+        Long until = access == null ? null : allowed.get(access);
+        return until != null && until - nanoTime.getAsLong() > 0;
+    }
+
+    private void keep(Access access) {
+        if (access == null) {
+            return;
+        }
+        long now = nanoTime.getAsLong();
+        if (allowed.size() >= MOST_KEPT) {
+            allowed.values().removeIf(until -> until - now <= 0);
+        }
+        if (allowed.size() < MOST_KEPT) {
+            allowed.put(access, now + refreshNanos);
         }
     }
 
@@ -334,6 +396,13 @@ public class DynamoDbTableKeyAuthorizer {
 
     private static AwsException invalidKey(String message) {
         return new AwsException("ValidationException", "One or more parameter values were invalid: " + message, 400);
+    }
+
+    /**
+     * The caller with {@code accessKeyId}, allowed the requests {@code uses} on the key of the table {@code tableId}.
+     * A table created anew under the same name has a table key of its own, which AWS asks KMS for.
+     */
+    private record Access(String accessKeyId, List<Forwarded> uses, TableKey key, String tableId) {
     }
 
     /** The KMS key {@code name} names, as the table {@code tableArn} holds it. */
