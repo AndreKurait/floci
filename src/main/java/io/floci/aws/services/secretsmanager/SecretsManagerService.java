@@ -74,6 +74,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private static final String ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     /** The random characters Secrets Manager adds after a hyphen at the end of a secret's ARN. */
     private static final int RANDOM_SUFFIX_LENGTH = 6;
+    /** What stands for the hyphen and those characters where a create is checked, before the secret has any. */
+    private static final String UNASSIGNED_SUFFIX = "-" + "?".repeat(RANDOM_SUFFIX_LENGTH);
     /** The most characters the {@code Type} of CreateSecret and UpdateSecret takes. */
     private static final int MAX_TYPE_LENGTH = 256;
     /** The labels whose versions a change of the secret's key encrypts again ({@link #changeKey}). */
@@ -809,12 +811,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
-     * The tags of the secret stored under the full ARN {@code arn}, in the account and Region it names; empty when
-     * there is none ({@link #storedByArn}). It reads no value and leaves the secret's last-accessed date as it is.
+     * The tags of the secret stored under the full ARN {@code arn}, in the account and Region it names, or of the one
+     * that has the name a create gives ({@link #UNASSIGNED_SUFFIX}); empty when there is none ({@link #storedByArn}).
+     * It reads no value and leaves the secret's last-accessed date as it is.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        Secret secret = storedByArn(arn).orElse(null);
+        Secret secret = storedUnder(arn).filter(found -> isNamedBy(found, arn)).orElse(null);
         if (secret == null || secret.getTags() == null) {
             return Map.of();
         }
@@ -823,6 +826,29 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             tags.put(tag.key(), tag.value() == null ? "" : tag.value());
         }
         return tags;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A create names its secret with {@link #UNASSIGNED_SUFFIX}, which one of that name is there under already. An
+     * ARN without its random characters may be that of a secret whose name ends as they do, so it can't tell.
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        AwsArnUtils.Arn parsed = parseOrNull(arn);
+        String name = secretNameOrNull(parsed);
+        if (nameBeforeSuffix(name) == null
+                || findArnByName(parsed.accountId(), name, parsed.region()).isPresent()) {
+            return Optional.empty();
+        }
+        return StoredResourceArns.held(storedUnder(arn), found -> isNamedBy(found, arn));
+    }
+
+    /** Whether {@code arn} is the secret's, or names it as the create of a secret of its name does. */
+    private static boolean isNamedBy(Secret secret, String arn) {
+        return arn.equals(secret.getArn()) || arn.endsWith(UNASSIGNED_SUFFIX) && secret.getArn() != null
+                && secret.getArn().startsWith(arn.substring(0, arn.length() - RANDOM_SUFFIX_LENGTH));
     }
 
     /**
@@ -859,14 +885,20 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * on the whole ARN, never scanning the store.
      */
     private Optional<Secret> storedByArn(String arn) {
+        return storedUnder(arn).filter(candidate -> arn.equals(candidate.getArn()));
+    }
+
+    /** The secret of the name the full ARN {@code arn} gives, whatever its random characters. */
+    private Optional<Secret> storedUnder(String arn) {
         AwsArnUtils.Arn parsed = parseOrNull(arn);
-        String name = secretNameOrNull(parsed);
+        String name = nameBeforeSuffix(secretNameOrNull(parsed));
+        return name == null ? Optional.empty() : stored(parsed.accountId(), regionKey(parsed.region(), name));
+    }
+
+    /** {@code name}, a full ARN's, without the hyphen and random characters it ends in, or null where it has none. */
+    private static String nameBeforeSuffix(String name) {
         int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
-        if (named < 1 || name.charAt(named) != '-') {
-            return Optional.empty();
-        }
-        return stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
-                .filter(candidate -> arn.equals(candidate.getArn()));
+        return named < 1 || name.charAt(named) != '-' ? null : name.substring(0, named);
     }
 
     /** The full ARN of the secret with this name in the given account and region, or empty when there is none. */

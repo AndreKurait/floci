@@ -194,6 +194,29 @@ public class IamStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
+     * <p>A user or a role has a name of its own in the account, whatever its path, so one the ARN gives another path
+     * can't be told from it.
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        if (AwsArnUtils.isArnFor(arn, namespace()) && !iamService.isUnsatisfied()) {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            String name = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
+            if (parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
+                return StoredResourceArns.held(iamService.get().findRole(parsed.accountId(), name),
+                        role -> IamService.roleArnMatches(arn, role));
+            }
+            if (parsed.resource().startsWith(IamResourceType.USER.prefix())) {
+                return StoredResourceArns.held(iamService.get().findUser(parsed.accountId(), name),
+                        user -> namesTheSameResource(parsed, user.getArn()));
+            }
+        }
+        return StoredResourceArns.super.holds(arn);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
      * <p>A delegation request being created for another account, which its {@code OwnerAccountId} names and its ARN is
      * of, is still the creating account's: it starts out "not yet associated with a customer account", also when it was
      * created "with a target account ID but not yet claimed by the account owner" (IAM User Guide, "Building your

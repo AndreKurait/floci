@@ -982,6 +982,13 @@ class TaskPermissionsTest {
         return context;
     }
 
+    /** As {@link #asItsOwn(Map)}, under {@code service}'s own key too, which AWS isn't known to read at a create. */
+    private static Map<String, List<String>> asItsOwn(Map<String, List<String>> tagged, String service) {
+        Map<String, List<String>> context = asItsOwn(tagged);
+        context.put(service + ":ResourceTag/team", List.of("data"));
+        return context;
+    }
+
     /**
      * The tags a RunTask sends need {@code ecs:TagResource}, with the call that tags as {@code ecs:CreateAction}, on
      * the tasks it starts, in the default cluster here, and RunTask itself is checked with them, as a direct RunTask is.
@@ -992,7 +999,8 @@ class TaskPermissionsTest {
         assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, TAGGED),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask")))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"), "ecs"))),
                 TaskPermissions.of(integration(tail),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
@@ -1019,7 +1027,8 @@ class TaskPermissionsTest {
                         new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "b")),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask")))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"), "ecs"))),
                 TaskPermissions.of(integration("ecs:runTask"),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false,
@@ -1066,7 +1075,10 @@ class TaskPermissionsTest {
     void tagsAClusterIsCreatedWithNeedAddTags(String tail) throws Exception {
         assertEquals(List.of(new Permission("elasticmapreduce:RunJobFlow", "*", TAGGED),
                         new Permission("elasticmapreduce:AddTags",
-                                "arn:aws:elasticmapreduce:eu-west-1:" + ACCOUNT + ":cluster/*", asItsOwn(TAGGED))),
+                                "arn:aws:elasticmapreduce:eu-west-1:" + ACCOUNT + ":cluster/*", asItsOwn(TAGGED)),
+                        new Permission("elasticmapreduce:AddTags",
+                                "arn:aws:elasticmapreduce:eu-west-1:" + ACCOUNT + ":cluster/*",
+                                asItsOwn(TAGGED, "elasticmapreduce"))),
                 TaskPermissions.of(integration(tail),
                         json("{\"Name\":\"c\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws")).orElseThrow().permissions());

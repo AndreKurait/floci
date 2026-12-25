@@ -977,6 +977,107 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * A secret has them under Secrets Manager's own key too: AWS's managed policy AmazonRedshiftQueryEditor allows
+     * CreateSecret and TagResource only where {@code secretsmanager:ResourceTag/RedshiftQueryOwner} is the caller's id.
+     * One made again is there already, with the tag it has.
+     */
+    @Test
+    void theManagedPolicyForTheRedshiftQueryEditorCreatesASecretOnlyWithItsOwnersTag() {
+        User user = user("tag-secret");
+        String owner = admin("iam").formParam("Action", "GetUser").formParam("UserName", user.name()).post("/").then()
+                .statusCode(200).extract().xmlPath().getString("GetUserResponse.GetUserResult.User.UserId");
+        attachPolicy(user, "arn:aws:iam::aws:policy/AmazonRedshiftQueryEditor");
+        String create = "secretsmanager:CreateSecret";
+        String own = "tag-secret-" + suffix();
+        refusedJson(createSecret(user, own, "RedshiftQueryOwner", "another").then(), create);
+        refusedJson(createSecret(user, own, "team", owner).then(), create);
+        createSecret(user, own, "RedshiftQueryOwner", owner).then().statusCode(200);
+        createSecret(user, own, "RedshiftQueryOwner", owner).then().statusCode(400)
+                .body(containsString("ResourceExistsException"));
+
+        String others = "tag-secret-" + suffix();
+        admin("secretsmanager").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "secretsmanager.CreateSecret").body(secret(others, "team", "red")).post("/")
+                .then().statusCode(200);
+        deleteSecretLater(others);
+        refusedJson(createSecret(user, others, "RedshiftQueryOwner", owner).then(), create);
+
+        user.policy(allow(create) + "," + allow("secretsmanager:TagResource") + ","
+                + onTeam("Deny", create, "red").replace("aws:ResourceTag", "secretsmanager:ResourceTag"));
+        refusedJson(createSecret(user, "tag-secret-" + suffix(), "team", "red").then(), create);
+        createSecret(user, "tag-secret-" + suffix(), "team", "blue").then().statusCode(200);
+    }
+
+    /** AWS's managed policy for Systems Manager's quick setup allows CreateRole and TagRole under both keys. */
+    @Test
+    void theManagedPolicyForQuickSetupCreatesARoleOnlyWithItsTag() {
+        User user = user("tag-setup");
+        attachPolicy(user, "arn:aws:iam::aws:policy/AWSQuickSetupSSMManageResourcesExecutionPolicy");
+        String role = "AWS-QuickSetup-SSM-EnableExplorer-" + suffix();
+        refused(createRole(user, role, "QuickSetupDocument", "other").then(), "iam:CreateRole");
+        createRole(user, role, "QuickSetupDocument", "AWSQuickSetupType-SSM").then().statusCode(200);
+        deleteRoleLater(role);
+    }
+
+    /**
+     * No page of AWS's says that its own key holds the tags of a CreateUser as it does those of a CreateRole, so an
+     * Allow on it doesn't let the request through, and a Deny on it refuses.
+     */
+    @Test
+    void anOwnKeyAwsDoesNotSayACreateHasOpensNothingAndItsDenyApplies() {
+        User user = user("tag-user");
+        String made = "tag-user-made-" + suffix();
+        String onItsOwnKey = onTeam("Allow", "iam:CreateUser", "blue").replace("aws:ResourceTag", "iam:ResourceTag");
+        user.policy(onItsOwnKey + "," + allow("iam:TagUser"));
+        refused(createUser(user, made, "blue").then(), "iam:CreateUser");
+
+        user.policy(allow("iam:CreateUser") + "," + allow("iam:TagUser") + ","
+                + onItsOwnKey.replace("Allow", "Deny"));
+        refused(createUser(user, made, "blue").then(), "iam:CreateUser");
+        createUser(user, made, "red").then().statusCode(200);
+        cleanup.register(() -> admin("iam").formParam("Action", "DeleteUser").formParam("UserName", made).post("/"));
+    }
+
+    private void attachPolicy(User user, String arn) {
+        admin("iam").formParam("Action", "AttachUserPolicy").formParam("UserName", user.name())
+                .formParam("PolicyArn", arn).post("/").then().statusCode(200);
+        cleanup.register(() -> admin("iam").formParam("Action", "DetachUserPolicy").formParam("UserName", user.name())
+                .formParam("PolicyArn", arn).post("/"));
+    }
+
+    private static Response createRole(User user, String role, String key, String value) {
+        return user.query("iam", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", TRUST).formParam("Tags.member.1.Key", key)
+                .formParam("Tags.member.1.Value", value).post("/");
+    }
+
+    private static Response createUser(User user, String made, String team) {
+        return user.query("iam", "CreateUser").formParam("UserName", made).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", team).post("/");
+    }
+
+    /** What CreateSecret answers {@code user} for the secret {@code name}, deleted afterwards where it is made. */
+    private Response createSecret(User user, String name, String key, String value) {
+        Response answer = user.json("secretsmanager", "secretsmanager.CreateSecret", "1.1")
+                .body(secret(name, key, value)).post("/");
+        if (answer.statusCode() == 200) {
+            deleteSecretLater(name);
+        }
+        return answer;
+    }
+
+    private static String secret(String name, String key, String value) {
+        return "{\"Name\":\"" + name + "\",\"SecretString\":\"value\",\"Tags\":[{\"Key\":\"" + key + "\",\"Value\":\""
+                + value + "\"}]}";
+    }
+
+    private void deleteSecretLater(String name) {
+        cleanup.register(() -> admin("secretsmanager").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "secretsmanager.DeleteSecret")
+                .body("{\"SecretId\":\"" + name + "\",\"ForceDeleteWithoutRecovery\":true}").post("/"));
+    }
+
+    /**
      * A queue and a topic have the tags of their create as their own too. One made again is there already, with the
      * tags it has: a policy requiring one doesn't let the request bring it, and one refusing it doesn't refuse a
      * request that names it for a resource without it.

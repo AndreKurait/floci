@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Which tagging actions each operation that tags what it creates needs, and where its request carries the
@@ -165,16 +166,30 @@ final class TagOnCreateMembers {
      * while AWS decides on the request: {@code own} where its own action is checked on one, {@code tagged} where its
      * tagging actions are. A resource checked may be there already, with the tags it has: with {@code mayExist} any,
      * as {@code cloudwatch:PutMetricAlarm} creates an alarm or updates one, and with {@code namesExisting} one the
-     * request doesn't say it makes, as a copy names what it copies.
+     * request doesn't say it makes, as a copy names what it copies. {@code keysGranted} where AWS reads the tags under
+     * the service's own keys too ({@link MadeTypes#keys}); elsewhere it isn't known to.
      */
-    record Made(Set<String> own, Set<String> tagged, boolean mayExist, boolean namesExisting) {
+    record Made(MadeTypes own, MadeTypes tagged, boolean mayExist, boolean namesExisting, boolean keysGranted) {
 
-        static final Made NONE = new Made(Set.of(), Set.of(), false, false);
+        static final Made NONE = new Made(MadeTypes.NONE, MadeTypes.NONE, false, false, false);
+
+        MadeTypes of(boolean tagging) {
+            return tagging ? tagged : own;
+        }
 
         /** Whether a resource of a request that says it makes {@code created} may be there already. */
         boolean mayExist(List<String> created) {
             return mayExist || namesExisting && created.isEmpty();
         }
+    }
+
+    /**
+     * The {@code types} of {@link Made} an action is checked on, and the keys of the service's own for the tags of
+     * such a resource it takes, as prefixes: {@code secretsmanager:ResourceTag/} for a secret.
+     */
+    record MadeTypes(Set<String> types, List<String> keys) {
+
+        static final MadeTypes NONE = new MadeTypes(Set.of(), List.of());
     }
 
     /**
@@ -323,23 +338,34 @@ final class TagOnCreateMembers {
 
     /**
      * What an entry makes that has the request's tags as its own ({@code made}). Rejected where it names no resource
-     * type, for an own action taking no tags of the request, and beside the fields saying more exactly where an
-     * operation's tags are.
+     * type, for an own action taking no tags of the request, beside the fields saying more exactly where an
+     * operation's tags are, and with keys of the service's own for no type or that are no such keys.
      */
     private static Made made(String operation, JsonNode entry, boolean requestTags) {
         JsonNode made = entry.path("made");
         if (made.isMissingNode()) {
             return Made.NONE;
         }
-        Made found = new Made(names(made.path("own")), names(made.path("tagged")),
+        Made found = new Made(madeTypes(made, "own"), madeTypes(made, "tagged"),
                 JsonNodes.asBoolean(made.path("mayExist"), false),
-                JsonNodes.asBoolean(made.path("namesExisting"), false));
-        if (found.own().isEmpty() && found.tagged().isEmpty() || !requestTags && !found.own().isEmpty()
-                || entry.has("madeTagKeys") || entry.has("taggedOn") || entry.has("requestTagNames")) {
+                JsonNodes.asBoolean(made.path("namesExisting"), false),
+                JsonNodes.asBoolean(made.path("keysGranted"), false));
+        if (found.own().types().isEmpty() && found.tagged().types().isEmpty()
+                || !requestTags && !found.own().types().isEmpty()
+                || entry.has("madeTagKeys") || entry.has("taggedOn") || entry.has("requestTagNames")
+                || Stream.of(found.own(), found.tagged()).anyMatch(place -> place.types().isEmpty()
+                        && !place.keys().isEmpty()
+                        || place.keys().stream().anyMatch(key -> !key.matches("[a-z0-9-]+:[A-Za-z-]+/")))
+                || found.keysGranted() && found.own().keys().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " has " + operation + " make " + made
                     + ", not the resource types that have the tags it reads as their own");
         }
         return found;
+    }
+
+    private static MadeTypes madeTypes(JsonNode made, String place) {
+        return new MadeTypes(names(made.path(place)),
+                made.path(place + "Keys").valueStream().map(JsonNodes::asText).toList());
     }
 
     private static Set<String> names(JsonNode list) {

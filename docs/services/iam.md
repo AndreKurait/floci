@@ -5522,12 +5522,19 @@ floci populates:
   already has the tags it has and none of the request's: a queue whose `CreateQueue` is sent again, or an alarm
   `cloudwatch:PutMetricAlarm` updates (`mayExist`). Where Floci's service can't tell whether it holds the resource, the
   request is checked with its tags as the resource's and without them, and both must be allowed. SQS, SNS, Step
-  Functions, ECS, Transfer Family and Service Catalog can tell, as can CloudWatch of an alarm, a dashboard or a metric
-  stream and EventBridge of an event bus or a rule; elsewhere a create that names what it makes isn't allowed by an
-  `Allow` that requires the tag, while a `Deny` on it holds. A request that names another resource of the type and
-  doesn't say which it makes, such as a copy, is checked both ways too (`namesExisting`). None of this holds for EC2's
-  creates that the reference lists with the type they make and without the key, nor for an S3 bucket, whose tags count
-  "only after you enable ABAC on your bucket".
+  Functions, ECS, Transfer Family, Secrets Manager and Service Catalog can tell, as can CloudWatch of an alarm, a
+  dashboard or a metric stream, EventBridge of an event bus or a rule and IAM of a user or a role; elsewhere a create
+  that names what it makes isn't allowed by an `Allow` that requires the tag, while a `Deny` on it holds. A request that
+  names another resource of the type and doesn't say which it makes, such as a copy, is checked both ways too
+  (`namesExisting`). None of this holds for EC2's creates that the reference lists with the type they make and without
+  the key, nor for an S3 bucket, whose tags count "only after you enable ABAC on your bucket".
+  A service's own key for a resource's tags holds them as well where a managed policy of AWS's grants the create under
+  it: `secretsmanager:ResourceTag/<key>` for `secretsmanager:CreateSecret`, which `AmazonRedshiftQueryEditor` allows
+  only with the caller's `RedshiftQueryOwner` tag, and `iam:ResourceTag/<key>` for `iam:CreateRole`
+  (`AWSQuickSetupSSMManageResourcesExecutionPolicy`). For the other creates that the reference lists such a key for,
+  among them those of RDS, Elastic Load Balancing, SageMaker AI and `iam:CreateUser`, no page says so (`ownKeys` and
+  `taggedKeys` without `keysGranted`): the request is checked with the key and without it, so an `Allow` on the key
+  doesn't let it through and a `Deny` on it refuses it.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys

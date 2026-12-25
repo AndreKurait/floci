@@ -50,8 +50,8 @@ public class AmazonMqConfigurationController {
         Configuration created = service.create(new AmazonMqConfigurationService.Create(string(request, "name"),
                 string(request, "engineType"), string(request, "engineVersion"),
                 string(request, "authenticationStrategy"), tags), arn ->
-                authorization.authorizeAdditionalResource(credential, "mq:CreateTags", arn,
-                        IamConditionContextResolver.madeTagKeys("mq:CreateConfiguration", "mq:CreateTags", arn, tags)));
+                IamConditionContextResolver.madeTagKeys("mq:CreateConfiguration", "mq:CreateTags", arn, tags).forEach(
+                        keys -> authorization.authorizeAdditionalResource(credential, "mq:CreateTags", arn, keys)));
         return createResponse(created);
     }
 

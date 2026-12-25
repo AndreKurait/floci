@@ -1046,7 +1046,7 @@ class TagOnCreateTest {
                     .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of());
             for (boolean tagging : List.of(false, true)) {
                 TagOnCreateMembers.Made made = each.getValue().made();
-                Set<String> types = tagging ? made.tagged() : made.own();
+                Set<String> types = made.of(tagging).types();
                 if (types.isEmpty()) {
                     continue;
                 }
@@ -1111,7 +1111,9 @@ class TagOnCreateTest {
                 ownChecks("rds:CopyDBSnapshot", List.of(snapshot + "source"), List.of(snapshot + "copy")));
         Map<String, List<String>> ofCopy = new HashMap<>(OWN_TAGS);
         ofCopy.put("rds:req-tag/team", List.of("blue"));
-        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(snapshot + "copy"), ofCopy)),
+        Map<String, List<String>> underItsOwnKey = with(ofCopy, "rds:snapshot-tag/team");
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(snapshot + "copy"), ofCopy),
+                        new TagOnCreate.TagCheck(List.of(snapshot + "copy"), underItsOwnKey)),
                 tagChecks("rds:CopyDBSnapshot", "rds:AddTagsToResource", List.of(snapshot + "source"),
                         List.of(snapshot + "copy")));
 
@@ -1120,6 +1122,49 @@ class TagOnCreateTest {
                 ownChecks("states:CreateStateMachine", List.of(machine + "a", machine + "b"), List.of()));
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("*"), either)),
                 ownChecks("states:CreateStateMachine", List.of("*"), List.of()));
+    }
+
+    /**
+     * A service's own key for a resource's tags holds a create's where a managed policy of AWS's grants the create
+     * under it, as AmazonRedshiftQueryEditor does a secret's. Elsewhere it isn't known to, so the create is checked
+     * with the key and without: neither an Allow on it opens the create, nor does a Deny on it pass.
+     */
+    @Test
+    void theServicesOwnKeyForTheTagsIsGivenBesideTheGlobalOne() {
+        String secret = "arn:aws:secretsmanager:us-east-1:123456789012:secret:s-??????";
+        List<Map<String, List<String>>> granted = List.of(with(OWN_TAGS, "secretsmanager:ResourceTag/team"));
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(secret), granted)),
+                ownChecks("secretsmanager:CreateSecret", List.of(secret), List.of(secret)));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(secret), granted.getFirst())),
+                tagChecks("secretsmanager:CreateSecret", "secretsmanager:TagResource", List.of(secret),
+                        List.of(secret)));
+        assertEquals(granted, TagOnCreate.ofMade("secretsmanager:CreateSecret", "secretsmanager:CreateSecret", secret,
+                REQUEST_TAGS));
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(secret), List.of(REQUEST_TAGS))),
+                ownChecks("secretsmanager:CreateSecret", List.of(secret), List.of(secret), each -> Optional.of(true)));
+
+        String user = "arn:aws:iam::123456789012:user/u";
+        List<Map<String, List<String>>> unknown = List.of(OWN_TAGS, with(OWN_TAGS, "iam:ResourceTag/team"));
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(user), unknown)),
+                ownChecks("iam:CreateUser", List.of(user), List.of()));
+        assertEquals(unknown.stream().map(context -> new TagOnCreate.TagCheck(List.of(user), context)).toList(),
+                tagChecks("iam:CreateUser", "iam:TagUser", List.of(user), List.of()));
+        assertEquals(unknown, TagOnCreate.ofMade("iam:CreateUser", "iam:TagUser", user, REQUEST_TAGS));
+        assertEquals(List.of(REQUEST_TAGS, unknown.getFirst(), unknown.getLast()),
+                ownChecks("iam:CreateUser", List.of(user), List.of(), CANNOT_TELL).getFirst().requestTags());
+        // On a cluster, the reference gives the tagging action ECS's own key and the create the global one alone.
+        String cluster = "arn:aws:ecs:us-east-1:123456789012:cluster/c";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(cluster), List.of(OWN_TAGS))),
+                ownChecks("ecs:CreateCluster", List.of(cluster), List.of()));
+        assertEquals(List.of(OWN_TAGS, with(OWN_TAGS, "ecs:ResourceTag/team")),
+                tagChecks("ecs:CreateCluster", "ecs:TagResource", List.of(cluster), List.of()).stream()
+                        .map(TagOnCreate.TagCheck::context).toList());
+    }
+
+    private static Map<String, List<String>> with(Map<String, List<String>> context, String key) {
+        Map<String, List<String>> with = new HashMap<>(context);
+        with.put(key, List.of("blue"));
+        return with;
     }
 
     /** EC2's creates are listed without {@code aws:ResourceTag}, and a new bucket's tags don't count before ABAC. */

@@ -682,6 +682,15 @@ public final class RequestChecks {
         return TagOnCreate.makes(operation, tagging != null, resource, resources, created, held);
     }
 
+    /**
+     * The prefixes of the condition keys a request's tags are under as those of what {@code operation} makes
+     * ({@link #makes}), {@code aws:ResourceTag/} and the service's own, for each of the ways its own action, or with
+     * {@code tagging} its tagging action, is checked, every one of which must be allowed. The last has every prefix.
+     */
+    public static List<List<String>> madeTagKeys(String operation, boolean tagging) {
+        return TagOnCreate.tagKeys(operation, tagging);
+    }
+
     /** Whether {@code stored} holds a resource already, unknown for a namespace without one. */
     private static Function<String, Optional<Boolean>> held(StoredResourceArns stored) {
         return resource -> stored == null ? Optional.empty() : stored.holds(resource);

@@ -918,6 +918,41 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(ofNone, resource, untagged, Set.of("team")));
     }
 
+    /**
+     * The tags are under the service's own key for a resource's tags too. AWS's policies grant a CreateSecret under it.
+     * For a DMS endpoint no page says that AWS reads it, so an Allow on it opens no create and a Deny applies.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "SecretsManager::Secret, Name, secretsmanager:CreateSecret, secretsmanager:TagResource, "
+                    + "secretsmanager:ResourceTag/, true",
+            "DMS::Endpoint, EndpointIdentifier, dms:CreateEndpoint, dms:AddTagsToResource, dms:endpoint-tag/, false"})
+    void whatACreateMakesHasTheTagsOfItsRequestUnderTheServicesOwnKey(String type, String name, String creates,
+                                                                      String tags, String key, boolean granted) {
+        String resource = "AWS::" + type;
+        String untagged = "{\"" + name + "\": \"orders\"}";
+        String red = "{\"" + name + "\": \"orders\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]}";
+        String blue = red.replace("\"red\"", "\"blue\"");
+        String condition = """
+                {"Effect": "%s", "Action": [%s], "Resource": "*", "Condition": {"StringEquals": {"%steam": "red"}}}""";
+        String allowed = condition.formatted("Allow", "\"" + creates + "\", \"" + tags + "\"", key);
+
+        if (granted) {
+            assertDoesNotThrow(() -> create(allowed, resource, red, Set.of()));
+            assertDoesNotThrow(() -> create(allowed, resource, untagged, Set.of("team")));
+        } else {
+            assertRefused(() -> create(allowed, resource, red, Set.of()));
+        }
+        assertRefused(() -> create(allowed, resource, blue, Set.of()));
+        assertRefused(() -> create(allowed, resource, untagged, Set.of()));
+        for (String action : List.of(creates, tags)) {
+            String denied = statement("Allow", "*") + ","
+                    + condition.formatted("Deny", "\"" + action + "\"", key);
+            assertRefused(() -> create(denied, resource, red, Set.of()));
+            assertDoesNotThrow(() -> create(denied, resource, blue, Set.of()));
+        }
+    }
+
     /** The tags of a new schema are not those of the registry it is made in, so what that has decides nothing here. */
     @Test
     void whatACreateIsCheckedOnBesideWhatItMakesHasNoneOfItsTags() {

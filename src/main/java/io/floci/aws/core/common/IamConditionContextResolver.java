@@ -2080,12 +2080,14 @@ public class IamConditionContextResolver {
     /**
      * {@link #requestTagKeys(Map)} for {@code action}, the create {@code operation} or a tagging action it needs, on
      * {@code made}, a resource a service is about to make with {@code tags} and checks itself: the tags also as the
-     * resource's own ({@code aws:ResourceTag/<key>}) where AWS decides on the request with them so.
+     * resource's own ({@code aws:ResourceTag/<key>} and the service's own key for them) where AWS decides on the
+     * request with them so. Each of the contexts given must be allowed: there are two where AWS isn't known to give a
+     * create the service's own key.
      */
-    public static Map<String, List<String>> madeTagKeys(String operation, String action, String made,
-                                                        Map<String, String> tags) {
+    public static List<Map<String, List<String>>> madeTagKeys(String operation, String action, String made,
+                                                              Map<String, String> tags) {
         Map<String, List<String>> keys = requestTagKeys(tags);
-        return keys.isEmpty() ? keys : TagOnCreate.ofMade(operation, action, made, keys);
+        return keys.isEmpty() ? List.of(keys) : TagOnCreate.ofMade(operation, action, made, keys);
     }
 
     /**

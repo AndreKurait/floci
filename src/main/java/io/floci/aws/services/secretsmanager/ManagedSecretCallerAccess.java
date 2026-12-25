@@ -73,13 +73,15 @@ public class ManagedSecretCallerAccess {
         tags.forEach(tag -> secretTags.put(tag.key(), tag.value()));
         for (String action : actions) {
             String resource = GET_RANDOM_PASSWORD.equals(action) ? "*" : secretArn;
-            Map<String, List<String>> request = new HashMap<>(IamConditionContextResolver.madeTagKeys(CREATE_SECRET,
-                    action, resource, secretTags));
-            if (CREATE_SECRET.equals(action)) {
-                request.put("secretsmanager:Name", List.of(name));
-                putKmsKey(request, kmsKeyId, region);
+            for (Map<String, List<String>> tagKeys : IamConditionContextResolver.madeTagKeys(CREATE_SECRET, action,
+                    resource, secretTags)) {
+                Map<String, List<String>> request = new HashMap<>(tagKeys);
+                if (CREATE_SECRET.equals(action)) {
+                    request.put("secretsmanager:Name", List.of(name));
+                    putKmsKey(request, kmsKeyId, region);
+                }
+                requireMay(caller, service, action, resource, region, request);
             }
-            requireMay(caller, service, action, resource, region, request);
         }
     }
 

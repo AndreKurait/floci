@@ -76,6 +76,30 @@ class SecretsManagerServiceTest {
         Mockito.verify(storage, Mockito.never()).scan(ArgumentMatchers.any());
     }
 
+    /** A create is checked on its secret's name with six {@code ?} for the characters it has yet to get. */
+    @Test
+    void aSecretIsHeldUnderItsArnAndUnderTheOneItsCreateIsCheckedOn() {
+        Secret secret = service.createSecret("app/db", "value", null, null, null,
+                List.of(new Secret.Tag("team", "blue")), REGION);
+        service.createSecret("app-secret", "value", null, null, null, null, REGION);
+        String arn = secret.getArn();
+        String create = arn.substring(0, arn.length() - 6) + "??????";
+        assertEquals(Optional.of(true), service.holds(arn));
+        assertEquals(Optional.of(true), service.holds(create));
+        assertEquals(Map.of("team", "blue"), service.storedTags(create));
+
+        String other = create.replace("app/db", "app/other");
+        assertEquals(Optional.of(false), service.holds(other));
+        assertEquals(Map.of(), service.storedTags(other));
+        assertEquals(Optional.of(false), service.holds(create.replace(REGION, "eu-central-1")));
+        // Another secret's characters, another partition, and a name that ends as an ARN's random characters do.
+        for (String unknown : List.of(arn.substring(0, arn.length() - 6) + "abcdef",
+                create.replace("arn:aws:", "arn:aws-cn:"), arn.substring(0, arn.length() - 7),
+                create.replace("app/db-??????", "app-secret"), "not-an-arn")) {
+            assertEquals(Optional.empty(), service.holds(unknown), unknown);
+        }
+    }
+
     @Test
     void createSecret() {
         Secret secret = service.createSecret("my-secret", "super-secret-value",

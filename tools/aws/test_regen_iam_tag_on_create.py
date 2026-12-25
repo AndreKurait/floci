@@ -1704,7 +1704,8 @@ def test_the_vendored_file_is_well_formed():
     assert operations["cloudwatch:PutMetricAlarm"]["made"] == {"own": ["alarm"], "tagged": ["alarm"], "mayExist": True}
     assert operations["kms:CreateKey"]["made"] == {"tagged": ["key"]}
     assert operations["elasticloadbalancing:CreateListener"]["made"] == {
-        "tagged": ["listener/app", "listener/gwy", "listener/net"]}
+        "tagged": ["listener/app", "listener/gwy", "listener/net"],
+        "taggedKeys": ["elasticloadbalancing:ResourceTag/"]}
     assert operations["elasticloadbalancing:CreateLoadBalancer"]["made"]["own"] == [
         "loadbalancer", "loadbalancer/app/", "loadbalancer/gwy/", "loadbalancer/net/"]
     assert operations["guardduty:CreateDetector"]["made"] == {"tagged": ["detector"]}
@@ -2043,6 +2044,50 @@ def test_the_reference_says_which_types_a_create_makes_have_its_tags_as_their_ow
     assert made_in(document)["svc:CreateThing"] == {"tagged": ["thing"]}
 
 
+def test_a_service_s_own_keys_for_the_tags_are_those_of_the_type_made_that_its_actions_take(monkeypatch):
+    both = ["aws:RequestTag/${TagKey}", "aws:TagKeys"]
+    creates = ("CreateThing", "CreatePart")
+    document = reference("svc", {name: ["svc:TagResource"] for name in creates}, keys={name: both for name in creates})
+    own = "svc:ThingTag/${TagKey}"
+    document["Resources"] = [
+        {"Name": name, "ConditionKeys": [RESOURCE_TAG, own], "ARNFormats": [f"arn:${{Partition}}:svc:::{name}/${{Id}}"]}
+        for name in ("thing", "part")]
+    actions = {action["Name"]: action for action in document["Actions"]}
+    actions["TagResource"]["Resources"] = [{"Name": "thing"}, {"Name": "part"}]
+    actions["CreateThing"]["Resources"] = [{"Name": "thing"}]
+    # The own action takes the global key alone on the part.
+    actions["CreatePart"]["Resources"] = [{"Name": "part", "ConditionKeys": [RESOURCE_TAG]}]
+    # The request table gives the part no key of the service's own.
+    monkeypatch.setattr(r, "_service_tag_keys", lambda: {"svc": {"thing": ["svc:ThingTag/"], "part": []}})
+    monkeypatch.setattr(r, "_policies_on_tags", lambda: [])
+    made = {"own": ["thing"], "tagged": ["thing"], "ownKeys": ["svc:ThingTag/"], "taggedKeys": ["svc:ThingTag/"]}
+    assert made_in(document) == {"svc:CreateThing": made, "svc:CreatePart": {"own": ["part"], "tagged": ["part"]}}
+    monkeypatch.setattr(r, "_service_tag_keys", lambda: {"svc": {"thing": [], "part": ["svc:ThingTag/"]}})
+    assert made_in(document)["svc:CreatePart"] == {"own": ["part"], "tagged": ["part"],
+                                                   "taggedKeys": ["svc:ThingTag/"]}
+    # A policy grants them where one statement allows the create and its tagging action under the key alone.
+    monkeypatch.setattr(r, "_service_tag_keys", lambda: {"svc": {"thing": ["svc:ThingTag/"]}})
+    for actions_allowed, keys, granted in (({"svc:creatething", "svc:tagresource"}, {"svc:thingtag/"}, True),
+                                           ({"svc:creatething"}, {"svc:thingtag/"}, False),
+                                           ({"svc:tagresource"}, {"svc:thingtag/"}, False),
+                                           ({"svc:creatething", "svc:tagresource"}, {"aws:requesttag/"}, False)):
+        policies = [(frozenset(actions_allowed), frozenset(keys))]
+        monkeypatch.setattr(r, "_policies_on_tags", lambda policies=policies: policies)
+        assert made_in(document)["svc:CreateThing"] == {**made, **({"keysGranted": True} if granted else {})}
+
+
+def test_aws_s_managed_policies_grant_two_creates_under_the_service_s_own_key():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    granted = {name for name, entry in operations.items() if entry.get("made", {}).get("keysGranted")}
+    assert granted == {"iam:CreateRole", "secretsmanager:CreateSecret"}
+    policies = r._policies_on_tags()
+    editor = {"secretsmanager:createsecret", "secretsmanager:getsecretvalue", "secretsmanager:tagresource"}
+    assert (frozenset(editor), frozenset({"secretsmanager:resourcetag/"})) in policies
+    # A negated operator and one with `IfExists` hold for a request without the key.
+    assert not any(r.REQUIRING_RE.match(operator) for operator in (
+        "StringNotEquals", "StringNotLike", "StringEqualsIfExists", "Null", "ForAllValues:StringEquals", "Bool"))
+
+
 def test_a_create_checked_on_a_resource_there_already_says_so():
     """`namesExisting` stands wherever a create without a mark for what it makes in each request is checked on a
     resource of that type by an ARN or a member naming another, as the request-resources table has it."""
@@ -2077,6 +2122,12 @@ def test_a_document_s_made_types_are_ones_its_actions_take_the_tags_of(correctio
     assert problems("svc:A", {"own": ["thing"], "tagged": ["part", "thing"], "mayExist": True}) == []
     assert problems("svc:D", {"tagged": ["thing"], "namesExisting": True}) == []
     assert problems("svc:E", {"own": ["thing"]}) == []
+    keys = {"ownKeys": ["svc:ThingTag/"], "taggedKeys": ["svc:ThingTag/", "svc:thing-tag/"]}
+    assert problems("svc:A", {"own": ["thing"], "tagged": ["thing"], **keys, "keysGranted": True}) == []
+    for wrong in ({"taggedKeys": ["svc:ThingTag/"]}, {"ownKeys": []}, {"ownKeys": "svc:ThingTag/"},
+                  {"ownKeys": ["svc:ThingTag"]}, {"ownKeys": ["aws:ResourceTag/"]}, {"keysGranted": True},
+                  {"ownKeys": ["svc:b/", "svc:a/"]}, {"ownKeys": ["svc:a/"], "keysGranted": False}):
+        assert problems("svc:A", {"own": ["thing"], **wrong}), wrong
     for operation, made in (("svc:A", {}), ("svc:A", {"mayExist": True}), ("svc:A", {"own": []}), ("svc:A", ["thing"]),
                             ("svc:A", {"own": ["thing", "part"]}), ("svc:A", {"own": ["thing"], "mayExist": False}),
                             ("svc:A", {"own": ["thing"], "namesExisting": "yes"}),

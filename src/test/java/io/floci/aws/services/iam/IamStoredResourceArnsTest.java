@@ -87,6 +87,23 @@ class IamStoredResourceArnsTest {
         assertEquals(Map.of(), stored.storedTags("arn:aws:iam::000000000000:policy/missing"));
     }
 
+    /** A user's and a role's name is one in its account, whatever its path, so what no name is kept under is absent. */
+    @Test
+    void aUserOrARoleIsHeldWithTagsAndWithout() {
+        iam.createUser("bob", "/team/");
+        iam.createRole("app", "/service-role/", TRUST_POLICY, null, 0, null);
+        String account = "arn:aws:iam::000000000000:";
+        assertEquals(Optional.of(true), stored.holds(account + "user/team/bob"));
+        assertEquals(Optional.of(true), stored.holds(account + "role/service-role/app"));
+        for (String absent : List.of("user/alice", "user/app", "role/bob", "role/service-role/other")) {
+            assertEquals(Optional.of(false), stored.holds(account + absent), absent);
+        }
+        for (String unknown : List.of(account + "user/bob", account + "role/app", account + "policy/missing",
+                "arn:aws-cn:iam::000000000000:role/service-role/app", "arn:aws:sts::000000000000:role/other")) {
+            assertEquals(Optional.empty(), stored.holds(unknown), unknown);
+        }
+    }
+
     @Test
     void aNameNamesTheArnItIsStoredUnderPathIncluded() {
         iam.createUser("bob", "/team/");

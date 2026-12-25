@@ -168,10 +168,11 @@ public class RoleResourceAccessAuthorizer {
      * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own, or of a resource nothing holds,
      * is open unless it is known: a tag that a resource its service holds does not have is absent. What the request
      * makes ({@link RequestChecks#makes}) has the request's tags as its own: {@code aws:ResourceTag/<key>} is known,
-     * open and absent where {@code aws:RequestTag/<key>} is, and what may be there already is checked both ways, as for
-     * the request made directly. An operation AWS gives no resource type is checked on {@code *}, and one AWS is
-     * recorded to refuse on every resource of a type on those ({@link RequestResources#recordedOn}), as the request
-     * made directly is. What the request passes by its name, as a Glue connection, needs the action passing it too
+     * open and absent where {@code aws:RequestTag/<key>} is, the service's own key for them too
+     * ({@link RequestChecks#madeTagKeys}), and what may be there already is checked both ways, as for the request made
+     * directly. An operation AWS gives no resource type is checked on {@code *}, and one AWS is recorded to refuse on
+     * every resource of a type on those ({@link RequestResources#recordedOn}), as the request made directly is. What
+     * the request passes by its name, as a Glue connection, needs the action passing it too
      * ({@link IamAuthorizedActions.Companion#named}).
      */
     public Optional<String> neededRefusal(Needed needed, SentRequest request, String partition, String region,
@@ -204,6 +205,13 @@ public class RoleResourceAccessAuthorizer {
             Optional<Boolean> makes = operation == null || needed.further() != null || passed.contains(check)
                     ? Optional.of(false) : RequestChecks.makes(operation, needed.tags(), check.resource(), resources,
                             request, partition, region, accountId, conditionContext::held);
+            List<List<String>> ways = new ArrayList<>();
+            if (!makes.orElse(false)) {
+                ways.add(List.of());
+            }
+            if (makes.orElse(true)) {
+                ways.addAll(RequestChecks.madeTagKeys(operation, needed.tags() != null));
+            }
             for (Map<String, List<String>> keys : carried) {
                 Map<String, List<String>> known = action.startsWith("ec2:")
                         ? conditionContext.withEc2EntryContext(action, resource, region, accountId, keys) : keys;
@@ -227,11 +235,15 @@ public class RoleResourceAccessAuthorizer {
                     conditionContext.resourceTagPrefixes(resource)
                             .forEach(prefix -> open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*"));
                 }
-                for (boolean made : makes.map(List::of).orElse(List.of(false, true))) {
+                for (List<String> given : ways) {
                     Map<String, List<String>> each = new LinkedHashMap<>(context);
                     List<String> openOfEach = new ArrayList<>(open);
-                    if (made) {
-                        asRequestTags(RESOURCE_TAG, needed, each, openOfEach);
+                    for (String prefix : given.isEmpty() ? given : ways.getLast()) {
+                        if (given.contains(prefix)) {
+                            asRequestTags(prefix, needed, each, openOfEach);
+                        } else {
+                            openOfEach.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*");
+                        }
                     }
                     each.put(IamPolicyEvaluator.OPEN_KEYS, openOfEach);
                     Optional<String> refused = decision.refusal(new RequestChecks.Check(action, resource,

@@ -274,18 +274,49 @@ class TagOnCreateMembersTest {
 
     @Test
     void whatACreateMakesWithItsTagsIsRead() throws Exception {
-        assertEquals(new TagOnCreateMembers.Made(Set.of("thing"), Set.of("thing", "part"), true, false),
+        assertEquals(made(types("thing"), types("thing", "part"), true, false),
                 parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"requestTags\":true,"
                         + "\"made\":{\"own\":[\"thing\"],\"tagged\":[\"part\",\"thing\"],\"mayExist\":true},"
                         + "\"tags\":[{\"member\":\"Tags{}\"}]}}}")
                         .entries().get("a:B").made());
-        assertEquals(new TagOnCreateMembers.Made(Set.of(), Set.of("key"), false, false),
-                TagOnCreateMembers.of("kms:CreateKey").made());
+        assertEquals(made(types(), types("key"), false, false), TagOnCreateMembers.of("kms:CreateKey").made());
         TagOnCreateMembers.Made copied = TagOnCreateMembers.of("cloudhsm:CopyBackupToRegion").made();
-        assertEquals(new TagOnCreateMembers.Made(Set.of("backup"), Set.of("backup"), false, true), copied);
+        assertEquals(made(types("backup"), types("backup"), false, true), copied);
         assertTrue(copied.mayExist(List.of()));
         assertFalse(copied.mayExist(List.of("arn:aws:cloudhsm:us-east-1:123456789012:backup/copy")));
         assertEquals(TagOnCreateMembers.Made.NONE, TagOnCreateMembers.of("sqs:TagQueue").made());
+    }
+
+    private static TagOnCreateMembers.Made made(TagOnCreateMembers.MadeTypes own, TagOnCreateMembers.MadeTypes tagged,
+                                                boolean mayExist, boolean namesExisting) {
+        return new TagOnCreateMembers.Made(own, tagged, mayExist, namesExisting, false);
+    }
+
+    private static TagOnCreateMembers.MadeTypes types(String... types) {
+        return new TagOnCreateMembers.MadeTypes(Set.of(types), List.of());
+    }
+
+    /** The service's own keys for the tags of what it makes: only of a type it makes, and granted only with one. */
+    @Test
+    void theServicesOwnKeysForTheTagsOfWhatACreateMakesAreRead() throws Exception {
+        TagOnCreateMembers.MadeTypes secret = new TagOnCreateMembers.MadeTypes(Set.of("Secret"),
+                List.of("secretsmanager:ResourceTag/"));
+        assertEquals(new TagOnCreateMembers.Made(secret, secret, false, false, true),
+                TagOnCreateMembers.of("secretsmanager:CreateSecret").made());
+        TagOnCreateMembers.MadeTypes user = new TagOnCreateMembers.MadeTypes(Set.of("user"),
+                List.of("iam:ResourceTag/"));
+        assertEquals(new TagOnCreateMembers.Made(user, user, false, false, false),
+                TagOnCreateMembers.of("iam:CreateUser").made());
+        String made = "{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"requestTags\":true,\"made\":%s,"
+                + "\"tags\":[{\"member\":\"Tags{}\"}]}}}";
+        assertEquals(List.of("a:thing-tag/"), parse(made.formatted(
+                "{\"own\":[\"t\"],\"ownKeys\":[\"a:thing-tag/\"]}")).entries().get("a:B").made().own().keys());
+        for (String wrong : List.of("{\"own\":[\"t\"],\"taggedKeys\":[\"a:Tag/\"]}",
+                "{\"own\":[\"t\"],\"ownKeys\":[\"a:Tag\"]}", "{\"own\":[\"t\"],\"ownKeys\":[\"\"]}",
+                "{\"own\":[\"t\"],\"keysGranted\":true}",
+                "{\"own\":[\"t\"],\"tagged\":[\"t\"],\"taggedKeys\":[\"a:Tag/\"],\"keysGranted\":true}")) {
+            assertThrows(IllegalStateException.class, () -> parse(made.formatted(wrong)), wrong);
+        }
     }
 
     @Test
