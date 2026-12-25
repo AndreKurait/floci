@@ -6,7 +6,6 @@ import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
-import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
@@ -29,9 +28,12 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -240,17 +242,6 @@ class ElbV2ForwardedHeadersIntegrationTest {
         assertEquals(String.valueOf(listenerPort), response.getHeader("X-Seen-Port"));
     }
 
-    @ParameterizedTest
-    @EnumSource(value = PlainHttp2.Start.class, names = {"PRIOR_KNOWLEDGE", "AFTER_UPGRADE"})
-    void protoIsTheConnectionsWhateverSchemeAnHttp2RequestNames(PlainHttp2.Start start) throws Exception {
-        startHttpListener();
-
-        PlainHttp2.Answer answer = PlainHttp2.get(listenerPort, start, "https", "/headers", Map.of());
-
-        assertEquals(200, answer.status());
-        assertEquals("http", answer.headers().get("X-Seen-Proto"));
-    }
-
     @Test
     void webSocketHandshakeCarriesTheForwardedHeaders() throws Exception {
         startHttpListener();
@@ -277,54 +268,87 @@ class ElbV2ForwardedHeadersIntegrationTest {
 
     @Test
     void httpsListenerReportsHttpsToAPlainHttpTarget() throws Exception {
-        CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator().generateSelfSignedCertificate(
-                "forwarded.elb.invalid", List.of(), KeyAlgorithm.RSA_2048);
-        Certificate certificate = acmService.importCertificate(pair.certificatePem(), pair.privateKeyPem(),
-                null, null, Map.of(), REGION);
+        Certificate certificate = createHttpsListener();
         HttpClient client = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)
                 .setVerifyHost(false).setForceSni(true));
         try {
-            listenerArn = given()
-                    .formParam("Action", "CreateListener")
-                    .formParam("LoadBalancerArn", loadBalancerArn)
-                    .formParam("Protocol", "HTTPS")
-                    .formParam("Port", String.valueOf(listenerPort))
-                    .formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
-                    .formParam("Certificates.member.1.CertificateArn", certificate.getArn())
-                    .formParam("DefaultActions.member.1.Type", "forward")
-                    .formParam("DefaultActions.member.1.TargetGroupArn", targetGroupArn)
-                    .header("Authorization", AUTH)
-                .when()
-                    .post("/")
-                .then()
-                    .statusCode(200)
-                    .extract()
-                    .path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
-
             ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
-                HttpClientResponse response = client.request(new RequestOptions()
-                                .setMethod(HttpMethod.GET)
-                                .setServer(SocketAddress.inetSocketAddress(listenerPort, "127.0.0.1"))
-                                .setHost("forwarded.elb.invalid")
-                                .setPort(listenerPort)
-                                .setURI("/headers"))
-                        .compose(HttpClientRequest::send)
-                        .toCompletionStage()
-                        .toCompletableFuture()
-                        .get(2, TimeUnit.SECONDS);
+                HttpClientResponse response = httpsForwardedRequest(client);
 
                 assertEquals("https", response.getHeader("X-Seen-Proto"));
                 assertEquals(String.valueOf(listenerPort), response.getHeader("X-Seen-Port"));
                 assertEquals(CLIENT, response.getHeader("X-Seen-For"));
             });
         } finally {
-            deleteListener(listenerArn);
-            listenerArn = null;
             client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
-            await().atMost(Duration.ofSeconds(5))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .untilAsserted(
-                            () -> acmService.deleteCertificate(certificate.getArn(), REGION));
+            releaseHttpsListener(certificate);
         }
+    }
+
+    @Test
+    void anUpgradeToHttp2IsNotTakenUpOnAPlainListener() throws Exception {
+        // Catches: a plain listener answering "101 Switching Protocols" to an h2c offer, which an Application Load
+        // Balancer does not do: it serves HTTP/2 with HTTPS listeners only.
+        startHttpListener();
+        try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("GET /headers HTTP/1.1\r\n"
+                    + "Host: 127.0.0.1:" + listenerPort + "\r\n"
+                    + "Connection: Upgrade, HTTP2-Settings\r\n"
+                    + "Upgrade: h2c\r\n"
+                    + "HTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\n"
+                    + "\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String status = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
+            assertTrue(status != null && status.startsWith("HTTP/1.1 200"), "the status line was " + status);
+        }
+    }
+
+    /** An HTTPS listener with a self-signed certificate for the name the test calls it by. */
+    private Certificate createHttpsListener() throws Exception {
+        CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator().generateSelfSignedCertificate(
+                "forwarded.elb.invalid", List.of(), KeyAlgorithm.RSA_2048);
+        Certificate certificate = acmService.importCertificate(pair.certificatePem(), pair.privateKeyPem(),
+                null, null, Map.of(), REGION);
+        listenerArn = given()
+                .formParam("Action", "CreateListener")
+                .formParam("LoadBalancerArn", loadBalancerArn)
+                .formParam("Protocol", "HTTPS")
+                .formParam("Port", String.valueOf(listenerPort))
+                .formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
+                .formParam("Certificates.member.1.CertificateArn", certificate.getArn())
+                .formParam("DefaultActions.member.1.Type", "forward")
+                .formParam("DefaultActions.member.1.TargetGroupArn", targetGroupArn)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
+        return certificate;
+    }
+
+    private void releaseHttpsListener(Certificate certificate) throws Exception {
+        deleteListener(listenerArn);
+        listenerArn = null;
+        await().atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> acmService.deleteCertificate(certificate.getArn(), REGION));
+    }
+
+    private HttpClientResponse httpsForwardedRequest(HttpClient client) throws Exception {
+        return client.request(new RequestOptions()
+                        .setMethod(HttpMethod.GET)
+                        .setServer(SocketAddress.inetSocketAddress(listenerPort, "127.0.0.1"))
+                        .setHost("forwarded.elb.invalid")
+                        .setPort(listenerPort)
+                        .setURI("/headers"))
+                .compose(HttpClientRequest::send)
+                .toCompletionStage()
+                .toCompletableFuture()
+                .get(2, TimeUnit.SECONDS);
     }
 }

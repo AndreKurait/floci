@@ -1042,6 +1042,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
         ReloadingKeyManager keyManager = configureDedicatedTls(options, binding, listenerArn);
+        refuseCleartextHttp2(options, secure);
         HttpServer server = vertx.createHttpServer(options);
         Handler<HttpServerRequest> handler = req -> {
             if (readsPreface && !reachedNode(req.remoteAddress(), req.localAddress(),
@@ -1075,6 +1076,16 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         } catch (ExecutionException | TimeoutException e) {
             close.get();
             throw new IllegalStateException("An ELBv2 listener socket did not start", e);
+        }
+    }
+
+    /**
+     * An Application Load Balancer serves HTTP/2 with HTTPS listeners only, so a plain listener takes neither an h2c
+     * upgrade nor a cleartext HTTP/2 preface; its clients make their requests as HTTP/1.1.
+     */
+    private static void refuseCleartextHttp2(HttpServerOptions options, boolean secure) {
+        if (!secure) {
+            options.setHttp2ClearTextEnabled(false);
         }
     }
 
@@ -1369,6 +1380,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             ElbV2ClientCertificates.configure(options, () -> mutualTls().wanted(
                     servedBindings(port).map(ListenerBinding::mutual).filter(Objects::nonNull).toList()));
         }
+        refuseCleartextHttp2(options, secure);
         HttpServer server = vertx.createHttpServer(options);
         long generation = ++state.generation;
         servers.put(port, server);
@@ -1460,6 +1472,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(keyManager));
             askForClientCertificates(options, arn);
         }
+        refuseCleartextHttp2(options, binding.secure());
         HttpServer server = vertx.createHttpServer(options);
         OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, keyManager);
         ownedListeners.put(arn, selected);
