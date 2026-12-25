@@ -192,6 +192,27 @@ class RamServiceTest {
         assertEquals(member, invitation.senderAccountId());
     }
 
+    // Catches: a subnet shared with an account outside the owner's organization, or with one in none, taken for
+    // shared, where AWS lets only the accounts of the owner's organization use the subnets of a VPC.
+    @Test
+    void aResourceThatIsSharedWithinTheOrganizationOnlyGoesToItsMembers() {
+        String noOrganization = "444444444444";
+        elsewhere.putAll(Map.of(OUTSIDER, "o-other1", noOrganization, ""));
+        ResourceShare share = service.createResourceShare("subnets", List.of(ACCEPTER, OUTSIDER, noOrganization),
+                List.of(TGW_ARN), true, "us-east-1", OWNER);
+        for (String account : List.of(ACCEPTER, OUTSIDER, noOrganization)) {
+            ResourceShareInvitation invitation = service.getResourceShareInvitations(account,
+                    List.of(share.getResourceShareArn()), List.of(), "us-east-1").getFirst();
+            service.acceptResourceShareInvitation(invitation.resourceShareInvitationArn(), account, "us-east-1");
+            assertTrue(service.isResourceSharedWithAccount(TGW_ARN, account, "us-east-1"));
+        }
+
+        assertTrue(service.isResourceSharedWithinOrganization(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithinOrganization(TGW_ARN, OUTSIDER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithinOrganization(TGW_ARN, noOrganization, "us-east-1"));
+        assertFalse(service.isResourceSharedWithinOrganization(TGW_ARN, "555555555555", "us-east-1"));
+    }
+
     // Catches: a share for the owner's organization only that takes a principal outside it, or an update that turns
     // it into one, or renames it, while it holds one.
     @ParameterizedTest

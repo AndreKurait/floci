@@ -2187,10 +2187,10 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "VpcId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // Resolve the lookup first so unsupported filters retain their error precedence.
-        List<Vpc> vpcs = service.describeVpcs(region, ids, filters);
+        List<Vpc> vpcs = service.describeVpcsWithShared(region, ids, filters);
         // Shared service callers decide their own missing-resource behavior, as with subnets.
         for (String vpcId : ids) {
-            service.requireVpc(region, vpcId);
+            service.requireVpcOrShared(region, vpcId);
         }
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeVpcsResponse", AwsNamespaces.EC2)
@@ -4392,9 +4392,9 @@ public class Ec2QueryHandler {
         // are the codes those APIs are supposed to return. Raising in the service would replace
         // them with this one.
         for (String subnetId : ids) {
-            service.requireSubnet(region, subnetId);
+            service.requireSubnetOrShared(region, subnetId);
         }
-        List<Subnet> subnets = service.describeSubnets(region, ids, filters);
+        List<Subnet> subnets = service.describeSubnetsWithShared(region, ids, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSubnetsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

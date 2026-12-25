@@ -476,6 +476,16 @@ public class RamService implements StoredResourceArns {
                 && canUseResource(resourceArn, resourceOwnerAccount, accountId, region);
     }
 
+    /**
+     * As {@link #isResourceSharedWithAccount}, for a resource that AWS lets an owner share only with the accounts of
+     * its own organization, as it does the subnets of a VPC: a share to an account of another organization, or to one
+     * that is in none, is no use of it.
+     */
+    public boolean isResourceSharedWithinOrganization(String resourceArn, String accountId, String region) {
+        return isResourceSharedWithAccount(resourceArn, accountId, region)
+                && isMemberOfSameOrganization(AwsArnUtils.parse(resourceArn).accountId(), accountId);
+    }
+
     public synchronized ResourceShare deleteResourceShare(String resourceShareArn, String callerAccountId,
                                                           String region) {
         return putForOwner(

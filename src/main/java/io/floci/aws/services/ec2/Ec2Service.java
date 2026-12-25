@@ -8614,14 +8614,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         Subnet subnet = subnets.get(key(region, subnetId)).orElse(null);
         if (subnet == null)
-            throw new AwsException("InvalidSubnetID.NotFound", "The subnet ID '" + subnetId + "' does not exist", 400);
+            throw subnetNotFound(subnetId);
 
         return subnet;
+    }
+
+    /** As {@link #requireSubnet}, also for a subnet another account shares with the caller, for DescribeSubnets. */
+    Subnet requireSubnetOrShared(String region, String subnetId) {
+        ensureDefaultResources(region);
+        return subnets.get(key(region, subnetId))
+                .or(() -> sharedSubnets(region).stream()
+                        .filter(subnet -> subnetId.equals(subnet.getSubnetId())).findFirst())
+                .orElseThrow(() -> subnetNotFound(subnetId));
+    }
+
+    private static AwsException subnetNotFound(String subnetId) {
+        return new AwsException("InvalidSubnetID.NotFound", "The subnet ID '" + subnetId + "' does not exist", 400);
     }
 
     public Vpc requireVpc(String region, String vpcId) {
         ensureDefaultResources(region);
         return getRequiredVpc(region, vpcId);
+    }
+
+    /** As {@link #requireVpc}, also for a VPC a subnet of which another account shares with the caller. */
+    Vpc requireVpcOrShared(String region, String vpcId) {
+        ensureDefaultResources(region);
+        return vpcs.get(key(region, vpcId))
+                .or(() -> sharedVpcs(region).stream().filter(vpc -> vpcId.equals(vpc.getVpcId())).findFirst())
+                .orElseThrow(() -> vpcNotFound(vpcId));
     }
 
     /**
@@ -12514,6 +12535,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeVpcs(region, vpcIds, filterList(filters));
     }
 
+    /**
+     * As {@link #describeVpcs}, also the VPCs a subnet of which another account shares with the caller
+     * ({@link #sharedVpcs}); only DescribeVpcs answers these, as only DescribeSubnets answers a shared subnet.
+     */
+    List<Vpc> describeVpcsWithShared(String region, List<String> vpcIds,
+                                     List<Map.Entry<String, List<String>>> filters) {
+        List<Vpc> result = new ArrayList<>(describeVpcs(region, vpcIds, filters));
+        sharedVpcs(region).stream()
+                .filter(v -> vpcIds.isEmpty() || vpcIds.contains(v.getVpcId()))
+                .filter(v -> matchesFilters(v, filters, region))
+                .forEach(result::add);
+        return result;
+    }
+
     List<Vpc> describeVpcs(String region, List<String> vpcIds, List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
         // matchesFilters answers true for a name it does not recognise, so without this an
@@ -15024,6 +15059,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final String AVAILABLE_IP_ADDRESS_COUNT_FILTER = "available-ip-address-count";
 
     List<Subnet> describeSubnets(String region, List<String> subnetIds, List<Map.Entry<String, List<String>>> filters) {
+        return describeSubnets(region, subnetIds, filters, false);
+    }
+
+    /**
+     * As {@link #describeSubnets}, also the subnets another account shares with the caller ({@link #sharedSubnets}).
+     * Only DescribeSubnets answers these: the services that read subnets for what they create in them keep to the
+     * caller's own until each is made to act on a shared one.
+     */
+    List<Subnet> describeSubnetsWithShared(String region, List<String> subnetIds,
+                                           List<Map.Entry<String, List<String>>> filters) {
+        return describeSubnets(region, subnetIds, filters, true);
+    }
+
+    private List<Subnet> describeSubnets(String region, List<String> subnetIds,
+                                         List<Map.Entry<String, List<String>>> filters, boolean withShared) {
         ensureDefaultResources(region);
         requireSupportedFilters(filterNames(filters), DESCRIBE_SUBNETS_FILTER_NAMES);
         // The address count is worked out below for the subnets that remain, so it filters last.
@@ -15037,14 +15087,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(s -> subnetIds.isEmpty() || subnetIds.contains(s.getSubnetId()))
                 .filter(s -> matchesFilters(s, storedFilters, region))
                 .collect(Collectors.toList());
-        if (result.isEmpty()) {
+        List<Subnet> shared = !withShared ? List.of() : sharedSubnets(region).stream()
+                .filter(s -> subnetIds.isEmpty() || subnetIds.contains(s.getSubnetId()))
+                .filter(s -> matchesFilters(s, storedFilters, region))
+                .toList();
+        if (result.isEmpty() && shared.isEmpty()) {
             return result;
+        }
+        setAvailableAddressCounts(region, result);
+        // What uses a shared subnet's addresses is held where its owner holds it, so the owner counts them.
+        shared.stream().collect(Collectors.groupingBy(Subnet::getOwnerId)).forEach((owner, group) ->
+                RequestScopes.runAs(owner, region, () -> setAvailableAddressCounts(region, group)));
+        result.addAll(shared);
+        if (countFilters.isEmpty()) {
+            return result;
+        }
+        return result.stream()
+                .filter(s -> matchesFilters(s, countFilters, region))
+                .collect(Collectors.toList());
+    }
+
+    /** Sets the addresses each of {@code described} has left, as the account in scope counts what uses them. */
+    private void setAvailableAddressCounts(String region, List<Subnet> described) {
+        if (described.isEmpty()) {
+            return;
         }
         Map<String, Set<String>> inUse = privateIpsBySubnet(region);
         Map<String, Set<Long>> occupiedBySubnet = new HashMap<>();
         inUse.forEach((id, addresses) -> occupiedBySubnet.put(id, addressValues(addresses)));
         // Seed empty subnets too, so endpoint derivation never needs another resource-store scan.
-        result.forEach(subnet -> occupiedBySubnet.putIfAbsent(subnet.getSubnetId(), Set.of()));
+        described.forEach(subnet -> occupiedBySubnet.putIfAbsent(subnet.getSubnetId(), Set.of()));
         for (VpcEndpoint endpoint : endpointsOnTheNetwork(region)) {
             if (!region.equals(endpoint.getRegion()) || !"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
                 continue;
@@ -15055,16 +15127,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         ni.getPrivateIpAddress());
             }
         }
-        for (Subnet subnet : result) {
+        for (Subnet subnet : described) {
             subnet.setAvailableIpAddressCount(availableSubnetAddresses(subnet,
                     inUse.getOrDefault(subnet.getSubnetId(), Set.of())));
         }
-        if (countFilters.isEmpty()) {
-            return result;
-        }
-        return result.stream()
-                .filter(s -> matchesFilters(s, countFilters, region))
-                .collect(Collectors.toList());
     }
 
     private static int availableSubnetAddresses(Subnet subnet, Set<String> inUse) {
@@ -23043,9 +23109,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     Vpc getRequiredVpc(String region, String vpcId) {
         Vpc vpc = vpcs.get(key(region, vpcId)).orElse(null);
         if (vpc == null)
-            throw new AwsException("InvalidVpcID.NotFound", "The vpc ID '" + vpcId + "' does not exist", 400);
+            throw vpcNotFound(vpcId);
 
         return vpc;
+    }
+
+    private static AwsException vpcNotFound(String vpcId) {
+        return new AwsException("InvalidVpcID.NotFound", "The vpc ID '" + vpcId + "' does not exist", 400);
     }
 
     public List<RouteTable> describeRouteTables(String region, List<String> routeTableIds, Map<String, List<String>> filters) {
@@ -29665,6 +29735,75 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return entryInAnyAccount(store, accountId, key, held -> true)
                 .map(entry -> arnOfOwner.apply(entry.accountId()))
                 .filter(arn -> ramService.isResourceSharedWithAccount(arn, accountId, region));
+    }
+
+    /**
+     * The subnets other accounts share with the caller through AWS RAM, as a participant sees them: the owner's account
+     * on each and no tags, which the owner does not share. A subnet is shared to the accounts of its owner's
+     * organization only, and never when its VPC is the owner's default VPC, as AWS lets neither be shared. The owner is
+     * the account storing the subnet, never one only a share names ({@link #sharedArn}); a subnet whose id the caller
+     * stores itself is its own. Reads only, and fails closed: a VPC the owner no longer stores is no shared subnet.
+     */
+    private List<Subnet> sharedSubnets(String region) {
+        if (ramService == null) {
+            return List.of();
+        }
+        String caller = callerAccountId();
+        List<Subnet> shared = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Subnet> entry : entriesOnceInEveryAccount(subnets,
+                defaultAccountId, storeKey -> storeKey.startsWith(region + "::"))) {
+            Subnet subnet = entry.value();
+            String owner = entry.accountId();
+            if (owner == null || owner.equals(caller) || !region.equals(subnet.getRegion())
+                    || AccountAwareStorageBackend.readInAccount(subnets, caller, entry.key()).isPresent()) {
+                continue;
+            }
+            String arn = AwsArnUtils.Arn.of("ec2", region, owner,
+                    Ec2ResourceType.SUBNET.prefix() + subnet.getSubnetId()).toString();
+            if (AccountAwareStorageBackend.readInAccount(vpcs, owner, key(region, subnet.getVpcId()))
+                    .filter(vpc -> !vpc.isDefault()).isPresent()
+                    && ramService.isResourceSharedWithinOrganization(arn, caller, region)) {
+                shared.add(participantView(subnet, owner, arn));
+            }
+        }
+        return shared;
+    }
+
+    /**
+     * The VPCs of the subnets {@link #sharedSubnets} lists, each once, with the owner's account on it and no tags.
+     * A VPC is shared as far as a subnet of it is, and no further.
+     */
+    private List<Vpc> sharedVpcs(String region) {
+        String caller = callerAccountId();
+        Map<String, Vpc> byOwnerAndId = new LinkedHashMap<>();
+        for (Subnet subnet : sharedSubnets(region)) {
+            String owner = subnet.getOwnerId();
+            String vpcId = subnet.getVpcId();
+            if (byOwnerAndId.containsKey(owner + "/" + vpcId)
+                    || AccountAwareStorageBackend.readInAccount(vpcs, caller, key(region, vpcId)).isPresent()) {
+                continue;
+            }
+            AccountAwareStorageBackend.readInAccount(vpcs, owner, key(region, vpcId))
+                    .ifPresent(vpc -> byOwnerAndId.put(owner + "/" + vpcId, participantView(vpc, owner)));
+        }
+        return new ArrayList<>(byOwnerAndId.values());
+    }
+
+    /** What a participant sees of another account's subnet: the owner's account and ARN on it, and no tags. */
+    private static Subnet participantView(Subnet subnet, String ownerAccountId, String arn) {
+        Subnet view = REPLAY_MAPPER.convertValue(subnet, Subnet.class);
+        view.setOwnerId(ownerAccountId);
+        view.setSubnetArn(arn);
+        view.setTags(new ArrayList<>());
+        return view;
+    }
+
+    /** What a participant sees of another account's VPC: the owner's account on it, and no tags. */
+    private static Vpc participantView(Vpc vpc, String ownerAccountId) {
+        Vpc view = REPLAY_MAPPER.convertValue(vpc, Vpc.class);
+        view.setOwnerId(ownerAccountId);
+        view.setTags(new ArrayList<>());
+        return view;
     }
 
     /**
