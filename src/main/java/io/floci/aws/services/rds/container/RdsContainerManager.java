@@ -1151,8 +1151,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * {@code EXECUTE} grants, and a renamed built-in called directly still runs PostgreSQL's own check against its
      * caller.
      *
-     * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
-     * in one database at once are serialized by a transaction-level advisory lock, waited for at most five seconds.
+     * <p>Both create a logical slot through a PL/pgSQL function with the caller's privileges, which calls the built-in
+     * in a block with an exception handler. While PostgreSQL looks for the new slot's start point, it applies the
+     * invalidations of a catalog change that commits meanwhile in an internal subtransaction, and before version 19 it
+     * then leaves the resource owner of the surrounding transaction current. A SQL function's query that began under
+     * another owner fails as it ends, with "snapshot reference is not owned by resource owner TopTransaction". The
+     * block is a subtransaction itself, so the query in it begins and ends under the block's owner, and PL/pgSQL puts
+     * the one from before the block back.
+     *
+     * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped this way, gives
+     * a database wrapped without that block one, and two runs in one database at once are serialized by a
+     * transaction-level advisory lock, waited for at most five seconds.
      */
     public static String postgresSlotFunctionsSql() {
         return """
@@ -1168,7 +1177,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     grantable boolean;
                 BEGIN
                     PERFORM pg_advisory_xact_lock(7380442993616419);
-                    IF NOT EXISTS (SELECT FROM pg_proc WHERE proname = 'pg_create_logical_replication_slot'
+                    IF EXISTS (SELECT FROM pg_proc WHERE proname = 'floci_call_pg_create_logical_replication_slot'
+                            AND pronamespace = 'pg_catalog'::regnamespace)
+                            OR NOT EXISTS (SELECT FROM pg_proc WHERE proname IN ('pg_create_logical_replication_slot',
+                                'floci_pg_create_logical_replication_slot')
                             AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12) THEN
                         RETURN;
                     END IF;
@@ -1247,6 +1259,24 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                                     CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
                             END LOOP;
                         END IF;
+                    END LOOP;
+                    -- The exception handler makes the block a subtransaction, which is what keeps the resource owner.
+                    SELECT oidvectortypes(p.proargtypes) AS inputs, (SELECT string_agg('$' || n, ', ' ORDER BY n)
+                            FROM generate_series(1, p.pronargs) n) AS arguments
+                        INTO STRICT builtin FROM pg_proc p WHERE p.pronamespace = 'pg_catalog'::regnamespace
+                        AND p.proname = 'floci_pg_create_logical_replication_slot';
+                    EXECUTE format('CREATE FUNCTION pg_catalog.floci_call_pg_create_logical_replication_slot(%s,'
+                            || ' OUT created name, OUT consistent_point pg_lsn) LANGUAGE plpgsql'
+                            || ' SET search_path = pg_catalog, pg_temp AS %L', builtin.inputs,
+                        format('BEGIN SELECT * INTO created, consistent_point'
+                            || ' FROM floci_pg_create_logical_replication_slot(%s);'
+                            || ' EXCEPTION WHEN OTHERS THEN RAISE; END', builtin.arguments));
+                    FOR builtin IN
+                        SELECT pg_get_functiondef(p.oid) AS definition FROM pg_proc p
+                        WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN (
+                            'pg_create_logical_replication_slot', 'floci_member_pg_create_logical_replication_slot')
+                    LOOP
+                        EXECUTE replace(builtin.definition, 'FROM floci_pg_create_', 'FROM floci_call_pg_create_');
                     END LOOP;
                 END
                 $floci$;
