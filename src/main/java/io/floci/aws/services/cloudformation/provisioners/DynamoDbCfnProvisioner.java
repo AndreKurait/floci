@@ -414,6 +414,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // An update of an imported table finds it here: ImportTable is not asked again whether the table exists.
         TableDefinition table = declares(importSource) ? describeOrNull(scope, tableName) : null;
         boolean created = false;
+        boolean asksForReplicas = globalTable && access.enforces();
+        TableDefinition standing = asksForReplicas ? describeOrNull(scope, tableName) : null;
+        if (standing != null) {
+            requireReplicaChanges(r, standing, regions, ctx);
+        }
         if (table == null) {
             if (ctx.isUpdate() && describeOrNull(scope, tableName) == null) {
                 ctx.requireCreate(r, props);
@@ -503,6 +508,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
             reconcileTags(scope, table.getTableArn(), currentTags,
                     parseCfnTags(props != null ? props.get("Tags") : null, engine));
+            // A new table gets its replicas once it is there, so what a policy says of its tags counts.
+            if (asksForReplicas && standing == null) {
+                requireReplicaChanges(r, table, regions, ctx);
+            }
 
             // A stack that never declared a policy leaves the table's alone; removing a block the previous
             // template declared detaches the policy it attached.
@@ -1588,11 +1597,28 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * function, so it is the stack that has to be allowed to.
      */
     private void requireReplicaUpdates(String tableName, List<String> add, List<String> remove, String region) {
+        access.require("dynamodb:UpdateTable", replicaUpdates(tableName, add, remove), region);
+    }
+
+    /**
+     * Requires what the {@code UpdateTable} request needs that gives a global table the declared replicas, an added
+     * one's actions in its own Region among it. The rollback that puts the replicas back is not asked for it.
+     */
+    private static void requireReplicaChanges(StackResource r, TableDefinition table,
+                                              DynamoDbCfnReplicas.Regions declared, ProvisionContext ctx) {
+        DynamoDbCfnReplicas.Changes changes = DynamoDbCfnReplicas.changes(table, declared);
+        if (!changes.isEmpty()) {
+            ctx.requireUpdateCall(r, "dynamodb:UpdateTable",
+                    replicaUpdates(table.getTableName(), changes.added(), changes.removed()));
+        }
+    }
+
+    private static ObjectNode replicaUpdates(String tableName, List<String> add, List<String> remove) {
         ObjectNode request = MAPPER.createObjectNode().put("TableName", tableName);
         ArrayNode updates = request.putArray("ReplicaUpdates");
         remove.forEach(replica -> updates.addObject().putObject("Delete").put("RegionName", replica));
         add.forEach(replica -> updates.addObject().putObject("Create").put("RegionName", replica));
-        access.require("dynamodb:UpdateTable", request, region);
+        return request;
     }
 
     private static String replicaRegionFromPhysicalId(String physicalId, String tableName) {

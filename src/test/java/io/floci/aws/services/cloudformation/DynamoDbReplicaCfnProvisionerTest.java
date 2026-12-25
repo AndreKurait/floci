@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.dynamodb.DynamoDbService;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -14,11 +15,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -104,6 +114,51 @@ class DynamoDbReplicaCfnProvisionerTest {
         verify(dynamoDbService).applyReplicaUpdates(
                 "global-table", List.of("us-west-2"), List.of(), "us-east-1");
         verifyNoMoreInteractions(dynamoDbService);
+    }
+
+    /**
+     * An update is refused before the first of its changes, here the table's tags, and so is a create that finds the
+     * table. A new table is there by then, as on AWS, and goes again.
+     */
+    @Test
+    void aGlobalTableStaysAsItWasWhenItsReplicaIsRefused() throws Exception {
+        provisioner = CfnProvisionerFixture.builder().dynamoDb(dynamoDbService).objectMapper(mapper)
+                .access(CfnResourceAccesses.enforcing(policyOf(Stream.of("CreateTable", "UpdateTable", "TagResource")
+                        .map(action -> statement("Allow", "dynamodb:" + action,
+                                "arn:aws:dynamodb:us-east-1:000000000000:table/orders"))
+                        .collect(Collectors.joining(","))))).build();
+        String template = "{\"TableName\":\"orders\",\"Replicas\":[{\"Region\":\"us-east-1\"%s}%s]}";
+        String added = template.formatted(",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]",
+                ",{\"Region\":\"eu-west-1\"}");
+
+        TableDefinition table = new TableDefinition();
+        table.setTableName("orders");
+        when(dynamoDbService.describeTable("orders", "us-east-1")).thenReturn(table);
+        assertReplicaRefused(provisioner.provision("Orders", "AWS::DynamoDB::GlobalTable", mapper.readTree(added),
+                engine(), "us-east-1", "000000000000", "my-stack", "orders", Map.of(), event -> { },
+                mapper.readTree(template.formatted("", ""))));
+        assertReplicaRefused(create(added));
+        verify(dynamoDbService, atLeastOnce()).describeTable("orders", "us-east-1");
+        verifyNoMoreInteractions(dynamoDbService);
+
+        when(dynamoDbService.describeTable("orders", "us-east-1"))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Requested resource not found", 400));
+        when(dynamoDbService.createTable(eq("orders"), anyList(), anyList(), any(), any(), anyList(), anyList(),
+                eq("us-east-1"))).thenReturn(table);
+        assertReplicaRefused(create(added));
+        verify(dynamoDbService).deleteTable("orders", "us-east-1");
+        verify(dynamoDbService, never()).applyReplicaUpdates(anyString(), anyList(), anyList(), anyString());
+    }
+
+    private StackResource create(String template) throws Exception {
+        return provisioner.provision("Orders", "AWS::DynamoDB::GlobalTable", mapper.readTree(template), engine(),
+                "us-east-1", "000000000000", "my-stack");
+    }
+
+    private void assertReplicaRefused(StackResource resource) {
+        assertEquals("AccessDenied", resource.getErrorCode());
+        assertTrue(resource.getStatusReason().contains("dynamodb:CreateTableReplica on resource: "
+                + "arn:aws:dynamodb:eu-west-1:000000000000:table/orders"), resource.getStatusReason());
     }
 
     private CloudFormationTemplateEngine engine() {

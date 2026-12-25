@@ -22,6 +22,14 @@ final class DynamoDbCfnReplicas {
     /** Null members are not declared. */
     record Regions(List<String> replicas, String mode, String witness) {}
 
+    /** The Regions a table's replicas are added in and removed from. */
+    record Changes(List<String> added, List<String> removed) {
+
+        boolean isEmpty() {
+            return added.isEmpty() && removed.isEmpty();
+        }
+    }
+
     private final DynamoDbFacade dynamoDb;
 
     DynamoDbCfnReplicas(DynamoDbFacade dynamoDb) {
@@ -85,6 +93,13 @@ final class DynamoDbCfnReplicas {
         return DynamoDbConsistencyChange.STRONG.equals(table.getMultiRegionConsistency());
     }
 
+    /** What {@link #reconcile} does to the replicas of {@code table}. */
+    static Changes changes(TableDefinition table, Regions declared) {
+        List<String> existing = table.getReplicaRegions();
+        return new Changes(declared.replicas().stream().filter(region -> !existing.contains(region)).toList(),
+                existing.stream().filter(region -> !declared.replicas().contains(region)).toList());
+    }
+
     /**
      * Gives the table the declared Regions: those it lacks are added and those no longer declared are removed, in one
      * request. The stack's Region is served by the table itself. The table stays marked as a global table homed there,
@@ -92,14 +107,13 @@ final class DynamoDbCfnReplicas {
      */
     void reconcile(Scope scope, String tableName, Regions declared) {
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
-        List<String> existing = table.getReplicaRegions();
-        List<String> added = declared.replicas().stream().filter(region -> !existing.contains(region)).toList();
-        List<String> removed = existing.stream().filter(region -> !declared.replicas().contains(region)).toList();
+        Changes changes = changes(table, declared);
         DynamoDbConsistencyChange consistency = consistency(table, declared);
         if (!consistency.equals(DynamoDbConsistencyChange.NONE)) {
-            dynamoDb.tables().applyReplicaUpdates(scope, tableName, added, removed, consistency);
-        } else if (!added.isEmpty() || !removed.isEmpty()) {
-            dynamoDb.tables().applyReplicaUpdates(scope, tableName, added, removed);
+            dynamoDb.tables().applyReplicaUpdates(scope, tableName, changes.added(), changes.removed(),
+                    consistency);
+        } else if (!changes.isEmpty()) {
+            dynamoDb.tables().applyReplicaUpdates(scope, tableName, changes.added(), changes.removed());
         }
         dynamoDb.tables().ensureGlobalTable(scope, tableName);
     }

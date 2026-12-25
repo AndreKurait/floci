@@ -554,6 +554,11 @@ An `AWS::CertificateManager::Certificate` whose `DomainValidationOptions` name a
 `route53:ChangeResourceRecordSets` on that zone for the validation record it writes there. Without it no certificate is
 left behind. An update writes the record again only when it changes `DomainValidationOptions`.
 
+An `AWS::DynamoDB::GlobalTable` that adds or removes replicas in other Regions, with its create or an update, needs
+`dynamodb:UpdateTable` on the table in the stack's Region and, for each it adds, what a replica needs
+[in its Region](dynamodb.md#iam-enforcement). Without them an update changes nothing of the table. A new table is there
+with its tags by then, as on AWS, and is deleted again. A rollback that puts the replicas back is not asked for them.
+
 An `AWS::CloudTrail::Trail` needs `cloudtrail:StartLogging` or `cloudtrail:StopLogging` when `IsLogging` starts or stops
 it, and an `AWS::CloudFront::Function` with `AutoPublish: true` needs `cloudfront:PublishFunction` for its create and
 every update that changes it. An `AWS::Config::ConfigurationRecorder` needs `config:StartConfigurationRecorder` for its
