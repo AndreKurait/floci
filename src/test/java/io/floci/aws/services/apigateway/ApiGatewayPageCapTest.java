@@ -132,7 +132,8 @@ class ApiGatewayPageCapTest {
     private static Pager basePathMappings(ApiGatewayService service) {
         String apiId = newApi(service);
         String domainName = "capped.example.com";
-        service.createDomainName(REGION, Map.of("domainName", domainName, "endpointType", "REGIONAL"));
+        service.createDomainName(REGION, Map.of("domainName", domainName,
+                "endpointConfiguration", Map.of("types", List.of("REGIONAL"))));
         for (int i = 0; i < ITEMS; i++) {
             service.createBasePathMapping(REGION, domainName, Map.of("basePath", "capped-" + i, "restApiId", apiId));
         }

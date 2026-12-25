@@ -9,6 +9,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -55,7 +56,8 @@ class LegacyBasePathMappingIntegrationTest {
     /** A domain holding a root record the old write path left under the empty key; its field reads "(none)". */
     private void seedLegacyRoot(String domain) {
         // REGIONAL: the v2 mapping API this test reads through refuses an EDGE domain, as AWS does.
-        service.createDomainName(REGION, Map.of("domainName", domain, "endpointType", "REGIONAL"));
+        service.createDomainName(REGION, Map.of("domainName", domain,
+                "endpointConfiguration", Map.of("types", List.of("REGIONAL"))));
         mappings().put(REGION + "::" + domain + "::", new BasePathMapping("", "api-legacy", "prod"));
     }
 
