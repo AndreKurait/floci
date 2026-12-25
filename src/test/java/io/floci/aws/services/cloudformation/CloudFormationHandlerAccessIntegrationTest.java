@@ -16,6 +16,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
@@ -428,6 +430,27 @@ class CloudFormationHandlerAccessIntegrationTest {
             });
             return id;
         }
+    }
+
+    /** A policy on what a request has inside its structures holds for what a stack creates. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
+            AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
+            """)
+    void aResourceIsMadeOnlyWithTheSettingsItsCallerMayGiveIt(String type, String action, String key, String denied,
+                                                              String allowed, String properties) {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "%s", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringLike": {"%s": "*%s"}}}""".formatted(action, key, denied));
+        String template = """
+                {"Resources": {"Set": {"Type": "%s", "Properties": {%s}}}}"""
+                .formatted(type, properties.formatted(stack));
+
+        CfnStackWaits.createStack(deployer, stack, template.replace("VALUE", denied), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", action);
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, template.replace("VALUE", allowed), "CREATE_COMPLETE");
     }
 
     private String application(String more) {

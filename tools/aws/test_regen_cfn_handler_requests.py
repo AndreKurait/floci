@@ -105,12 +105,31 @@ def test_a_condition_key_inside_a_structure_is_given_where_the_property_has_it_b
         f"{THING}.Mappings": {"type": "list", "member": f"{THING}/Mapping"},
         f"{THING}/Mapping": {"type": "structure", "members": {"SubnetId": "String"}}}
     keys = {"test:Subnets": ["Vpc.SubnetIds.*"], "test:Kind": ["Vpc.Kind"], "test:Subnet": ["Mappings.*.SubnetId"],
-            "test:Other": ["Vpc.kind", "Mode.Kind", "Mappings.SubnetId", "Mappings.*.subnetId"]}
+            "test:Other": ["Vpc.Size", "Mode.Kind", "Mappings.SubnetId", "Mappings.*.Kind"]}
 
     assert r.conditions(keys, {}, ["Vpc", "Mappings", "Mode"], None, r.holding(shapes, THING)) == {
         "Mappings": "Mappings", "Vpc.Kind": "Vpc/Kind", "Vpc.SubnetIds[]": "Vpc/SubnetIds"}
     assert r.conditions(keys, {"Vpc.Kind": "Kind"}, ["Vpc"], None, r.holding(shapes, THING)) == {
         "Vpc.SubnetIds[]": "Vpc/SubnetIds"}
+
+
+def test_a_condition_member_inside_a_structure_is_matched_letter_case_aside_and_by_entry_where_a_name_differs():
+    shapes = {THING: {"members": {"Vpc": "V", "Mappings": "L", "Variables": "W"}},
+              "V": {"type": "structure", "members": {"SubnetIds": "S", "Public": "Boolean", "public": "Boolean"}},
+              "S": {"type": "list", "member": "String"},
+              "L": {"type": "list", "member": "M"}, "M": {"type": "structure", "members": {"SubnetId": "String"}},
+              "W": {"type": "list", "member": "N"},
+              "N": {"type": "structure", "members": {"Name": "String", "Value": "String", "Groups": "S"}}}
+    held = r.holding(shapes, THING)
+    keys = {"test:Subnet": ["vpc.subnetIds.*", "mappings.*.subnetId"], "test:Public": ["vpc.public"],
+            "test:Kind": ["vpc.kind"]}
+    assert r.conditions(keys, {}, ["Vpc", "Mappings"], None, held) == {
+        "mappings[].subnetId": "Mappings[]/SubnetId", "vpc.public": "Vpc/public", "vpc.subnetIds[]": "Vpc/SubnetIds"}
+    # What tells an entry from the others is given with it.
+    assert r.conditions({"test:Variable/${name}": ["variables.*(name).value"], "test:Group": ["variables.*.groups.*"]},
+                        {}, ["Variables"], None, held) == {
+        "variables[].groups[]": "Variables[]/Groups", "variables[].name": "Variables[]/Name",
+        "variables[].value": "Variables[]/Value"}
 
 
 def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups():

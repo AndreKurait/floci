@@ -133,9 +133,11 @@ gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 each a member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
-structure is given where the property's schema has it by its own name at its own place: `VpcConfig.SubnetIds[]`, by
-`VpcConfig/SubnetIds`, and a list of structures as a whole, as `SubnetMappings`, each with its `SubnetId`. Any other key
-is not given, since no source says what the handler sends.
+structure is given where the property's schema has it by its own name, letter case aside, at its own place:
+`accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
+its members are named as the request's, as `SubnetMappings`, each with its `SubnetId`, and else entry by entry:
+`containerDefinitions[].privileged`, by `ContainerDefinitions[]/Privileged`. Any other key is not given, since no source
+says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
 another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`. The others
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
@@ -184,6 +186,8 @@ SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE, AUTH
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 LISTED = "[]"
+# An entry of a list at the path of a condition key, which one of its members tells from the others: `.*(name)`.
+ENTRY = re.compile(r"\.\*\((\w+)\)")
 ASSUMES = "sts:AssumeRole"
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
@@ -1013,13 +1017,14 @@ def given(members: dict[str, str], properties: list[str], single: bool) -> dict[
 
 def conditions(keys: dict[str, list[str]], named: Collection[str], properties: list[str],
                inputs: dict[str, str] | None = None,
-               held: Callable[[str, list[str]], bool] = lambda name, steps: False) -> dict[str, str]:
+               held: Callable[[str, list[str]], list[str] | None] = lambda name, steps: None) -> dict[str, str]:
     """The property giving each member the condition keys read, besides those naming the resource: a member of the
     SDK's input, as `inputs` names the one at a path of the wire, a list as `Layers[]`. One inside a structure is given
-    where the structure's property has it, by its own name and at its own place (`held`)."""
+    where the structure's property has it, by its own name, letter case aside, and at its own place (`held`)."""
     by_name = {name.lower(): name for name in properties}
-    found = {}
-    for path in sorted({(inputs or {}).get(path, path) for paths in keys.values() for path in paths}):
+    found, inside = {}, {}
+    for path in sorted({each for paths in keys.values() for path in paths
+                        for each in entry_members((inputs or {}).get(path, path))}):
         listed = path.endswith(".*")
         member = path.removesuffix(".*")
         name, *steps = member.split(".")
@@ -1028,24 +1033,44 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
             continue
         if not steps:
             found[member + LISTED * listed] = given
-        elif held(given, steps):
-            # A list of structures is given whole, as each of its entries has a value.
+        elif (place := held(given, steps)) is not None:
             if "*" in steps:
-                found.setdefault(name, given)
+                inside.setdefault((name, given), {})[member + LISTED * listed] = steps, place
             else:
-                found[member + LISTED * listed] = "/".join((given, *steps))
+                found[member + LISTED * listed] = "/".join((given, *place))
+    for (name, given), members in inside.items():
+        if all(steps == place for steps, place in members.values()):
+            # A list of structures named as the request's is given whole, as each of its entries has a value.
+            found.setdefault(name, given)
+        else:
+            found |= {member.replace(".*", LISTED): "/".join((given, *place)).replace("/*", LISTED)
+                      for member, (_, place) in members.items()}
     return dict(sorted(found.items()))
 
 
-def holding(shapes: dict[str, dict], resource_type: str) -> Callable[[str, list[str]], bool]:
-    """Whether a property of the type has a member at the steps below it, `*` for each entry of a list."""
-    def held(name: str, steps: list[str]) -> bool:
+def entry_members(path: str) -> list[str]:
+    """The member at a path, with what tells the entry it is in from others: `Variables.*(name).value`, by `name`."""
+    return [ENTRY.sub(".*", path), *(ENTRY.sub(".*", path[:entry.start()]) + f".*.{entry[1]}"
+                                     for entry in ENTRY.finditer(path))]
+
+
+def holding(shapes: dict[str, dict], resource_type: str) -> Callable[[str, list[str]], list[str] | None]:
+    """The steps below a property of the type that the steps below a request's member are, `*` for each entry of a list,
+    or None where it has none of them."""
+    def held(name: str, steps: list[str]) -> list[str] | None:
         shape = shapes.get(resource_type, {}).get("members", {}).get(name)
+        place = []
         for step in steps:
             shape = shapes.get(shape, {})
-            shape = shape.get("member") if step == "*" and shape.get("type") == "list" \
-                else shape.get("members", {}).get(step)
-        return shape is not None
+            if step == "*":
+                place.append(step)
+                shape = shape.get("member") if shape.get("type") == "list" else None
+                continue
+            members = shape.get("members", {})
+            own = step if step in members else next((each for each in members if each.lower() == step.lower()), None)
+            place.append(own)
+            shape = members.get(own)
+        return place if shape is not None else None
     return held
 
 

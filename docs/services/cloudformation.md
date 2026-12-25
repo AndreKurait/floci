@@ -757,10 +757,12 @@ are all it may need, more than one request takes, so Floci asks for less:
   A security group with tags needs `ec2:CreateTags` on `security-group/*`; the same action on `instance/*` doesn't give
   it.
 - A create is checked with each value of a property that a condition key reads by the name of the request's member, also
-  inside a structure that names it as the request does: a load balancer with its `Subnets`, the `SubnetId` of each of
-  its `SubnetMappings` and its `SecurityGroups`, a Lambda function with its `Layers` and with the `SubnetIds` and
-  `SecurityGroupIds` of its `VpcConfig`, and an OpenSearch domain with those of its `VPCOptions`. A list counts entry by
-  entry however the template gives it, as text or by `Fn::Split` too.
+  inside a structure that names it as the request does, letter case aside: a load balancer with its `Subnets`, the
+  `SubnetId` of each of its `SubnetMappings` and its `SecurityGroups`, a Lambda function with its `Layers` and with the
+  `SubnetIds` and `SecurityGroupIds` of its `VpcConfig`, an OpenSearch domain with those of its `VPCOptions`, an EKS
+  cluster with the endpoint access of its `ResourcesVpcConfig` and with its `AccessConfig`, an ECS task definition with
+  the `Privileged` of each container, and an AgentCore browser or code interpreter with its subnets and security groups.
+  A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function
   URL with its `AuthType`, an ECS service with its `EnableExecuteCommand` and `TaskDefinition`, a load balancer with its
   `Subnets` and `SecurityGroups`, and a Lambda function with those of its `VpcConfig` and its `Layers`. Where one action

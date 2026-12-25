@@ -4917,6 +4917,10 @@
           {
             "action": "bedrock-agentcore:CreateBrowser",
             "call": "bedrock-agentcore:CreateBrowser",
+            "conditions": {
+              "networkConfiguration.vpcConfig.securityGroups[]": "NetworkConfiguration/VpcConfig/SecurityGroups",
+              "networkConfiguration.vpcConfig.subnets[]": "NetworkConfiguration/VpcConfig/Subnets"
+            },
             "requestTags": true
           }
         ],
@@ -4999,6 +5003,10 @@
           {
             "action": "bedrock-agentcore:CreateCodeInterpreter",
             "call": "bedrock-agentcore:CreateCodeInterpreter",
+            "conditions": {
+              "networkConfiguration.vpcConfig.securityGroups[]": "NetworkConfiguration/VpcConfig/SecurityGroups",
+              "networkConfiguration.vpcConfig.subnets[]": "NetworkConfiguration/VpcConfig/Subnets"
+            },
             "requestTags": true
           }
         ],
@@ -7508,6 +7516,13 @@
             "members": {
               "name": "Name"
             },
+            "conditions": {
+              "exportConfig.s3Destination.bucket": "ExportConfig/S3Destination/Bucket",
+              "exportConfig.s3Destination.bucketOwner": "ExportConfig/S3Destination/BucketOwner",
+              "exportConfig.s3Destination.encryptionDisabled": "ExportConfig/S3Destination/EncryptionDisabled",
+              "exportConfig.s3Destination.encryptionKey": "ExportConfig/S3Destination/EncryptionKey",
+              "exportConfig.s3Destination.path": "ExportConfig/S3Destination/Path"
+            },
             "requestTags": true,
             "tagsIncluded": true
           }
@@ -7518,6 +7533,13 @@
             "call": "codebuild:UpdateReportGroup",
             "members": {
               "arn": "Arn"
+            },
+            "changed": {
+              "exportConfig.s3Destination.bucket": "ExportConfig/S3Destination/Bucket",
+              "exportConfig.s3Destination.bucketOwner": "ExportConfig/S3Destination/BucketOwner",
+              "exportConfig.s3Destination.encryptionDisabled": "ExportConfig/S3Destination/EncryptionDisabled",
+              "exportConfig.s3Destination.encryptionKey": "ExportConfig/S3Destination/EncryptionKey",
+              "exportConfig.s3Destination.path": "ExportConfig/S3Destination/Path"
             }
           }
         ],
@@ -9267,6 +9289,9 @@
           {
             "action": "dsql:CreateCluster",
             "call": "dsql:CreateCluster",
+            "conditions": {
+              "multiRegionProperties.witnessRegion": "MultiRegionProperties/WitnessRegion"
+            },
             "requestTags": true
           }
         ],
@@ -9276,6 +9301,9 @@
             "call": "dsql:UpdateCluster",
             "members": {
               "identifier": "Identifier"
+            },
+            "changed": {
+              "multiRegionProperties.witnessRegion": "MultiRegionProperties/WitnessRegion"
             }
           },
           {
@@ -15309,6 +15337,9 @@
             "members": {
               "family": "Family"
             },
+            "conditions": {
+              "containerDefinitions[].privileged": "ContainerDefinitions[]/Privileged"
+            },
             "requestTags": true
           }
         ],
@@ -15354,6 +15385,7 @@
               "service": "Service"
             },
             "conditions": {
+              "capacityProviderStrategy[].capacityProvider": "CapacityProviderStrategy[]/CapacityProvider",
               "taskDefinition": "TaskDefinition"
             },
             "requestTags": true
@@ -15871,8 +15903,14 @@
               "name": "Name"
             },
             "conditions": {
+              "accessConfig.authenticationMode": "AccessConfig/AuthenticationMode",
+              "accessConfig.bootstrapClusterCreatorAdminPermissions": "AccessConfig/BootstrapClusterCreatorAdminPermissions",
               "bootstrapSelfManagedAddons": "BootstrapSelfManagedAddons",
-              "deletionProtection": "DeletionProtection"
+              "deletionProtection": "DeletionProtection",
+              "resourcesVpcConfig.controlPlaneEgressMode": "ResourcesVpcConfig/ControlPlaneEgressMode",
+              "resourcesVpcConfig.endpointPrivateAccess": "ResourcesVpcConfig/EndpointPrivateAccess",
+              "resourcesVpcConfig.endpointPublicAccess": "ResourcesVpcConfig/EndpointPublicAccess",
+              "upgradePolicy.supportType": "UpgradePolicy/SupportType"
             },
             "requestTags": true
           }
@@ -15885,7 +15923,12 @@
               "name": "Name"
             },
             "changed": {
-              "deletionProtection": "DeletionProtection"
+              "accessConfig.authenticationMode": "AccessConfig/AuthenticationMode",
+              "deletionProtection": "DeletionProtection",
+              "resourcesVpcConfig.controlPlaneEgressMode": "ResourcesVpcConfig/ControlPlaneEgressMode",
+              "resourcesVpcConfig.endpointPrivateAccess": "ResourcesVpcConfig/EndpointPrivateAccess",
+              "resourcesVpcConfig.endpointPublicAccess": "ResourcesVpcConfig/EndpointPublicAccess",
+              "upgradePolicy.supportType": "UpgradePolicy/SupportType"
             }
           },
           {
@@ -16012,6 +16055,10 @@
             "call": "eks:AssociateIdentityProviderConfig",
             "members": {
               "clusterName": "ClusterName"
+            },
+            "conditions": {
+              "oidc.clientId": "Oidc/ClientId",
+              "oidc.issuerUrl": "Oidc/IssuerUrl"
             },
             "requestTags": true
           }

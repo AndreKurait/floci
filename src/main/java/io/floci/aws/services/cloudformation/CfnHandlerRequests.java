@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -41,6 +42,9 @@ public final class CfnHandlerRequests {
 
     static final String RESOURCE_NAME = "aws/cfn-handler-requests.json";
     private static final String LIST_MEMBER = "[]";
+    /** What ends the list in a property that is one of each of its structures, and in the request's member. */
+    private static final Pattern ENTRY_PROPERTY = Pattern.compile("\\[]/");
+    private static final Pattern ENTRY_MEMBER = Pattern.compile("\\[]\\.");
     /** Where a schema holds its properties, which its pointers start with and a resource's model does not have. */
     private static final String SCHEMA_PROPERTIES = "/properties";
     /** The step of a schema's tag property that is an entry of a list: each, or the first for them all. */
@@ -415,9 +419,37 @@ public final class CfnHandlerRequests {
     public static ObjectNode body(Map<String, String> members, Map<String, String> conditions,
                                   Function<String, JsonNode> value, Function<String, JsonNode> given) {
         ObjectNode body = body(members, value);
-        conditions.forEach((member, property) -> add(body, member, lists(member)
-                ? CfnPropertyValues.entries(given.apply(property)) : given.apply(property)));
+        conditions.forEach((member, property) -> add(body, member, property, given));
         return body;
+    }
+
+    /**
+     * Adds what {@code given} gives {@code property}. One of each structure of a list, as
+     * {@code ContainerDefinitions[]/Privileged}, is the member of the same entry of the request's list
+     * ({@code containerDefinitions[].privileged}).
+     */
+    private static void add(ObjectNode body, String member, String property, Function<String, JsonNode> given) {
+        String[] listed = ENTRY_PROPERTY.split(property, 2);
+        if (listed.length == 1) {
+            add(body, member, member.endsWith(LIST_MEMBER) ? CfnPropertyValues.entries(given.apply(property))
+                    : given.apply(property));
+            return;
+        }
+        ArrayNode entries = CfnPropertyValues.entries(given.apply(listed[0]));
+        if (entries == null) {
+            return;
+        }
+        String[] steps = ENTRY_MEMBER.split(member, 2);
+        String[] places = steps[0].split("\\.");
+        ObjectNode holder = body;
+        for (int i = 0; i < places.length - 1; i++) {
+            holder = holder.withObjectProperty(places[i]);
+        }
+        ArrayNode list = holder.withArrayProperty(places[places.length - 1]);
+        for (int i = 0; i < entries.size(); i++) {
+            ObjectNode entry = i < list.size() ? (ObjectNode) list.get(i) : list.addObject();
+            add(entry, steps[1], listed[1], CfnPropertyValues.given(entries.get(i), UnaryOperator.identity()));
+        }
     }
 
     private static ObjectNode structure(ObjectNode holder, String step) {

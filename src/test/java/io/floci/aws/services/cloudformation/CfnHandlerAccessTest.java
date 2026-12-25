@@ -764,6 +764,48 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(allow, type, properties.formatted("allowed")));
     }
 
+    /** A key reads a member inside a structure, or in each entry of a list, however the template writes its name. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::BedrockAgentCore::BrowserCustom | bedrock-agentcore:CreateBrowser | bedrock-agentcore:subnets | {"NetworkConfiguration": {"VpcConfig": {"Subnets": ["other", "%s"]}}}
+            AWS::BedrockAgentCore::CodeInterpreterCustom | bedrock-agentcore:CreateCodeInterpreter | bedrock-agentcore:securityGroups | {"NetworkConfiguration": {"VpcConfig": {"SecurityGroups": ["%s"]}}}
+            AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionKey | {"ExportConfig": {"S3Destination": {"EncryptionKey": "%s"}}}
+            AWS::DSQL::Cluster | dsql:CreateCluster | dsql:WitnessRegion | {"MultiRegionProperties": {"WitnessRegion": "%s"}}
+            AWS::ECS::TaskSet | ecs:CreateTaskSet | ecs:capacity-provider | {"CapacityProviderStrategy": [{"CapacityProvider": "other"}, {"CapacityProvider": "arn:aws:ecs:us-east-1:000000000000:capacity-provider/%s"}]}
+            AWS::EKS::Cluster | eks:CreateCluster | eks:authenticationMode | {"Name": "c", "AccessConfig": {"AuthenticationMode": "%s"}}
+            AWS::EKS::Cluster | eks:CreateCluster | eks:supportType | {"Name": "c", "UpgradePolicy": {"SupportType": "%s"}}
+            AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
+            """)
+    void aKeyOfAMemberInsideAStructureIsCheckedWithIt(String type, String action, String key, String properties) {
+        String deny = statement("Allow", "*") + """
+                ,{"Effect":"Deny","Action":"%s","Resource":"*",
+                 "Condition":{"ForAnyValue:StringLike":{"%s":"*denied"}}}""".formatted(action, key);
+        assertRefused(() -> create(deny, type, properties.formatted("denied")));
+        assertDoesNotThrow(() -> create(deny, type, properties.formatted("allowed")));
+        String allow = """
+                {"Effect":"Allow","NotAction":"%s","Resource":"*"},
+                {"Effect":"Allow","Action":"%s","Resource":"*",
+                 "Condition":{"ForAnyValue:StringLike":{"%s":"*allowed"}}}""".formatted(action, action, key);
+        assertRefused(() -> create(allow, type, properties.formatted("denied")));
+        assertDoesNotThrow(() -> create(allow, type, properties.formatted("allowed")));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | {"ExportConfig": {"S3Destination": {"EncryptionDisabled": %s}}}
+            AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | {"Family": "f", "ContainerDefinitions": [{"Name": "a"}, {"Name": "b", "Privileged": %s}]}
+            AWS::EKS::Cluster | eks:CreateCluster | eks:endpointPublicAccess | {"Name": "c", "ResourcesVpcConfig": {"EndpointPublicAccess": %s}}
+            AWS::EKS::Cluster | eks:CreateCluster | eks:bootstrapClusterCreatorAdminPermissions | {"Name": "c", "AccessConfig": {"BootstrapClusterCreatorAdminPermissions": %s}}
+            """)
+    void aSwitchInsideAStructureIsCheckedAsItIsSet(String type, String action, String key, String properties) {
+        String deny = statement("Allow", action) + """
+                ,{"Effect":"Deny","Action":"%s","Resource":"*","Condition":{"Bool":{"%s":"true"}}}"""
+                .formatted(action, key);
+        assertRefused(() -> create(deny, type, properties.formatted("true")));
+        assertRefused(() -> create(deny, type, properties.formatted("\"true\"")));
+        assertDoesNotThrow(() -> create(deny, type, properties.formatted("false")));
+    }
+
     /** A schema does not say which of the actions a change makes, so a role that may make one is let through. */
     @Test
     void anUpdateNeedsOneOfTheActionsItsHandlerMayNeed() {
