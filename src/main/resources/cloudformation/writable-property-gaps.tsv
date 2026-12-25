@@ -93,7 +93,6 @@ AWS::EC2::NetworkInterface	Ipv4PrefixCount	accepted and ignored: Floci delegates
 AWS::EC2::NetworkInterface	Ipv4Prefixes	accepted and ignored: Floci delegates no prefixes to an interface
 AWS::EC2::NetworkInterface	Ipv6PrefixCount	accepted and ignored: Floci delegates no prefixes to an interface
 AWS::EC2::NetworkInterface	Ipv6Prefixes	accepted and ignored: Floci delegates no prefixes to an interface
-AWS::EC2::NetworkInterface	PublicIpDnsHostnameTypeSpecification	accepted and ignored: Floci has one public DNS name per address
 AWS::EC2::NetworkInterfaceAttachment	EnaQueueCount	accepted and ignored: Floci interfaces have no ENA queues
 AWS::EC2::NetworkInterfaceAttachment	EnaSrdSpecification	accepted and ignored: Floci has no ENA Express
 AWS::EC2::PlacementGroup	ParentGroupId	accepted and ignored: Floci has no placement groups inside others
