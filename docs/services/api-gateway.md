@@ -345,6 +345,8 @@ with `Invalid ARN. ARN is not well formed <value>`.
 
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`.
 
+`CreateStage` refuses the name of a stage the API has already with `409` `ConflictException` and leaves that stage as it is. A stack's `AWS::ApiGateway::Stage` fails the same way, on a create and on a changed `StageName`, with `AlreadyExists`. A deployment is different: `CreateDeployment` with the `stageName` of an existing stage, and an `AWS::ApiGateway::Deployment` with its `StageName`, move the stage to the new deployment and leave the settings they don't name.
+
 A stage stores and returns a `clientCertificateId` and `canarySettings` (`percentTraffic` from 0 to 100, `deploymentId`, `stageVariableOverrides`, `useStageCache`), which `CreateStage` and `UpdateStage` accept. Floci has no client certificates, so the id is kept as given, and it does not split traffic to a canary: requests reach the stage's own deployment. A CloudFormation `AWS::ApiGateway::RestApi` applies `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `MinimumCompressionSize`, `Version` and `Tags` on create and update, and an `AWS::ApiGateway::Stage` applies `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion` and `Tags`. Once a stack has used `Tags`, an update leaves the resource with exactly the tags the template lists, and a stage's `Variables` the previous template declared and the new one drops are removed, while variables set outside the stack stay. A failed update puts the settings it changed back.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
@@ -1877,6 +1879,10 @@ listener relays the request unchanged and does not add a hop.
 `TagResource`, `UntagResource` and `GetTags` accept API, stage and VPC link ARNs
 (`arn:<partition>:apigateway:<region>::/vpclinks/<vpcLinkId>`). `UpdateVpcLink` changes only the
 name, as in the API model.
+
+`CreateStage` refuses the name of a stage the API has already, `$default` included, with `409`
+`ConflictException` and leaves that stage as it is. An `AWS::ApiGatewayV2::Stage` of that name fails the
+stack with the same message.
 
 `GetApis` pages with `MaxResults` and `NextToken`: a page holds at most `MaxResults` APIs and
 carries a `NextToken` unless it is the last. Without `MaxResults` every API comes back on one page.

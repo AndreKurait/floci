@@ -117,6 +117,7 @@ public class HostListenerAddresses implements ConnectionAdmission {
     private final Supplier<Optional<ClientVpcs>> clientVpcs;
     private final Iterable<ContainerVpcSource> containerVpcs;
     private final RoutedVpcs routedVpcs;
+    private final ResourceSecurityGroups securityGroups;
     /** Whether the bridge side is guarded also in a container whose API listens on a wildcard ({@link #ownGuard}). */
     private final boolean guardsEveryMode;
 
@@ -125,7 +126,8 @@ public class HostListenerAddresses implements ConnectionAdmission {
                                  DockerBridgeAddress dockerBridge, CurrentContainerNetworkResolver currentContainer,
                                  Instance<ContainerLifecycleManager> lifecycleManager,
                                  TrustedNetworkDrivers trustedDrivers, Instance<ClientVpcs> clientVpcs,
-                                 Instance<ContainerVpcSource> containerVpcs, Instance<RoutedVpcs> routedVpcs) {
+                                 Instance<ContainerVpcSource> containerVpcs, Instance<RoutedVpcs> routedVpcs,
+                                 Instance<ResourceSecurityGroups> securityGroups) {
         this(config, () -> NetworkExposureGuard.publicHost(mpConfig), containerDetector, dockerBridge,
                 NetworkExposureGuard::isAddressOfThisHost, currentContainer::resolveListenerAddresses,
                 () -> {
@@ -139,7 +141,7 @@ public class HostListenerAddresses implements ConnectionAdmission {
                 () -> lifecycleManager.get().getDockerClient().listContainersCmd().exec(),
                 () -> clientVpcs.isResolvable() ? Optional.of(clientVpcs.get()) : Optional.empty(), containerVpcs,
                 (peer, peerVpc, place) -> routedVpcs.isResolvable()
-                        && routedVpcs.get().reachesBothWays(peer, peerVpc, place));
+                        && routedVpcs.get().reachesBothWays(peer, peerVpc, place), securityGroups.get());
     }
 
     /**
@@ -173,21 +175,22 @@ public class HostListenerAddresses implements ConnectionAdmission {
                                  Supplier<Map<String, String>> containerAddresses,
                                  Supplier<List<String>> dockerSubnetSource, DockerNetworkSubnets dockerSubnets) {
         this(config, apiHost, containerDetector, dockerBridge, hostAddress, containerAddresses, dockerSubnetSource,
-                dockerSubnets, List::of, Optional::empty, List.of(), RoutedVpcs.NONE);
+                dockerSubnets, List::of, Optional::empty, List.of(), RoutedVpcs.NONE, ResourceSecurityGroups.NONE);
     }
 
     /**
      * {@code runningContainers}, {@code clientVpcs} and {@code containerVpcs} tell the VPC of a workload on a network
-     * of no VPC, and {@code routedVpcs} the VPCs that reach one another ({@link #forVpc}).
+     * of no VPC, {@code routedVpcs} the VPCs that reach one another, and {@code securityGroups} whom a resource's
+     * security groups let in ({@link #forVpc}).
      */
     HostListenerAddresses(EmulatorConfig config, Supplier<String> apiHost, ContainerDetector containerDetector,
                           DockerBridgeAddress dockerBridge, Predicate<String> hostAddress,
                           Supplier<Map<String, String>> containerAddresses, Supplier<List<String>> dockerSubnetSource,
                           DockerNetworkSubnets dockerSubnets, Supplier<List<Container>> runningContainers,
                           Supplier<Optional<ClientVpcs>> clientVpcs, Iterable<ContainerVpcSource> containerVpcs,
-                          RoutedVpcs routedVpcs) {
+                          RoutedVpcs routedVpcs, ResourceSecurityGroups securityGroups) {
         this(config, apiHost, containerDetector, dockerBridge, hostAddress, containerAddresses, dockerSubnetSource,
-                dockerSubnets, runningContainers, clientVpcs, containerVpcs, routedVpcs, false);
+                dockerSubnets, runningContainers, clientVpcs, containerVpcs, routedVpcs, securityGroups, false);
     }
 
     private HostListenerAddresses(EmulatorConfig config, Supplier<String> apiHost,
@@ -196,12 +199,14 @@ public class HostListenerAddresses implements ConnectionAdmission {
                                   Supplier<List<String>> dockerSubnetSource, DockerNetworkSubnets dockerSubnets,
                                   Supplier<List<Container>> runningContainers,
                                   Supplier<Optional<ClientVpcs>> clientVpcs, Iterable<ContainerVpcSource> containerVpcs,
-                                  RoutedVpcs routedVpcs, boolean guardsEveryMode) {
+                                  RoutedVpcs routedVpcs, ResourceSecurityGroups securityGroups,
+                                  boolean guardsEveryMode) {
         this.guardsEveryMode = guardsEveryMode;
         this.runningContainers = runningContainers;
         this.clientVpcs = clientVpcs;
         this.containerVpcs = containerVpcs;
         this.routedVpcs = routedVpcs;
+        this.securityGroups = securityGroups;
         this.networkReads = new SharedRead(this::readDockerSubnets, READ_GAP_NANOS, this::now);
         this.workloads = new WorkloadVpcs(config, runningContainers, clientVpcs, containerVpcs, dockerSubnets,
                 this::freshNetworkOwners, this::now);
@@ -225,7 +230,7 @@ public class HostListenerAddresses implements ConnectionAdmission {
     public HostListenerAddresses ownGuard() {
         return new HostListenerAddresses(config, apiHost, containerDetector, dockerBridge, hostAddress,
                 containerAddresses, dockerSubnetSource, dockerSubnets, runningContainers, clientVpcs, containerVpcs,
-                routedVpcs, true);
+                routedVpcs, securityGroups, true);
     }
 
     /** For a listener built outside CDI on this host, whose API host it takes to be loopback. */
@@ -570,7 +575,8 @@ public class HostListenerAddresses implements ConnectionAdmission {
     /**
      * This admission, for a listener only the workloads of {@code resource}'s VPC reach on AWS, and those of the VPCs
      * routed to it, such as an internal load balancer's or a database's: a peer in another VPC is refused as well,
-     * whatever address of Floci it dialled, a wildcard's included ({@link VpcListenerAudience}). {@code resource} is
+     * whatever address of Floci it dialled, a wildcard's included ({@link VpcListenerAudience}), and where Floci
+     * enforces security groups so is one those of {@code resource} do not let in, if it names them. {@code resource} is
      * asked on each connection, and gives null while the resource is reachable from the internet; one that fails
      * counts as {@link VpcResource#UNKNOWN}. While VPCs have no Docker networks, no workload is in one, and this
      * admission alone holds.
@@ -616,6 +622,11 @@ public class HostListenerAddresses implements ConnectionAdmission {
         return routedVpcs;
     }
 
+    /** Whom a resource's security groups let in. */
+    ResourceSecurityGroups securityGroups() {
+        return securityGroups;
+    }
+
     /** The subnets known, with their VPCs. */
     DockerNetworkSubnets subnets() {
         return dockerSubnets;
@@ -655,6 +666,14 @@ public class HostListenerAddresses implements ConnectionAdmission {
     /** The workload at {@code peer} ({@link WorkloadVpcs#read}); empty past {@link #MAX_WAITING_FOR_VPC} callers. */
     Optional<WorkloadVpcs.Workload> readWorkload(InetAddress peer) {
         return whileFewWait(() -> workloads.read(peer), Optional.empty());
+    }
+
+    /**
+     * The security groups in {@code vpc} of the workload at {@code peer} ({@link WorkloadVpcs#groupsAt}); empty past
+     * {@link #MAX_WAITING_FOR_VPC} callers.
+     */
+    Optional<WorkloadGroups> readGroups(InetAddress peer, VpcNetworkOwner vpc) {
+        return whileFewWait(() -> workloads.groupsAt(peer, vpc), Optional.empty());
     }
 
     /** The containers at {@code peer} ({@link WorkloadVpcs#containersAt}); none past {@link #MAX_WAITING_FOR_VPC} callers. */

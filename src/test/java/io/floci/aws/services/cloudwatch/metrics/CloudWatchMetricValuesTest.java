@@ -211,7 +211,7 @@ class CloudWatchMetricValuesTest {
         List<CloudWatchMetricsService.MetricDataResult> results = service.getMetricData(List.of(
                 new CloudWatchMetricsService.MetricDataQuery("p", percentile, null, null, true),
                 new CloudWatchMetricsService.MetricDataQuery("d", null, "p*2", null, true)),
-                START.minusSeconds(1), START.plusSeconds(1), null, REGION);
+                START.minusSeconds(1), START.plusSeconds(1), null, null, null, REGION).items();
         assertEquals(List.of(11.0), results.getFirst().values());
         assertEquals(List.of(22.0), results.get(1).values());
     }
@@ -227,7 +227,7 @@ class CloudWatchMetricValuesTest {
         List<CloudWatchMetricsService.MetricDataResult> results = service.getMetricData(List.of(
                 new CloudWatchMetricsService.MetricDataQuery("sum", sum, null, null, true),
                 new CloudWatchMetricsService.MetricDataQuery("count", count, null, null, true)),
-                START.minusSeconds(1), START.plusSeconds(1), null, REGION);
+                START.minusSeconds(1), START.plusSeconds(1), null, null, null, REGION).items();
         assertEquals(List.of(43.0), results.getFirst().values());
         assertEquals(List.of(5.0), results.getLast().values());
     }

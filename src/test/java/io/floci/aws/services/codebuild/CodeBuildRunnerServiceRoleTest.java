@@ -300,12 +300,14 @@ class CodeBuildRunnerServiceRoleTest {
     void aBuildsContainerSaysWhichVpcItsProjectPutItIn() {
         Fixture inNone = fixture(Optional.empty(), true, List.of());
         inNone.run();
-        verify(inNone.specBuilder()).inVpcOf(ACCOUNT, "us-east-1", null, List.of());
+        verify(inNone.specBuilder()).inVpcOf(ACCOUNT, "us-east-1", null, List.of(), List.of());
 
         Fixture inVpc = fixture(Optional.empty(), true, List.of());
-        inVpc.build().setVpcConfig(Map.of("vpcId", "vpc-1", "subnets", List.of("subnet-1", "subnet-2")));
+        inVpc.build().setVpcConfig(Map.of("vpcId", "vpc-1", "subnets", List.of("subnet-1", "subnet-2"),
+                "securityGroupIds", List.of("sg-1")));
         inVpc.run();
-        verify(inVpc.specBuilder()).inVpcOf(ACCOUNT, "us-east-1", "vpc-1", List.of("subnet-1", "subnet-2"));
+        verify(inVpc.specBuilder()).inVpcOf(ACCOUNT, "us-east-1", "vpc-1", List.of("subnet-1", "subnet-2"),
+                List.of("sg-1"));
     }
 
     private Fixture fixture(Optional<String> network, boolean roleExists, List<Map<String, String>> projectVariables) {

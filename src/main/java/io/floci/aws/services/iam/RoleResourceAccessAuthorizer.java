@@ -115,10 +115,9 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
         RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
-        RequestChecks.ContextReader parts =
-                (action, part) -> conditionContext.jsonPartConditions(action, operation, part, region, accountId);
         return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling,
+                resourceArns.requestChecks(operation, request, partition, region, accountId,
+                        contextReader(operation, request, region, accountId), spelling,
                         passedRoles), decision)
                 .or(() -> launchRefusal(operation, request, partition, region, accountId, decision));
     }
@@ -312,8 +311,9 @@ public class RoleResourceAccessAuthorizer {
             return made.stream().map(arn -> new RequestChecks.Check(needed.tags(), arn, Map.of())).toList();
         }
         List<RequestChecks.Check> checks = operation == null || !RequestResources.reads(operation) ? List.of()
-                : resourceArns.requestChecks(operation, request, partition, region, accountId, null,
-                        requestConditionSpellingFor(operation), passedRoles).stream()
+                : resourceArns.requestChecks(operation, request, partition, region, accountId,
+                        contextReader(operation, request, region, accountId), requestConditionSpellingFor(operation),
+                        passedRoles).stream()
                 .filter(check -> authorizes(needed.action(), operation, check.action())
                         && check.unresolved() == null)
                 .toList();
@@ -334,6 +334,27 @@ public class RoleResourceAccessAuthorizer {
                 : new RequestChecks.Check(check.action(), any, check.context(), check.part())).toList();
     }
 
+    /**
+     * The reader of a JSON request made by {@code operation}: the context of its parts, and the VPC keys of its body.
+     * Every check of a request made through this class takes it, so a key that only the reader gives is not left out
+     * on one path and given on another.
+     */
+    private RequestChecks.ContextReader contextReader(String operation, SentRequest request, String region,
+                                                     String accountId) {
+        return new RequestChecks.ContextReader() {
+            @Override
+            public Map<String, List<String>> read(String action, JsonNode part) {
+                return conditionContext.jsonPartConditions(action, operation, part, request.body(), region,
+                        accountId);
+            }
+
+            @Override
+            public Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources) {
+                return conditionContext.vpcOfRequest(action, body, resources, region);
+            }
+        };
+    }
+
     /** The checks of what {@code request} passes by its name, each of the action that passes it. */
     private List<RequestChecks.Check> passedByName(String operation, SentRequest request, String partition,
                                                    String region, String accountId) {
@@ -341,7 +362,8 @@ public class RoleResourceAccessAuthorizer {
                 .filter(IamAuthorizedActions.Companion::named).map(IamAuthorizedActions.Companion::action)
                 .collect(Collectors.toSet());
         return passing.isEmpty() ? List.of() : resourceArns.requestChecks(operation, request, partition, region,
-                accountId, null, requestConditionSpellingFor(operation), passedRoles).stream()
+                accountId, contextReader(operation, request, region, accountId), requestConditionSpellingFor(operation),
+                passedRoles).stream()
                 .filter(check -> passing.contains(check.action())).toList();
     }
 
@@ -573,7 +595,7 @@ public class RoleResourceAccessAuthorizer {
             carried = List.of(Map.of());
         }
         Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
-                check.part(), region, accountId);
+                check.part(), request.body(), region, accountId);
         List<Map<String, List<String>>> contexts = new ArrayList<>();
         for (Map<String, List<String>> each : carried) {
             Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);

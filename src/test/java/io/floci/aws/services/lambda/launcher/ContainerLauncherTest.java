@@ -622,7 +622,8 @@ class ContainerLauncherTest {
     // Catches: a function in a VPC taken for one in none, whose container may be on Floci's shared network alone.
     @ParameterizedTest
     @CsvSource(nullValues = "unset", value = {"unset, unset, none",
-            "unset, subnet-1, 111111111111/us-east-1/vpc-of-subnet-1", "vpc-1, subnet-1, 111111111111/us-east-1/vpc-1"})
+            "unset, subnet-1, 111111111111/us-east-1/vpc-of-subnet-1/111111111111/sg-1",
+            "vpc-1, subnet-1, 111111111111/us-east-1/vpc-1/111111111111/sg-1"})
     void aFunctionsContainerSaysWhichVpcTheFunctionIsIn(String vpcId, String subnetId, String told) {
         launcher = new ContainerLauncher(
                 NamedSubnetVpcs.tell(new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer)),
@@ -637,7 +638,7 @@ class ContainerLauncherTest {
         function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:placed");
         function.setVpcId(vpcId);
         if (subnetId != null) {
-            function.setVpcConfig(Map.of("SubnetIds", List.of(subnetId), "SecurityGroupIds", List.of()));
+            function.setVpcConfig(Map.of("SubnetIds", List.of(subnetId), "SecurityGroupIds", List.of("sg-1")));
         }
 
         launcher.launch(function);

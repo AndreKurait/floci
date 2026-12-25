@@ -74,7 +74,7 @@ class CloudWatchMetricsGetMetricDataTest {
         Instant start = Instant.ofEpochSecond(ts - 60);
         Instant end = Instant.ofEpochSecond(ts + 60);
         List<CloudWatchMetricsService.MetricDataResult> results =
-                service.getMetricData(queries, start, end, null, REGION);
+                service.getMetricData(queries, start, end, null, null, null, REGION).items();
 
         assertEquals(1, results.size());
         CloudWatchMetricsService.MetricDataResult r = results.getFirst();
@@ -101,7 +101,7 @@ class CloudWatchMetricsGetMetricDataTest {
                 metricStatQuery("p50", NAMESPACE, "Latency", List.of(), 60, "p50"),
                 metricStatQuery("p999", NAMESPACE, "Latency", List.of(), 60, "p99.9"),
                 metricStatQuery("max", NAMESPACE, "Latency", List.of(), 60, "Maximum")),
-                Instant.ofEpochSecond(ts), Instant.ofEpochSecond(ts + 60), null, REGION);
+                Instant.ofEpochSecond(ts), Instant.ofEpochSecond(ts + 60), null, null, null, REGION).items();
 
         assertEquals(List.of(9.0), results.get(0).values());
         assertEquals(List.of(Instant.ofEpochSecond(ts)), results.get(0).timestamps());
@@ -119,7 +119,7 @@ class CloudWatchMetricsGetMetricDataTest {
 
         List<CloudWatchMetricsService.MetricDataResult> results = service.getMetricData(List.of(
                 metricStatQuery("p50", NAMESPACE, "Latency", List.of(), 60, "p50")),
-                Instant.ofEpochSecond(ts), Instant.ofEpochSecond(ts + 60), null, REGION);
+                Instant.ofEpochSecond(ts), Instant.ofEpochSecond(ts + 60), null, null, null, REGION).items();
 
         assertEquals(List.of(2.0), results.getFirst().values(),
                 "half of a total weight just over 2 is just over 1, which the first sample does not reach");
@@ -150,7 +150,7 @@ class CloudWatchMetricsGetMetricDataTest {
 
         List<CloudWatchMetricsService.MetricDataResult> results = service.getMetricData(List.of(
                 metricStatQuery("p90", NAMESPACE, "Latency", List.of(), 60, "p90")),
-                Instant.ofEpochSecond(ts), Instant.ofEpochSecond(ts + 60), null, REGION);
+                Instant.ofEpochSecond(ts), Instant.ofEpochSecond(ts + 60), null, null, null, REGION).items();
 
         assertEquals(1, results.size());
         assertTrue(results.getFirst().values().isEmpty(), "a statistic set has no percentile: " + results);
@@ -177,7 +177,7 @@ class CloudWatchMetricsGetMetricDataTest {
         Instant start = Instant.ofEpochSecond(ts - 60);
         Instant end = Instant.ofEpochSecond(ts + 60);
         List<CloudWatchMetricsService.MetricDataResult> results =
-                service.getMetricData(queries, start, end, null, REGION);
+                service.getMetricData(queries, start, end, null, null, null, REGION).items();
 
         assertEquals(2, results.size());
         assertEquals("cpu", results.get(0).id());
@@ -206,7 +206,7 @@ class CloudWatchMetricsGetMetricDataTest {
         Instant start = Instant.ofEpochSecond(newTs - 60);
         Instant end = Instant.ofEpochSecond(newTs + 60);
         List<CloudWatchMetricsService.MetricDataResult> results =
-                service.getMetricData(queries, start, end, null, REGION);
+                service.getMetricData(queries, start, end, null, null, null, REGION).items();
 
         assertEquals(1, results.size());
         assertEquals(1, results.getFirst().values().size());
@@ -231,7 +231,7 @@ class CloudWatchMetricsGetMetricDataTest {
                 metricStatQuery("none", NAMESPACE, "Errors", List.of(), 3600, "Sum"),
                 metricStatQuery("calls", NAMESPACE, "Calls", List.of(), 3600, "Sum"),
                 new CloudWatchMetricsService.MetricDataQuery("sum", null, "FILL(none, 0) + calls", null, true)),
-                from, to, null, REGION).getLast();
+                from, to, null, null, null, REGION).items().getLast();
 
         Map<Long, Double> sums = Map.of(minute, 3.0, minute + 3600, 4.0, minute + 7200, 8.0);
         assertEquals(sums, points.stream().collect(Collectors.toMap(point -> point.timestamp().getEpochSecond(),
@@ -249,7 +249,7 @@ class CloudWatchMetricsGetMetricDataTest {
         Instant start = Instant.now().minusSeconds(300);
         Instant end = Instant.now();
         List<CloudWatchMetricsService.MetricDataResult> results =
-                service.getMetricData(queries, start, end, null, REGION);
+                service.getMetricData(queries, start, end, null, null, null, REGION).items();
 
         assertEquals(1, results.size());
         assertTrue(results.getFirst().timestamps().isEmpty());
@@ -273,7 +273,8 @@ class CloudWatchMetricsGetMetricDataTest {
 
         List<CloudWatchMetricsService.MetricDataResult> results =
                 service.getMetricData(List.of(query),
-                        Instant.ofEpochSecond(ts - 60), Instant.ofEpochSecond(ts + 60), null, REGION);
+                        Instant.ofEpochSecond(ts - 60), Instant.ofEpochSecond(ts + 60),
+                        null, null, null, REGION).items();
 
         assertTrue(results.isEmpty());
     }
@@ -296,7 +297,7 @@ class CloudWatchMetricsGetMetricDataTest {
         Instant start = Instant.ofEpochSecond(ts - 60);
         Instant end = Instant.ofEpochSecond(ts + 60);
         List<CloudWatchMetricsService.MetricDataResult> results =
-                service.getMetricData(queries, start, end, null, REGION);
+                service.getMetricData(queries, start, end, null, null, null, REGION).items();
 
         assertEquals(1, results.size());
         assertEquals(1, results.getFirst().values().size());
@@ -318,7 +319,7 @@ class CloudWatchMetricsGetMetricDataTest {
         Instant start = Instant.ofEpochSecond(ts - 60);
         Instant end = Instant.ofEpochSecond(ts + 60);
         List<CloudWatchMetricsService.MetricDataResult> results =
-                service.getMetricData(queries, start, end, null, REGION);
+                service.getMetricData(queries, start, end, null, null, null, REGION).items();
 
         assertEquals(99.0, results.getFirst().values().getFirst(), 0.001);
     }
@@ -336,7 +337,8 @@ class CloudWatchMetricsGetMetricDataTest {
 
         List<CloudWatchMetricsService.MetricDataResult> results =
                 service.getMetricData(queries,
-                        Instant.ofEpochSecond(ts - 60), Instant.ofEpochSecond(ts + 60), null, REGION);
+                        Instant.ofEpochSecond(ts - 60), Instant.ofEpochSecond(ts + 60),
+                        null, null, null, REGION).items();
 
         assertEquals("CPUUtilization", results.getFirst().label());
     }
@@ -353,7 +355,8 @@ class CloudWatchMetricsGetMetricDataTest {
 
         List<CloudWatchMetricsService.MetricDataResult> results =
                 service.getMetricData(List.of(query),
-                        Instant.ofEpochSecond(ts - 60), Instant.ofEpochSecond(ts + 60), null, REGION);
+                        Instant.ofEpochSecond(ts - 60), Instant.ofEpochSecond(ts + 60),
+                        null, null, null, REGION).items();
 
         assertEquals("My CPU", results.getFirst().label());
     }

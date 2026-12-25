@@ -1593,9 +1593,13 @@ share, with sharing enabled) is [usable by that account](https://docs.aws.amazon
 A subnet of a default VPC is never shared.
 
 - **Describe:** `DescribeSubnets` and `DescribeVpcs` list the shared subnet and its VPC next to the account's own, with
-  the owner's account as `OwnerId` and the owner's ARN. Tags are not shared and read empty. Nothing else of the VPC is
-  shared: route tables, network ACLs, internet gateways, endpoints and the rest are described in the owner's account
-  only.
+  the owner's account as `OwnerId` and the owner's ARN. Tags are not shared and read empty. `DescribeRouteTables`,
+  `DescribeNetworkAcls`, `DescribeInternetGateways` and `DescribeDhcpOptions` list, next to the account's own, the
+  owner's route tables and network ACLs of the shared VPC, the internet gateway attached to it and the DHCP option set
+  it uses (also by ID), each with the owner's account as `OwnerId` and no tags; the routes of a table read as the owner
+  sees them. These are reads: a change to one, such as `CreateRoute` or `DeleteNetworkAcl`, is answered as for an ID
+  the account has none of. They stop being listed once the share has ended. Egress-only and NAT gateways, endpoints
+  and the rest of the VPC are described in the owner's account only.
 - **Launch:** `RunInstances` takes the shared subnet, with the participant's own security groups in that VPC (a
   participant makes them with `CreateSecurityGroup` and the shared VPC's ID). The instance, its network interface and
   its groups belong to the participant; the subnet's addresses are shared, so an address another account holds is not
@@ -1634,13 +1638,20 @@ A subnet of a default VPC is never shared.
   ends in the state `failed`; this follows the interface call and is not run in Floci's tests, which have no Docker.
 - **Owner:** the owner cannot delete the subnet or the VPC while a participant holds a network interface or a group in
   them, with `DependencyViolation`, and this also holds once the share has ended: what a participant launched keeps
-  running.
+  running. The owner [can describe](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-share-limitations.html) the
+  network interfaces participants hold in its shared subnets (`DescribeNetworkInterfaces`, by ID or filter) and the
+  security groups they made in its VPC (`DescribeSecurityGroups`), each with the participant as `OwnerId` and no tags,
+  which a participant does not share; they stay listed once the share has ended, as they stay in the subnet. An
+  interface a participant holds in its own VPC, or in a VPC of its owner that is not shared with it, stays out. Nothing
+  else is the owner's to work with: a write on one of them, such as `DeleteNetworkInterface`, `CreateTags` or
+  `AuthorizeSecurityGroupIngress`, is answered as for an ID the owner has none of, and `DescribeInstances` and
+  `DescribeSecurityGroupRules` do not list what the participant has in the shared subnet. Whatever IAM enforcement
+  reads of an interface or group is unchanged.
 - **IAM:** with enforcement on, the shared subnet and its VPC are named by the owner's ARN in `Resource`, and the
   `ec2:Subnet` and `ec2:Vpc` keys of what a launch uses or makes (the interface, and the group in the shared VPC) hold
   the owner's ARNs. The keys of the shared VPC itself, such as `ec2:ResourceTag/<key>` and `ec2:Vpc`, are read in the
   owner's account. A Deny written with the owner's ARN is met, and an Allow needs it.
-- **Not done yet:** the owner describing a participant's interfaces and groups, a route table, network ACL and
-  prefix list in or of a shared VPC; a container started for an instance is not attached to the owner's Docker
+- **Not done yet:** a container started for an instance is not attached to the owner's Docker
   network, and with security groups enforced it does not start, and the same holds, by reading the code and not by a
   run, for a participant's Lambda function and load balancer when VPC networks are enabled (an invoke of the function
   fails, the load balancer ends `failed`); automatic IPv6 addresses in a shared subnet; fleets, EFS, EKS, Client VPN
@@ -2337,7 +2348,7 @@ An internal load balancer, a database, a cache, a search domain or an MWAA envir
 
 What remains open: a client of a port the Docker host publishes arrives from the gateway of Floci's Docker network, whoever it is. A container that dials the host's address and a published port of Floci's can't be told from a developer on `localhost`, so it is admitted. Publish only the ports you use from the host, and give containers Floci's address on the Docker network instead.
 
-Not checked: security groups and network ACLs. MemoryDB clusters stored before Floci recorded their subnet group admit any VPC of their own account and Region. The Memcached and DocumentDB ports are not covered, nor is Floci running natively on Docker Desktop, where containers arrive from the host's own address.
+Security groups are checked for OpenSearch domains, [while they are enforced](opensearch.md#security-groups-of-a-domain-in-a-vpc), and for no other of these resources; network ACLs for none. MemoryDB clusters stored before Floci recorded their subnet group admit any VPC of their own account and Region. The Memcached and DocumentDB ports are not covered, nor is Floci running natively on Docker Desktop, where containers arrive from the host's own address.
 
 ### NAT Gateways
 

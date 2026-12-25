@@ -74,18 +74,18 @@ class SchedulerUniversalSdkActionIntegrationTest {
                 .statusCode(200).body("Item.n.N", equalTo("1"));
     }
 
-    /** AWS lets no role of another account be passed to a schedule; Floci refuses one only with IAM enforcement on. */
+    /** No role of another account is passed to a schedule any more, but one stored before that was refused has it. */
     @Test
     void theCallRunsInTheSchedulesAccountWhicheverAccountTheRoleIsOf() {
         String roleAccount = "111122223333";
         String table = uniqueName("usdk");
+        Schedule schedule = storedPutItem(table, "000000000000", roleAccount);
+        schedule.setAccountId("000000000000");
         try (DynamoDbClient own = dynamoDb("000000000000"); DynamoDbClient others = dynamoDb(roleAccount)) {
             createTable(own, table);
             createTable(others, table);
             try {
-                harness.fireOnce("arn:aws:scheduler:::aws-sdk:dynamodb:putItem",
-                        "arn:aws:iam::" + roleAccount + ":role/scheduler",
-                        "{\"TableName\":\"" + table + "\",\"Item\":{\"id\":{\"S\":\"a\"}}}", null);
+                scheduleInvoker.invoke(schedule, Instant.parse("2026-01-01T00:00:00Z"));
 
                 assertEquals(1, own.scan(r -> r.tableName(table)).count());
                 assertEquals(0, others.scan(r -> r.tableName(table)).count());
@@ -101,15 +101,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
     void theCallOfAScheduleStoredWithoutAnAccountRunsInItsArnsAccount() {
         String account = "111122223333";
         String table = uniqueName("usdk");
-        Target target = new Target();
-        target.setArn("arn:aws:scheduler:::aws-sdk:dynamodb:putItem");
-        target.setRoleArn("arn:aws:iam::000000000000:role/scheduler");
-        target.setInput("{\"TableName\":\"" + table + "\",\"Item\":{\"id\":{\"S\":\"a\"}}}");
-        Schedule schedule = new Schedule();
-        schedule.setName(table);
-        schedule.setGroupName("default");
-        schedule.setArn("arn:aws:scheduler:" + REGION + ":" + account + ":schedule/default/" + table);
-        schedule.setTarget(target);
+        Schedule schedule = storedPutItem(table, account, "000000000000");
         try (DynamoDbClient own = dynamoDb(account)) {
             createTable(own, table);
             try {
@@ -120,6 +112,20 @@ class SchedulerUniversalSdkActionIntegrationTest {
                 own.deleteTable(r -> r.tableName(table));
             }
         }
+    }
+
+    /** A schedule as the store has it, without an account of its own, that puts one item into {@code table}. */
+    private static Schedule storedPutItem(String table, String account, String roleAccount) {
+        Target target = new Target();
+        target.setArn("arn:aws:scheduler:::aws-sdk:dynamodb:putItem");
+        target.setRoleArn("arn:aws:iam::" + roleAccount + ":role/scheduler");
+        target.setInput("{\"TableName\":\"" + table + "\",\"Item\":{\"id\":{\"S\":\"a\"}}}");
+        Schedule schedule = new Schedule();
+        schedule.setName(table);
+        schedule.setGroupName("default");
+        schedule.setArn("arn:aws:scheduler:" + REGION + ":" + account + ":schedule/default/" + table);
+        schedule.setTarget(target);
+        return schedule;
     }
 
     private static DynamoDbClient dynamoDb(String account) {

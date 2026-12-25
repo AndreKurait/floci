@@ -12,7 +12,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -34,6 +36,21 @@ class WorkloadVpcLabelTest {
         assertEquals(Optional.of(Told.NO_VPC), read("none"));
     }
 
+    // Catches: a workload's groups lost, or taken for the VPC owner's where another account shares the VPC.
+    @Test
+    void theSecurityGroupsItWasStartedWithAreReadBackToo() {
+        Told told = new Told(X, WorkloadGroups.of("222222222222", List.of("sg-2", "sg-1")));
+
+        String value = WorkloadVpcLabel.ofTold(config, told);
+
+        assertEquals("111111111111/us-east-1/vpc-x/222222222222/sg-1,sg-2@4566", value);
+        assertEquals(Optional.of(told), read(value));
+        assertEquals("untold", WorkloadVpcLabel.ofTold(config, new Told(VpcNetworkOwner.UNKNOWN, told.groups())));
+        assertEquals(Optional.of(new Told(X)), read("111111111111/us-east-1/vpc-x/222222222222/@4566"));
+        assertEquals(new Told(X), new Told(X, WorkloadGroups.of("222222222222", Arrays.asList("web", "sg-1/x", null))),
+                "what is no group's id");
+    }
+
     // Catches: a container whose VPC could not be told read back as one in no VPC, which every VPC's listeners admit.
     @Test
     void aVpcThatCannotBeToldTellsNothing() {
@@ -44,7 +61,8 @@ class WorkloadVpcLabelTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "None", "vpc-x", "111111111111/us-east-1/vpc-x", "111111111111/us-east-1/vpc-x@",
             "111111111111/us-east-1/vpc-x@4567", "us-east-1/vpc-x@4566", "111111111111/us-east-1/@4566",
-            "111111111111//vpc-x@4566", "/us-east-1/vpc-x@4566", "1/us-east-1/vpc-x/more@4566"})
+            "111111111111//vpc-x@4566", "/us-east-1/vpc-x@4566", "1/us-east-1/vpc-x/more@4566",
+            "1/us-east-1/vpc-x/1/sg-1/more@4566", "1/us-east-1/vpc-x/1/sg-1@4567"})
     void anotherFlocisOrAnIncompleteValueTellsNothing(String value) {
         assertEquals(Optional.empty(), read(value));
     }

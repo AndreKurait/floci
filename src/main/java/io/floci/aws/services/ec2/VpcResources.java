@@ -5,6 +5,7 @@ import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.common.docker.VpcResource;
+import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Subnet;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -113,7 +114,8 @@ public class VpcResources implements SubnetVpcs, ContainerVpcSource {
         return ContainerVpcSource.labelled(labels, "ec2").map(named -> ec2.findInstanceForAccount(
                         named.accountId(), named.region(), named.resourceId())
                 .map(instance -> Told.of(this, named.accountId(), named.region(), instance.getVpcId(),
-                        named(Collections.singleton(instance.getSubnetId())))).orElse(Told.UNKNOWN));
+                        named(Collections.singleton(instance.getSubnetId())), instance.getSecurityGroups().stream()
+                                .map(GroupIdentifier::getGroupId).toList())).orElse(Told.UNKNOWN));
     }
 
     private static List<String> named(Collection<String> subnetIds) {

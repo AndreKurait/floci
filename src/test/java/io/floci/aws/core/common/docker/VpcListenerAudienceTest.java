@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.docker.WorkloadVpcsTest.container;
 import static io.floci.aws.core.common.docker.WorkloadVpcsTest.network;
@@ -68,8 +70,44 @@ class VpcListenerAudienceTest {
     private final List<Container> running = new ArrayList<>();
     private Runnable onRead = () -> {};
     private RoutedVpcs routed = RoutedVpcs.NONE;
+    private final Groups groups = new Groups();
     private final AtomicLong clock = new AtomicLong(System.nanoTime());
     private final AtomicLong warningClock = new AtomicLong(1_000_000_000L);
+
+    /** Security groups that let in who a test says, and keep what they are asked. */
+    private static final class Groups implements ResourceSecurityGroups {
+
+        private final List<String> asked = new ArrayList<>();
+        private final Set<String> admittedAt = new HashSet<>();
+        private final List<Optional<WorkloadGroups>> told = new ArrayList<>();
+        private boolean readsContainer;
+        private boolean enforced;
+        private RuntimeException failure;
+
+        @Override
+        public boolean enforced() {
+            return enforced;
+        }
+
+        @Override
+        public Optional<String> refusal(VpcResource.Place place, VpcNetworkOwner peerVpc, InetAddress peer,
+                                        InetAddress addressInVpc, Supplier<Optional<WorkloadGroups>> container) {
+            String resource = place.ingress().resource();
+            if (readsContainer) {
+                told.add(container.get());
+            }
+            asked.add(resource + " of " + peer.getHostAddress() + " at "
+                    + (addressInVpc == null ? "?" : addressInVpc.getHostAddress()) + " in " + peerVpc.vpcId());
+            if (failure != null) {
+                throw failure;
+            }
+            return admittedAt.contains(resource) ? Optional.empty() : Optional.of(resource + " admits none");
+        }
+    }
+
+    private static VpcResource behind(VpcResource resource, String name) {
+        return resource.behind(new VpcResource.Ingress(name, X.accountId(), List.of("sg-1"), 443));
+    }
 
     @BeforeEach
     void networks() {
@@ -99,7 +137,8 @@ class VpcListenerAudienceTest {
                 }, known, () -> {
                     containerReads.incrementAndGet();
                     return List.copyOf(running);
-                }, Optional::empty, List.of(), (peer, peerVpc, place) -> routed.reachesBothWays(peer, peerVpc, place));
+                }, Optional::empty, List.of(), (peer, peerVpc, place) -> routed.reachesBothWays(peer, peerVpc, place),
+                groups);
         addresses.guardBridgeSide(BRIDGE);
         return addresses;
     }
@@ -240,7 +279,7 @@ class VpcListenerAudienceTest {
                     return List.of("172.18.0.0/16");
                 }, known, () -> {
                     throw new IllegalStateException("Docker is not answering");
-                }, Optional::empty, List.of(), RoutedVpcs.NONE).forVpc(() -> IN_X);
+                }, Optional::empty, List.of(), RoutedVpcs.NONE, groups).forVpc(() -> IN_X);
 
         assertFalse(admission.admits(ip(WILDCARD), ip(SHARED)));
     }
@@ -667,6 +706,146 @@ class VpcListenerAudienceTest {
         assertEquals(1, warnings.size());
         assertTrue(warnings.getFirst().contains("(in vpc-x2026 WARN forged of account"), warnings.getFirst());
         assertFalse(warnings.getFirst().contains("\n") || warnings.getFirst().contains("\r"), warnings.getFirst());
+    }
+
+    // Catches: a resource's security groups that decide on nobody, that are asked where nothing enforces them, or that
+    // shut out the peers in no VPC, which have no group and no address there.
+    @Test
+    void whereTheyAreEnforcedTheResourcesSecurityGroupsDecideOnThePeersItsVpcLetsThrough() {
+        registerVpcNetworks();
+        VpcListenerAudience audience = audience(() -> behind(IN_X, "db"));
+        assertTrue(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        assertEquals(List.of(), groups.asked, "nothing enforces security groups");
+
+        groups.enforced = true;
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        groups.admittedAt.add("db");
+        assertTrue(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.80.1.5")), "its VPC still does not reach it");
+        assertEquals(List.of("db of 10.70.1.5 at 10.70.1.5 in vpc-x", "db of 10.70.1.5 at 10.70.1.5 in vpc-x"),
+                groups.asked);
+
+        groups.asked.clear();
+        groups.admittedAt.clear();
+        running.add(container("plain", Map.of("shared", SHARED), madeByFloci(null)));
+        for (String inNoVpc : List.of("127.0.0.1", "192.0.2.40", "10.70.0.1", SHARED_GATEWAY, SHARED)) {
+            assertTrue(audience.admits(ip(WILDCARD), 443, ip(inNoVpc)), inNoVpc);
+        }
+        assertEquals(Set.of(), groups.asked.stream().filter(asked -> !asked.contains("10.70.0.1 ")).collect(
+                Collectors.toSet()), "the gateway of a VPC's network is a client on this host");
+        assertTrue(audience(() -> IN_X).admits(ip(WILDCARD), 443, ip("10.70.1.5")), "one that names no group");
+    }
+
+    // Catches: a function that dials from the network Floci's containers share judged by that address, which is none in
+    // its VPC.
+    @Test
+    void aWorkloadOnTheSharedNetworkIsAskedAboutByItsAddressInItsVpc() {
+        groups.enforced = true;
+        running.add(container("task", Map.of("shared", SHARED, "net-x", "10.70.1.5"), madeByFloci(null)));
+        audience(() -> behind(IN_X, "db")).admits(ip(WILDCARD), 443, ip(SHARED));
+
+        running.set(0, container("fn", Map.of("shared", SHARED), madeByFloci(X)));
+        audience(() -> behind(IN_X, "db")).admits(ip(WILDCARD), 443, ip(SHARED));
+
+        assertEquals(List.of("db of 172.18.0.7 at 10.70.1.5 in vpc-x", "db of 172.18.0.7 at ? in vpc-x"), groups.asked);
+    }
+
+    // Catches: a job on its VPC's own network whose groups nothing else knows judged as one of none, or Docker read for
+    // a workload that is known, for each place it reaches the resource in, or for a client on this host.
+    @Test
+    void whatAWorkloadsContainerTellsOfItsSecurityGroupsIsReadOnceAndOnlyWhenAsked() {
+        registerVpcNetworks();
+        groups.enforced = true;
+        WorkloadGroups jobs = WorkloadGroups.of(X.accountId(), List.of("sg-job"));
+        running.add(container("job", Map.of("net-x", "10.70.1.5"), Map.of(FlociLabels.MANAGED, "true",
+                WorkloadVpcLabel.KEY, WorkloadVpcLabel.ofTold(config, new ContainerVpcSource.Told(X, jobs)))));
+        VpcListenerAudience audience = audience(() -> behind(IN_X, "db").and(behind(IN_X, "endpoint")));
+
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        assertEquals(0, containerReads.get());
+
+        groups.readsContainer = true;
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        assertEquals(List.of(Optional.of(jobs), Optional.of(jobs)), groups.told);
+        assertEquals(1, containerReads.get());
+
+        assertTrue(audience.admits(ip(WILDCARD), 443, ip("10.70.0.1")), "the network's gateway");
+        assertEquals(1, containerReads.get());
+    }
+
+    // Catches: a workload that comes by an endpoint judged by the groups of the resource behind it, or one of a VPC
+    // routed to the resource's judged by none.
+    @Test
+    void theSecurityGroupsWhereAWorkloadReachesTheResourceDecideAndOneOfThemIsEnough() {
+        registerVpcNetworks();
+        groups.enforced = true;
+        VpcResource resource = behind(IN_X, "db").and(behind(IN_Y, "endpoint-1")).and(behind(IN_Y, "endpoint-2"));
+        groups.admittedAt.add("endpoint-2");
+
+        assertTrue(audience(() -> resource).admits(ip(WILDCARD), 443, ip("10.80.1.5")));
+        assertFalse(audience(() -> resource).admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        assertEquals(List.of("endpoint-1 of 10.80.1.5 at 10.80.1.5 in vpc-y",
+                "endpoint-2 of 10.80.1.5 at 10.80.1.5 in vpc-y", "db of 10.70.1.5 at 10.70.1.5 in vpc-x"),
+                groups.asked);
+
+        routed = (peer, peerVpc, place) -> true;
+        assertFalse(audience(() -> behind(IN_X, "db")).admits(ip(WILDCARD), 443, ip("10.80.1.5")), "a peered VPC's");
+        groups.admittedAt.add("db");
+        assertTrue(audience(() -> behind(IN_X, "db")).admits(ip(WILDCARD), 443, ip("10.80.1.5")));
+    }
+
+    // Catches: a rule taken away that cuts connections a workload's own firewall leaves open, or that the next
+    // connection still passes by.
+    @Test
+    void aConnectionLetInStaysWhileItIsOpenAndTheNextIsDecidedAnew() {
+        registerVpcNetworks();
+        groups.enforced = true;
+        groups.admittedAt.add("db");
+        VpcListenerAudience audience = audience(() -> behind(IN_X, "db"));
+        Object open = new Object();
+        assertTrue(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5"), open));
+
+        groups.admittedAt.clear();
+
+        assertTrue(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5"), open));
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5"), new Object()));
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")), "one that is not known");
+    }
+
+    @Test
+    void aFailureToReadTheSecurityGroupsRefuses() {
+        registerVpcNetworks();
+        groups.enforced = true;
+        groups.failure = new IllegalStateException("no EC2");
+
+        List<String> warnings = warningsOf(() -> assertFalse(
+                audience(() -> behind(IN_X, "db")).admits(ip(WILDCARD), 443, ip("10.70.1.5"))));
+
+        assertEquals(List.of("Refused a connection from 10.70.1.5 (in vpc-x of account 111111111111 in us-east-1): the"
+                + " security groups of db could not be read: no EC2"), warnings);
+    }
+
+    // Catches: a refusal nobody is told the reason of, or a line for each try of a client that keeps trying.
+    @Test
+    void aWorkloadTheSecurityGroupsRefuseIsLoggedOnceUntilTheyLetItIn() {
+        registerVpcNetworks();
+        groups.enforced = true;
+        VpcListenerAudience audience = audience(() -> behind(IN_X, "db"));
+        Runnable tries = () -> {
+            for (int attempt = 0; attempt < 5; attempt++) {
+                audience.admits(ip(WILDCARD), 443, ip("10.70.1.5"));
+            }
+        };
+        List<String> once = List.of("Refused a connection from 10.70.1.5 (in vpc-x of account 111111111111 in"
+                + " us-east-1): db admits none");
+
+        assertEquals(once, warningsOf(tries));
+        warningClock.addAndGet(10 * RepeatedWarnings.WINDOW.toNanos());
+        assertEquals(List.of(), warningsOf(tries), "however long it goes on");
+        groups.admittedAt.add("db");
+        assertEquals(List.of(), warningsOf(tries));
+        groups.admittedAt.clear();
+        assertEquals(once, warningsOf(tries), "it was let in between");
     }
 
     @Test

@@ -46,6 +46,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -179,7 +180,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                 return timedOutOutcome(run);
             }
             S3Uri script = S3Uri.parse(run.scriptLocation());
-            List<String> subnetIds = subnetsOfConnections(run);
+            Placement placement = placementOf(run);
             credentials = resolveCredentials(run);
             if (connectionResolver != null) {
                 credentials.ifPresent(session -> connectionResolver.registerSession(session.accessKeyId()));
@@ -210,7 +211,8 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                     .withLogRotation()
                     .withLabels(labels(run))
                     .withJavaTrustStore()
-                    .inVpcOf(run.accountId(), run.region(), null, subnetIds)
+                    .inVpcOf(run.accountId(), run.region(), null, placement.subnetIds(),
+                            placement.securityGroupIds())
                     .build();
             String containerId = lifecycleManager.create(spec);
             launch.started(containerId);
@@ -481,29 +483,36 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         }
     }
 
+    /** The subnets a run's connections name, and the security groups its network interfaces there have. */
+    private record Placement(List<String> subnetIds, Set<String> securityGroupIds) {}
+
     /**
-     * The subnets of the connections the run declares, all of which must exist. Glue runs it there to its end,
+     * Where the connections the run declares, all of which must exist, place it. Glue runs it there to its end,
      * whatever becomes of its job or of the connections meanwhile, so they are read once.
      */
-    private List<String> subnetsOfConnections(Run run) {
+    private Placement placementOf(Run run) {
         if (glueService == null || run.connections().isEmpty()) {
-            return List.of();
+            return new Placement(List.of(), Set.of());
         }
         return RequestScopes.callAs(run.accountId(), run.region(), () -> {
             List<String> subnetIds = new ArrayList<>();
+            Set<String> securityGroupIds = new LinkedHashSet<>();
             for (String connectionName : run.connections()) {
                 try {
                     PhysicalConnectionRequirements placement = glueService.getConnection(connectionName, true)
                             .getPhysicalConnectionRequirements();
                     if (placement != null && placement.getSubnetId() != null && !placement.getSubnetId().isBlank()) {
                         subnetIds.add(placement.getSubnetId());
+                        if (placement.getSecurityGroupIdList() != null) {
+                            securityGroupIds.addAll(placement.getSecurityGroupIdList());
+                        }
                     }
                 } catch (AwsException e) {
                     throw new IllegalArgumentException(
                             "Could not resolve Glue connection " + connectionName + ": " + e.getMessage(), e);
                 }
             }
-            return subnetIds;
+            return new Placement(subnetIds, securityGroupIds);
         });
     }
 

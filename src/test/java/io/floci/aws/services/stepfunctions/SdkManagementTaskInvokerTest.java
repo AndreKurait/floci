@@ -44,6 +44,19 @@ class SdkManagementTaskInvokerTest {
         assertEquals(mapper.readTree("{}"), SdkManagementTaskInvoker.lambdaRequest(mapper.readTree("[]")));
     }
 
+    /**
+     * A state machine has no SDK integration that creates or updates a Lambda function: the Lambda integrations it
+     * takes are the event source mapping actions alone. So no task makes a request whose lambda:VpcIds it would need,
+     * and the one reader the request checks give the VPC keys to is not needed for a task.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"createFunction", "updateFunctionConfiguration"})
+    void aLambdaCreateOrUpdateIsNoSdkIntegrationOfATask(String api) {
+        StatesIntegration integration = StatesIntegration.parse("arn:aws:states:::aws-sdk:lambda:" + api).orElseThrow();
+        assertFalse(SdkManagementTaskInvoker.supports(integration));
+        assertFalse(SdkComputeTaskInvoker.supports(integration));
+    }
+
     @Test
     void theUriOfAnAccessConfigurationIsTakenAsTheApisUri() {
         String input = "{\"SourceAccessConfigurations\":[{\"Type\":\"BASIC_AUTH\",\"Uri\":\"arn:s\"}],"

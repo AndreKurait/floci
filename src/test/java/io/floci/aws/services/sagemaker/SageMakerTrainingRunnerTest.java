@@ -162,7 +162,7 @@ class SageMakerTrainingRunnerTest {
                 mock(ContainerDetector.class), mock(ServiceRoleS3Access.class), JacksonConfig.jsonMapper(),
                 mock(SageMakerGpuResolver.class), mock(SageMakerImagePullService.class)), job);
 
-        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"), List.of("sg-1"));
     }
 
     @ParameterizedTest

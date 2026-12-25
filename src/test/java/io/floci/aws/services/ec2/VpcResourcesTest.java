@@ -5,6 +5,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.common.docker.VpcResource;
+import io.floci.aws.core.common.docker.WorkloadGroups;
+import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ram.RamService;
 import io.floci.aws.testing.Ec2ServiceFixtures;
@@ -158,7 +160,9 @@ class VpcResourcesTest {
         Map<String, String> labels = ContainerStorageHelper.resourceIdentityLabels("ec2", instance.getInstanceId(),
                 ACCOUNT, REGION);
 
-        assertEquals(Optional.of(new Told(owner(vpc))), resources.vpcOfContainer("container", labels));
+        instance.setSecurityGroups(List.of(new GroupIdentifier("sg-1", "web")));
+        assertEquals(Optional.of(new Told(owner(vpc), WorkloadGroups.of(ACCOUNT, List.of("sg-1")))),
+                resources.vpcOfContainer("container", labels));
         assertEquals(Optional.empty(), resources.vpcOfContainer("container", ContainerStorageHelper
                 .resourceIdentityLabels("rds", instance.getInstanceId(), ACCOUNT, REGION)));
         assertEquals(Optional.empty(), resources.vpcOfContainer("container", Map.of()));

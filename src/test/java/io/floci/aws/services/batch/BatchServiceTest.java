@@ -201,7 +201,7 @@ class BatchServiceTest {
                 """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         assertNotNull(waitForJobStatus(service, jobId, "SUCCEEDED"));
-        verify(runner).run(any(BatchJob.class), eq(1), eq(JobSubnet.in("subnet-a")));
+        verify(runner).run(any(BatchJob.class), eq(1), eq(JobSubnet.in("subnet-a", List.of("sg-1"))));
     }
 
     // Catches: a retry after the queue was deleted taken for a job in no VPC, which every VPC's listeners admit.
@@ -235,7 +235,7 @@ class BatchServiceTest {
                 """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         assertNotNull(waitForJobStatus(service, jobId, "SUCCEEDED"));
-        verify(runner).run(any(BatchJob.class), eq(1), eq(JobSubnet.in("subnet-a")));
+        verify(runner).run(any(BatchJob.class), eq(1), eq(JobSubnet.in("subnet-a", List.of("sg-1"))));
         verify(runner).run(any(BatchJob.class), eq(2), eq(JobSubnet.UNKNOWN));
     }
 

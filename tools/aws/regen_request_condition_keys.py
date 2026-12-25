@@ -291,6 +291,7 @@ import fetch_kms_conditions
 import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
 import fetch_lambda_permissions
+import fetch_lambda_vpc_conditions
 import fetch_mwaa_airflow_access
 import fetch_ram_conditions
 import fetch_rds_conditions
@@ -480,7 +481,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                {"model": "lambda", "source": REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json",
                 "fetcher": fetch_lambda_function_url_permissions},
                {"model": "lambda", "source": REPO_ROOT / "tools/aws/sources/lambda-permissions.json",
-                "fetcher": fetch_lambda_permissions}],
+                "fetcher": fetch_lambda_permissions},
+               {"model": "lambda", "source": REPO_ROOT / "tools/aws/sources/lambda-vpc-condition-keys.json",
+                "fetcher": fetch_lambda_vpc_conditions}],
     "route53": [{"model": "route53", "source": REPO_ROOT / "tools/aws/sources/route53-condition-keys.json",
                  "fetcher": fetch_route53_conditions}],
     "sts": [{"model": "sts", "source": REPO_ROOT / "tools/aws/sources/sts-source-identity.json",
@@ -698,6 +701,7 @@ def vendored_service(namespace: str) -> dict:
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, present, operation_values, forms, headers, api_values, associated = {}, {}, {}, {}, {}, {}, {}
     described: dict[str, str] = {}
+    vpc_of: dict[str, dict] = {}
     clients: dict[str, set[str]] = {}
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
@@ -714,7 +718,8 @@ def vendored_service(namespace: str) -> dict:
                            "since": since, "values": values, "resources": resources, "paths": paths,
                            "qualifiers": qualifiers, "present": present, "operationValues": operation_values,
                            "forms": forms, "headers": headers, "apiValues": api_values, "associated": associated,
-                           "described": described, "clients": clients, "byClient": by_client}, granted["model"])
+                           "described": described, "clients": clients, "byClient": by_client,
+                           "vpcOf": vpc_of}, granted["model"])
     for key, pages in sorted(given_by.items()):
         if len(pages) > 1 and not from_members[key]:
             raise ValueError(f"{key} is given by two vendored pages ({', '.join(pages)}), not each reading it from "
@@ -725,7 +730,8 @@ def vendored_service(namespace: str) -> dict:
             "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
             "present": present, "operationValues": operation_values, "forms": forms, "headers": headers,
             "apiValues": api_values, "associated": associated, "described": described,
-            "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client}
+            "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client,
+            "vpcOf": vpc_of}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -803,6 +809,14 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if entry.get("same"):
             readings["same"][entry["key"]] = frozenset(entry["operations"])
             continue
+        if "vpcOf" in entry:
+            # A key the page gives as the VPC of the subnets a request names, and as the stored function's VPC where the
+            # request names no VPC configuration, on the operations the page's tip names (`stored`).
+            readings["vpcOf"][entry["key"]] = {"subnets": entry["vpcOf"]["subnets"],
+                                               "absent": entry["vpcOf"]["absent"],
+                                               "stored": frozenset(entry["vpcOf"]["stored"])}
+            operations[entry["key"]] = frozenset(entry["operations"])
+            continue
         if "present" in entry:
             readings["present"][entry["key"]] = {"member": entry["present"],
                                                  "operations": frozenset(entry["operations"])}
@@ -869,7 +883,7 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
-              "described": {}, "clients": {}, "byClient": {}}
+              "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}}
 # Account's key names the target Region, while its API member is RegionName.
 # Preserve this supported mapping alongside the generic same-name resolver.
 SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
@@ -1009,7 +1023,7 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     some operation of that client as the action (`client_actions`), and one a page gives as what a resource is
     associated with (`associated`) where the action lists it."""
     service = SERVICES.get(namespace, NO_SERVICE)
-    read = set(service["request"]) | set(service["stored"])
+    read = set(service["request"]) | set(service["stored"]) | set(service["vpcOf"])
     vendored = service.get("vendored", frozenset())
     resource_keys = _resource_keys([reference])
     types = {entry["Name"].lower(): set(entry.get("Types") or ()) for entry in reference.get("ConditionKeys", [])
@@ -3299,6 +3313,41 @@ def present_members(actions: dict[str, list[str]], data: Path) -> dict[str, dict
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
+def vpc_of_members(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str, dict]]:
+    """For each action, the keys a vendored page gives the VPC of the subnets its request names (`vpcOf`): the member
+    of the request holding them, `VpcConfig.SubnetIds`, which botocore must model as a list of strings, and the member
+    whose absence means the request names no VPC configuration, `VpcConfig`. Where that member is absent and the page
+    names the action among those that read the stored function (`stored`), the key is the function's stored VPC. The
+    reader gives the key the VPC of the subnets in the request, none when that member is present with no subnet, and
+    the stored VPC otherwise."""
+    found: dict[str, dict[str, dict]] = {}
+    for action, keys in actions.items():
+        namespace, operation = action.split(":", 1)
+        service = SERVICES.get(namespace, NO_SERVICE)
+        for key in keys:
+            given = service["vpcOf"].get(key)
+            if given is None or operation not in service["operations"].get(key, ()):
+                continue
+            model = _model(data, service["models"][key])
+            shapes = model["shapes"]
+            request = model["operations"].get(operation, {}).get("input", {}).get("shape")
+            if request is None:
+                continue
+            members = shapes.get(request, {}).get("members", {})
+            config, _, subnets = given["subnets"].partition(".")
+            if config not in members or subnets != "SubnetIds":
+                raise ValueError(f"{action} takes {key} from {given['subnets']}, which botocore does not model")
+            config_shape = shapes[members[config]["shape"]]
+            subnet_list = shapes.get(config_shape.get("members", {}).get(subnets, {}).get("shape"), {})
+            if subnet_list.get("type") != "list" or shapes[subnet_list["member"]["shape"]].get("type") != "string":
+                raise ValueError(f"{action} takes {key} from {given['subnets']}, which is not a list of strings")
+            if given["absent"] not in members:
+                raise ValueError(f"{action} takes {key} from {given['absent']}, which its request does not carry")
+            found.setdefault(action, {})[key] = {"subnets": given["subnets"], "absent": given["absent"],
+                                                 "stored": operation in given["stored"]}
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
 def held_keys(namespace: str, data: Path) -> dict[str, dict[str, list[dict]]]:
     """For each action the operations of a vendored table's `Resource/` rows are authorized as (UpdateStage,
     `apigateway:PATCH`), each key on what the resource has before the call ("Filters access by access log destination of
@@ -3591,8 +3640,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             member = named_member(action, key, models, listed((key_types or {}).get(key)))
             found = (member[0], [member[1]]) if member is not None else shaped_members(action, key, models) \
                 or resource_member_paths(action, key, models)
-            if found is None and (key in service["request"] or key in service["stored"]):
-                # A key a page gives for other operations, which this request names no member of, is not read here.
+            if found is None and (key in service["request"] or key in service["stored"] or key in service["vpcOf"]):
+                # A key a page gives for other operations, which this request names no member of, is not read here;
+                # nor is a key a page gives as the VPC of a member (`vpcOf`), read by vpc_of_members.
                 continue
             if found is None:
                 raise ValueError(f"{action} takes {key}, but its request names no one member "
@@ -3744,6 +3794,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
                                                                                  NO_SERVICE)["same"])))},
             "presentMembers": present_members(actions, data),
+            "vpcOf": vpc_of_members(actions, data),
             "associatedKeys": {action: dict(sorted(keys.items())) for action, keys in sorted(associated.items())},
             "recordKeys": dict(sorted({**record_keys(actions, data),
                                        **{action: keys for namespace in available_sources()

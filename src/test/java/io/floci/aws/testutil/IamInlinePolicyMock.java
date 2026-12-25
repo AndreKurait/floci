@@ -4,10 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.IamService.StoredInlinePolicyChange;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -103,6 +105,12 @@ public final class IamInlinePolicyMock {
                     document -> iam.restoreGroupPolicy(principal, name, document)).rollback().run();
             default -> throw new IllegalArgumentException(kind);
         }
+    }
+
+    /** Runs the changes a provisioner makes to a role as one step, which a plain mock would skip. */
+    public static void runVerifiedRoleChanges(IamService iam) {
+        lenient().when(iam.withVerifiedRole(any(), any(), any())).thenAnswer(call ->
+                call.<Function<IamRole, Object>>getArgument(2).apply(iam.getRole(call.getArgument(0))));
     }
 
     private static String userDocument(IamService iam, String principal, String name) {

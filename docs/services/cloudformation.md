@@ -400,15 +400,16 @@ When a later resource fails an update of an `AWS::IAM::Role`, the rollback also 
 policy the update attached is detached, and one it detached is attached again. A policy that was
 attached outside the stack before the update stays, also when the update declared it. If a policy
 to put back was deleted and recreated under the same ARN in the meantime, the rollback does not give
-the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when an inline
-policy, the trust policy or the boundary that the update changed was changed again afterwards: the
-later change stays. An edit to anything the update did not change also stays, and does not fail the
-rollback.
+the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when a policy
+the update attached was recreated under the same ARN and attached again, or when an inline policy, the
+trust policy or the boundary that the update changed was changed again afterwards: the later change
+stays. An edit to anything the update did not change also stays, and does not fail the rollback.
 
-What the update added comes off first. Then the boundary, the trust policy, the tags and the policies
-the role had return, in this order and each only if the step before worked, so no old policy returns to
-a role whose boundary is missing. After an `UPDATE_ROLLBACK_FAILED`, `ContinueUpdateRollback` does what
-is left.
+What the update added comes off first. While a managed policy the update attached, or one recreated
+under its ARN, is still attached, the boundary the update set stays and nothing the role had returns.
+Then the boundary, the trust policy, the tags and the policies the role had return, in this order and
+each only if the step before worked, so no old policy returns to a role whose boundary is missing.
+After an `UPDATE_ROLLBACK_FAILED`, `ContinueUpdateRollback` does what is left once the cause is gone.
 
 ## IAM user update rollback
 

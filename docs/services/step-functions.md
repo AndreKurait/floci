@@ -1108,8 +1108,8 @@ for an `IfMatch`, as each header would need on a direct request.
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
-table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
-`dynamodb:EnclosingOperation` for a transaction's items. An S3 put's policies see the keys a direct `PutObject`
+table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and for a transaction's
+items the keys [DynamoDB's page](dynamodb.md#iam-transaction-and-statement-keys) describes. An S3 put's policies see the keys a direct `PutObject`
 gives its headers (`s3:x-amz-acl`, `s3:x-amz-server-side-encryption`, the tag and Object Lock keys).
 Every task here also sees the keys its resource gives a direct request, as the messaging tasks do: a table's
 tags as `aws:ResourceTag/<key>`, and a bucket's as `aws:ResourceTag/<key>` and `s3:BucketTag/<key>` while attribute-based access control is enabled on the

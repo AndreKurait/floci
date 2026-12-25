@@ -187,9 +187,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Set<String> previousInlineNames = CfnTrackedSets.read(r, INLINE_NAMES_ATTR);
         Set<String> previousManagedArns = CfnTrackedSets.read(r, MANAGED_ARNS_ATTR);
 
+        String roleId = role.getRoleId();
         Set<String> originalPolicyArns = new HashSet<>(role.getAttachedPolicyArns());
         List<String> canonicalPolicyArns = new ArrayList<>();
         LinkedHashSet<String> attachedByThisAttempt = new LinkedHashSet<>();
+        ObjectNode attachedPolicyIds = MAPPER.createObjectNode();
         Map<String, Runnable> detachedByThisAttempt = new LinkedHashMap<>();
         // What the inline policies looked like before this attempt, so a partial write can be put
         // back. On an update that adopts an existing role these are the values to restore; for a
@@ -241,11 +243,16 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iam.canonicalPolicyArn(policyArn);
-                iam.attachRolePolicy(resolvedRoleName, canonicalArn);
+                iam.withVerifiedRole(resolvedRoleName, roleId, current -> {
+                    boolean alreadyAttached = current.getAttachedPolicyArns().contains(canonicalArn);
+                    iam.attachRolePolicy(resolvedRoleName, canonicalArn);
+                    if (!alreadyAttached && !originalPolicyArns.contains(canonicalArn)) {
+                        attachedByThisAttempt.add(canonicalArn);
+                        IamUpdateUndo.putPolicyIds(attachedPolicyIds, iam, List.of(canonicalArn), null);
+                    }
+                    return current;
+                });
                 canonicalPolicyArns.add(canonicalArn);
-                if (!originalPolicyArns.contains(canonicalArn)) {
-                    attachedByThisAttempt.add(canonicalArn);
-                }
             }
 
             // Inline policies run inside the same protected block: a failure here used to leave
@@ -445,7 +452,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 boolean boundaryLeft = boundaryChangedByThisAttempt
                         && !(boundaryToRestore == null ? capBack : boundaryBack);
                 recordChanges(r, inlineChanges,
-                        IamUpdateUndo.union(attachedByThisAttempt, detachedByThisAttempt.keySet()),
+                        IamUpdateUndo.union(attachedByThisAttempt, detachedByThisAttempt.keySet()), attachedPolicyIds,
                         trustBack ? null : changedTrust, boundaryLeft, permissionsBoundary);
             }
             throw failure;
@@ -453,7 +460,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
         if (!createdRole) {
             recordChanges(r, inlineChanges, IamUpdateUndo.union(attachedByThisAttempt, detachedByThisAttempt.keySet()),
-                    changedTrust, boundaryChangedByThisAttempt, permissionsBoundary);
+                    attachedPolicyIds, changedTrust, boundaryChangedByThisAttempt, permissionsBoundary);
         }
 
         // What the next execution compares its template against.
@@ -487,8 +494,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
      * from a later write. A snapshot a skipped rollback left keeps the changes it already lists.
      */
     private void recordChanges(StackResource resource, Map<String, String> inline, Collection<String> changedArns,
-                               String changedTrust, boolean boundaryChanged, String boundary) {
+                               ObjectNode attachedPolicyIds, String changedTrust, boolean boundaryChanged,
+                               String boundary) {
         ObjectNode snapshot = readSnapshot(resource);
+        // Apart from the IDs from before the update, as it can attach the policy that was the boundary.
+        snapshot.withObject("/attachedPolicyIds").setAll(attachedPolicyIds);
         ObjectNode changes = snapshot.withObject("/changes");
         ObjectNode inlineChanges = changes.withObject("/inline");
         inline.forEach((name, document) -> inlineChanges.put(name, document));
@@ -649,7 +659,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Set<String> liveArns = Set.copyOf(role.getAttachedPolicyArns());
 
         boolean removalsDone = takeOffInlinePolicies(undo, resource, snapshot, role);
-        removalsDone &= undo.removeAdded("managed", liveArns, policyArn -> iam.detachRolePolicy(roleName, policyArn));
+        removalsDone &= undo.removeAdded("managed", liveArns, policyArn -> {
+            undo.requireSamePolicy(snapshot.path("attachedPolicyIds"), policyArn, "detach it from");
+            iam.detachRolePolicy(roleName, policyArn);
+        });
         // A tag the update added is part of what it added: under ABAC a leftover one grants.
         removalsDone &= undo.attempt("take the tags of the update off the tags",
                 () -> CfnRollback.untagDropped(CfnRollback.snapshotTagKeys(snapshot),
