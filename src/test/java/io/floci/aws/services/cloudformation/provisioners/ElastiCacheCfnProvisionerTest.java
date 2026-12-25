@@ -1061,7 +1061,7 @@ class ElastiCacheCfnProvisionerTest {
                 "on ~* +@all", "redis", "active", Instant.now());
         user.setArn("arn:aws:elasticache:us-east-1:000000000000:user:app");
         when(cache.createUser(eq("app"), eq("app"), eq(AuthMode.PASSWORD), eq(List.of("pw-0123456789abcd")),
-                eq("on ~* +@all"), eq("redis"))).thenReturn(user);
+                eq("on ~* +@all"), eq("redis"), eq(Map.of()))).thenReturn(user);
         StackResource r = resource("AWS::ElastiCache::User", "AppUser");
 
         provisioner.provision(r, props("""
@@ -1078,7 +1078,8 @@ class ElastiCacheCfnProvisionerTest {
     void userWithNoPasswordRequiredUsesNoAuth() throws Exception {
         ElastiCacheUser user = new ElastiCacheUser("d", "default", AuthMode.NO_AUTH, List.of(), "off -@all",
                 "redis", "active", Instant.now());
-        when(cache.createUser(eq("d"), eq("default"), eq(AuthMode.NO_AUTH), any(), eq("off -@all"), eq("redis")))
+        when(cache.createUser(eq("d"), eq("default"), eq(AuthMode.NO_AUTH), any(), eq("off -@all"), eq("redis"),
+                eq(Map.of())))
                 .thenReturn(user);
         StackResource r = resource("AWS::ElastiCache::User", "Default");
 
@@ -1096,7 +1097,7 @@ class ElastiCacheCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(r, props("{\"Engine\":\"redis\"}"), ctx(null)));
         assertThrows(AwsException.class, () -> provisioner.provision(r, props("{\"UserId\":\"u\",\"UserName\":\"u\"}"), ctx(null)));
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1107,7 +1108,7 @@ class ElastiCacheCfnProvisionerTest {
                  "AuthenticationMode":{"Type":"password"}}
                 """), ctx(null)));
         assertEquals("InvalidParameterValue", ex.getErrorCode());
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1118,7 +1119,7 @@ class ElastiCacheCfnProvisionerTest {
                  "AuthenticationMode":{"Type":"no-password-required","Passwords":["pw"]}}
                 """), ctx(null)));
         assertEquals("InvalidParameterCombination", ex.getErrorCode());
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1129,7 +1130,7 @@ class ElastiCacheCfnProvisionerTest {
                  "AuthenticationMode":{"Type":"iam","Passwords":["pw"]}}
                 """), ctx(null)));
         assertEquals("InvalidParameterCombination", ex.getErrorCode());
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1139,7 +1140,7 @@ class ElastiCacheCfnProvisionerTest {
                 {"UserId":"u","UserName":"u","Engine":"redis","NoPasswordRequired":"yes"}
                 """), ctx(null)));
         assertEquals("ValidationException", ex.getErrorCode());
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1149,7 +1150,7 @@ class ElastiCacheCfnProvisionerTest {
                 {"UserId":"u","UserName":"u","Engine":"redis","NoPasswordRequired":true,"Passwords":["pw"]}
                 """), ctx(null)));
         assertEquals("InvalidParameterCombination", ex.getErrorCode());
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1160,7 +1161,7 @@ class ElastiCacheCfnProvisionerTest {
                  "AuthenticationMode":{"Type":"password","Passwords":["pw"]}}
                 """), ctx(null)));
         assertEquals("InvalidParameterCombination", ex.getErrorCode());
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1171,7 +1172,7 @@ class ElastiCacheCfnProvisionerTest {
                  "AuthenticationMode":{"Type":"bogus"}}
                 """), ctx(null)));
         assertEquals("InvalidParameterValue", ex.getErrorCode());
-        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any());
+        verify(cache, never()).createUser(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1181,7 +1182,7 @@ class ElastiCacheCfnProvisionerTest {
                 {"UserGroupId":"team","Engine":"valkey"}
                 """), ctx(null)));
         assertEquals("ValidationException", ex.getErrorCode());
-        verify(cache, never()).createUserGroup(any(), any(), any(), any());
+        verify(cache, never()).createUserGroup(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1190,7 +1191,7 @@ class ElastiCacheCfnProvisionerTest {
         group.setUserGroupId("team");
         group.setArn("arn:aws:elasticache:us-east-1:000000000000:usergroup:team");
         group.setStatus("active");
-        when(cache.createUserGroup("team", "redis", List.of("d", "app"), "us-east-1")).thenReturn(group);
+        when(cache.createUserGroup("team", "redis", List.of("d", "app"), "us-east-1", Map.of())).thenReturn(group);
         StackResource r = resource("AWS::ElastiCache::UserGroup", "Group");
 
         provisioner.provision(r, props("""
@@ -1217,7 +1218,7 @@ class ElastiCacheCfnProvisionerTest {
                 {"UserGroupId":"team","Engine":"redis","UserIds":["d","new"]}
                 """), ctx("team"));
 
-        verify(cache, never()).createUserGroup(any(), any(), any(), any());
+        verify(cache, never()).createUserGroup(any(), any(), any(), any(), any());
         verify(cache).setUserGroupMembers(eq("team"), eq(List.of("d", "new")), eq("redis"));
     }
 
@@ -1253,7 +1254,7 @@ class ElastiCacheCfnProvisionerTest {
         provisioner.provision(r, props("{\"UserGroupId\":\"team\",\"Engine\":\"valkey\",\"UserIds\":[]}"), ctx("team"));
 
         verify(cache).setUserGroupMembers("team", List.of(), "valkey");
-        verify(cache, never()).createUserGroup(any(), any(), any(), any());
+        verify(cache, never()).createUserGroup(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1270,7 +1271,7 @@ class ElastiCacheCfnProvisionerTest {
         provisioner.provision(r, props("{\"UserGroupId\":\"MyUsers\",\"Engine\":\"redis\",\"UserIds\":[]}"),
                 ctx("myusers"));
 
-        verify(cache, never()).createUserGroup(any(), any(), any(), any());
+        verify(cache, never()).createUserGroup(any(), any(), any(), any(), any());
         verify(cache).setUserGroupMembers("myusers", List.of(), "redis");
         assertEquals("myusers", r.getPhysicalId());
     }
@@ -1486,7 +1487,7 @@ class ElastiCacheCfnProvisionerTest {
         created.setUserGroupId("new-team");
         created.setArn("arn");
         created.setStatus("active");
-        when(cache.createUserGroup("new-team", "redis", List.of(), "us-east-1")).thenReturn(created);
+        when(cache.createUserGroup("new-team", "redis", List.of(), "us-east-1", Map.of())).thenReturn(created);
         StackResource r = resource("AWS::ElastiCache::UserGroup", "Group");
         r.setPhysicalId("old-team");
 

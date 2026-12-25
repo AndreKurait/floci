@@ -153,6 +153,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        boolean retagged = MovedTags.restore(resource, this::tagCalls);
         if (REPLICATION_GROUP.equals(resource.getResourceType())) {
             String rawSnapshot = resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
             if (rawSnapshot != null) {
@@ -212,7 +213,13 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-        return ReplacementCleanup.rollback(resource, this::delete);
+        return ReplacementCleanup.rollback(resource, this::delete) || retagged;
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> elastiCacheService.storedTags(arn),
+                keys -> elastiCacheService.removeTagsFromResource(arn, keys, region),
+                tags -> elastiCacheService.addTagsToResource(arn, tags, region));
     }
 
     private void provisionCacheCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -262,6 +269,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 cluster = createCluster(id, engine, port, props, ctx);
             } else {
                 warnIgnoredClusterChanges(id, cluster, props, ctx);
+                MovedTags.move(r, props, ctx, cluster.getArn(), this::tagCalls);
             }
         } else {
             requireDisplacedSnapshot(r, ctx);
@@ -442,6 +450,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             } else {
                 warnIgnoredReplicationGroupChanges(id, group, description, props, ctx);
                 group = updateReplicationGroupSettings(r, group, props, ctx);
+                MovedTags.move(r, props, ctx, group.getArn(), this::tagCalls);
             }
         } else {
             requireDisplacedSnapshot(r, ctx);
@@ -772,9 +781,6 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         }
         String accessString = ctx.resolveOptional(props, "AccessString");
         UserAuthentication auth = resolveAuthentication(props, ctx);
-        if (!ctx.resolveTags(props, "Tags").isEmpty()) {
-            LOG.warnv("ElastiCache user {0}: Tags are ignored, the emulator does not tag users", userId);
-        }
 
         // UserName is create-only; the engine refuses its change under the same UserId.
         NamedChange change = ctx.changes(USER, props, userId, r.getLogicalId(), 0, false,
@@ -806,10 +812,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     authenticates ? auth.passwords() : null,
                     ctx.leaves(USER, props, "AccessString") ? null : accessString, null,
                     ctx.leaves(USER, props, "Engine") ? null : engine);
+            MovedTags.move(r, props, ctx, user.getArn(), this::tagCalls);
         } else {
             AuthMode mode = auth != null ? auth.mode() : AuthMode.NO_AUTH;
             user = elastiCacheService.createUser(userId, userName, mode,
-                    auth != null ? auth.passwords() : List.of(), accessString, engine);
+                    auth != null ? auth.passwords() : List.of(), accessString, engine,
+                    ctx.resolveTags(props, "Tags"));
         }
         r.setPhysicalId(user.getUserId());
         r.getAttributes().put("Arn", user.getArn());
@@ -830,9 +838,6 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         List<String> userIds = ctx.resolveStringList(props, "UserIds").stream()
                 .map(id -> StoredNames.elastiCache(elastiCacheService, ElastiCacheResourceType.USER,
                         id, ctx.engine())).toList();
-        if (!ctx.resolveTags(props, "Tags").isEmpty()) {
-            LOG.warnv("ElastiCache user group {0}: Tags are ignored, the emulator does not tag user groups", groupId);
-        }
 
         // The service stores the id in lowercase, so the prior physical id only matches in that form.
         NamedChange change = ctx.changes(USER_GROUP, props, groupId, r.getLogicalId(), 0, true,
@@ -854,8 +859,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             group = elastiCacheService.setUserGroupMembers(groupId,
                     ctx.leaves(USER_GROUP, props, "UserIds") ? List.copyOf(existing.getUserIds()) : userIds,
                     ctx.leaves(USER_GROUP, props, "Engine") ? existing.getEngine() : engine);
+            MovedTags.move(r, props, ctx, group.getArn(), this::tagCalls);
         } else {
-            group = elastiCacheService.createUserGroup(groupId, engine, userIds, ctx.region());
+            group = elastiCacheService.createUserGroup(groupId, engine, userIds, ctx.region(),
+                    ctx.resolveTags(props, "Tags"));
         }
         r.setPhysicalId(group.getUserGroupId());
         r.getAttributes().put("Arn", group.getArn());
