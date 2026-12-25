@@ -13,7 +13,6 @@ import io.floci.aws.services.ecs.EcsTaskMetadataV3Controller;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
-import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
@@ -160,7 +159,7 @@ public class EcsTaskRoleCredentialsServer {
                 bindAddresses::membershipSource, retryTimer);
         this.proxied = new NetworkListeners(vertx, "ECS task-role credentials server for its proxies", addresses,
                 bindAddresses::membershipSource, retryTimer,
-                () -> vertx.createHttpServer(new HttpServerOptions().setUseProxyProtocol(true)));
+                () -> vertx.createHttpServer(NetworkListeners.http11().setUseProxyProtocol(true)));
     }
 
     /**

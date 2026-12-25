@@ -6,6 +6,7 @@ import io.vertx.core.Handler;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -46,7 +47,7 @@ class NetworkListenersTest {
         HttpServer busy = server();
         HttpServer waiting = server();
         HttpServer current = server();
-        when(vertx.createHttpServer()).thenReturn(first, busy, waiting, current);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(first, busy, waiting, current);
         when(busy.listen(PORT, ADDRESS)).thenReturn(Future.failedFuture(new BindException("busy")));
         AtomicReference<Handler<Long>> timer = new AtomicReference<>();
         when(vertx.setTimer(eq(10L), any())).thenAnswer(call -> {
@@ -80,7 +81,7 @@ class NetworkListenersTest {
         HttpServer current = server();
         Promise<Void> closing = Promise.promise();
         when(first.close()).thenReturn(closing.future());
-        when(vertx.createHttpServer()).thenReturn(first, current);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(first, current);
         listeners.start(mock(Router.class), PORT).get(1, TimeUnit.SECONDS);
 
         addresses.set(List.of());
@@ -108,7 +109,7 @@ class NetworkListenersTest {
         HttpServer again = server();
         Promise<HttpServer> bind = Promise.promise();
         when(opening.listen(PORT, ADDRESS)).thenReturn(bind.future());
-        when(vertx.createHttpServer()).thenReturn(opening, again);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(opening, again);
         listeners.start(mock(Router.class), PORT);
 
         CompletableFuture<Void> listening = listeners.listeningOn(ADDRESS);
@@ -129,7 +130,7 @@ class NetworkListenersTest {
         HttpServer busy = server();
         HttpServer open = server();
         when(busy.listen(PORT, OTHER)).thenReturn(Future.failedFuture(new BindException("busy")));
-        when(vertx.createHttpServer()).thenReturn(busy, open);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(busy, open);
         addresses.set(List.of());
         listeners.start(mock(Router.class), PORT).get(1, TimeUnit.SECONDS);
         addresses.set(List.of(OTHER, ADDRESS));
@@ -145,7 +146,7 @@ class NetworkListenersTest {
     void aWildcardIsListeningOnEveryAddress() throws Exception {
         HttpServer everywhere = server();
         when(everywhere.listen(PORT, "0.0.0.0")).thenReturn(Future.succeededFuture(everywhere));
-        when(vertx.createHttpServer()).thenReturn(everywhere);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(everywhere);
         addresses.set(List.of("0.0.0.0"));
         listeners.start(mock(Router.class), PORT).get(1, TimeUnit.SECONDS);
 
@@ -157,7 +158,7 @@ class NetworkListenersTest {
     @Test
     void anAddressTheServerIsNotToListenOnIsRefusedAndSoIsEveryOneBeforeItStarts() throws Exception {
         HttpServer elsewhere = server();
-        when(vertx.createHttpServer()).thenReturn(elsewhere);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(elsewhere);
         assertNotListening("test is not listening", ADDRESS);
         listeners.start(mock(Router.class), PORT).get(1, TimeUnit.SECONDS);
 
@@ -174,7 +175,7 @@ class NetworkListenersTest {
         HttpServer waiting = server();
         Promise<Void> closing = Promise.promise();
         when(first.close()).thenReturn(closing.future());
-        when(vertx.createHttpServer()).thenReturn(first, waiting);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(first, waiting);
         listeners.start(mock(Router.class), PORT).get(1, TimeUnit.SECONDS);
         addresses.set(List.of());
         listeners.sync().get(1, TimeUnit.SECONDS);

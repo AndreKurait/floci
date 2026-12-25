@@ -5,6 +5,7 @@ import io.floci.aws.core.common.HttpServerListener;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.ext.web.Router;
 import org.jboss.logging.Logger;
 
@@ -77,7 +78,15 @@ public final class NetworkListeners {
      */
     public NetworkListeners(Vertx vertx, String name, Supplier<List<String>> addresses,
                             Supplier<CurrentContainerNetworkResolver> membershipSource, RetryTimer retryTimer) {
-        this(vertx, name, addresses, membershipSource, retryTimer, () -> vertx.createHttpServer());
+        this(vertx, name, addresses, membershipSource, retryTimer, () -> vertx.createHttpServer(http11()));
+    }
+
+    /**
+     * Options for HTTP/1.1 only, as AWS's endpoints speak it: over a connection upgraded to HTTP/2 a client can miss
+     * the end of a body.
+     */
+    public static HttpServerOptions http11() {
+        return new HttpServerOptions().setHttp2ClearTextEnabled(false);
     }
 
     /** {@code createServer} makes each listener's server, which neither has a handler yet nor listens. */
