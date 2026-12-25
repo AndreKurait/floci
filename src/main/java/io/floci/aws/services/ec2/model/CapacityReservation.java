@@ -34,6 +34,11 @@ public class CapacityReservation {
     private String tenancy = "default";
     private int totalInstanceCount;
     private int availableInstanceCount;
+    /**
+     * The launches that it was made for although they did not name it. AWS does not count them. Floci does when it promises
+     * the memory of its machine.
+     */
+    private int unnamedLaunches;
     private boolean ebsOptimized;
     private boolean ephemeralStorage;
     private String state = "active";
@@ -72,6 +77,7 @@ public class CapacityReservation {
         tenancy = other.tenancy;
         totalInstanceCount = other.totalInstanceCount;
         availableInstanceCount = other.availableInstanceCount;
+        unnamedLaunches = other.unnamedLaunches;
         ebsOptimized = other.ebsOptimized;
         ephemeralStorage = other.ephemeralStorage;
         state = other.state;
@@ -128,6 +134,12 @@ public class CapacityReservation {
 
     public int getAvailableInstanceCount() { return availableInstanceCount; }
     public void setAvailableInstanceCount(int availableInstanceCount) { this.availableInstanceCount = availableInstanceCount; }
+
+    public int getUnnamedLaunches() { return unnamedLaunches; }
+    public void setUnnamedLaunches(int unnamedLaunches) { this.unnamedLaunches = unnamedLaunches; }
+
+    /** The places that no launch has used yet, with a name or without. */
+    public int unusedPlaces() { return Math.max(0, availableInstanceCount - unnamedLaunches); }
 
     public boolean isEbsOptimized() { return ebsOptimized; }
     public void setEbsOptimized(boolean ebsOptimized) { this.ebsOptimized = ebsOptimized; }
