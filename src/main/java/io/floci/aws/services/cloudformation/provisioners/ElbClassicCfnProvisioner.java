@@ -20,12 +20,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** CloudFormation lifecycle for a Classic load balancer, through the Classic service. */
 @ApplicationScoped
 public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::ElasticLoadBalancing::LoadBalancer";
+    /** The properties that ModifyLoadBalancerAttributes takes. */
+    private static final List<String> ATTRIBUTES = List.of("AccessLoggingPolicy", "ConnectionDrainingPolicy",
+            "ConnectionSettings", "CrossZone");
     private static final String ATTACH_SUBNETS = "elasticloadbalancing:AttachLoadBalancerToSubnets";
     private static final String APPLY_GROUPS = "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer";
     private static final String SNAPSHOT = "__FlociClassicLoadBalancerUpdateSnapshot";
@@ -92,8 +96,11 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                     () -> service.deleteLoadBalancer(ctx.region(), physicalName),
                     () -> restore(resource),
                     () -> {
-                        apply(physicalName, props, listeners, ctx, created);
-                        ElbClassicCfnPolicies.apply(service, ctx.region(), physicalName, policies, resource);
+                        apply(physicalName, props, listeners, ctx, created,
+                                property -> !created && ctx.leaves(TYPE, properties, property));
+                        if (created || !ctx.leaves(TYPE, properties, "Listeners", "Policies")) {
+                            ElbClassicCfnPolicies.apply(service, ctx.region(), physicalName, policies, resource);
+                        }
                         service.startNodes(ctx.region(), physicalName);
                         attributes(resource, service.requireLoadBalancer(ctx.region(), physicalName));
                     });
@@ -150,13 +157,16 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         return result;
     }
 
+    /** Each setting has an action of its own, so one that the update leaves ({@code left}) is not written. */
     private void apply(String name, JsonNode props, List<ClassicListener> listeners,
-                       ProvisionContext ctx, boolean created) {
+                       ProvisionContext ctx, boolean created, Predicate<String> left) {
         String region = ctx.region();
         Set<String> dropped = ctx.droppedProperties(props);
         if (!created) {
-            reconcileListeners(region, name, listeners);
-            if (props.hasNonNull("Subnets")) {
+            if (!left.test("Listeners")) {
+                reconcileListeners(region, name, listeners);
+            }
+            if (props.hasNonNull("Subnets") && !left.test("Subnets")) {
                 List<String> wanted = ctx.resolveStringList(props, "Subnets");
                 List<String> current = List.copyOf(service.requireLoadBalancer(region, name).getSubnets());
                 List<String> added = difference(wanted, current);
@@ -167,7 +177,7 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                 if (!removed.isEmpty()) {
                     service.detachFromSubnets(region, name, removed);
                 }
-            } else if (props.hasNonNull("AvailabilityZones")) {
+            } else if (props.hasNonNull("AvailabilityZones") && !left.test("AvailabilityZones")) {
                 List<String> wanted = ctx.resolveStringList(props, "AvailabilityZones");
                 List<String> current = List.copyOf(service.requireLoadBalancer(region, name).getAvailabilityZones());
                 List<String> added = difference(wanted, current);
@@ -179,14 +189,14 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                     service.disableAvailabilityZones(region, name, removed);
                 }
             }
-            if (props.hasNonNull("SecurityGroups")) {
+            if (props.hasNonNull("SecurityGroups") && !left.test("SecurityGroups")) {
                 service.applySecurityGroups(region, name, ctx.resolveStringList(props, "SecurityGroups"));
             } else if (dropped.contains("SecurityGroups")) {
                 throw new AwsException("UnsupportedOperation",
                         "Removing Classic SecurityGroups from an existing template is not supported by Floci.", 400);
             }
         }
-        if (props.hasNonNull("HealthCheck")) {
+        if (props.hasNonNull("HealthCheck") && !left.test("HealthCheck")) {
             JsonNode value = props.path("HealthCheck");
             ClassicHealthCheck health = new ClassicHealthCheck();
             health.setTarget(required(value, "Target"));
@@ -200,18 +210,21 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         JsonNode draining = props.path("ConnectionDrainingPolicy");
         JsonNode connections = props.path("ConnectionSettings");
         ClassicLoadBalancerAttributes defaults = new ClassicLoadBalancerAttributes();
-        service.modifyLoadBalancerAttributes(region, name, new ElbClassicService.AttributeUpdate(
-                bool(props, "CrossZone", dropped.contains("CrossZone") ? false : null),
-                bool(logging, "Enabled", dropped.contains("AccessLoggingPolicy") ? false : null),
-                text(logging, "S3BucketName"), text(logging, "S3BucketPrefix"),
-                integer(logging, "EmitInterval", false),
-                bool(draining, "Enabled", dropped.contains("ConnectionDrainingPolicy") ? false : null),
-                draining.hasNonNull("Timeout") ? integer(draining, "Timeout", true)
-                        : dropped.contains("ConnectionDrainingPolicy") ? defaults.getConnectionDrainingTimeout() : null,
-                connections.hasNonNull("IdleTimeout") ? integer(connections, "IdleTimeout", true)
-                        : dropped.contains("ConnectionSettings") ? defaults.getIdleTimeout() : null,
-                Map.of()));
-        if (props.hasNonNull("Instances") || dropped.contains("Instances")) {
+        if (!ATTRIBUTES.stream().allMatch(left)) {
+            service.modifyLoadBalancerAttributes(region, name, new ElbClassicService.AttributeUpdate(
+                    bool(props, "CrossZone", dropped.contains("CrossZone") ? false : null),
+                    bool(logging, "Enabled", dropped.contains("AccessLoggingPolicy") ? false : null),
+                    text(logging, "S3BucketName"), text(logging, "S3BucketPrefix"),
+                    integer(logging, "EmitInterval", false),
+                    bool(draining, "Enabled", dropped.contains("ConnectionDrainingPolicy") ? false : null),
+                    draining.hasNonNull("Timeout") ? integer(draining, "Timeout", true)
+                            : dropped.contains("ConnectionDrainingPolicy") ? defaults.getConnectionDrainingTimeout()
+                            : null,
+                    connections.hasNonNull("IdleTimeout") ? integer(connections, "IdleTimeout", true)
+                            : dropped.contains("ConnectionSettings") ? defaults.getIdleTimeout() : null,
+                    Map.of()));
+        }
+        if (!left.test("Instances") && (props.hasNonNull("Instances") || dropped.contains("Instances"))) {
             List<String> wanted = ctx.resolveStringList(props, "Instances");
             List<String> current = List.copyOf(service.requireLoadBalancer(region, name).getInstanceIds());
             List<String> added = difference(wanted, current);
@@ -222,6 +235,9 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
             if (!removed.isEmpty()) {
                 service.deregisterInstances(region, name, removed);
             }
+        }
+        if (left.test("Tags")) {
+            return;
         }
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         List<String> stale = ProvisionContext.staleTagKeys(service.requireLoadBalancer(region, name).getTags(), tags);

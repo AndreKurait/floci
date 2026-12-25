@@ -113,7 +113,8 @@ class ElbClassicCfnProvisionerTest {
         doThrow(failure).when(service).modifyLoadBalancerAttributes(eq(REGION), eq("web"), any());
 
         assertSame(failure, assertThrows(AwsException.class,
-                () -> provisioner.provision(resource, properties(), context("web", properties()))));
+                () -> provisioner.provision(resource, properties(),
+                        context("web", properties().put("CrossZone", true)))));
 
         verify(service).restoreLoadBalancerConfiguration(eq(REGION), eq("web"), argThat(previous ->
                 previous.getHealthCheck().getTarget().equals(loadBalancer.getHealthCheck().getTarget())
@@ -131,7 +132,8 @@ class ElbClassicCfnProvisionerTest {
                 .when(service).restoreLoadBalancerConfiguration(eq(REGION), eq("web"), any());
 
         assertThrows(AwsException.class,
-                () -> provisioner.provision(resource, properties(), context("web", properties())));
+                () -> provisioner.provision(resource, properties(),
+                        context("web", properties().put("CrossZone", true))));
         resource.setStatus("UPDATE_FAILED");
         assertTrue(provisioner.requiresUpdateRecovery(resource));
         assertTrue(provisioner.rollbackUpdate(resource));

@@ -252,6 +252,19 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .read(json("network-firewall", firewall + "DescribeFirewall", "{'FirewallName':'{name}'}"),
                                 "\"DeleteProtection\":false")
                         .then("'first'", "'second'", "network-firewall:UpdateFirewallDescription"),
+                kept("AWS::ElasticLoadBalancing::LoadBalancer", """
+                        'LoadBalancerName':'kept','AvailabilityZones':['us-east-1a'],
+                        'Listeners':[{'LoadBalancerPort':'80','InstancePort':'80','Protocol':'HTTP'}],
+                        'ConnectionSettings':{'IdleTimeout':30},'HealthCheck':{'Target':'TCP:80','Interval':'30',
+                        'Timeout':'5','HealthyThreshold':'3','UnhealthyThreshold':'5'}""" + LIST)
+                        .tags("elasticloadbalancing:AddTags")
+                        .change(query("elasticloadbalancing", "ModifyLoadBalancerAttributes", "Version", "2012-06-01",
+                                "LoadBalancerName", "kept",
+                                "LoadBalancerAttributes.ConnectionSettings.IdleTimeout", "77"))
+                        .read(query("elasticloadbalancing", "DescribeLoadBalancerAttributes", "Version", "2012-06-01",
+                                "LoadBalancerName", "kept"), "<IdleTimeout>77</IdleTimeout>")
+                        .then("'HealthyThreshold':'3'", "'HealthyThreshold':'4'",
+                                "elasticloadbalancing:ConfigureHealthCheck"),
                 kept("AWS::GlobalAccelerator::Accelerator", "'Name':'{name}','Enabled':true" + LIST)
                         .tags("globalaccelerator:TagResource")
                         .change(json("globalaccelerator", "GlobalAccelerator_V20180706.UpdateAccelerator",
