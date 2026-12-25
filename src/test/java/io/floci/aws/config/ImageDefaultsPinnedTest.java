@@ -67,6 +67,7 @@ class ImageDefaultsPinnedTest {
     private static final Map<String, String> FLOATING_BY_DESIGN = Map.ofEntries(
             Map.entry("trinodb/trino:%s", "the tag is the Trino version the cluster asks for"),
             Map.entry("prestodb/presto:%s", "the tag is the Presto version the cluster asks for"),
+            Map.entry("gethue/hue:%s", "the tag is the Hue version of the cluster's EMR release"),
             Map.entry("apache/airflow:%s-%s", "the tag joins the Airflow and Python versions the environment names"),
             Map.entry("public.ecr.aws/emr-on-eks/flink/%s-flink:latest",
                     "AWS publishes one repository per EMR release label, the release comes from the request"),
