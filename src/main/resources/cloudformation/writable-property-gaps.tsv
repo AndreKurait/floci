@@ -155,8 +155,6 @@ AWS::Lambda::MicrovmImage	Hooks	accepted and ignored
 AWS::Lambda::MicrovmImage	KmsKeyIdentifier	accepted and ignored; local MicroVM image builds do not model KMS encryption
 AWS::Lambda::MicrovmImage	Logging	accepted and ignored
 AWS::Lambda::MicrovmImage	Resources	accepted and ignored
-AWS::Lambda::MicrovmImage	Tags	accepted and ignored
-AWS::Lambda::NetworkConnector	Tags	accepted and ignored
 AWS::Lambda::Version	FunctionScalingConfig	accepted and ignored
 AWS::Lightsail::Disk	AddOns	accepted and ignored: Floci has no EnableAddOn of Lightsail
 AWS::Lightsail::Disk	Location	its members are read-only

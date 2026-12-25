@@ -116,6 +116,7 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         if (!NETWORK_CONNECTOR.equals(resource.getResourceType())) {
             return false;
         }
+        MovedTags.restore(resource, this::tagCalls);
         // Spent only once the restore succeeded, so a restore that throws can be retried.
         String raw = resource.getAttributes().get(CfnRollback.NETWORK_CONNECTOR_UPDATE_SNAPSHOT_ATTR);
         if (raw == null) {
@@ -162,7 +163,12 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
                 ? microvmsService.updateImage(ctx.region(), name, baseImageArn, buildRoleArn,
                         codeArtifactUri, description)
                 : microvmsService.createImage(ctx.region(), ctx.accountId(), name, baseImageArn,
-                        buildRoleArn, codeArtifactUri, description);
+                        buildRoleArn, codeArtifactUri, description, null,
+                        LambdaMicrovmsService.RuntimeSettings.defaults(), ctx.resolveTags(props, "Tags"));
+        if (reused) {
+            // UpdateMicrovmImage takes no tags.
+            MovedTags.move(r, props, ctx, image.imageArn, this::tagCalls);
+        }
         settle(r, ctx, attributesBefore, reused, image.imageArn);
         r.getAttributes().put("ImageArn", image.imageArn);
         r.getAttributes().put("Arn", image.imageArn);
@@ -195,17 +201,28 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
             snapshotConnector(r, ctx);
             connector = microvmsService.updateConnector(ctx.region(), ctx.priorPhysicalId(), subnetIds,
                     securityGroupIds, operatorRole, networkProtocol, computeResourceTypes);
+            MovedTags.move(r, props, ctx, connector.arn, this::tagCalls);
         } else {
             ctx.requireCreate(r, props);
             connector = microvmsService.createConnector(ctx.region(), ctx.accountId(), name, subnetIds,
                     securityGroupIds, operatorRole, UUID.randomUUID().toString(), computeResourceTypes,
                     networkProtocol);
+            Map<String, String> tags = ctx.resolveTags(props, "Tags");
+            if (!tags.isEmpty()) {
+                microvmsService.tagResource(ctx.region(), connector.arn, tags);
+            }
         }
         settle(r, ctx, attributesBefore, reused, connector.arn);
         r.getAttributes().put("Arn", connector.arn);
         r.getAttributes().put("Id", connector.id);
         r.getAttributes().put("Name", connector.name);
         putLatestVersion(r, connector);
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> microvmsService.listTags(region, arn),
+                keys -> microvmsService.untagResource(region, arn, keys),
+                tags -> microvmsService.tagResource(region, arn, tags));
     }
 
     private static void putLatestVersion(StackResource r, LambdaMicrovmsService.NetworkConnector connector) {
