@@ -91,7 +91,7 @@ public class SdkComputeTaskInvoker {
         String roleName = role.resource().substring(role.resource().lastIndexOf('/') + 1);
         String principal = iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
         try (LocalAwsSigningSession session = LocalAwsSigningSession.assumedRole(iam, role.accountId(), roleArn,
-                sessionName, principal + ":" + sessionName)) {
+                sessionName, principal + ":" + sessionName).forServiceCall(role.accountId())) {
             byte[] payload = "ec2".equals(service) ? model.query(action, input)
                     : mapper.writeValueAsBytes(model.jsonRequest(input));
             TreeMap<String, List<String>> headers = new TreeMap<>();

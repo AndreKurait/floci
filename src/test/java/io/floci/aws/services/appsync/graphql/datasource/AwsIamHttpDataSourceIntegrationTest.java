@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -103,6 +104,16 @@ class AwsIamHttpDataSourceIntegrationTest {
         Map<?, ?> result = invoke();
         assertEquals(403, result.get("statusCode"));
         assertSessionWasRemoved();
+    }
+
+    /** "All AWS services use TLS 1.2 and beyond to communicate with one another unless otherwise specified." */
+    @ParameterizedTest
+    @CsvSource({"true,404", "false,403"})
+    void theRequestIsOneSentOverTls(String tls, int status) {
+        RequestScopes.runAs(ACCOUNT, API_REGION, () -> iam.putRolePolicy(roleName, "schedule", policy("Allow")
+                .replace("\"Resource\"",
+                        "\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"" + tls + "\"}},\"Resource\"")));
+        assertEquals(status, invoke().get("statusCode"));
     }
 
     @Test

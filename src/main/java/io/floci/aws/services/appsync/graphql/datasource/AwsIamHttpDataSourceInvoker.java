@@ -72,7 +72,8 @@ public class AwsIamHttpDataSourceInvoker {
         String path = request.uri().getRawPath();
         String query = request.uri().getRawQuery();
         URI uri = listener.resolve(path + (query == null ? "" : "?" + query));
-        try (LocalAwsSigningSession session = LocalAwsSigningSession.forAccount(iam, target.accountId(), target.roleArn())) {
+        try (LocalAwsSigningSession session = LocalAwsSigningSession.forAccount(iam, target.accountId(), target.roleArn())
+                .forServiceCall(target.accountId())) {
             Map<String, List<String>> headers = new TreeMap<>();
             request.headers().forEach((name, value) -> headers.put(name, List.of(value)));
             headers.putIfAbsent("content-type", List.of("states".equals(target.service())

@@ -66,10 +66,18 @@ public final class LocalAwsSigningSession implements AutoCloseable {
                                                              String sessionName, String sourceAccount, URI uri,
                                                              byte[] payload, String region, String service,
                                                              Map<String, List<String>> headers) throws Exception {
-        LocalAwsSigningSession session = assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
-                assumedRoleId(iam, roleArn, sessionName));
-        iam.registerServiceCallSession(session.accessKey, sourceAccount);
-        return post(http, session, uri, payload, region, service, headers);
+        return post(http, assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
+                assumedRoleId(iam, roleArn, sessionName)).forServiceCall(sourceAccount),
+                uri, payload, region, service, headers);
+    }
+
+    /**
+     * This session, to sign a call with that a service makes itself, as {@link #postServiceCallAsRole} does: with the
+     * same limit to a request Floci answers itself.
+     */
+    public LocalAwsSigningSession forServiceCall(String sourceAccount) {
+        iam.registerServiceCallSession(accessKey, sourceAccount);
+        return this;
     }
 
     private static String assumedRoleId(IamService iam, String roleArn, String sessionName) {

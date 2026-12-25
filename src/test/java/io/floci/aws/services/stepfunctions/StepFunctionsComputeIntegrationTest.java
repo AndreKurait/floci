@@ -154,6 +154,21 @@ class StepFunctionsComputeIntegrationTest {
         }
     }
 
+    /** "All data that passes between Step Functions and integrated services is encrypted using [...] (TLS)." */
+    @ParameterizedTest
+    @CsvSource({"ec2,describeInstances,Reservations", "ssm,describeInstanceInformation,InstanceInformationList"})
+    void aTasksRequestIsOneSentOverTls(String service, String action, String answer) throws Exception {
+        try (Cloud cloud = new Cloud(ACCOUNT, "us-east-1", "aws")) {
+            for (boolean tls : List.of(true, false)) {
+                cloud.iam.putRolePolicy(request -> request.roleName(cloud.name).policyName("tasks").policyDocument(
+                        ACTIONS.replace("\"Resource\":\"*\"", "\"Resource\":\"*\",\"Condition\":{\"Bool\":{"
+                                + "\"aws:SecureTransport\":\"" + tls + "\"}}")));
+                JsonNode result = cloud.task(service, action, Map.of());
+                assertEquals(tls, result.path(answer).isArray(), result.toString());
+            }
+        }
+    }
+
     @Test
     void taskCredentialsSelectTheOtherAccountAndRequireItsTrust() throws Exception {
         try (Cloud owner = new Cloud(ACCOUNT, "us-east-1", "aws");
