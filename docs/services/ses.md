@@ -586,7 +586,9 @@ It fails when the account has one in the Region, as `CreateContactList` does. An
 - [`AWS::SES::Tenant`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-tenant.html) makes a tenant with its suppression attributes, its reputation policy and the
   resources of `ResourceAssociations`. An update takes away only associations that the template named before, and a
   tenant without `SuppressionAttributes` uses the account's suppression list. A `ReputationEntity` that the template
-  drops stays.
+  drops stays. With IAM enforcement on, the rollback of an update needs the right to each request it makes:
+  `ses:DeleteTenantResourceAssociation` for a resource the update associated, `ses:CreateTenantResourceAssociation`
+  for one it took away, and the policy it puts back is one of the resources of `ses:UpdateReputationEntityPolicy`.
 - [`AWS::SES::DedicatedIpPool`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-dedicatedippool.html) goes from `STANDARD` to `MANAGED` where it is. The way back
   fails, as in the API; only a failed update puts `STANDARD` back.
 - [`AWS::SES::CustomVerificationEmailTemplate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-customverificationemailtemplate.html) needs a verified

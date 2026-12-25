@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.SesTenantService;
 import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.Tenant;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -21,6 +22,8 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** A stack or a caller makes the SES requests on a tenant or a dedicated IP pool only as far as it may. */
 @QuarkusTest
@@ -57,6 +60,60 @@ class CloudFormationSesIamIntegrationTest extends CloudFormationEnforcementFixtu
         deploy("UpdateStack", caller(STACKS_ONLY, allow("ses:UpdateReputationEntityPolicy")), tenant(policy),
                 "UPDATE_COMPLETE");
         deleteStack(caller(STACKS_ONLY, allow("ses:DeleteTenant")));
+    }
+
+    @Test
+    void aRollbackGivesATenantBackWhatItHadOnlyByWhoMay() {
+        RequestScopes.runAs(account, REGION, () -> ses.createConfigurationSet(new ConfigurationSet("set"), REGION));
+        String associated = "\"ResourceAssociations\": [{\"ResourceArn\": \"" + arn("configuration-set/set") + "\"}]";
+        String suppresses = "\"SuppressionAttributes\": {\"SuppressedReasons\": [\"BOUNCE\"], "
+                + "\"SuppressionScope\": \"TENANT\"}";
+        String suppress = "ses:PutTenantSuppressionAttributes";
+        String give = "ses:CreateTenantResourceAssociation";
+        String take = "ses:DeleteTenantResourceAssociation";
+        deploy("CreateStack", root, tenant(""), "CREATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, allow(give, suppress)), tenant(associated + ", " + suppresses), take);
+        continueRollback(caller(STACKS_ONLY, allow(take)), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + suppress));
+        assertEquals(1, associations());
+        continueRollback(caller(STACKS_ONLY, allow(take, suppress)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(0, associations());
+
+        deploy("UpdateStack", root, tenant(associated), "UPDATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, allow(take)), tenant(""), give);
+        assertEquals(0, associations());
+        continueRollback(caller(STACKS_ONLY, allow(give)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(1, associations());
+    }
+
+    /** The right to give one policy is none to put another back, and a tenant that had none needs just the action. */
+    @Test
+    void aRollbackPutsATenantsPolicyBackOnlyByWhoMayGiveThatOne() {
+        String policies = "arn:aws:ses:us-east-1:aws:reputation-policy/";
+        String given = tenant("\"ReputationEntity\": {\"Policy\": {\"ReputationEntityPolicy\": \"" + policies
+                + "%s\"}}");
+        String update = "ses:UpdateReputationEntityPolicy";
+        deploy("CreateStack", root, tenant(""), "CREATE_COMPLETE");
+        String arn = tenantNow().tenantArn();
+        Map<String, String> strict = caller(STACKS_ONLY, statement("Allow", update, arn),
+                statement("Allow", update, policies + "strict"));
+        deploy("UpdateStack", strict, failingAfter("Resource", given.formatted("strict")), "UPDATE_ROLLBACK_COMPLETE");
+        assertNull(tenantNow().reputationPolicy());
+
+        deploy("UpdateStack", root, given.formatted("none"), "UPDATE_COMPLETE");
+        assertUndoRefused(strict, given.formatted("strict"), update + " on resource: " + policies + "none");
+        assertEquals(policies + "strict", tenantNow().reputationPolicy());
+        continueRollback(caller(STACKS_ONLY, allow(update)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(policies + "none", tenantNow().reputationPolicy());
+    }
+
+    private Tenant tenantNow() {
+        return RequestScopes.callAs(account, REGION, () -> tenants.getTenant("tenant", REGION));
+    }
+
+    private int associations() {
+        return RequestScopes.callAs(account, REGION, () -> tenants.listTenantResources(tenantNow(), null, REGION))
+                .size();
     }
 
     @Test

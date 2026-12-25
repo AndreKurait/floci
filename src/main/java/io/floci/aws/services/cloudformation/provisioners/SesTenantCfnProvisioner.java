@@ -24,6 +24,8 @@ public class SesTenantCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String TENANT = "AWS::SES::Tenant";
     private static final String CHANGED_RESOURCES = "changedResources";
+    private static final String ASSOCIATE = "ses:CreateTenantResourceAssociation";
+    private static final String DISASSOCIATE = "ses:DeleteTenantResourceAssociation";
 
     private final SesService ses;
     private final SesTenantService tenants;
@@ -69,7 +71,7 @@ public class SesTenantCfnProvisioner extends InPlaceCfnLifecycle {
                 ctx.requireCall(r, "ses:UpdateReputationEntityPolicy", policy(tenant(r, region), policy));
                 setPolicy(tenant(r, region), policy, region);
             }
-            resources.forEach(arn -> ctx.requireCall(r, "ses:CreateTenantResourceAssociation", association(name, arn)));
+            resources.forEach(arn -> ctx.requireCall(r, ASSOCIATE, association(name, arn)));
             resources.forEach(arn -> ses.createTenantResourceAssociation(name, arn, ctx.accountId(), region));
         } else {
             Tenant tenant = tenant(r, region);
@@ -88,15 +90,20 @@ public class SesTenantCfnProvisioner extends InPlaceCfnLifecycle {
             List<String> added = resources.stream().filter(arn -> !held.contains(arn)).toList();
             if (suppresses) {
                 ObjectNode request = take(suppression, "SuppressedReasons", "SuppressionScope");
-                ctx.requireUpdateCall(r, "ses:PutTenantSuppressionAttributes", request.put("TenantName", name));
+                ctx.requireCall(r, "ses:PutTenantSuppressionAttributes", request.put("TenantName", name));
             }
             if (setsPolicy) {
                 ctx.requireUpdateCall(r, "ses:UpdateReputationEntityPolicy", policy(tenant, policy));
+                ctx.undoneBy(r, "ses:UpdateReputationEntityPolicy", policy(tenant, tenant.reputationPolicy()));
             }
-            dropped.forEach(arn -> ctx.requireUpdateCall(r, "ses:DeleteTenantResourceAssociation",
-                    association(name, arn)));
-            added.forEach(arn -> ctx.requireUpdateCall(r, "ses:CreateTenantResourceAssociation",
-                    association(name, arn)));
+            dropped.forEach(arn -> {
+                ctx.requireUpdateCall(r, DISASSOCIATE, association(name, arn));
+                ctx.undoneBy(r, ASSOCIATE, association(name, arn));
+            });
+            added.forEach(arn -> {
+                ctx.requireUpdateCall(r, ASSOCIATE, association(name, arn));
+                ctx.undoneBy(r, DISASSOCIATE, association(name, arn));
+            });
             change(r, tenant.tenantArn(), tags, ctx, () -> {
                 rememberForUndo(r, CHANGED_RESOURCES, MAPPER.valueToTree(List.of(dropped, added)));
                 if (suppresses) {
