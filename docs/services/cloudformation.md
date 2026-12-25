@@ -735,8 +735,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   point-in-time recovery, the Kinesis stream and the contributor insights of a DynamoDB table or replica, the
   second factors and passkeys of a user pool, the reserved concurrency and the recursive loop setting of a function, the
   retention period and the shard metrics of a Kinesis stream, the `LifecyclePolicies` of a file system, the
-  values of a parameter group, the options of an option group, the deferred maintenance of a Redshift cluster, or the
-  Region a DB instance's backups are copied to.
+  values of a parameter group, the options of an option group, the deferred maintenance of a Redshift cluster, the
+  Region a DB instance's backups are copied to, the `AbacStatus` of a bucket, the approval team of a backup vault, the
+  webhook of a CodeBuild project, the disabled controls of Security Hub, the method settings of an API stage, and the
+  like. An `AWS::EC2::NetworkInterfaceAttachment` needs `ec2:ModifyNetworkInterfaceAttribute` unless its
+  `DeleteOnTermination` is `false`, since it is on where the template leaves it out.
 - The rules of an `AWS::EC2::SecurityGroup` need `ec2:AuthorizeSecurityGroupIngress` besides, since
   [`CreateSecurityGroup`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html) takes
   none. Egress rules other than the one every new group has need `ec2:AuthorizeSecurityGroupEgress`, and
@@ -1978,8 +1981,9 @@ acts on the function the ARN names, and that function's policy has to allow each
   create. Its deletion and its provisioned concurrency are checked on the version, so the function's owner adds those
   grants with the version as `Qualifier`, once it is published; until then a delete ends in `DELETE_FAILED`, and a
   rollback in `ROLLBACK_FAILED`, with the version kept. One that a failed update published is deleted at once, or, where
-  that is refused, by the next update that succeeds or with the stack. A `RuntimePolicy` fails with `ValidationError`
-  before anything is published, as `PutRuntimeManagementConfig` is none of the operations such a policy can grant.
+  that is refused, by the next update that succeeds or with the stack. A `RuntimePolicy` fails before anything is
+  published, for the missing `lambda:PutRuntimeManagementConfig` or, without IAM enforcement, with `ValidationError`, as
+  that is none of the operations such a policy can grant.
 - An event invoke configuration needs `lambda:PutFunctionEventInvokeConfig` for a create,
   `lambda:GetFunctionEventInvokeConfig` and `lambda:UpdateFunctionEventInvokeConfig` for an update,
   `lambda:PutFunctionEventInvokeConfig` again for undoing one, and `lambda:DeleteFunctionEventInvokeConfig` for a delete.

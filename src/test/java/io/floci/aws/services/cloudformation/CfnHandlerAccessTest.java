@@ -1149,6 +1149,35 @@ class CfnHandlerAccessTest {
                 | "DeferMaintenance": true, "DeferMaintenanceDuration": 7 | "DeferMaintenance": false
             RDS::DBInstance | rds:StartDBInstanceAutomatedBackupsReplication \
                 | "AutomaticBackupReplicationRegion": "us-west-2" | "BackupRetentionPeriod": 7
+            Backup::LogicallyAirGappedBackupVault | backup:AssociateBackupVaultMpaApprovalTeam \
+                | "MpaApprovalTeamArn": "arn:aws:mpa:us-east-1:000000000000:approval-team/a" | "MinRetentionDays": 7
+            CodeBuild::Project | codebuild:CreateWebhook \
+                | "Triggers": {"Webhook": true} | "Triggers": {"Webhook": false}
+            S3::Bucket | s3:PutBucketAbac | "AbacStatus": "Enabled" | "AbacStatus": "Disabled"
+            CodePipeline::Pipeline | codepipeline:DisableStageTransition \
+                | "DisableInboundStageTransitions": [{"StageName": "Deploy", "Reason": "a"}] \
+                | "DisableInboundStageTransitions": []
+            SSM::PatchBaseline | ssm:RegisterDefaultPatchBaseline | "DefaultBaseline": true | "DefaultBaseline": false
+            SecurityHub::Hub | securityhub:UpdateSecurityHubConfiguration \
+                | "AutoEnableControls": false | "AutoEnableControls": true
+            SecurityHub::Standard | securityhub:UpdateStandardsControl \
+                | "DisabledStandardsControls": [{"StandardsControlArn": "a"}] | "DisabledStandardsControls": []
+            IoT::SoftwarePackageVersion | iot:AssociateSbomWithPackageVersion \
+                | "Sbom": {"S3Location": {"Bucket": "b", "Key": "k", "Version": "v"}} | "PackageName": "p"
+            IoT::DomainConfiguration | iot:UpdateDomainConfiguration \
+                | "DomainConfigurationStatus": "DISABLED" | "DomainConfigurationStatus": "ENABLED"
+            AmazonMQ::Configuration | mq:UpdateConfiguration | "Data": "PGJyb2tlci8+" | "Name": "a"
+            Lambda::Version | lambda:PutRuntimeManagementConfig \
+                | "RuntimePolicy": {"UpdateRuntimeOn": "Manual"} | "Description": "a"
+            ApiGateway::Stage | apigateway:PATCH \
+                | "MethodSettings": [{"HttpMethod": "*", "LoggingLevel": "INFO"}] | "MethodSettings": []
+            EC2::Volume | ec2:ModifyVolumeAttribute | "AutoEnableIO": true | "AutoEnableIO": false
+            EC2::NetworkInterfaceAttachment | ec2:ModifyNetworkInterfaceAttribute \
+                | "DeleteOnTermination": true | "DeleteOnTermination": false
+            EC2::NetworkInterfaceAttachment | ec2:ModifyNetworkInterfaceAttribute \
+                | "DeviceIndex": "1" | "DeviceIndex": "1", "DeleteOnTermination": false
+            EC2::TransitGateway | ec2:ModifyTransitGateway \
+                | "EncryptionSupport": "enable" | "EncryptionSupport": "disable"
             """)
     void aCreateNeedsTheActionThatGivesWhatItsRequestTakesNoMemberFor(String type, String action, String property,
                                                                       String without) {

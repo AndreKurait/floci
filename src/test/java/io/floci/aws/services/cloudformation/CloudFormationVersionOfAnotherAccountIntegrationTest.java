@@ -129,11 +129,10 @@ class CloudFormationVersionOfAnotherAccountIntegrationTest extends AnotherAccoun
     void aRuntimePolicyIsRefusedBeforeAnythingIsPublished() {
         grant(null, PUBLISH, LIST);
 
-        deploy("CreateStack", caller(EVERYTHING),
+        assertCreateRefused(caller(EVERYTHING),
                 template(function, "first", ",\"RuntimePolicy\":{\"UpdateRuntimeOn\":\"FunctionUpdate\"}"),
-                "ROLLBACK_COMPLETE");
+                "lambda:PutRuntimeManagementConfig", function);
 
-        assertEquals("RuntimePolicy cannot be set on a version of another account's function.", failure());
         assertVersions(theirs, "1");
         assertVersions(own, "1");
     }

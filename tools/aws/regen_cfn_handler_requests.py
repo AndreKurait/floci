@@ -102,7 +102,9 @@ all. One that drops an entry of a list needs one of the `drops`, as giving anoth
 action puts the list as a whole, and the taking one is in `takes`, any one of all.
 
 `missing` is the default an AWS page gives a property that a page of `PAGES` gives two actions, where it is not that of
-the taking one: a key without `Enabled` is enabled, so to take `Enabled: false` away gives it.
+the taking one: a key without `Enabled` is enabled, so to take `Enabled: false` away gives it. Or the default of one that
+a create has no member for, where the resource is made otherwise: an attachment without `DeleteOnTermination` is made
+with it on, which AttachNetworkInterface does not do.
 
 `creating` are the properties the request of a create does not take, though it has members for others, with the action
 its handler lists that is named after each, as `needs` has them: ECR's CreateRepository takes no lifecycle policy, so a
@@ -666,8 +668,9 @@ PAGES = {
     # [...] if you set the ACL to private, or if you don't specify any ACLs, only the s3:CreateBucket permission".
     ("AWS::S3::Bucket", CREATE): {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html",
-        "own": {"AccessControl": ("s3:PutBucketAcl",)}, "unless": {"AccessControl": "Private"},
-        "reads": INVENTORY_FIELDS},
+        # "set ABAC configuration for a general purpose bucket".
+        "own": {"AccessControl": ("s3:PutBucketAcl",), "AbacStatus": ("s3:PutBucketAbac",)},
+        "unless": {"AccessControl": "Private", "AbacStatus": "Disabled"}, "reads": INVENTORY_FIELDS},
     ("AWS::S3::Bucket", UPDATE): {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
         "own": {"AccessControl": ("s3:PutBucketAcl",)}, "reads": INVENTORY_FIELDS,
@@ -723,7 +726,9 @@ PAGES = {
     ("AWS::SageMaker::Domain", UPDATE): {
         "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_UpdateDomain.html",
         "needs": "sagemaker:UpdateDomain"},
-    ("AWS::Backup::LogicallyAirGappedBackupVault", CREATE): AIR_GAPPED_VAULT,
+    # "associate an MPA approval team with a backup vault".
+    ("AWS::Backup::LogicallyAirGappedBackupVault", CREATE): AIR_GAPPED_VAULT | {"own": AIR_GAPPED_VAULT["own"] | {
+        "MpaApprovalTeamArn": ("backup:AssociateBackupVaultMpaApprovalTeam",)}},
     ("AWS::Backup::LogicallyAirGappedBackupVault", UPDATE): AIR_GAPPED_VAULT,
     # "The ARN that uniquely identifies the resource.": it ends in more than the plan's name.
     ("AWS::Backup::RestoreTestingPlan", "tag"): {
@@ -848,8 +853,20 @@ PAGES = {
     ("AWS::EC2::KeyPair", CREATE): {
         "page": TEMPLATE.format("ec2-keypair"), "with": {"ec2:ImportKeyPair": ("PublicKeyMaterial",)}},
     # "SourceVolumeId": "To create a new empty volume or to create a volume from a snapshot, omit this parameter".
+    # "Indicates whether the volume is auto-enabled for I/O operations."
     ("AWS::EC2::Volume", CREATE): {
-        "page": TEMPLATE.format("ec2-volume"), "with": {"ec2:CopyVolumes": ("SourceVolumeId",)}},
+        "page": TEMPLATE.format("ec2-volume"), "with": {"ec2:CopyVolumes": ("SourceVolumeId",)},
+        "own": {"AutoEnableIO": ("ec2:ModifyVolumeAttribute",)}, "unless": {"AutoEnableIO": "false"}},
+    # "Enable or disable encryption support. Disabled by default." The Description is not in the request for it.
+    ("AWS::EC2::TransitGateway", CREATE): {
+        "page": TEMPLATE.format("ec2-transitgateway"),
+        "own": {"EncryptionSupport": ("ec2:ModifyTransitGateway",)}, "unless": {"EncryptionSupport": "disable"},
+        "elsewhere": {"EncryptionSupport": {}}},
+    # "Whether to delete the network interface when the instance terminates": AttachNetworkInterface leaves it.
+    ("AWS::EC2::NetworkInterfaceAttachment", CREATE): {
+        "page": TEMPLATE.format("ec2-networkinterfaceattachment"),
+        "own": {"DeleteOnTermination": ("ec2:ModifyNetworkInterfaceAttribute",)},
+        "unless": {"DeleteOnTermination": "false"}, "missing": {"DeleteOnTermination": True}},
     # "NetworkAclId": "The ID of the new network ACL to associate with the subnet", which for a delete is the default
     # one and not that of the template.
     ("AWS::EC2::SubnetNetworkAclAssociation", DELETE): {
@@ -880,7 +897,9 @@ PAGES = {
         "writes": by("apigateway:PATCH", "ApiKeySourceType", "BinaryMediaTypes", "Description",
                      "DisableExecuteApiEndpoint", "EndpointAccessMode", "EndpointConfiguration",
                      "MinimumCompressionSize", "Name", "SecurityPolicy")},
-    ("AWS::ApiGateway::Stage", CREATE): STAGE_LOGS,
+    # "A map that defines the method settings for a Stage resource", which is UpdateStage's too.
+    ("AWS::ApiGateway::Stage", CREATE): STAGE_LOGS | {
+        "own": STAGE_LOGS["own"] | {"MethodSettings": ("apigateway:PATCH",)}},
     ("AWS::ApiGateway::Stage", UPDATE): STAGE_LOGS,
     ("AWS::ApiGatewayV2::Api", CREATE): HTTP_API,
     ("AWS::ApiGatewayV2::DomainName", CREATE): DOMAIN_CERTIFICATES,
@@ -900,6 +919,15 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_PutClusterPolicy.html",
         "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy")}},
     # "To update a policy, create a new policy version."
+    # "associate SBOM files to a package version", "update a domain configuration": a new one is enabled.
+    ("AWS::IoT::SoftwarePackageVersion", CREATE): reference("iot", Sbom=("iot:AssociateSbomWithPackageVersion",)),
+    ("AWS::IoT::DomainConfiguration", CREATE): reference(
+        "iot", DomainConfigurationStatus=("iot:UpdateDomainConfiguration",)) | {
+            "unless": {"DomainConfigurationStatus": "ENABLED"}},
+    # "update the specified configuration": CreateConfiguration makes the engine's default one.
+    ("AWS::AmazonMQ::Configuration", CREATE): reference("mq", Data=("mq:UpdateConfiguration",)),
+    # "update the runtime management configuration of an AWS Lambda function".
+    ("AWS::Lambda::Version", CREATE): reference("lambda", RuntimePolicy=("lambda:PutRuntimeManagementConfig",)),
     ("AWS::IoT::Policy", UPDATE): {
         "page": "https://docs.aws.amazon.com/iot/latest/apireference/API_CreatePolicyVersion.html",
         "own": {"PolicyDocument": ("iot:CreatePolicyVersion",)}},
@@ -927,11 +955,16 @@ PAGES = {
     # "Enables Security Hub CSPM for your account in the current Region".
     ("AWS::SecurityHub::Hub", CREATE): {
         "page": "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_EnableSecurityHub.html",
-        "needs": "securityhub:EnableSecurityHub"},
+        "needs": "securityhub:EnableSecurityHub",
+        # "update Security Hub configuration". "By default, this is set to true".
+        "own": {"AutoEnableControls": ("securityhub:UpdateSecurityHubConfiguration",)},
+        "unless": {"AutoEnableControls": "true"}},
     # "Enables the standards specified by the provided StandardsArn."
     ("AWS::SecurityHub::Standard", CREATE): {
         "page": "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_BatchEnableStandards.html",
-        "needs": "securityhub:BatchEnableStandards"},
+        "needs": "securityhub:BatchEnableStandards",
+        # "update Security Hub standards controls".
+        "own": {"DisabledStandardsControls": ("securityhub:UpdateStandardsControl",)}},
     ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
     ("AWS::Lambda::Url", UPDATE): FUNCTION_URL,
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
@@ -944,7 +977,9 @@ PAGES = {
     ("AWS::Transfer::User", CREATE): KEYS,
     ("AWS::Transfer::User", UPDATE): KEYS,
     ("AWS::AmazonMQ::Broker", UPDATE): MQ_USERS,
-    ("AWS::CodeBuild::Project", CREATE): VISIBILITY | {"unless": {"Visibility": "PRIVATE"}},
+    ("AWS::CodeBuild::Project", CREATE): VISIBILITY | {
+        "own": VISIBILITY["own"] | {"Triggers/Webhook": ("codebuild:CreateWebhook",)},
+        "unless": {"Visibility": "PRIVATE", "Triggers/Webhook": "false"}},
     ("AWS::CodeBuild::Project", UPDATE): PROJECT,
     # "You can specify only one Amazon VPC when you create a private hosted zone [...] To associate additional Amazon VPCs
     # with the hosted zone, use AssociateVPCWithHostedZone after you create a hosted zone."
@@ -1068,6 +1103,9 @@ PAGES = {
     ("AWS::ApplicationAutoScaling::ScalableTarget", UPDATE): SCALABLE_TARGET,
     ("AWS::ElastiCache::CacheCluster", UPDATE): reference("elasticache", CACHE_SETTINGS),
     ("AWS::ElastiCache::ReplicationGroup", UPDATE): reference("elasticache", CACHE_USERS),
+    ("AWS::CodePipeline::Pipeline", CREATE): reference(
+        "codepipeline", DisableInboundStageTransitions=("codepipeline:DisableStageTransition",)) | {
+            "elsewhere": {"DisableInboundStageTransitions": {}}},
     ("AWS::CodePipeline::Pipeline", UPDATE): reference("codepipeline", TRANSITIONS),
     # "start table data replication to the specified Kinesis data stream", "stop replication", "update data replication
     # configurations", "update the status for contributor insights for a specific table".
@@ -1113,6 +1151,8 @@ PAGES = {
     ("AWS::S3Tables::TableBucket", UPDATE): reference(
         "s3tables", by("s3tables:PutTableBucketMaintenanceConfiguration", "UnreferencedFileRemoval")),
     # "specify the default patch baseline for an operating system type".
+    ("AWS::SSM::PatchBaseline", CREATE): reference("ssm", DefaultBaseline=("ssm:RegisterDefaultPatchBaseline",)) | {
+        "unless": {"DefaultBaseline": "false"}},
     ("AWS::SSM::PatchBaseline", UPDATE): reference(
         "ssm", by("ssm:RegisterDefaultPatchBaseline", "DefaultBaseline")),
     # "activate a certificate authority for an Amazon EKS cluster".
@@ -1991,8 +2031,10 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             granting = needs.granting(resource_type)
             written = needs.written(resource_type, granting)
             entry |= written
-            if "missing" in PAGES.get((resource_type, UPDATE), {}):
-                entry["missing"] = PAGES[resource_type, UPDATE]["missing"]
+            missing = [PAGES[page]["missing"] for page in ((resource_type, UPDATE), (resource_type, CREATE))
+                       if "missing" in PAGES.get(page, {})]
+            if missing:
+                entry["missing"] = missing[0]
             if granting:
                 entry["granting"] = granting
             creating = needs.creating(resource_type, granting)

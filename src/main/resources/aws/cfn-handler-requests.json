@@ -867,6 +867,16 @@
             }
           }
         ]
+      },
+      "granting": {
+        "Data": {
+          "create": [
+            {
+              "action": "mq:UpdateConfiguration",
+              "call": "mq:UpdateConfiguration"
+            }
+          ]
+        }
       }
     },
     "AWS::ApiGateway::Account": {
@@ -1567,6 +1577,22 @@
       },
       "granting": {
         "AccessLogSetting": {
+          "create": [
+            {
+              "action": "apigateway:PATCH",
+              "call": "apigateway:UpdateStage",
+              "members": {
+                "restApiId": "RestApiId",
+                "stageName": "StageName"
+              },
+              "conditions": {
+                "patchOperations[path=/accessLogSettings/destinationArn].value": "AccessLogSetting/DestinationArn",
+                "patchOperations[path=/accessLogSettings/format].value": "AccessLogSetting/Format"
+              }
+            }
+          ]
+        },
+        "MethodSettings": {
           "create": [
             {
               "action": "apigateway:PATCH",
@@ -4439,6 +4465,18 @@
         ]
       },
       "granting": {
+        "MpaApprovalTeamArn": {
+          "create": [
+            {
+              "action": "backup:AssociateBackupVaultMpaApprovalTeam",
+              "call": "backup:AssociateBackupVaultMpaApprovalTeam",
+              "members": {
+                "MpaApprovalTeamArn": "MpaApprovalTeamArn",
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ]
+        },
         "AccessPolicy": {
           "create": [
             {
@@ -7794,6 +7832,18 @@
             }
           ]
         },
+        "Triggers/Webhook": {
+          "create": [
+            {
+              "action": "codebuild:CreateWebhook",
+              "call": "codebuild:CreateWebhook",
+              "members": {
+                "projectName": "Name"
+              },
+              "unless": "false"
+            }
+          ]
+        },
         "Triggers": {
           "give": [
             {
@@ -8266,6 +8316,17 @@
         "codepipeline:DisableStageTransition": [
           "DisableInboundStageTransitions"
         ]
+      },
+      "granting": {
+        "DisableInboundStageTransitions": {
+          "create": [
+            {
+              "action": "codepipeline:DisableStageTransition",
+              "call": "codepipeline:DisableStageTransition",
+              "apart": true
+            }
+          ]
+        }
       }
     },
     "AWS::CodePipeline::Webhook": {
@@ -13317,6 +13378,23 @@
             }
           }
         ]
+      },
+      "missing": {
+        "DeleteOnTermination": true
+      },
+      "granting": {
+        "DeleteOnTermination": {
+          "create": [
+            {
+              "action": "ec2:ModifyNetworkInterfaceAttribute",
+              "call": "ec2:ModifyNetworkInterfaceAttribute",
+              "members": {
+                "NetworkInterfaceId": "NetworkInterfaceId"
+              },
+              "unless": "false"
+            }
+          ]
+        }
       }
     },
     "AWS::EC2::PlacementGroup": {
@@ -14171,6 +14249,18 @@
           "TransitGatewayCidrBlocks",
           "VpnEcmpSupport"
         ]
+      },
+      "granting": {
+        "EncryptionSupport": {
+          "create": [
+            {
+              "action": "ec2:ModifyTransitGateway",
+              "call": "ec2:ModifyTransitGateway",
+              "unless": "disable",
+              "apart": true
+            }
+          ]
+        }
       }
     },
     "AWS::EC2::TransitGatewayAttachment": {
@@ -15330,6 +15420,23 @@
         "ec2:ModifyVolumeAttribute": [
           "AutoEnableIO"
         ]
+      },
+      "granting": {
+        "AutoEnableIO": {
+          "create": [
+            {
+              "action": "ec2:ModifyVolumeAttribute",
+              "call": "ec2:ModifyVolumeAttribute",
+              "members": {
+                "VolumeId": "VolumeId"
+              },
+              "conditions": {
+                "AutoEnableIO.Value": "AutoEnableIO"
+              },
+              "unless": "false"
+            }
+          ]
+        }
       }
     },
     "AWS::EC2::VolumeAttachment": {
@@ -22348,6 +22455,20 @@
             }
           }
         ]
+      },
+      "granting": {
+        "DomainConfigurationStatus": {
+          "create": [
+            {
+              "action": "iot:UpdateDomainConfiguration",
+              "call": "iot:UpdateDomainConfiguration",
+              "members": {
+                "domainConfigurationName": "DomainConfigurationName"
+              },
+              "unless": "ENABLED"
+            }
+          ]
+        }
       }
     },
     "AWS::IoT::JobTemplate": {
@@ -22690,6 +22811,20 @@
         "iot:AssociateSbomWithPackageVersion": [
           "Sbom"
         ]
+      },
+      "granting": {
+        "Sbom": {
+          "create": [
+            {
+              "action": "iot:AssociateSbomWithPackageVersion",
+              "call": "iot:AssociateSbomWithPackageVersion",
+              "members": {
+                "packageName": "PackageName",
+                "versionName": "VersionName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::IoT::Thing": {
@@ -24629,6 +24764,19 @@
             }
           }
         ]
+      },
+      "granting": {
+        "RuntimePolicy": {
+          "create": [
+            {
+              "action": "lambda:PutRuntimeManagementConfig",
+              "call": "lambda:PutRuntimeManagementConfig",
+              "members": {
+                "FunctionName": "FunctionName"
+              }
+            }
+          ]
+        }
       },
       "creating": {
         "FunctionScalingConfig": [
@@ -32465,6 +32613,18 @@
         ]
       },
       "granting": {
+        "AbacStatus": {
+          "create": [
+            {
+              "action": "s3:PutBucketAbac",
+              "call": "s3:PutBucketAbac",
+              "members": {
+                "Bucket": "BucketName"
+              },
+              "unless": "Disabled"
+            }
+          ]
+        },
         "PublicAccessBlockConfiguration": {
           "create": [
             {
@@ -34697,6 +34857,17 @@
         "ssm:RegisterDefaultPatchBaseline": [
           "DefaultBaseline"
         ]
+      },
+      "granting": {
+        "DefaultBaseline": {
+          "create": [
+            {
+              "action": "ssm:RegisterDefaultPatchBaseline",
+              "call": "ssm:RegisterDefaultPatchBaseline",
+              "unless": "false"
+            }
+          ]
+        }
       }
     },
     "AWS::SSM::ResourceDataSync": {
@@ -35941,6 +36112,17 @@
             }
           }
         ]
+      },
+      "granting": {
+        "AutoEnableControls": {
+          "create": [
+            {
+              "action": "securityhub:UpdateSecurityHubConfiguration",
+              "call": "securityhub:UpdateSecurityHubConfiguration",
+              "unless": "true"
+            }
+          ]
+        }
       }
     },
     "AWS::SecurityHub::OrganizationConfiguration": {
@@ -36019,6 +36201,16 @@
             "call": "securityhub:BatchDisableStandards"
           }
         ]
+      },
+      "granting": {
+        "DisabledStandardsControls": {
+          "create": [
+            {
+              "action": "securityhub:UpdateStandardsControl",
+              "call": "securityhub:UpdateStandardsControl"
+            }
+          ]
+        }
       }
     },
     "AWS::ServiceCatalog::CloudFormationProduct": {

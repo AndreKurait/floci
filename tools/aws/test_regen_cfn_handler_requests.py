@@ -1118,10 +1118,11 @@ def test_what_only_moves_an_address_neither_makes_nor_releases_one():
         "InstanceId": ["ec2:AssociateAddress"]}
 
 
-def test_only_a_key_is_on_where_its_template_does_not_say():
+def test_only_a_key_and_a_deletion_with_the_instance_are_on_where_their_template_does_not_say():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 
     assert {name: entry["missing"] for name, entry in types.items() if "missing" in entry} == {
+        "AWS::EC2::NetworkInterfaceAttachment": {"DeleteOnTermination": True},
         "AWS::KMS::Key": {"Enabled": True}, "AWS::KMS::ReplicaKey": {"Enabled": True}}
 
 

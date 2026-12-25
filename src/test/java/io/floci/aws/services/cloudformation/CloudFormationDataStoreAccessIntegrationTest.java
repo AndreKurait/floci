@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.iot.IotClient;
+import software.amazon.awssdk.services.iot.model.DomainConfigurationStatus;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.route53.Route53Client;
@@ -129,10 +130,12 @@ class CloudFormationDataStoreAccessIntegrationTest {
                         events.deleteEventBus(request -> request.name(id));
                     }
                 }),
-        DEVICE_ENDPOINT("AWS::IoT::DomainConfiguration", "\"DomainConfigurationStatus\": \"DISABLED\"",
-                "\"DomainConfigurationStatus\": \"ENABLED\"", "iot:CreateDomainConfiguration",
+        DEVICE_ENDPOINT("AWS::IoT::DomainConfiguration", "",
+                "\"DomainConfigurationStatus\": \"DISABLED\"", "iot:CreateDomainConfiguration",
                 "iot:UpdateDomainConfiguration", "iot:DeleteDomainConfiguration", id -> {
                     try (IotClient iot = AwsTestClients.create(IotClient.builder(), "test", Region.US_EAST_1)) {
+                        iot.updateDomainConfiguration(request -> request.domainConfigurationName(id)
+                                .domainConfigurationStatus(DomainConfigurationStatus.DISABLED));
                         iot.deleteDomainConfiguration(request -> request.domainConfigurationName(id));
                     }
                 }),

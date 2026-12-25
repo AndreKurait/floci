@@ -124,12 +124,13 @@ public final class CfnHandlerAccess {
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
         for (String property : CfnHandlerRequests.granting(resourceType)) {
-            JsonNode whole = given.apply(CfnPropertyValues.property(property));
+            JsonNode value = given.apply(CfnPropertyValues.property(property));
+            JsonNode whole = value == null ? CfnHandlerRequests.missing(resourceType, property) : value;
             Collection<JsonNode> values = property.contains("/") ? CfnPropertyValues.part(property, whole).values()
                     : Collections.singleton(whole);
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
-            if (values.stream().anyMatch(value -> gives(value)
-                    && granting.stream().noneMatch(need -> isDefault(value, need.unless())))) {
+            if (values.stream().anyMatch(each -> gives(each)
+                    && granting.stream().noneMatch(need -> isDefault(each, need.unless())))) {
                 refuse(anyRefusal(granting, need -> refusal(further(create, need, call),
                         bodies(create, need, given), region)));
             }

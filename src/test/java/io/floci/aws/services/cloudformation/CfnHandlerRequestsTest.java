@@ -19,8 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -148,6 +150,16 @@ class CfnHandlerRequestsTest {
         }
         assertEquals(List.of(), writing("Custom::Thing", "Name", Grant.GIVE));
         assertEquals(Map.of(), CfnHandlerRequests.creating("Custom::Thing"));
+    }
+
+    /** A part that takes an action only when the resource is made is written with the rest of its property later. */
+    @Test
+    void onlyAPartWithAnActionOfItsOwnOnAnUpdateIsToldFromItsProperty() {
+        assertEquals(Set.of(), CfnHandlerRequests.parts("AWS::CodeBuild::Project", "Triggers"));
+        assertFalse(CfnHandlerRequests.grants("AWS::CodeBuild::Project", "Triggers/Webhook"));
+        assertEquals(Set.of("StreamSpecification/ResourcePolicy"),
+                CfnHandlerRequests.parts("AWS::DynamoDB::Table", "StreamSpecification"));
+        assertTrue(CfnHandlerRequests.grants("AWS::DynamoDB::Table", "StreamSpecification/ResourcePolicy"));
     }
 
     private static List<String> writing(String resourceType, String property, Grant grant) {
