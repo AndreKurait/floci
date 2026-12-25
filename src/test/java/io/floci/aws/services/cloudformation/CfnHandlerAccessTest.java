@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsStoredResourceArns;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreStoredResourceArns;
@@ -25,6 +27,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -33,6 +36,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -58,6 +63,8 @@ class CfnHandlerAccessTest {
     private static final String UNTAGGED = "{\"Name\": \"blocked\", \"Scope\": \"REGIONAL\"}";
     private static final String EXPORT = "AWS::BCMDataExports::Export";
     private static final String BUCKET = "arn:aws:s3tables:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":bucket/";
+    private static final Map<String, List<String>> RED = Map.of("aws:RequestTag/team", List.of("red"));
+    private static final List<String> TAG_KEYS = List.of("aws:TagKeys");
     private static final String ACL = "arn:aws:wafv2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":regional/webacl/";
 
     @Test
@@ -996,6 +1003,45 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(deny.formatted(own + "schema/*"), "AWS::Glue::Schema", schema, Set.of()));
     }
 
+    /** A service whose template names no cluster is made in the default one, and has the tags of its request there. */
+    @Test
+    void aServiceWithoutAClusterHasTheTagsOfItsRequest() {
+        StoredResourceArns ecs = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ecs";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findDefault(String type, String region) {
+                return Optional.of("arn:aws:ecs:" + region + ":" + CfnResourceAccesses.ACCOUNT + ":cluster/default")
+                        .filter(arn -> "cluster".equals(type));
+            }
+        };
+        BiConsumer<String, String> creating = (statements, team) -> new CfnHandlerAccess(
+                CfnResourceAccesses.enforcing(policy(statements), ecs)).requireCreate("AWS::ECS::Service",
+                        JacksonConfig.jsonMapper().readTree("""
+                                {"ServiceName": "orders", "Tags": [{"Key": "team", "Value": "%s"}]}""".formatted(team)),
+                        UnaryOperator.identity(), Set.of(), REGION);
+        String condition = """
+                {"Effect": "%s", "Action": ["ecs:CreateService", "ecs:TagResource"], "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:ResourceTag/team": "red"}}}""";
+        String allowed = condition.formatted("Allow");
+        String denied = statement("Allow", "*") + "," + condition.formatted("Deny");
+
+        assertDoesNotThrow(() -> creating.accept(allowed, "red"));
+        AwsException refused = assertRefused(() -> creating.accept(allowed, "blue"));
+        assertTrue(refused.getMessage().contains("ecs:CreateService on resource: arn:aws:ecs:us-east-1:"
+                + CfnResourceAccesses.ACCOUNT + ":service/default/orders"), refused.getMessage());
+        assertRefused(() -> creating.accept(denied, "red"));
+        assertDoesNotThrow(() -> creating.accept(denied, "blue"));
+    }
+
     /**
      * Every type of the table whose create gives what it makes the request's tags: a Deny on them as those of the
      * resource refuses it, whatever else the template says. API Gateway checks its creates on the collection they add
@@ -1003,6 +1049,33 @@ class CfnHandlerAccessTest {
      */
     @Test
     void everyCreateIsCheckedWithTheRequestsTagsAsThoseOfWhatItMakes() throws Exception {
+        assertEquals(List.of("AWS::ApiGateway::DomainName", "AWS::ApiGateway::RestApi",
+                "AWS::ApiGatewayV2::DomainName"), unchecked("own", (type, create) -> Stream.of(new Needed(
+                        create.action(), create.call(), null, null, List.of(), RED, TAG_KEYS))));
+    }
+
+    /**
+     * The same for the action that gives what the create makes its tags. It is checked on the parent, the EKS cluster
+     * of an add-on, where the request names nothing else.
+     */
+    @Test
+    void everyCreateIsCheckedWithItsTagsForTheActionThatGivesThem() throws Exception {
+        assertEquals(List.of("AWS::APS::AnomalyDetector", "AWS::BedrockAgentCore::RuntimeEndpoint",
+                "AWS::EC2::SubnetCidrReservation", "AWS::EKS::AccessEntry", "AWS::EKS::Addon",
+                "AWS::EKS::FargateProfile", "AWS::EKS::Nodegroup", "AWS::EKS::PodIdentityAssociation"),
+                unchecked("tagged", (type, create) -> CfnHandlerRequests.needs(type, Work.TAG).stream()
+                        .filter(tagging -> IamConditionContextResolver.taggingActions(create.call())
+                                .contains(tagging.action()))
+                        .map(tagging -> new Needed(create.action(), create.call(), tagging.action(), null, List.of(),
+                                RED, TAG_KEYS))));
+    }
+
+    /**
+     * The types with a create of whose {@code checks} a Deny on the request's tags as those of the resource refuses
+     * one not, for each create that has {@code made} in the table of what gets its tags.
+     */
+    private static List<String> unchecked(String made, BiFunction<String, Need, Stream<Needed>> checks)
+            throws IOException {
         CfnResourceAccess access = CfnResourceAccesses.enforcing(policy(statement("Allow", "*") + """
                 , {"Effect": "Deny", "Action": "*", "Resource": "*",
                  "Condition": {"StringEquals": {"aws:ResourceTag/team": "red"}}}"""));
@@ -1013,24 +1086,22 @@ class CfnHandlerAccessTest {
         List<String> unchecked = new ArrayList<>();
         int asked = 0;
         for (String type : new TreeSet<>(types.propertyNames())) {
-            for (Need need : CfnHandlerRequests.needs(type, Work.CREATE)) {
-                if (need.call() == null || operations.path(need.call()).path("made").path("own").isEmpty()) {
+            for (Need create : CfnHandlerRequests.needs(type, Work.CREATE)) {
+                if (create.call() == null || operations.path(create.call()).path("made").path(made).isEmpty()) {
                     continue;
                 }
-                asked++;
-                ObjectNode named = CfnHandlerRequests.body(need.members(), property -> JsonNodeFactory.instance
+                ObjectNode body = CfnHandlerRequests.body(create.members(), property -> JsonNodeFactory.instance
                         .stringNode("orders"));
-                if (access.neededRefusal(new Needed(need.action(), need.call(), null, null, List.of(),
-                        Map.of("aws:RequestTag/team", List.of("red")), List.of("aws:TagKeys")),
-                        named, REGION).isEmpty()) {
-                    unchecked.add(type);
+                for (Needed needed : checks.apply(type, create).toList()) {
+                    asked++;
+                    if (access.neededRefusal(needed, body, REGION).isEmpty()) {
+                        unchecked.add(type);
+                    }
                 }
             }
         }
-
-        assertEquals(List.of("AWS::ApiGateway::DomainName", "AWS::ApiGateway::RestApi",
-                "AWS::ApiGatewayV2::DomainName"), unchecked);
-        assertTrue(asked > 100, asked + " creates");
+        assertTrue(asked > 100, asked + " checks");
+        return unchecked;
     }
 
     @Test

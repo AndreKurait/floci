@@ -184,6 +184,8 @@ public class RoleResourceAccessAuthorizer {
                 : List.of();
         List<RequestChecks.Check> asked = neededChecks(needed, request, partition, region, accountId);
         List<String> resources = asked.stream().map(RequestChecks.Check::resource).toList();
+        StoredResourceArns stored = operation == null ? null
+                : resourceArns.storedResourceArns(operation.substring(0, operation.indexOf(':')));
         for (RequestChecks.Check check : Stream.concat(asked.stream(), passed.stream()).toList()) {
             String action = passed.contains(check) ? check.action() : needed.decided();
             boolean anyResource = own && (RequestResources.takesNoResource(operation)
@@ -205,7 +207,7 @@ public class RoleResourceAccessAuthorizer {
             // What a further request is on was made by the one before it, with the tags of that.
             Optional<Boolean> makes = operation == null || needed.further() != null || passed.contains(check)
                     ? Optional.of(false) : RequestChecks.makes(operation, needed.tags(), check.resource(), resources,
-                            request, partition, region, accountId, conditionContext::held);
+                            request, partition, region, accountId, stored, conditionContext::held);
             List<List<String>> ways = new ArrayList<>();
             if (!makes.orElse(false)) {
                 ways.add(List.of());
