@@ -140,8 +140,10 @@ class CfnPropertyChangesIntegrationTest {
                 .when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
 
+        // A resource that has lost its physical id is made anew, which the queue of the create would refuse its name.
+        String updated = overwriteId ? queue + "-2" : queue;
         cfn("UpdateStack", stack).header("Authorization", CFN_AUTH)
-                .formParam("TemplateBody", template(queue, """
+                .formParam("TemplateBody", template(updated, """
                         "VisibilityTimeout": "30"
                         """))
                 .when().post("/").then().statusCode(200);
