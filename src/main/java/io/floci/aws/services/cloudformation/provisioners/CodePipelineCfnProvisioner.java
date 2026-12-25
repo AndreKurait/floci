@@ -240,12 +240,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 // reconciliation then failed. CloudFormation reverts this resource to its previous
                 // physicalId on a failed update, so the half-provisioned pipeline must be torn down
                 // now, or a corrected retry hits PipelineNameInUseException on the same name.
-                try {
-                    codePipelineService.handle("DeletePipeline",
-                            mapper.createObjectNode().put("name", name), ctx.region(), ctx.accountId());
-                } catch (RuntimeException cleanupFailure) {
-                    e.addSuppressed(cleanupFailure);
-                }
+                CfnRollback.removeCreated(r, ctx, name, e, () -> codePipelineService.handle("DeletePipeline",
+                        mapper.createObjectNode().put("name", name), ctx.region(), ctx.accountId()));
             }
             throw e;
         }

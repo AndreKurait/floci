@@ -1265,7 +1265,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
             requireChangeAfterCopy(r, id, props, ctx);
-            instance = copiedDbInstance(id, props, ctx, settings, vpcSecurityGroups, declaredTags);
+            instance = copiedDbInstance(r, id, props, ctx, settings, vpcSecurityGroups, declaredTags);
         } else {
             Boolean autoMinorVersionUpgrade = parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine);
             DbInstanceSettings settings = instanceSettings(props, engine, false)
@@ -1302,10 +1302,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // A refused list deletes only the new instance: the one it replaces, whether the template
         // renamed it or changed what only a new instance can have, stands until the update commits.
         if (created || !ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
-            instance = reconcileInstanceRoles(r, instance, roles, created, region);
+            instance = reconcileInstanceRoles(r, instance, roles, created, ctx);
         }
         if (created && replication != null) {
-            replicateNewInstanceBackups(instance, replication, region);
+            replicateNewInstanceBackups(r, instance, replication, ctx);
         }
         ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
         r.setPhysicalId(instance.getDbInstanceIdentifier());
@@ -1374,7 +1374,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * the template sets besides is then changed on the new instance, as that handler does with what the request has no
      * member for, and a change RDS refuses takes the instance with it.
      */
-    private DbInstance copiedDbInstance(String id, JsonNode props, ProvisionContext ctx, DbInstanceSettings settings,
+    private DbInstance copiedDbInstance(StackResource r, String id, JsonNode props, ProvisionContext ctx, DbInstanceSettings settings,
                                         List<String> vpcSecurityGroups, Map<String, String> tags) {
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
@@ -1452,7 +1452,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     parseOptionalStrictBoolProp(props, "DeletionProtection", engine),
                     blankToNull(resolveOptional(props, "DBParameterGroupName", engine)));
         } catch (RuntimeException refusal) {
-            deleteRefusedInstance(id, region, refusal);
+            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteDbInstance(id, region));
             throw refusal;
         }
     }
@@ -1468,14 +1468,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (changes || switchesOn) {
             ctx.requireUpdateCall(r, "rds:ModifyDBInstance",
                     MAPPER.createObjectNode().put("DBInstanceIdentifier", id));
-        }
-    }
-
-    private void deleteRefusedInstance(String id, String region, RuntimeException refusal) {
-        try {
-            rdsService.deleteDbInstance(id, region);
-        } catch (RuntimeException failure) {
-            refusal.addSuppressed(failure);
         }
     }
 
@@ -1512,11 +1504,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Starts what the template of a new instance declares. A replication RDS refuses takes the instance with it. */
-    private void replicateNewInstanceBackups(DbInstance instance, BackupReplication wanted, String region) {
+    private void replicateNewInstanceBackups(StackResource r, DbInstance instance, BackupReplication wanted,
+                                             ProvisionContext ctx) {
         try {
             startBackupReplication(instance, wanted);
         } catch (RuntimeException refusal) {
-            deleteRefusedInstance(instance.getDbInstanceIdentifier(), region, refusal);
+            CfnRollback.removeCreated(r, ctx, instance.getDbInstanceIdentifier(), refusal,
+                    () -> rdsService.deleteDbInstance(instance.getDbInstanceIdentifier(), ctx.region()));
             throw refusal;
         }
     }
@@ -2050,7 +2044,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             null, false, false, region, operationCaller.caller(region));
                 }
             } else if (restores) {
-                cluster = restoredDbCluster(id, props, ctx, availabilityZones, requestedPort, declaredTags,
+                cluster = restoredDbCluster(r, id, props, ctx, availabilityZones, requestedPort, declaredTags,
                         Boolean.TRUE.equals(requestedManage), secretKmsKeyId);
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
@@ -2208,7 +2202,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * sets besides is then changed on the new cluster, as that handler does, and a change RDS refuses takes the
      * cluster with it.
      */
-    private DbCluster restoredDbCluster(String id, JsonNode props, ProvisionContext ctx, List<String> zones,
+    private DbCluster restoredDbCluster(StackResource r, String id, JsonNode props, ProvisionContext ctx, List<String> zones,
                                         Integer port, Map<String, String> tags, boolean manageMasterUserPassword,
                                         String secretKmsKeyId) {
         CloudFormationTemplateEngine engine = ctx.engine();
@@ -2241,11 +2235,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     manageMasterUserPassword ? Boolean.TRUE : null, secretKmsKeyId, null, false, false, region,
                     operationCaller.caller(region));
         } catch (RuntimeException refusal) {
-            try {
-                rdsService.deleteDbCluster(id, region);
-            } catch (RuntimeException failure) {
-                refusal.addSuppressed(failure);
-            }
+            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteDbCluster(id, region));
             throw refusal;
         }
     }
@@ -2498,7 +2488,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /** As {@link #reconcileClusterRoles}, for an instance; each role is added on its own. */
     private DbInstance reconcileInstanceRoles(StackResource r, DbInstance instance, List<DbRoleAssociation> roles,
-                                              boolean created, String region) {
+                                              boolean created, ProvisionContext ctx) {
+        String region = ctx.region();
         String id = instance.getDbInstanceIdentifier();
         if (created) {
             try {
@@ -2506,7 +2497,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     instance = addInstanceRole(instance, id, role, region);
                 }
             } catch (AwsException e) {
-                rdsService.deleteDbInstance(id, region);
+                CfnRollback.removeCreated(r, ctx, id, e, () -> rdsService.deleteDbInstance(id, region));
                 throw e;
             }
         } else {

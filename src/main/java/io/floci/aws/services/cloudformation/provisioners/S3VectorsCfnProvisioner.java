@@ -98,7 +98,8 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                 try {
                     logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
                 } catch (RuntimeException e) {
-                    service.deleteVectorBucket(name, ctx.region());
+                    CfnRollback.removeCreated(resource, ctx, bucket.getVectorBucketArn(), e,
+                            () -> service.deleteVectorBucket(name, ctx.region()));
                     throw e;
                 }
             }

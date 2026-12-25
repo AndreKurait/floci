@@ -360,15 +360,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             }
             return;
         }
-        try {
+        CfnRollback.removeCreated(r, ctx, versionArn, cause, () -> {
             provisionedConcurrency.delete(ctx.region(), version.getFunctionName(), version.getVersion(),
                     ctx.accountId());
             lambdaService.deleteFunction(ctx.region(), version.getFunctionName(), version.getVersion());
-        } catch (RuntimeException cleanup) {
-            LOG.warnv(cleanup, "Could not delete version {0} of {1} after its settings failed",
-                    version.getVersion(), version.getFunctionName());
-            cause.addSuppressed(cleanup);
-        }
+        });
     }
 
     private Set<String> publishedVersions(String region, String functionName) {

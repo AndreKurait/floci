@@ -672,7 +672,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
             }
-            attachCreatedGroupExtras(region, name, trafficSources, lifecycleHooks, notifications);
+            attachCreatedGroupExtras(r, ctx, name, trafficSources, lifecycleHooks, notifications);
             r.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         }
         // Ref returns the Auto Scaling group name.
@@ -841,9 +841,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
      * lifecycle hooks and its notification configurations. A group that cannot take them is deleted again, since a
      * create that fails leaves the stack no physical id to delete it by.
      */
-    private void attachCreatedGroupExtras(String region, String name, List<TrafficSourceIdentifier> trafficSources,
+    private void attachCreatedGroupExtras(StackResource r, ProvisionContext ctx, String name,
+                                          List<TrafficSourceIdentifier> trafficSources,
                                           List<LifecycleHookSpec> lifecycleHooks,
                                           Map<String, List<String>> notifications) {
+        String region = ctx.region();
         try {
             if (!trafficSources.isEmpty()) {
                 autoScalingService.attachTrafficSources(region, name, trafficSources);
@@ -851,7 +853,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             reconcileLifecycleHooks(region, name, List.of(), lifecycleHooks);
             reconcileNotificationConfigurations(region, name, Map.of(), notifications);
         } catch (RuntimeException failure) {
-            deleteAutoScalingGroup(region, name);
+            CfnRollback.removeCreated(r, ctx, name, failure, () -> deleteAutoScalingGroup(region, name));
             throw failure;
         }
     }

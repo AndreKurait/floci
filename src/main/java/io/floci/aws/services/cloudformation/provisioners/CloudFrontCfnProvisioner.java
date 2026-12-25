@@ -632,11 +632,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             if (prior == null) {
                 // The stack keeps its prior id when this resource fails, so nothing else would
                 // ever delete the function created here.
-                try {
-                    deleteFunction(arn);
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
+                CfnRollback.removeCreated(r, ctx, arn, failure, () -> deleteFunction(arn));
             }
             throw failure;
         }

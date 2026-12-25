@@ -163,7 +163,8 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             try {
                 cloudMapService.updateServiceAttributes(service.getId(), attributes, ctx.region());
             } catch (RuntimeException e) {
-                cloudMapService.deleteService(service.getId(), ctx.region());
+                CfnRollback.removeCreated(r, ctx, service.getId(), e,
+                        () -> cloudMapService.deleteService(service.getId(), ctx.region()));
                 throw e;
             }
         }

@@ -290,7 +290,10 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 reconcileResourcePolicy(name, resourcePolicy, false, ctx.region());
                 reconcileFieldIndexPolicy(name, fieldIndexPolicy, false, ctx.region());
             } catch (RuntimeException e) {
-                removeQuietly(name, ctx.region());
+                CfnRollback.removeCreated(r, ctx, name, e, () -> {
+                    logsService.putLogGroupDeletionProtection(name, false, ctx.region());
+                    logsService.deleteLogGroup(name, ctx.region());
+                });
                 throw e;
             }
             createdByUpdate = ctx.isUpdate() && priorPhysicalId != null && priorPhysicalId.equals(name);
@@ -541,16 +544,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             logsService.putLogGroupDeletionProtection(name, false, region);
             logsService.deleteLogGroup(name, region);
         }, "ResourceNotFoundException");
-    }
-
-    /** Best effort: the failure being reported is the policy's, not this clean-up's. */
-    private void removeQuietly(String name, String region) {
-        try {
-            logsService.putLogGroupDeletionProtection(name, false, region);
-            logsService.deleteLogGroup(name, region);
-        } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not remove log group {0} after a policy of it was refused", name);
-        }
     }
 
     private void reconcileLogGroup(String name, Integer retentionInDays, Map<String, String> tags,

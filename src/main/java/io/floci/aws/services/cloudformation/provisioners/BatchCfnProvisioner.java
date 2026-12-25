@@ -323,7 +323,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props);
             arn = JsonNodes.asText(batchService.createComputeEnvironment(req, ctx.region())
                     .path("computeEnvironmentArn"));
-            setUpdatePolicyAfterCreate(arn, props, ctx);
+            setUpdatePolicyAfterCreate(r, arn, props, ctx);
         }
         r.setPhysicalId(arn);
         r.getAttributes().put("Arn", arn);
@@ -347,7 +347,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
      * update straight after the create. An environment whose policy the service refuses is torn
      * down again, so the failed create leaves nothing behind.
      */
-    private void setUpdatePolicyAfterCreate(String arn, JsonNode props, ProvisionContext ctx) {
+    private void setUpdatePolicyAfterCreate(StackResource r, String arn, JsonNode props, ProvisionContext ctx) {
         ObjectNode update = JsonNodeFactory.instance.objectNode();
         putResolvedStructure(update, "updatePolicy", props, "UpdatePolicy", ctx);
         if (update.isEmpty()) {
@@ -357,11 +357,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         try {
             batchService.updateComputeEnvironment(update);
         } catch (RuntimeException refused) {
-            try {
-                batchService.teardownComputeEnvironment(arn);
-            } catch (RuntimeException cleanup) {
-                refused.addSuppressed(cleanup);
-            }
+            CfnRollback.removeCreated(r, ctx, arn, refused, () -> batchService.teardownComputeEnvironment(arn));
             throw refused;
         }
     }
