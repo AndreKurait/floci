@@ -81,6 +81,24 @@ public final class CfnRollback {
      * retained across a failed move back.
      */
     public static final String LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSubnetsUpdateSnapshot";
+    /**
+     * The addresses that {@code SubnetMappings} had given those subnets, as such mappings, kept and spent with them. A
+     * load balancer without any has no such record.
+     */
+    public static final String LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLoadBalancerAddressesUpdateSnapshot";
+    /** The IP address type it had before that update, kept and spent in the same way. */
+    public static final String LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLoadBalancerIpAddressTypeUpdateSnapshot";
+    /** The security groups it had before that update, kept and spent in the same way. */
+    public static final String LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLoadBalancerSecurityGroupsUpdateSnapshot";
+    public static final String LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerAttributesUpdateSnapshot";
+    public static final String LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSourceNatUpdateSnapshot";
+    public static final String TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupAttributesUpdateSnapshot";
+    public static final String TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupControlPortUpdateSnapshot";
+    public static final String LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociListenerAttributesUpdateSnapshot";
+    public static final String LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR = "__FlociListenerSettingsUpdateSnapshot";
 
     /**
      * Holds what an update that kept an ELBv2 target group changed in its registrations: the targets
@@ -117,6 +135,38 @@ public final class CfnRollback {
      * by {@code SnsCfnProvisioner}.
      */
     public static final String SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR = "__FlociSnsAdoptedTopicUpdateSnapshot";
+
+    /**
+     * Holds the policy each topic carried and the topic list a topic policy had before an in-place
+     * update changed them, so a failed stack update can restore them. Written by
+     * {@code SnsCfnProvisioner} before its first write and spent by its {@code rollbackUpdate}.
+     */
+    public static final String SNS_TOPIC_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociSnsTopicPolicyUpdateSnapshot";
+
+    /**
+     * Holds the physical id a Lambda permission had before an update and the statement the update took
+     * off its function, so a failed stack update can put it back. Written by
+     * {@code LambdaAddressingCfnProvisioner} once the statement is off and spent by its
+     * {@code rollbackUpdate}.
+     */
+    public static final String LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR = "__FlociLambdaPermissionUpdateSnapshot";
+
+    /**
+     * Holds the inline policy each role, user and group had before and after an {@code AWS::IAM::Policy}
+     * update wrote or removed it, and the physical id and targets the resource had, so a failed stack update
+     * can put them back. Written by {@code IamPolicyCfnProvisioner} once its writes are done, or when its own
+     * undo did not complete, and spent by its {@code rollbackUpdate}.
+     */
+    public static final String IAM_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociIamPolicyUpdateSnapshot";
+
+    /**
+     * Holds what an in-place {@code AWS::IAM::User} update could change and the user held before it: the
+     * path, the permissions boundary, the groups, attached managed policies and inline policies under the
+     * names the update touched, the managed tag keys, what the update did to the console password, and the
+     * tracked sets the resource carried. Written by {@code IamUserCfnProvisioner} once its writes are done
+     * and spent by its {@code rollbackUpdate}. A password the update replaced or deleted is not kept in it.
+     */
+    public static final String IAM_USER_UPDATE_SNAPSHOT_ATTR = "__FlociIamUserUpdateSnapshot";
 
     /**
      * Holds the targets an EventBridge rule carried before the update in flight reconciled them,
@@ -215,6 +265,13 @@ public final class CfnRollback {
     public static final String KMS_KEY_UPDATE_SNAPSHOT_ATTR = "__FlociKmsKeyUpdateSnapshot";
 
     /**
+     * The key a KMS alias pointed at before an update repointed it, or the alias an update created under a
+     * new name, so a failed stack update can put the name back on its key. Written and spent by
+     * {@code KmsCfnProvisioner}.
+     */
+    public static final String KMS_ALIAS_UPDATE_SNAPSHOT_ATTR = "__FlociKmsAliasUpdateSnapshot";
+
+    /**
      * The name, type, URI, identity source, cache TTL and Cognito pools an API Gateway authorizer
      * carried before an in-place update changed them, or the authorizer an update created because the
      * prior was gone, so a failed stack update can put them back or delete the created one. Written
@@ -263,6 +320,19 @@ public final class CfnRollback {
      * them back. Written and spent by {@code EcrCfnProvisioner}.
      */
     public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
+
+    /**
+     * The tags, access policy and notification target a backup vault carried before an in-place update changed
+     * them, so a failed stack update can put them back. A vault lock is not in it: a compliance lock cannot be
+     * undone. Written and spent by {@code BackupVaultCfnProvisioner}.
+     */
+    public static final String BACKUP_VAULT_UPDATE_SNAPSHOT_ATTR = "__FlociBackupVaultUpdateSnapshot";
+
+    /**
+     * The resource policy a log group held before an in-place update wrote or dropped the one its template
+     * declares, so a failed stack update can put it back. Written and spent by {@code LogsCfnProvisioner}.
+     */
+    public static final String LOG_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociLogGroupUpdateSnapshot";
 
     /**
      * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
@@ -375,6 +445,23 @@ public final class CfnRollback {
     public static final String FLOW_LOG_UPDATE_SNAPSHOT_ATTR = "__FlociEc2FlowLogUpdateSnapshot";
 
     /**
+     * Holds what an update did to an EC2 network ACL, so a failed stack update can undo it: the tag
+     * keys it touched on the reused ACL with the values they had, or the ACL it created because the
+     * stack's own was gone. Written by {@code Ec2NetworkAclCfnProvisioner} before its tag write or
+     * right after that creation, and spent by its {@code rollbackUpdate}.
+     */
+    public static final String NETWORK_ACL_UPDATE_SNAPSHOT_ATTR = "__FlociEc2NetworkAclUpdateSnapshot";
+
+    /**
+     * Holds the network ACL a subnet was on before an update moved it onto another, and the association
+     * the stack named, so a failed stack update can put the subnet back. Written by
+     * {@code Ec2NetworkAclCfnProvisioner} right after it moves the subnet, and spent by its
+     * {@code rollbackUpdate}.
+     */
+    public static final String NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR =
+            "__FlociEc2NetworkAclAssociationUpdateSnapshot";
+
+    /**
      * Holds the function ARN, status, caching flag, token settings and tags an IoT authorizer
      * carried before an in-place update changed them, so a failed stack update can put them back.
      * Written by {@code IotAuthorizerCfnProvisioner} before its update call and spent by its
@@ -420,6 +507,15 @@ public final class CfnRollback {
     public static final String APPCONFIG_UPDATE_SNAPSHOT_ATTR = "__FlociAppConfigUpdateSnapshot";
 
     /**
+     * Holds what an Organizations account, unit or policy was before an in-place update changed it (the
+     * parent, the name or the settings and targets, and the tags), so a failed stack update can put it back. Written by
+     * {@code OrganizationsCfnProvisioner} before its first mutating call and spent by its
+     * {@code rollbackUpdate}; when its own undo did not complete, the provisioner carries it onto the
+     * restored resource through {@code mergeFailedUpdateResourceTracking}.
+     */
+    public static final String ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR = "__FlociOrganizationsAccountUpdateSnapshot";
+
+    /**
      * Holds what a Verified Permissions policy store, policy template or static policy was before an
      * in-place update changed it: the store's validation mode, description, deletion protection,
      * schema and the tags the stack owns, a template's or policy's statement, description and name. A
@@ -448,6 +544,24 @@ public final class CfnRollback {
 
     /** The API Gateway V2 authorizer settings, including its optional role, before an in-place update. */
     public static final String API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2AuthorizerUpdate";
+
+    /**
+     * The API Gateway V2 API as it was before an in-place update: its settings, what quick create made for it, and,
+     * once the update replaced them, the routes, integrations and authorizers of its {@code Body}.
+     */
+    public static final String API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2ApiUpdate";
+
+    /** The API Gateway V2 route as it was before an in-place update. */
+    public static final String API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2RouteUpdate";
+
+    /**
+     * The API Gateway V2 deployment as it was before an in-place update, and the deployment that the stage it was
+     * associated with had until then.
+     */
+    public static final String API_GATEWAY_V2_DEPLOYMENT_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2DeploymentUpdate";
+
+    /** The API Gateway V2 stage, its tags included, as it was before an in-place update. */
+    public static final String API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2StageUpdate";
 
     /**
      * Holds the connection type and id an API Gateway V2 integration carried before an update, and
@@ -481,6 +595,9 @@ public final class CfnRollback {
      */
     public static final String METRIC_FILTER_UPDATE_SNAPSHOT_ATTR = "__FlociMetricFilterUpdateSnapshot";
 
+    /** Prior authority tags and owner-scoped address, retained until rollback or stack commit succeeds. */
+    public static final String ACM_PCA_TAGS_SNAPSHOT_ATTR = "__FlociAcmPcaTagsSnapshot";
+
     /**
      * Holds the pipe a rename displaced: the name it still lives under, the region that addresses
      * it, how many times deleting it has been attempted, and when the replacement was created.
@@ -511,21 +628,6 @@ public final class CfnRollback {
     public static final String USES_ATTR_PREFIX = "__FlociUses";
 
     /**
-     * Holds what an update did to the inline policies of an {@code AWS::IAM::Policy}: the documents each
-     * touched principal had before and after it, or none, and the attributes the resource had before, so a failed stack update can put them back. Written by {@code IamPolicyCfnProvisioner} after its
-     * last IAM call, or when its own undo did not complete, and spent by its {@code rollbackUpdate}.
-     */
-    public static final String INLINE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociInlinePolicyUpdateSnapshot";
-
-    /**
-     * Holds what an {@code AWS::IAM::User} had before an update changed it in place, what the update wrote
-     * and the attributes the resource had, so a failed stack update can undo only that. Written by
-     * {@code IamUserCfnProvisioner} after its last IAM call, or when its own undo did not complete, and
-     * spent by its {@code rollbackUpdate}.
-     */
-    public static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
-
-    /**
      * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an
      * in-place update changed them, with the account and region that address it, so a failed
      * stack update can put all three back. Written by {@code DynamoDbCfnProvisioner} before its
@@ -538,6 +640,12 @@ public final class CfnRollback {
      * so a failed stack update can restore them.
      */
     public static final String SQS_UPDATE_SNAPSHOT_ATTR = "__FlociSqsUpdateSnapshot";
+
+    /** Prior CodeDeploy configuration and tags, retained until an in-place update commits or restores. */
+    public static final String CODEDEPLOY_UPDATE_SNAPSHOT_ATTR = "__FlociCodeDeployUpdateSnapshot";
+
+    /** Application identities for live and displaced CodeDeploy group names awaiting cleanup. */
+    public static final String CODEDEPLOY_GROUP_APPLICATIONS_ATTR = "__FlociCodeDeployGroupApplications";
 
     /**
      * Holds the policy each queue carried and the queue list a queue policy had before an in-place
@@ -612,6 +720,9 @@ public final class CfnRollback {
      */
     public static final String EFS_ACCESS_POINT_UPDATE_SNAPSHOT_ATTR = "__FlociEfsAccessPointUpdateSnapshot";
 
+    /** The complete standalone API Gateway V2 authorizer before an in-place update. */
+    public static final String API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiAuthorizerUpdateSnapshot";
+
     private CfnRollback() {
     }
 
@@ -631,6 +742,22 @@ public final class CfnRollback {
                     description, cleanupFailure.getMessage());
             return false;
         }
+    }
+
+    /**
+     * The failure to throw when an undo collected the failures of its steps as suppressed ones of
+     * {@code failure}: the first of them, with the others attached to it, or {@code failure} itself
+     * where none was collected or the first is not a runtime exception.
+     */
+    public static RuntimeException firstFailure(IllegalStateException failure) {
+        Throwable[] collected = failure.getSuppressed();
+        if (collected.length == 0) {
+            return failure;
+        }
+        for (int i = 1; i < collected.length; i++) {
+            collected[0].addSuppressed(collected[i]);
+        }
+        return collected[0] instanceof RuntimeException runtime ? runtime : failure;
     }
 
     /**
@@ -824,12 +951,40 @@ public final class CfnRollback {
      */
     public static void reconcileTags(Collection<String> managedKeys, Map<String, String> desired,
                                      Consumer<List<String>> untag, Consumer<Map<String, String>> tag) {
+        untagDropped(managedKeys, desired, untag);
+        tagDesired(desired, tag);
+    }
+
+    /**
+     * The removing half of {@link #reconcileTags}: the {@code managedKeys} absent from {@code desired} come off.
+     * For a principal whose tags decide what it may do, this is the part that belongs with the other removals of a
+     * rollback, and {@link #tagDesired} the part that waits until those worked.
+     */
+    public static void untagDropped(Collection<String> managedKeys, Map<String, String> desired,
+                                    Consumer<List<String>> untag) {
         List<String> dropped = managedKeys.stream().filter(key -> !desired.containsKey(key)).toList();
         if (!dropped.isEmpty()) {
             untag.accept(dropped);
         }
+    }
+
+    /** The putting half of {@link #reconcileTags}: {@code desired} is written when it holds anything. */
+    public static void tagDesired(Map<String, String> desired, Consumer<Map<String, String>> tag) {
         if (!desired.isEmpty()) {
             tag.accept(desired);
         }
+    }
+
+    /**
+     * As above, but asks for nothing {@code current} already has. For a service whose tag requests need a permission:
+     * undoing an update that was refused before it reached the tags must not need the right to change them.
+     */
+    static void reconcileTags(Map<String, String> current, Collection<String> managedKeys, Map<String, String> desired,
+                              Consumer<List<String>> untag, Consumer<Map<String, String>> tag) {
+        List<String> dropped = managedKeys.stream()
+                .filter(key -> current.containsKey(key) && !desired.containsKey(key)).toList();
+        Map<String, String> changed = new LinkedHashMap<>(desired);
+        changed.entrySet().removeAll(current.entrySet());
+        reconcileTags(dropped, changed, untag, tag);
     }
 }

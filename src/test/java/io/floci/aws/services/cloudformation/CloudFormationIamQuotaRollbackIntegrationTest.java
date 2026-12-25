@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -16,10 +17,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 
 @QuarkusTest
 class CloudFormationIamQuotaRollbackIntegrationTest {
@@ -39,8 +38,13 @@ class CloudFormationIamQuotaRollbackIntegrationTest {
         iam.getUser(user).getInlinePolicies().put("owned", historical);
         assertEquals(historical, iam.getUserPolicy(user, "owned"));
         if (restorationFails) {
-            doThrow(new AwsException("AccessDenied", "injected compensation failure", 403))
-                    .when(iam).undoInlinePolicyChange(eq("User"), eq(user), eq("owned"), any());
+            doAnswer(call -> {
+                InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> {
+                    throw new AwsException("AccessDenied", "injected compensation failure", 403);
+                });
+            }).when(iam).deleteUserPolicyWithRollback(user, "owned");
         }
         try {
             cfn("UpdateStack", stack, template(user, 2050)).then().statusCode(200);
@@ -58,7 +62,7 @@ class CloudFormationIamQuotaRollbackIntegrationTest {
                 assertEquals(historical, iam.getUserPolicy(user, "owned"));
             }
         } finally {
-            doCallRealMethod().when(iam).undoInlinePolicyChange(eq("User"), eq(user), eq("owned"), any());
+            doCallRealMethod().when(iam).deleteUserPolicyWithRollback(user, "owned");
             cfn("DeleteStack", stack, null).then().statusCode(200);
             CfnStackWaits.awaitStackDeleted(stack);
         }

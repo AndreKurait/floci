@@ -23,19 +23,26 @@ import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.*;
@@ -84,7 +91,7 @@ class EventBridgeInvokerTest {
                         new HostVolumePolicy(emulatorConfig)),
                 stepFunctionsService,
                 redshiftDataService,
-                null,
+                allowing(RedshiftTargetAuthorizer.class),
                 serviceRegistry,
                 regionResolver,
                 JacksonConfig.jsonMapper(),
@@ -114,15 +121,14 @@ class EventBridgeInvokerTest {
                 arn, null, "{\"source\":\"override\"}", "us-east-1");
     }
 
-    @Test
-    void invokeTarget_qualifiedStateMachineTargetRemainsUnsupported() {
-        String versionArn = "arn:aws:states:us-east-1:000000000000:stateMachine:orders:1";
-        String aliasArn = "arn:aws:states:us-east-1:000000000000:stateMachine:orders:PROD";
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "PROD"})
+    void invokeTarget_stateMachineVersionOrAliasIsStarted(String qualifier) {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:orders:" + qualifier;
 
-        invoker.invokeTarget(new Target("version", versionArn, "{}", null), "{}", "us-east-1");
-        invoker.invokeTarget(new Target("alias", aliasArn, "{}", null), "{}", "us-east-1");
+        invoker.invokeTarget(new Target("id1", arn, "{}", null), "{\"ignored\":true}", "us-east-1");
 
-        verifyNoInteractions(stepFunctionsService);
+        verify(stepFunctionsService).startExecution(arn, null, "{}", "us-east-1");
     }
 
     @Test
@@ -152,11 +158,11 @@ class EventBridgeInvokerTest {
     }
 
     @Test
-    void invokeTarget_sqsTarget_usesSuppliedRegion() {
+    void invokeTarget_sqsTarget_usesTheRegionOfTheQueuesArn() {
         Target target = new Target("id1", "arn:aws:sqs:eu-west-1:000000000000:my-queue", null, null);
         String event = "{\"test\": \"data\"}";
 
-        invoker.invokeTarget(target, event, "eu-west-1");
+        invoker.invokeTarget(target, event, "us-east-1");
 
         verify(sqsService).sendMessage(anyString(), eq(event), isNull(), isNull(), isNull(), eq("eu-west-1"));
     }
@@ -423,12 +429,12 @@ class EventBridgeInvokerTest {
     @Test
     void indexedPathsAreSharedByInputPathAndInputTransformer() {
         String event = "{\"detail\":{\"items\":[{\"name\":\"first\"},{\"name\":\"second\"}]}}";
-        assertEquals("second", invoker.applyInputPath("$.detail.items[1].name", event));
+        assertEquals("\"second\"", invoker.applyInputPath("$.detail.items[1].name", event));
 
         InputTransformer transformer = new InputTransformer();
         transformer.setInputPathsMap(Map.of("name", "$.detail.items[0].name"));
         transformer.setInputTemplate("{\"name\":<name>}");
-        assertEquals("{\"name\":\"first\"}", invoker.applyInputTransformer(transformer, event));
+        assertEquals("{\"name\":\"first\"}", render(transformer, event));
         assertTrue(invoker.extractNode("$.detail.items[2]", event).isMissingNode());
         assertEquals("value", invoker.extractNode("$[0][0]", "[[\"value\"]]").asString());
     }
@@ -440,11 +446,11 @@ class EventBridgeInvokerTest {
                   "name~/query":"select 2","name/query":"wrong"}}
                 """;
         String path = "$.detail.sql/query[0].name~1/query";
-        assertEquals("select 1", invoker.applyInputPath(path, event));
+        assertEquals("\"select 1\"", invoker.applyInputPath(path, event));
 
         InputTransformer transformer = new InputTransformer(
                 Map.of("sql", path), "{\"sql\":<sql>}");
-        assertEquals("{\"sql\":\"select 1\"}", invoker.applyInputTransformer(transformer, event));
+        assertEquals("{\"sql\":\"select 1\"}", render(transformer, event));
         assertEquals("select 2", invoker.extractJsonPath("$.detail.name~/query", event));
     }
 
@@ -468,9 +474,9 @@ class EventBridgeInvokerTest {
     }
 
     @Test
-    void applyInputPath_scalarField_returnsText() {
+    void applyInputPath_stringField_keepsItsQuotes() {
         String event = "{\"detail\":{\"name\":\"test\"}}";
-        assertEquals("test", invoker.applyInputPath("$.detail.name", event));
+        assertEquals("\"test\"", invoker.applyInputPath("$.detail.name", event));
     }
 
     @Test
@@ -480,25 +486,92 @@ class EventBridgeInvokerTest {
                 Map.of("bucket", "$.detail.bucket.name", "key", "$.detail.object.key"),
                 "{\"bucket\": \"<bucket>\", \"key\": \"<key>\"}"
         );
-        String result = invoker.applyInputTransformer(transformer, eventJson);
+        String result = render(transformer, eventJson);
         assertEquals("{\"bucket\": \"my-bucket\", \"key\": \"photos/cat.jpg\"}", result);
     }
 
+    /** A path the event does not have gives an empty string, so that the output stays JSON. */
     @Test
-    void applyInputTransformer_missingPath_substituteEmpty() {
-        String eventJson = "{\"source\":\"aws.s3\"}";
+    void applyInputTransformer_missingPath_givesAnEmptyString() {
         InputTransformer transformer = new InputTransformer(
-                Map.of("bucket", "$.detail.bucket.name"),
-                "bucket=<bucket>"
-        );
-        assertEquals("bucket=", invoker.applyInputTransformer(transformer, eventJson));
+                Map.of("who", "$.detail.who", "deep", "$.detail.user.name", "beyond", "$.detail.items[7]"),
+                "{\"who\": <who>, \"deep\": <deep>, \"beyond\": <beyond>, \"text\": \"by <who>\"}");
+        assertEquals("{\"who\": \"\", \"deep\": \"\", \"beyond\": \"\", \"text\": \"by \"}",
+                render(transformer, "{\"detail\":{\"items\":[1]}}"));
+    }
+
+    @Test
+    void applyInputTransformer_nullValue_staysNull() {
+        InputTransformer transformer = new InputTransformer(
+                Map.of("nul", "$.detail.nul"), "{\"nul\": <nul>, \"nulText\": \"<nul>\"}");
+        assertEquals("{\"nul\": null, \"nulText\": \"null\"}",
+                render(transformer, "{\"detail\":{\"nul\":null}}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            $.detail.objs[*].id | ["o1","o2"]
+            $.detail.objs[*].v | [1]
+            $.detail.numbers[*] | [10,20]
+            $.detail.objs[*].tags[*] | ["a","b","c"]
+            $.detail.none[*] | []
+            $.detail.objs[0].id[*] | ""
+            """)
+    void applyInputTransformer_everyElementOfAnArray(String path, String rendered) {
+        String event = """
+                {"detail":{"objs":[{"id":"o1","v":1,"tags":["a","b"]},{"id":"o2","tags":["c"]}],
+                  "numbers":[10,20],"none":[]}}
+                """;
+        assertEquals("{\"v\":" + rendered + "}", render(
+                new InputTransformer(Map.of("v", path), "{\"v\":<v>}"), event));
+    }
+
+    /** In a text template no string is escaped, and an object or array has no quotes. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "<m> ids=<ids> objs=<objs> n=<n> none=[<none>]" | "m1 ids=[o1,o2] objs=[{id:o1,v:1},{id:o2}] n=20 none=[]"
+            "q=<quote>"                                     | "q=say "hi""
+            "Matched <m>"\\n"by <aws.events.rule-name>"     | "Matched m1"\\n"by orders"
+            "<aws.events.event>"                            | "{"source":"shop"}"
+            {"t":"<quote>","ids":"<ids>"}                   | {"t":"say \\"hi\\"","ids":"["o1","o2"]"}
+            """)
+    void applyInputTransformer_variablesInsideAString(String template, String rendered) {
+        String event = """
+                {"source":"shop","detail":{"m":"m1","n":20,"quote":"say \\"hi\\"",
+                  "objs":[{"id":"o1","v":1},{"id":"o2"}]}}
+                """;
+        InputTransformer transformer = new InputTransformer(Map.of("m", "$.detail.m", "n", "$.detail.n", "quote",
+                "$.detail.quote", "objs", "$.detail.objs", "ids", "$.detail.objs[*].id", "none", "$.detail.none"),
+                template.replace("\\n", "\n"));
+        assertEquals(rendered.replace("\\n", "\n"), invoker.applyInputTransformer(transformer, event,
+                "arn:aws:events:us-east-1:000000000000:rule/orders", Instant.EPOCH));
+    }
+
+    /** The reserved variables need no path, and a path of the same name does not replace them. */
+    @Test
+    void applyInputTransformer_reservedVariables() {
+        String event = "{\"id\":\"e1\",\"time\":\"2020-01-01T00:00:00Z\",\"detail\":{\"a\":1}}";
+        InputTransformer transformer = new InputTransformer(Map.of("aws.events.rule-name", "$.id"), """
+                {"rule":<aws.events.rule-name>,"arn":<aws.events.rule-arn>,"in":<aws.events.event.ingestion-time>,
+                "event":<aws.events.event>,"whole":<aws.events.event.json>,"text":"<aws.events.rule-name> fired"}""");
+        assertEquals("""
+                {"rule":"orders","arn":"arn:aws:events:us-east-1:000000000000:rule/shop/orders",\
+                "in":"2026-03-04T05:06:07Z",
+                "event":{"id":"e1","time":"2020-01-01T00:00:00Z"},"whole":%s,"text":"orders fired"}""".formatted(event),
+                invoker.applyInputTransformer(transformer, event,
+                        "arn:aws:events:us-east-1:000000000000:rule/shop/orders",
+                        Instant.parse("2026-03-04T05:06:07.890Z")));
+    }
+
+    private String render(InputTransformer transformer, String eventJson) {
+        return invoker.applyInputTransformer(transformer, eventJson, null, Instant.EPOCH);
     }
 
     @Test
     void applyInputTransformer_nullTemplate_returnsEventJson() {
         String eventJson = "{\"source\":\"aws.s3\"}";
         InputTransformer transformer = new InputTransformer(Map.of(), null);
-        assertEquals(eventJson, invoker.applyInputTransformer(transformer, eventJson));
+        assertEquals(eventJson, render(transformer, eventJson));
     }
 
     @Test
@@ -506,7 +579,7 @@ class EventBridgeInvokerTest {
         String event = "{\"detail\":{\"eventName\":\"site.created\"}}";
         InputTransformer t = new InputTransformer(
                 Map.of("e", "$.detail.eventName"), "{\"e\":<e>}");
-        assertEquals("{\"e\":\"site.created\"}", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"e\":\"site.created\"}", render(t, event));
     }
 
     @Test
@@ -515,15 +588,7 @@ class EventBridgeInvokerTest {
         InputTransformer t = new InputTransformer(
                 Map.of("c", "$.detail.count", "o", "$.detail.ok", "p", "$.detail.payload"),
                 "{\"c\":<c>,\"o\":<o>,\"p\":<p>}");
-        assertEquals("{\"c\":42,\"o\":true,\"p\":{\"id\":\"abc\"}}", invoker.applyInputTransformer(t, event));
-    }
-
-    @Test
-    void applyInputTransformer_valuePosition_missingIsEmpty() {
-        String event = "{\"detail\":{}}";
-        InputTransformer t = new InputTransformer(
-                Map.of("e", "$.detail.nope"), "prefix:<e>:suffix");
-        assertEquals("prefix::suffix", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"c\":42,\"o\":true,\"p\":{\"id\":\"abc\"}}", render(t, event));
     }
 
     @Test
@@ -532,7 +597,7 @@ class EventBridgeInvokerTest {
         InputTransformer t = new InputTransformer(
                 Map.of("user", "$.detail.user", "e", "$.detail.eventName"),
                 "\"<user> did <e>\"");
-        assertEquals("\"alice did site.created\"", invoker.applyInputTransformer(t, event));
+        assertEquals("\"alice did site.created\"", render(t, event));
     }
 
     @Test
@@ -540,14 +605,14 @@ class EventBridgeInvokerTest {
         String event = "{\"detail\":{\"eventName\":\"site.created\"}}";
         InputTransformer t = new InputTransformer(
                 Map.of("e", "$.detail.eventName"), "{\"e\":\"<e>\"}");
-        assertEquals("{\"e\":\"site.created\"}", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"e\":\"site.created\"}", render(t, event));
     }
 
     @Test
     void applyInputTransformer_unknownVarLeftLiteral() {
         String event = "{\"detail\":{}}";
         InputTransformer t = new InputTransformer(Map.of(), "{\"x\":<unknown>}");
-        assertEquals("{\"x\":<unknown>}", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"x\":<unknown>}", render(t, event));
     }
 
     @SuppressWarnings("unchecked")
@@ -638,10 +703,7 @@ class EventBridgeInvokerTest {
     void invokeTarget_eventBusTargetWithNonJsonInput_dropsWithoutPublishing() {
         Target target = new Target("id1",
                 "arn:aws:events:eu-west-1:000000000000:event-bus/my-target-bus",
-                null, null);
-        target.setInputTransformer(new InputTransformer(
-                Map.of("bucket", "$.detail.bucket.name"),
-                "bucket=<bucket>"));
+                "bucket=my-bucket", null);
 
         invoker.invokeTarget(target, "{\"source\":\"aws.s3\"}", "eu-west-1");
 
@@ -671,9 +733,9 @@ class EventBridgeInvokerTest {
         EventBridgeInvoker bare = new EventBridgeInvoker(
                 mock(LambdaService.class),
                 sqsService,
-                mock(SnsService.class),
+                mock(SnsService.class), allowing(RedshiftTargetAuthorizer.class),
                 JacksonConfig.jsonMapper(),
-                mock(EmulatorConfig.class));
+                mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS));
         Target target = new Target("id1",
                 "arn:aws:events:eu-west-1:000000000000:event-bus/my-target-bus",
                 null, null);
@@ -712,6 +774,20 @@ class EventBridgeInvokerTest {
         verify(eventBridgeService).putEvents(captor.capture(), eq("eu-west-1"), eq("000000000002"));
         assertEquals("arn:aws:events:eu-west-1:000000000002:event-bus/other-account-bus",
                 captor.getValue().get(0).get("EventBusName"));
+    }
+
+    /** An event received from another account goes to the receiver's buses and back to its sender, and no further. */
+    @ParameterizedTest
+    @CsvSource({"000000000001,000000000002,false", "000000000002,000000000002,true",
+            "000000000001,000000000000,true", "000000000000,000000000002,true"})
+    void invokeTarget_eventBusTarget_sendsAReceivedEventOnToNoThirdAccount(String eventAccount, String busAccount,
+                                                                           boolean sent) {
+        Target target = new Target("id1", "arn:aws:events:eu-west-1:" + busAccount + ":event-bus/next", null, null);
+
+        invoker.invokeTarget(target, "{\"source\":\"s\",\"account\":\"" + eventAccount + "\",\"detail\":{}}",
+                "eu-west-1");
+
+        verify(eventBridgeService, times(sent ? 1 : 0)).putEvents(anyList(), any(), any());
     }
 
     @Test
@@ -815,7 +891,22 @@ class EventBridgeInvokerTest {
         EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         return new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), batchService,
                 firehoseService, null, eventBridgeService, ecsService, null, stepFunctionsService,
-                mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), regionResolver,
+                mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class), mock(ServiceRegistry.class),
+                regionResolver,
                 JacksonConfig.jsonMapper(), config, null, eventBridgeV2Service);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            120 | 120
+            -1 | -1
+            Thu, 01 Jan 2026 00:01:30 GMT | 90
+            Wed, 31 Dec 2025 23:59:00 GMT | 0
+            soon | 0
+            '' | 0
+            """)
+    void retryAfterIsANumberOfSecondsOrADate(String header, long seconds) {
+        assertEquals(Duration.ofSeconds(seconds), new EventBridgeInvoker.EndpointAnswerException(
+                "UNKNOWN", "failure", "answer", 502, header).retryAfter(Instant.parse("2026-01-01T00:00:00Z")));
     }
 }

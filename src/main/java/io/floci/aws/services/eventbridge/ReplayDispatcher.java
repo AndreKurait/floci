@@ -66,14 +66,13 @@ public class ReplayDispatcher {
                         Instant start = replay.getEventStartTime();
                         Instant end = replay.getEventEndTime();
                         String destArn = replay.getDestinationArn();
-                        String destBusName = busNameFromArn(destArn);
 
                         List<ArchivedEvent> window = events.stream()
                                 .filter(e -> !e.getEventTime().isBefore(start) && !e.getEventTime().isAfter(end))
                                 .sorted(Comparator.comparing(ArchivedEvent::getEventTime))
                                 .toList();
 
-                        LOG.debugv("Replay {0}: dispatching {1} events to bus {2}", replayName, window.size(), destBusName);
+                        LOG.debugv("Replay {0}: dispatching {1} events to bus {2}", replayName, window.size(), destArn);
 
                         for (ArchivedEvent event : window) {
                             if (cancelled.get()) {
@@ -84,7 +83,7 @@ public class ReplayDispatcher {
                             entry.put("Source", event.getSource());
                             entry.put("DetailType", event.getDetailType());
                             entry.put("Detail", event.getDetail() != null ? event.getDetail() : "{}");
-                            entry.put("EventBusName", destBusName);
+                            entry.put("EventBusName", destArn);
                             // A replayed event keeps the time it was archived with, so rules on time match as before.
                             entry.put("Time", event.getEnvelopeTime() != null
                                     ? event.getEnvelopeTime() : event.getEventTime());
@@ -117,12 +116,5 @@ public class ReplayDispatcher {
             return true;
         }
         return false;
-    }
-
-    private static String busNameFromArn(String arn) {
-        if (arn == null) {
-            return "default";
-        }
-        return AwsArnUtils.resourceIfArnFor(arn, "events", "event-bus").orElse(arn);
     }
 }
