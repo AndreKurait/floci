@@ -1020,7 +1020,7 @@ class OrganizationsCfnProvisionerTest {
                 .add(mapper.createObjectNode().put("Key", "team").put("Value", "red"));
 
         provisioner.provision(r, props, update("rp-abcd1234", """
-                {"Content": {"Version": "2012-10-17"}, "Tags": [{"Key": "env", "Value": "test"},
+                {"Content": {"Version": "2008-10-17"}, "Tags": [{"Key": "env", "Value": "test"},
                  {"Key": "owner", "Value": "platform"}]}"""));
 
         // PutResourcePolicy applies Tags only when it creates the policy, so an update leaves them out.

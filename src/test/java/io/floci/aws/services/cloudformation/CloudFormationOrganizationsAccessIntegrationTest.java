@@ -246,6 +246,38 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         assertEquals(List.of("kept"), tags(physicalId("Delegation")));
     }
 
+    /** An update writes the settings that the template changed, and asks for no more than that. */
+    @Test
+    void theSettingsThatAnUpdateLeavesStayAsTheyWereChangedOutsideTheTemplate() {
+        String outside = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"iam:*\","
+                + "\"Resource\":\"*\"}]}";
+        String update = "\",\"Content\":\"" + outside.replace("\"", "\\\"") + "\"}";
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, tagged(policy("ec2:*", first)), "CREATE_COMPLETE");
+        change("UpdatePolicy", "{\"PolicyId\":\"" + physicalId("Policy") + update);
+        String before = describePolicy();
+        grant("organizations:TagResource", "organizations:UntagResource");
+        CfnStackWaits.updateStack(deployer, stack, tagged(policy("ec2:*", first)).replace("kept", "other"),
+                "UPDATE_COMPLETE");
+        assertEquals(before, describePolicy());
+        assertEquals(List.of("other"), tags(physicalId("Policy")));
+        CfnStackWaits.deleteStack(root, stack);
+
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, delegation("Describe*", "kept"), "CREATE_COMPLETE");
+        change("PutResourcePolicy", "{\"Content\":\"" + outside.replace("\"Deny\"", "\"Deny\",\"Principal\":\"*\"")
+                .replace("\"", "\\\"") + "\"}");
+        before = describeResourcePolicy();
+        grant("organizations:TagResource", "organizations:UntagResource");
+        CfnStackWaits.updateStack(deployer, stack, delegation("Describe*", "other"), "UPDATE_COMPLETE");
+        assertEquals(before, describeResourcePolicy());
+        assertEquals(List.of("other"), tags(physicalId("Delegation")));
+    }
+
+    private void change(String operation, String request) {
+        organizations.request(ACCOUNT, operation, request).post("/").then().statusCode(200);
+    }
+
     /** An update that drops {@code Tags} takes those away and no others, and one that fails gives them back. */
     @Test
     void droppedTagsGoAndComeBackWhenALaterResourceFails() {

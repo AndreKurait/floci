@@ -189,11 +189,13 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         if (r.getPhysicalId() != null && !replaces) {
             String caller = ctx.accountId();
             String id = r.getPhysicalId();
-            Map<String, String> wantedTags = wantedTags(tags, changes);
+            Map<String, String> wantedTags = wantedTags(r, tags, changes, ctx);
             unit = organizationsService.describeOrganizationalUnit(caller, id);
             ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("name", unit.getName());
             updateInPlace(r, ctx, snapshot, () -> {
-                organizationsService.updateOrganizationalUnit(caller, id, name);
+                if (!ctx.leaves(ORGANIZATIONAL_UNIT, props, "Name")) {
+                    organizationsService.updateOrganizationalUnit(caller, id, name);
+                }
                 replaceTags(r, ctx, id, wantedTags);
             });
         } else {
@@ -233,8 +235,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             account = organizationsService.describeAccount(ctx.accountId(), r.getPhysicalId());
             // ParentIds the template no longer declares are not left as they were: the account goes to the
             // root, the parent a template without them gets. Never declared, they are not touched.
-            Map<String, String> wantedTags = wantedTags(tags, changes);
-            String wantedParent = desiredParent != null ? desiredParent
+            Map<String, String> wantedTags = wantedTags(r, tags, changes, ctx);
+            String wantedParent = ctx.leaves(ACCOUNT, props, "ParentIds") ? null
+                    : desiredParent != null ? desiredParent
                     : changed(changes, "ParentIds")
                     ? organizationsService.describeOrganization(ctx.accountId()).getRoot().getId() : null;
             account = updateAccount(r, ctx, account, wantedParent, wantedTags);
@@ -525,7 +528,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             policy = organizationsService.describePolicy(caller, id);
             TargetChange change = TargetChange.between(templateTargets(r, ctx), desiredTargets, policy.getTargets());
             requireTargets(r, change, ctx);
-            Map<String, String> wantedTags = wantedTags(tags, changes);
+            Map<String, String> wantedTags = wantedTags(r, tags, changes, ctx);
             ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("name", policy.getName())
                     .put("content", policy.getContent());
             if (description != null) {
@@ -534,8 +537,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             change.attached().forEach(snapshot.putArray("attached")::add);
             change.detached().forEach(snapshot.putArray("detached")::add);
             snapshot.set("templateTargets", recordedTargets(r).get(id));
+            JsonNode written = ctx.written(POLICY, props);
             updateInPlace(r, ctx, snapshot, () -> {
-                organizationsService.updatePolicy(caller, id, name, description, content);
+                // What the update leaves is not written again: it may have been changed outside the stack since.
+                organizationsService.updatePolicy(caller, id, ctx.resolveOptional(written, "Name"),
+                        ctx.resolveOptional(written, "Description"), resolveContent(written, ctx));
                 replaceTags(r, ctx, id, wantedTags);
                 changeTargets(caller, id, change);
             });
@@ -726,11 +732,13 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             String caller = ctx.accountId();
             policy = organizationsService.describeResourcePolicy(caller);
             String id = policy.id();
-            Map<String, String> wantedTags = wantedTags(tags, ctx.changes(RESOURCE_POLICY, props));
+            Map<String, String> wantedTags = wantedTags(r, tags, ctx.changes(RESOURCE_POLICY, props), ctx);
             ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("content", policy.content());
             updateInPlace(r, ctx, snapshot, () -> {
-                // PutResourcePolicy applies Tags only when it creates the policy.
-                organizationsService.putResourcePolicy(caller, content, null);
+                if (!ctx.leaves(RESOURCE_POLICY, props, "Content")) {
+                    // PutResourcePolicy applies Tags only when it creates the policy.
+                    organizationsService.putResourcePolicy(caller, content, null);
+                }
                 replaceTags(r, ctx, id, wantedTags);
             });
         } else {
@@ -775,10 +783,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The tags an update gives the resource: those of the template, none when it no longer declares {@code Tags}, or
-     * null, which leaves them, when it never did.
+     * null, which leaves them, when it never did or the update does not change them.
      */
-    private static Map<String, String> wantedTags(Map<String, String> tags, PropertyChanges changes) {
-        return tags != null ? tags : changes.dropped().contains("Tags") ? Map.of() : null;
+    private static Map<String, String> wantedTags(StackResource r, Map<String, String> tags, PropertyChanges changes,
+                                                  ProvisionContext ctx) {
+        return ctx.leavesTags(r) ? null : tags != null ? tags : changes.dropped().contains("Tags") ? Map.of() : null;
     }
 
     /**
