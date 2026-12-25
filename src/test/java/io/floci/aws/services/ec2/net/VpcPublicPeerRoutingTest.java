@@ -1785,6 +1785,73 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("second").contains("via 240.0.0.4"));
     }
 
+    // Catches: the first call through a new gateway, which gets no answer from an address without a way back to it.
+    @Test
+    void aNewGatewayIsAnsweredBeforeTheWorkloadBehindItStarts() throws Exception {
+        frontend("frontend", 5);
+        admit("instance", 2, true);
+        prepareNamespace("private", 4, true);
+        manager.register(identity("private", 4), "private", List.of());
+        routeOthers();
+        int written = scripts.get("private").size();
+        installUnrelatedNat();
+        prepareNamespace("function", 3, true);
+
+        manager.register(identity("function", 3), "function", List.of());
+
+        assertTrue(latest("frontend").contains("\n198.51.100.20 via 240.0.0.9 "), latest("frontend"));
+        assertTrue(latest("instance").contains("\n198.51.100.20 via 240.0.0.9 "), latest("instance"));
+        assertEquals(written, scripts.get("private").size(), "Nothing reaches it through the gateway");
+        assertEquals(0, queued.size(), "Nothing is left for a later pass");
+    }
+
+    @Test
+    void aPublicAddressThatCannotAnswerANewGatewayYetDoesNotFailTheWorkloadBehindIt() throws Exception {
+        frontend("frontend", 5);
+        installUnrelatedNat();
+        when(docker.inspectExecCmd("frontend-exec").exec().getExitCodeLong()).thenReturn(1L, 0L);
+        prepareNamespace("function", 3, true);
+
+        manager.register(identity("function", 3), "function", List.of());
+
+        assertTrue(latest("function").contains("accept"));
+        assertEquals(VpcRoutingCommands.endpointGuard(), latest("frontend"), "It may hold half of its routes");
+        routeOthers();
+        assertTrue(latest("frontend").contains("\n198.51.100.20 via 240.0.0.9 "), latest("frontend"));
+    }
+
+    @Test
+    void aPublicAddressThatHasGoneDoesNotFailTheWorkloadBehindANewGateway() throws Exception {
+        frontend("frontend", 5);
+        installUnrelatedNat();
+        stopped("frontend");
+        prepareNamespace("function", 3, true);
+
+        manager.register(identity("function", 3), "function", List.of());
+        routeOthers();
+
+        assertTrue(latest("function").contains("accept"));
+        verify(docker, never()).stopContainerCmd("frontend");
+    }
+
+    // Catches: a gateway taken as answered because its own routes are written, though that pass failed.
+    @Test
+    void aGatewayWhoseFirstWorkloadCannotBeRoutedIsAnsweredForTheNext() throws Exception {
+        frontend("frontend", 5);
+        installUnrelatedNat();
+        prepareNamespace("function", 3, true);
+        when(docker.inspectExecCmd("function-exec").exec().getExitCodeLong()).thenReturn(0L, 1L);
+        assertThrows(IllegalStateException.class,
+                () -> manager.register(identity("function", 3), "function", List.of()));
+        when(docker.inspectExecCmd("function-exec").exec().getExitCodeLong()).thenReturn(0L);
+        prepareNamespace("other", 4, true);
+
+        manager.register(identity("other", 4), "other", List.of());
+
+        assertTrue(latest("frontend").contains("\n198.51.100.20 via 240.0.0.9 "), latest("frontend"));
+        assertEquals(0, queued.size(), "Nothing is left for a later pass");
+    }
+
     @Test
     void aNamespaceThatCannotBeRoutedLeavesTheOthersTheirRoutes() {
         admit("first", 2, true);

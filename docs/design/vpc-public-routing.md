@@ -286,7 +286,8 @@ time, and reconciliation routes to it only once its guard, addresses and
 interfaces are ready; until then its destinations stay dropped. It is made for
 the first network interface in a subnet whose routes lead to the gateway, so a
 gateway that no workload uses has none. The interface's protected namespace waits
-for it before its own routes are installed, also after a restart. Deleting a gateway that is still starting
+for it before its own routes are installed, also after a restart, and then until the public
+addresses have their way back to the gateway, so the first call through it is answered. Deleting a gateway that is still starting
 waits for the start to end and then retires it, and reconciliation leaves out a
 gateway whose deletion is in progress.
 Together with the routes, endpoint route installation refreshes dynamic
