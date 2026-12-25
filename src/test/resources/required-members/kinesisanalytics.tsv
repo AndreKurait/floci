@@ -1,0 +1,4 @@
+1.1 KinesisAnalytics_20180523.StartApplication	{}	ApplicationName	ValidationException	1 validation error detected: Value null at 'applicationName' failed to satisfy constraint: Member must not be null
+1.1 KinesisAnalytics_20180523.CreateApplicationPresignedUrl	{"UrlType":"FLINK_DASHBOARD_URL"}	ApplicationName	ValidationException	1 validation error detected: Value null at 'applicationName' failed to satisfy constraint: Member must not be null
+1.1 KinesisAnalytics_20180523.UpdateApplication	{}	ApplicationName	ValidationException	1 validation error detected: Value null at 'applicationName' failed to satisfy constraint: Member must not be null
+1.1 KinesisAnalytics_20180523.CreateApplicationSnapshot	{"SnapshotName":"s"}	ApplicationName	ValidationException	1 validation error detected: Value null at 'applicationName' failed to satisfy constraint: Member must not be null

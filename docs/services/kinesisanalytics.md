@@ -30,6 +30,9 @@ state backed by a live Flink job on Floci's Docker network.
 | `DeleteApplicationSnapshot` | Deletes an application snapshot |
 <!-- floci:actions:end -->
 
+`StartApplication`, `UpdateApplication`, `CreateApplicationSnapshot` and `CreateApplicationPresignedUrl` answer a
+request without a member they require, or with a null one, with `ValidationException`, naming every such member.
+
 ## How it works
 
 Application names are scoped by the signing region. The same name can exist in multiple regions,

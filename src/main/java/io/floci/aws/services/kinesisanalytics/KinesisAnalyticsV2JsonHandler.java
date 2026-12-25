@@ -6,6 +6,8 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequiredMembers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
@@ -33,6 +35,9 @@ public class KinesisAnalyticsV2JsonHandler {
 
     /** The id of an application's one VPC configuration. */
     private static final String VPC_CONFIGURATION_ID = "1.1";
+
+    private static final RequiredMembers REQUIRED = new RequiredMembers("kinesisanalyticsv2", "ValidationException",
+            SmithyValidationErrors.Violations.QUOTED, false);
 
     private final KinesisAnalyticsV2Service service;
     private final ObjectMapper objectMapper;
@@ -102,6 +107,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleCreateApplicationPresignedUrl(JsonNode request, String region) {
+        REQUIRED.check("CreateApplicationPresignedUrl", request::hasNonNull);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         String urlType = JsonNodes.asText(request.path("UrlType"), null);
         Long sessionExpirationDurationInSeconds = request.hasNonNull("SessionExpirationDurationInSeconds")
@@ -150,6 +156,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleStartApplication(JsonNode request, String region) {
+        REQUIRED.check("StartApplication", request::hasNonNull);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         service.startApplication(applicationName, region);
         // AWS StartApplication returns an empty body.
@@ -164,6 +171,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleUpdateApplication(JsonNode request, String region) {
+        REQUIRED.check("UpdateApplication", request::hasNonNull);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         // CurrentApplicationVersionId gates the update (optimistic concurrency); the service rejects a
         // stale or missing value.
@@ -206,6 +214,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleCreateApplicationSnapshot(JsonNode request, String region) {
+        REQUIRED.check("CreateApplicationSnapshot", request::hasNonNull);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         String snapshotName = JsonNodes.asText(request.path("SnapshotName"), null);
         service.createApplicationSnapshot(applicationName, snapshotName, region);
