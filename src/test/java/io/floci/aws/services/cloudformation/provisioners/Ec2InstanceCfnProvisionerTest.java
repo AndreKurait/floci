@@ -618,6 +618,31 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void anInstanceThatDidNotStartAgainIsStartedByTheUndo() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setUserData("old");
+        i1.setState(InstanceState.running());
+        when(ec2.stopInstances("us-east-1", List.of("i-1"))).thenAnswer(stop -> {
+            i1.setState(InstanceState.stopped());
+            return List.of();
+        });
+        when(ec2.startInstances("us-east-1", List.of("i-1")))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "No capacity", 500))
+                .thenAnswer(start -> {
+                    i1.setState(InstanceState.running());
+                    return List.of();
+                });
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"), ctx("i-1")));
+
+        assertEquals("No capacity", failure.getMessage());
+        assertEquals("running", i1.getState().getName());
+    }
+
+    @Test
     void unchangedUserDataLeavesTheInstanceRunning() throws Exception {
         Instance i1 = reusable("i-1");
         i1.setUserData("same");

@@ -300,7 +300,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     && ctx.changes(INSTANCE, props).written().contains("PrivateDnsNameOptions")
                     && Ec2HostNames.changes(prior, hostNames);
             boolean hostnameTypeChange = hostNamesChange && Ec2HostNames.changesType(prior, hostNames);
-            if (rewritesUserData || hostnameTypeChange) {
+            boolean restarts = (rewritesUserData || hostnameTypeChange) && !isStopped(prior);
+            if (restarts) {
                 requireRestart(r, prior, ctx);
             }
             ObjectNode joinsBefore = Ec2InstanceJoins.read(attributesBefore.get(DECLARED_JOINS_ATTR));
@@ -338,7 +339,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    settings(prior), terminationBefore, hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
+                    settings(prior).put("restarts", restarts), terminationBefore,
+                    hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
             // When a change fails, those before it are undone here: the engine then takes the resource as it
             // was before the update.
             try {
@@ -809,13 +811,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * has the rollback ask for them.
      */
     private static void requireRestart(StackResource r, Instance prior, ProvisionContext ctx) {
-        if (!isStopped(prior)) {
-            ObjectNode request = MAPPER.createObjectNode();
-            request.putArray("InstanceIds").add(prior.getInstanceId());
-            for (String operation : List.of("ec2:StopInstances", "ec2:StartInstances")) {
-                ctx.requireUpdateCall(r, operation, request);
-                ctx.undoneBy(r, operation, request);
-            }
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("InstanceIds").add(prior.getInstanceId());
+        for (String operation : List.of("ec2:StopInstances", "ec2:StartInstances")) {
+            ctx.requireUpdateCall(r, operation, request);
+            ctx.undoneBy(r, operation, request);
         }
     }
 
@@ -850,10 +850,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         try {
             change.run();
         } finally {
-            ec2Service.startInstances(region, List.of(instanceId));
-            Instance started = findInstance(region, instanceId);
-            ec2Service.awaitContainerLaunch(started != null ? started : instance);
+            start(region, instance);
         }
+    }
+
+    private void start(String region, Instance instance) {
+        ec2Service.startInstances(region, List.of(instance.getInstanceId()));
+        Instance started = findInstance(region, instance.getInstanceId());
+        ec2Service.awaitContainerLaunch(started != null ? started : instance);
     }
 
     /** The request that changes an instance's profile. */
@@ -1310,6 +1314,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         reconcileInstanceSettings(region, current, settings.path("monitoring").asBoolean(),
                 settings.path("sourceDestCheck").asBoolean(), settings.path("ebsOptimized").asBoolean(),
                 JsonNodes.asText(settings.path("shutdownBehavior")), Set.of());
+        // The update stopped the instance and could not start it again.
+        if (settings.path("restarts").asBoolean(false) && isStopped(requireInstance(region, instanceId))) {
+            start(region, current);
+        }
     }
 
     /**

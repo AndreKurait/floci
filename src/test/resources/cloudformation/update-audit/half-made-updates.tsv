@@ -10,7 +10,6 @@ AWS::DynamoDB::Table	dynamodb-tables.stream	the ARN and the time of a stream tha
 AWS::DynamoDB::Table	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 AWS::DynamoDB::Table	dynamodb-tables.ttl	the attribute and the time of a time to live that is off again
 AWS::DynamoDB::Table	dynamodb-tables.warm	warm throughput is not lowered
-AWS::EC2::Instance	ec2-instances	gap: settings and tags stay
 AWS::EC2::PrefixList	ec2-managed-prefix-lists	the update and its undo each give a prefix list its next version
 AWS::EC2::SecurityGroup	ec2-security-group-rules	the group's default egress rule does not come back once a rule of the template has replaced it
 AWS::EC2::SecurityGroup	ec2-security-groups.ipPermissionsEgress	the group's default egress rule does not come back once a rule of the template has replaced it
