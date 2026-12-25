@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.Repository;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.StreamDescription;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
@@ -102,6 +103,32 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
         assertEquals(List.of("60", "1209600", "5"), settings(sqs, url));
         assertEquals(Map.of("team", "green"), sqs.listQueueTags(request -> request.queueUrl(url)).tags());
         sqs.close();
+    }
+
+    @Test
+    void aSecretKeepsTheValueThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String template = resource("AWS::SecretsManager::Secret", """
+                "Name":"%s","Description":"old","SecretString":"first","Tags":[{"Key":"team","Value":"red"}]"""
+                .formatted(name));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), account,
+                Region.US_EAST_1, baseUri);
+        secrets.putSecretValue(request -> request.secretId(name).secretString("rotated"));
+        secrets.tagResource(request -> request.secretId(name).tags(tag -> tag.key("team").value("blue")));
+
+        String described = template.replace("\"old\"", "\"new\"");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("secretsmanager:UpdateSecret")), described, "UPDATE_COMPLETE");
+        assertEquals("new", secrets.describeSecret(request -> request.secretId(name)).description());
+        assertEquals("blue", secrets.describeSecret(request -> request.secretId(name)).tags().getFirst().value());
+        assertEquals("rotated", secrets.getSecretValue(request -> request.secretId(name)).secretString());
+
+        secrets.updateSecret(request -> request.secretId(name).description("outside"));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("secretsmanager:TagResource")),
+                described.replace("\"red\"", "\"green\""), "UPDATE_COMPLETE");
+        assertEquals("outside", secrets.describeSecret(request -> request.secretId(name)).description());
+        assertEquals("rotated", secrets.getSecretValue(request -> request.secretId(name)).secretString());
+        secrets.close();
     }
 
     /** A policy that lets the account do {@code action}, on {@code resource} where the service has it name one. */

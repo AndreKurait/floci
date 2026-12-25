@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Provisions {@code AWS::SecretsManager::Secret}.
@@ -146,7 +147,9 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && name.equals(prior.getName())) {
             secret = reconcileExisting(prior, props, description, kmsKeyId, tags, generate, generateIdentity,
                     r.getAttributes().get(GENERATE_IDENTITY_ATTR), ctx);
-            reconcileReplicas(secret, replicas, ctx);
+            if (!ctx.leaves(TYPE, props, "ReplicaRegions")) {
+                reconcileReplicas(secret, replicas, ctx);
+            }
         } else {
             ctx.requireCreate(r, props);
             String value = resolveSecretValue(props, ctx);
@@ -256,17 +259,26 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         // A KmsKeyId the previous template declared and this one drops goes back to the AWS managed key, which
         // UpdateSecret names with an empty string; one nobody declared, set outside the stack, stays.
         String kmsKey = kmsKeyId == null && ctx.previouslyDeclared("KmsKeyId") ? "" : kmsKeyId;
-        Secret secret = secretsManagerService.updateSecret(arn, description, kmsKey,
-                ctx.resolveOptional(props, "Type"), region);
+        // What the update does not change stays as the secret has it, a value it was rotated to above all.
+        Predicate<String> left = property -> ctx.leaves(TYPE, props, property);
+        Secret secret = prior;
+        if (!left.test("Description") || !left.test("KmsKeyId") || !left.test("Type")) {
+            secret = secretsManagerService.updateSecret(arn, left.test("Description") ? null : description,
+                    left.test("KmsKeyId") ? null : kmsKey,
+                    left.test("Type") ? null : ctx.resolveOptional(props, "Type"), region);
+        }
         if (description == null && ctx.changes(TYPE, props).dropped().contains("Description")) {
             secret = secretsManagerService.replaceSecretDescription(arn, null, region);
         }
         String secretString = ctx.resolveOptional(props, "SecretString");
-        if (secretString != null && !secretString.equals(currentValue(arn, region))) {
+        if (secretString != null && !left.test("SecretString") && !secretString.equals(currentValue(arn, region))) {
             secretsManagerService.putSecretValue(arn, secretString, null, null, region, null);
         } else if (secretString == null && generate != null
                 && generateConfigChanged(generateIdentity, priorGenerateIdentity)) {
             secretsManagerService.putSecretValue(arn, generateSecretString(generate), null, null, region, null);
+        }
+        if (left.test("Tags")) {
+            return secret;
         }
         Map<String, String> current = new LinkedHashMap<>();
         if (prior.getTags() != null) {
