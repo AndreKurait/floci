@@ -24,6 +24,8 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
@@ -36,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -1239,6 +1242,35 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertTrue(ops.getValue().contains(
                 Map.of("op", "replace", "path", "/identityValidationExpression", "value", "^Bearer .*")));
         assertTrue(ops.getValue().contains(Map.of("op", "remove", "path", "/authType")));
+    }
+
+    static Stream<List<String>> providerArnsBeforeTheUpdate() {
+        return Stream.of(null, List.of(), List.of("arn:aws:cognito-idp:us-east-1:000000000000:userpool/one"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("providerArnsBeforeTheUpdate")
+    void authorizerRollbackPutsBackTheProviderArnsAsTheyWere(List<String> before) throws Exception {
+        Authorizer live = new Authorizer();
+        live.setId("auth-1");
+        live.setName("token");
+        live.setType("TOKEN");
+        live.setIdentitySource("method.request.header.Authorization");
+        live.setProviderARNs(before);
+        when(api.getAuthorizer("us-east-1", "api-1", "auth-1")).thenReturn(live);
+        String declared = """
+                {"RestApiId": "api-1", "Name": "%s", "Type": "TOKEN",
+                 "IdentitySource": "method.request.header.Authorization"}
+                """;
+        StackResource r = resource("AWS::ApiGateway::Authorizer", "Auth");
+        provisioner.provision(r, props(declared.formatted("other")), ctx("auth-1", props(declared.formatted("token"))));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<Authorizer> restored = ArgumentCaptor.forClass(Authorizer.class);
+        verify(api).restoreAuthorizer(eq("us-east-1"), eq("api-1"), restored.capture());
+        assertEquals("token", restored.getValue().getName());
+        assertEquals(before, restored.getValue().getProviderARNs());
     }
 
     @Test

@@ -1228,8 +1228,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("identityValidationExpression", live.getIdentityValidationExpression());
         snapshot.put("authType", live.getAuthType());
         snapshot.put("authorizerResultTtlInSeconds", live.getAuthorizerResultTtlInSeconds());
-        ArrayNode providers = snapshot.putArray("providerARNs");
-        providerArns(live).forEach(providers::add);
+        if (live.getProviderARNs() != null) {
+            ArrayNode providers = snapshot.putArray("providerARNs");
+            live.getProviderARNs().forEach(providers::add);
+        }
         r.getAttributes().put(AUTHORIZER_SNAPSHOT_ATTR, snapshot.toString());
 
         Set<String> dropped = ctx.changes(AUTHORIZER, props).dropped();
@@ -1327,8 +1329,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = JsonNodes.asText(snapshot.path("region"));
         String apiId = JsonNodes.asText(snapshot.path("apiId"));
-        List<String> arns = new ArrayList<>();
-        snapshot.path("providerARNs").forEach(arn -> arns.add(JsonNodes.asText(arn)));
         Authorizer prior = new Authorizer();
         prior.setId(JsonNodes.asText(snapshot.path("authorizerId")));
         prior.setName(CfnRollback.snapshotText(snapshot, "name"));
@@ -1339,7 +1339,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         prior.setIdentityValidationExpression(CfnRollback.snapshotText(snapshot, "identityValidationExpression"));
         prior.setAuthType(CfnRollback.snapshotText(snapshot, "authType"));
         prior.setAuthorizerResultTtlInSeconds(CfnRollback.snapshotText(snapshot, "authorizerResultTtlInSeconds"));
-        prior.setProviderARNs(arns);
+        if (snapshot.has("providerARNs")) {
+            List<String> arns = new ArrayList<>();
+            snapshot.path("providerARNs").forEach(arn -> arns.add(JsonNodes.asText(arn)));
+            prior.setProviderARNs(arns);
+        }
         apiGatewayService.restoreAuthorizer(region, apiId, prior);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT_ATTR);
         return true;
