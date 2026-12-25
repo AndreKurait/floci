@@ -185,11 +185,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
-    /** Requires what importing {@code definition} needs by what it makes ({@link CfnHandlerWork#requireImport}). */
-    void requireImport(StackResource resource, List<Needed> requests, ObjectNode definition, Map<String, String> held) {
-        if (handlerWork != null) {
-            handlerWork.requireImport(resource, requests, definition, held, this);
-        }
+    /**
+     * Requires what importing {@code definition} needs by what it makes, and gives whether it is another one than the
+     * last ({@link CfnHandlerWork#requireImport}).
+     */
+    boolean requireImport(StackResource resource, List<Needed> requests, ObjectNode definition,
+                          Map<String, String> held) {
+        return handlerWork != null && handlerWork.requireImport(resource, requests, definition, held, this);
     }
 
     /** Requires what changing the resource needs, for a create that then changes what it made. */

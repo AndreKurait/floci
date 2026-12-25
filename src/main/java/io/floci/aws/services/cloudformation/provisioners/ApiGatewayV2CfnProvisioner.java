@@ -447,41 +447,53 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires what importing {@code body}, null for none, into the API {@code apiId}, or into a new one where that is
-     * null, needs by what it makes, and has the rollback of an update ask for the import of the former one. What a
-     * former {@code BodyS3Location} named may be another object by now, so that one is not asked for.
+     * null, needs by what it makes. A template that disables the default endpoint beside a definition that says nothing
+     * of it is taken to have it do so: AWS does not say what the stack's request holds then. The rollback of an update
+     * that imports another definition is asked for with what it puts back.
      */
     private void requireImport(StackResource resource, JsonNode body, Map<String, Object> request, String apiId,
                                ProvisionContext ctx) {
-        ObjectNode imported = imported(body, Boolean.TRUE.equals(request.get("disableExecuteApiEndpoint")));
-        ctx.requireImport(resource, List.of(apiId == null ? IMPORT : REIMPORT), imported,
-                apiId == null ? Map.of() : Map.of("ApiId", apiId));
-        JsonNode prior = ctx.priorProperties();
-        if (apiId == null || prior == null || !prior.hasNonNull("Body")) {
-            return;
+        ObjectNode imported = null;
+        if (body instanceof ObjectNode document) {
+            ObjectNode definition = document.deepCopy();
+            if (Boolean.TRUE.equals(request.get("disableExecuteApiEndpoint"))) {
+                definition.putArray("servers").addObject().put("url", "/")
+                        .putObject(ApiGatewayV2OpenApiImporter.EXT_ENDPOINT_CONFIGURATION)
+                        .put("disableExecuteApiEndpoint", true);
+            }
+            imported = objectMapper.createObjectNode().put("body", definition.toString());
         }
-        ObjectNode former = imported(ctx.priorEngine().resolveNode(prior.get("Body")),
-                Boolean.parseBoolean(ctx.priorEngine().resolve(prior.path("DisableExecuteApiEndpoint"))));
-        if (former != null && !former.equals(imported)) {
-            ctx.undoneBy(resource, REIMPORT, former.put("ApiId", apiId));
+        boolean another = ctx.requireImport(resource, List.of(apiId == null ? IMPORT : REIMPORT), imported,
+                apiId == null ? Map.of() : Map.of("ApiId", apiId));
+        Map<String, List<String>> former = another && apiId != null
+                ? formerConditions(resource, request, ctx.region(), apiId) : Map.of();
+        if (!former.isEmpty()) {
+            ctx.undoneBy(resource, CfnHandlerAccess.request(REIMPORT.action(), REIMPORT.operation(), former),
+                    objectMapper.createObjectNode().put("ApiId", apiId));
         }
     }
 
     /**
-     * The request that imports {@code body}, or null for none. A template that disables the default endpoint beside a
-     * definition that says nothing of it is taken to have it do so: AWS does not say what the stack's request holds
-     * then.
+     * The condition keys of an import that makes what the API has of its definition now and the update with
+     * {@code request} takes away. They are read from the API, as the rollback puts back what that has: the object of a
+     * {@code BodyS3Location} may be another by now.
      */
-    private ObjectNode imported(JsonNode body, boolean disablesEndpoint) {
-        if (!(body instanceof ObjectNode document)) {
-            return null;
+    private Map<String, List<String>> formerConditions(StackResource resource, Map<String, Object> request,
+                                                       String region, String apiId) {
+        ApiChildren former = snapshotBodyResources(resource, region, apiId);
+        Map<String, List<String>> conditions = new HashMap<>();
+        conditions.put("apigateway:Request/RouteAuthorizationType", former.routes().stream()
+                .map(route -> Objects.requireNonNullElse(route.getAuthorizationType(), "NONE")).distinct().toList());
+        conditions.put("apigateway:Request/AuthorizerType", former.authorizers().stream()
+                .map(Authorizer::getAuthorizerType).filter(Objects::nonNull).distinct().toList());
+        conditions.put("apigateway:Request/AuthorizerUri", former.authorizers().stream()
+                .map(Authorizer::getAuthorizerUri).filter(Objects::nonNull).distinct().toList());
+        boolean disabled = apiGatewayV2Service.getApi(region, apiId).isDisableExecuteApiEndpoint();
+        if (request.get("disableExecuteApiEndpoint") instanceof Boolean disables && disables != disabled) {
+            conditions.put("apigateway:Request/DisableExecuteApiEndpoint", List.of(Boolean.toString(disabled)));
         }
-        ObjectNode definition = document.deepCopy();
-        if (disablesEndpoint) {
-            definition.putArray("servers").addObject().put("url", "/")
-                    .putObject(ApiGatewayV2OpenApiImporter.EXT_ENDPOINT_CONFIGURATION)
-                    .put("disableExecuteApiEndpoint", true);
-        }
-        return objectMapper.createObjectNode().put("body", definition.toString());
+        conditions.values().removeIf(List::isEmpty);
+        return conditions;
     }
 
     /** The role of the integration a quick create makes and those the OpenAPI document names. */

@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -347,7 +348,9 @@ public final class CfnHandlerWork {
     void undoneBy(StackResource resource, Needed request, JsonNode body, ProvisionContext ctx) {
         if (!restores && access.enforces() && ctx.isUpdate()) {
             ArrayNode calls = calls(resource);
-            calls.addObject().put("action", request.action()).put("operation", request.operation()).set("body", body);
+            ObjectNode call = calls.addObject().put("action", request.action()).put("operation", request.operation());
+            call.set("body", body);
+            call.set("known", JacksonConfig.jsonMapper().valueToTree(request.known()));
             resource.getAttributes().put(CALLS_ATTR, calls.toString());
         }
     }
@@ -396,20 +399,23 @@ public final class CfnHandlerWork {
      *
      * @param definition the body of the requests, or null where the template has no definition
      * @param held       the members naming the resource it is imported into, empty for a new one
+     * @return whether the resource then has another definition than the last one it was given, or none
      */
-    void requireImport(StackResource resource, List<Needed> requests, ObjectNode definition, Map<String, String> held,
-                       ProvisionContext ctx) {
+    boolean requireImport(StackResource resource, List<Needed> requests, ObjectNode definition,
+                          Map<String, String> held, ProvisionContext ctx) {
         if (definition == null) {
             resource.getAttributes().remove(DEFINITION_ATTR);
-            return;
+            return true;
         }
         String digest = Digests.sha256Hex(definition.toString());
-        if (held.isEmpty() || !restores && !digest.equals(resource.getAttributes().get(DEFINITION_ATTR))) {
+        boolean another = !digest.equals(resource.getAttributes().get(DEFINITION_ATTR));
+        if (held.isEmpty() || !restores && another) {
             ObjectNode body = definition.deepCopy();
             held.forEach(body::put);
             handlers.requireOneOf(requests, body, ctx.region());
         }
         resource.getAttributes().put(DEFINITION_ATTR, digest);
+        return another;
     }
 
     /** {@code properties} without those that have no effect on the resource: they don't say what it is made from. */
@@ -467,7 +473,8 @@ public final class CfnHandlerWork {
         for (JsonNode call : calls(resource)) {
             String operation = JsonNodes.asText(call.path("operation"));
             if (call.has("action")) {
-                Needed request = CfnHandlerAccess.request(JsonNodes.asText(call.path("action")), operation);
+                Needed request = CfnHandlerAccess.request(JsonNodes.asText(call.path("action")), operation,
+                        JacksonConfig.jsonMapper().convertValue(call.path("known"), new TypeReference<>() { }));
                 handlers.requireOneOf(List.of(request), call.path("body"), region);
             } else {
                 access.require(operation, call.path("body"), region);

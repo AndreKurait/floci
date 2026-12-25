@@ -158,7 +158,12 @@ public final class CfnHandlerAccess {
 
     /** A request for {@code operation}, which AWS authorizes as {@code action}, known by its body alone. */
     public static Needed request(String action, String operation) {
-        return new Needed(action, operation, null, null, List.of(), Map.of(), ANY_TAGS);
+        return request(action, operation, Map.of());
+    }
+
+    /** The same for one that has the condition keys {@code known} beside those its body gives it. */
+    public static Needed request(String action, String operation, Map<String, List<String>> known) {
+        return new Needed(action, operation, null, null, List.of(), known, ANY_TAGS);
     }
 
     /**

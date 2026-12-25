@@ -64,16 +64,23 @@ class CloudFormationApiDefinitionIamIntegrationTest extends CloudFormationEnforc
         deploy("UpdateStack", root, api(type, "second", location), "UPDATE_COMPLETE");
     }
 
-    /** The rollback of an HTTP API's update puts the former routes back, so it needs what that definition makes. */
-    @Test
-    void theFormerDefinitionIsPutBackOnlyByWhoMayMakeWhatItMakes() {
-        Map<String, String> caller = caller(STACKS_ONLY, allow("apigateway:*"), noOpenRoute(IMPORTS));
-        deploy("CreateStack", root, api(HTTP, "first", body(SIGNED)), "CREATE_COMPLETE");
-        deploy("UpdateStack", caller, failing(api(HTTP, "second", body(SIGNED.replace("get", "put")))),
+    /**
+     * The rollback of an HTTP API's update puts the former routes back, so it needs what the former definition makes,
+     * also where the object that held it holds another by then.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theFormerDefinitionIsPutBackOnlyByWhoMayMakeWhatItMakes(boolean inS3) {
+        if (inS3) {
+            put("cfn-definition-" + suffix, "");
+        }
+        Map<String, String> caller = caller(STACKS_ONLY, allow("apigateway:*", "s3:*"), noOpenRoute(IMPORTS));
+        deploy("CreateStack", root, api(HTTP, "first", held(inS3, SIGNED)), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller, failing(api(HTTP, "second", held(inS3, SIGNED.replace("get", "put")))),
                 "UPDATE_ROLLBACK_COMPLETE");
 
-        deploy("UpdateStack", root, api(HTTP, "second", body(OPEN)), "UPDATE_COMPLETE");
-        deploy("UpdateStack", caller, failing(api(HTTP, "third", body(SIGNED))), "UPDATE_ROLLBACK_FAILED");
+        deploy("UpdateStack", root, api(HTTP, "second", held(inS3, OPEN)), "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller, failing(api(HTTP, "third", held(inS3, SIGNED))), "UPDATE_ROLLBACK_FAILED");
     }
 
     /** AWS does not say which of the two requests gives a new REST API its definition, so either right will do. */
@@ -140,6 +147,16 @@ class CloudFormationApiDefinitionIamIntegrationTest extends CloudFormationEnforc
 
     private static String body(String path) {
         return "\"Body\":" + definition(path);
+    }
+
+    /** The definition in the template, or in the one object of a bucket that every template names. */
+    private String held(boolean inS3, String path) {
+        if (!inS3) {
+            return body(path);
+        }
+        String bucket = "cfn-definition-" + suffix;
+        put(bucket + "/api.json", definition(path));
+        return "\"BodyS3Location\":{\"Bucket\":\"" + bucket + "\",\"Key\":\"api.json\"}";
     }
 
     private static String definition(String path) {
