@@ -136,7 +136,7 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         }
         String upgrade = newVersion(ctx, props, change.name(), template);
         if (upgrade == null || upgradesInPlace(ctx)) {
-            updateInPlace(r, ctx, change.name(), template, upgrade);
+            updateInPlace(r, ctx, props, change.name(), template, upgrade);
         } else if (explicitName != null) {
             throw CfnExceptions.customNamedReplacement(explicitName);
         } else {
@@ -179,23 +179,30 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
      * tags as they are now are snapshotted first, so a later resource's failure puts them back, and so does a failure
      * here.
      */
-    private void updateInPlace(StackResource r, ProvisionContext ctx, String name, JsonNode template, String upgrade) {
+    private void updateInPlace(StackResource r, ProvisionContext ctx, JsonNode props, String name, JsonNode template,
+                               String upgrade) {
         Domain live = find(name, ctx.region()).orElseThrow(() -> new AwsException("NotFound",
                 "Resource of type '" + TYPE + "' with identifier '" + name + "' was not found.", 404));
         Map<String, String> tags = OpenSearchRequests.tags(template.path("Tags"));
         ArrayNode managed = managedTags(r);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot(live, managed, tags.keySet()).toString());
         publish(r, live);
+        // UpdateDomainConfig keeps what it is not given, and what the update does not change is not given to it.
+        ObjectNode changed = template.isObject() ? (ObjectNode) template.deepCopy() : MAPPER.createObjectNode();
+        List.copyOf(changed.propertyNames()).stream().filter(property -> ctx.leaves(TYPE, props, property))
+                .forEach(changed::remove);
         CfnRollback.guarded(r, ctx, false, () -> { },
                 () -> restore(r, CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR)), () -> {
                     if (upgrade != null) {
                         openSearchService.upgradeDomain(name, upgrade, ctx.region());
                     }
                     openSearchService.updateDomainConfig(name, null,
-                            OpenSearchRequests.clusterConfig(template.path("ClusterConfig")),
-                            OpenSearchRequests.ebsOptions(template.path("EBSOptions")), accessPolicies(template),
-                            OpenSearchRequests.domainOptions(template), ctx.region());
-                    reconcileTags(live.getArn(), texts(managed), tags);
+                            OpenSearchRequests.clusterConfig(changed.path("ClusterConfig")),
+                            OpenSearchRequests.ebsOptions(changed.path("EBSOptions")), accessPolicies(changed),
+                            OpenSearchRequests.domainOptions(changed), ctx.region());
+                    if (!ctx.leaves(TYPE, props, "Tags")) {
+                        reconcileTags(live.getArn(), texts(managed), tags);
+                    }
                     recordManagedTags(r, tags.keySet());
                     publish(r, awaitReady(name, ctx.region()));
                 });

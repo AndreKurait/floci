@@ -91,6 +91,38 @@ class CloudFormationUnchangedServiceSettingsIamIntegrationTest extends CloudForm
         stores.close();
     }
 
+    @Test
+    void aDomainKeepsTheSettingsThatAnUpdateLeaves() {
+        String name = "kept-" + suffix.toLowerCase();
+        String template = resource("AWS::OpenSearchService::Domain", """
+                "DomainName":"%s","EngineVersion":"OpenSearch_2.17",
+                "ClusterConfig":{"InstanceType":"r7g.large.search","InstanceCount":1},
+                "EBSOptions":{"EBSEnabled":true,"VolumeSize":20,"VolumeType":"gp3"},"AccessPolicies":%s,
+                "DomainEndpointOptions":{"EnforceHTTPS":true,"TLSSecurityPolicy":"Policy-Min-TLS-1-2-2019-07"},
+                "Tags":[{"Key":"team","Value":"red"}]""".formatted(name, accountPolicy("es:ESHttpGet")));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        OpenSearchClient search = AwsTestClients.create(OpenSearchClient.builder(), account, Region.US_EAST_1,
+                baseUri);
+        search.updateDomainConfig(request -> request.domainName(name).accessPolicies(accountPolicy("es:ESHttpPut"))
+                .domainEndpointOptions(endpoint -> endpoint.enforceHTTPS(false)));
+        List<String> outside = settings(search, name);
+
+        String retagged = template.replace("\"red\"", "\"blue\"");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("es:AddTags")), retagged, "UPDATE_COMPLETE");
+        assertEquals(outside, settings(search, name));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("es:UpdateDomainConfig")),
+                retagged.replace("\"VolumeSize\":20", "\"VolumeSize\":30"), "UPDATE_COMPLETE");
+        assertEquals(outside, settings(search, name));
+        assertEquals(30, domain(search, name).ebsOptions().volumeSize());
+        search.close();
+    }
+
+    private String accountPolicy(String action) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
+                + account + ":root\"},\"Action\":\"" + action + "\",\"Resource\":\"*\"}]}";
+    }
+
     private static Trail trail(CloudTrailClient trails, String name) {
         return trails.getTrail(request -> request.name(name)).trail();
     }
