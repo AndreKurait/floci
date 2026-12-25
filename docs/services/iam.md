@@ -2946,7 +2946,9 @@ operation the request is dispatched as, the one its action is checked as (the Qu
 JSON `X-Amz-Target`, or the operation in a Smithy RPC v2 path), so an `X-Amz-Target` an RPC v2
 request also carries names nothing, and as its handler reads them: a list only from a list, so
 `DescribeRepositories` with a single name for `repositoryNames`, which ECR's handler reads as none
-and answers with every repository, names no repository, and a number or a null as its text. A
+and answers with every repository, names no repository, and a number as its text. A null member is one
+left out, for the check and for the service: AWS's protocols have a server [drop
+it](https://github.com/smithy-lang/smithy/blob/main/smithy-aws-protocol-tests/model/awsJson1_1/null.smithy). A
 member whose botocore shape is an account id, in the body or in a REST request's path or query, gives the account
 the type is in: ECR's `registryId` selects the registry its handler acts in, so `repository/<name>` is checked in that
 account, as CodeArtifact's `domain-owner` is the account of the domain and what is in it. A resource that member

@@ -182,7 +182,7 @@ public class SecretsManagerJsonHandler {
             }
 
             int startIndex = 0;
-            if (request.has("NextToken")) {
+            if (request.hasNonNull("NextToken")) {
                 try {
                     startIndex = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
                     if (startIndex < 0) {
@@ -272,10 +272,10 @@ public class SecretsManagerJsonHandler {
     private Response handleCreateSecret(JsonNode request, String region, Caller caller) {
         String name = JsonNodes.asText(request.path("Name"));
         SecretsManagerService.validateSecretName(name);
-        String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
-        String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
-        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
-        String kmsKeyId = request.has("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
+        String secretString = request.hasNonNull("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
+        String secretBinary = request.hasNonNull("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
+        String description = request.hasNonNull("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        String kmsKeyId = request.hasNonNull("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
         String type = request.hasNonNull("Type") ? JsonNodes.asText(request.path("Type")) : null;
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
                 ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
@@ -307,8 +307,8 @@ public class SecretsManagerJsonHandler {
 
     private Response handleGetSecretValue(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        String versionId = request.has("VersionId") ? JsonNodes.asText(request.path("VersionId")) : null;
-        String versionStage = request.has("VersionStage") ? JsonNodes.asText(request.path("VersionStage")) : null;
+        String versionId = request.hasNonNull("VersionId") ? JsonNodes.asText(request.path("VersionId")) : null;
+        String versionStage = request.hasNonNull("VersionStage") ? JsonNodes.asText(request.path("VersionStage")) : null;
 
         Secret secret = service.describeSecret(secretId, region);
         SecretVersion version = service.getSecretValue(secretId, versionId, versionStage, region,
@@ -333,9 +333,9 @@ public class SecretsManagerJsonHandler {
 
     private Response handlePutSecretValue(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
-        String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
-        String clientRequestToken = request.has("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
+        String secretString = request.hasNonNull("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
+        String secretBinary = request.hasNonNull("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
+        String clientRequestToken = request.hasNonNull("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
 
         // AWS: "You must include SecretBinary or SecretString, but not both." The service allows
         // neither, because that is how a rotation stages an empty AWSPENDING placeholder
@@ -363,11 +363,11 @@ public class SecretsManagerJsonHandler {
 
     private Response handleUpdateSecret(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
-        String kmsKeyId = request.has("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
+        String description = request.hasNonNull("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        String kmsKeyId = request.hasNonNull("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
         String type = request.hasNonNull("Type") ? JsonNodes.asText(request.path("Type")) : null;
-        String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
-        String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
+        String secretString = request.hasNonNull("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
+        String secretBinary = request.hasNonNull("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
         if (secretString != null && secretBinary != null) {
             throw new AwsException("InvalidParameterException",
                     "You can't specify both SecretString and SecretBinary in the same request.", 400);
@@ -711,9 +711,9 @@ public class SecretsManagerJsonHandler {
 
     private Response handleRotateSecret(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        String clientRequestToken = request.has("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : UUID.randomUUID().toString();
+        String clientRequestToken = request.hasNonNull("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : UUID.randomUUID().toString();
         
-        String lambdaArn = request.has("RotationLambdaARN") ? JsonNodes.asText(request.path("RotationLambdaARN")) : null;
+        String lambdaArn = request.hasNonNull("RotationLambdaARN") ? JsonNodes.asText(request.path("RotationLambdaARN")) : null;
                           
         boolean rotateImmediately = true;
         if (request.has("RotateImmediately")) {

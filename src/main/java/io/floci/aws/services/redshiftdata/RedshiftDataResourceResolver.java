@@ -305,7 +305,7 @@ class RedshiftDataResourceResolver {
         if (request == null) {
             return false;
         }
-        if (request.has("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0) {
+        if (request.hasNonNull("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0) {
             return true;
         }
         if (hasText(request, "Sql") && isS3CopyOrUnload(JsonNodes.asText(request.get("Sql")))) {

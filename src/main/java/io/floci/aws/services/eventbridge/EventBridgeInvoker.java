@@ -850,7 +850,7 @@ public class EventBridgeInvoker {
             return textTemplate && !name.startsWith(RESERVED_VARIABLES) ? json.replace("\"", "") : json;
         }
         if (textTemplate || !node.isString()) {
-            return JsonNodes.asText(node);
+            return JsonNodes.documentText(node);
         }
         String quoted = node.toString();
         return quoted.substring(1, quoted.length() - 1);

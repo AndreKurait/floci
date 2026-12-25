@@ -2281,10 +2281,9 @@ public final class RequestResources {
 
     /**
      * The scalar the JSON body a request sends holds under {@code keys}, or the one scalar of a list there, as an
-     * Iceberg {@code Namespace} gives S3 Tables' namespace of one level, as text whatever its JSON type, a JSON null
-     * as {@code null}, as the Iceberg handlers read it with {@code asText} ({@link #addValue}); none for anything
-     * else, a blank, or a body that is no JSON. Read from the body as sent, since a route a page documents locates the
-     * member there itself.
+     * Iceberg {@code Namespace} gives S3 Tables' namespace of one level, as text whatever its JSON type, as the Iceberg
+     * handlers read it with {@code asText} ({@link #addValue}); none for a JSON null, for anything else, a blank, or a
+     * body that is no JSON. Read from the body as sent, since a route a page documents locates the member there itself.
      */
     private static String bodyValue(ContainerRequestContext ctx, String[] keys) {
         JsonNode node = PassedRoles.sentJsonBody(ctx);
@@ -3727,7 +3726,7 @@ public final class RequestResources {
     /**
      * The non-empty strings a request gives a member, read as its handler reads them: a form's parameter, or its
      * list numbered under {@code member} from 1 to the first missing (each member, for a {@link ReadPastAGap}), or a
-     * body's value, as text whether a string, a number, a boolean or a null, and a list member's only from a list, a
+     * body's value, as text whether a string, a number or a boolean, and a list member's only from a list, a
      * single value giving none. A member with a field gives that field of its structure, or of each of its list's
      * structures.
      */
@@ -3890,8 +3889,8 @@ public final class RequestResources {
     }
 
     /**
-     * A body's value as text, as a handler's {@code asText()} reads it, a null as {@code null}, and nothing for a
-     * structure, which a handler reads as blank.
+     * A body's value as text, as a handler's {@code asText()} reads it, and nothing for a null or a structure, which a
+     * handler reads as blank.
      */
     private static void addValue(List<String> values, JsonNode value) {
         if (value.isValueNode()) {

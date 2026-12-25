@@ -401,7 +401,7 @@ public class CognitoJsonHandler {
         UserPoolClient client = service.updateUserPoolClient(
                 JsonNodes.asText(request.path("UserPoolId")),
                 JsonNodes.asText(request.path("ClientId")),
-                request.has("ClientName") ? JsonNodes.asText(request.path("ClientName")) : null,
+                request.hasNonNull("ClientName") ? JsonNodes.asText(request.path("ClientName")) : null,
                 request.has("AllowedOAuthFlowsUserPoolClient") ? JsonNodes.asBoolean(request.path("AllowedOAuthFlowsUserPoolClient"), false) : null,
                 request.has("AllowedOAuthFlows") ? readStringList(request.path("AllowedOAuthFlows")) : null,
                 request.has("AllowedOAuthScopes") ? readStringList(request.path("AllowedOAuthScopes")) : null,
@@ -1608,10 +1608,10 @@ public class CognitoJsonHandler {
     private Response handleUpdateGroup(JsonNode request) {
         String userPoolId = JsonNodes.asText(request.path("UserPoolId"));
         String groupName = JsonNodes.asText(request.path("GroupName"));
-        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        String description = request.hasNonNull("Description") ? JsonNodes.asText(request.path("Description")) : null;
         JsonNode precNode = request.path("Precedence");
         Integer precedence = precNode.isMissingNode() || precNode.isNull() ? null : JsonNodes.asInt(precNode, 0);
-        String roleArn = request.has("RoleArn") ? JsonNodes.asText(request.path("RoleArn")) : null;
+        String roleArn = request.hasNonNull("RoleArn") ? JsonNodes.asText(request.path("RoleArn")) : null;
         CognitoGroup group = service.updateGroup(userPoolId, groupName, description, precedence, roleArn);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Group", groupToNode(group));

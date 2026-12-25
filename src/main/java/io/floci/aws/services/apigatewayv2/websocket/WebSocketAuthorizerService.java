@@ -263,7 +263,7 @@ public class WebSocketAuthorizerService {
         }
         for (Map.Entry<String, JsonNode> entry : policy.path("context").properties()) {
             JsonNode value = entry.getValue();
-            authorizer.putIfAbsent(entry.getKey(), value.isValueNode() ? JsonNodes.asText(value) : value.toString());
+            authorizer.putIfAbsent(entry.getKey(), value.isValueNode() ? JsonNodes.documentText(value) : value.toString());
         }
         return authorizer;
     }

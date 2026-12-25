@@ -2549,18 +2549,18 @@ public class ApiGatewayExecuteController {
 
             JsonNode respHeaders = node.get("headers");
             if (respHeaders != null && respHeaders.isObject()) {
-                respHeaders.properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
+                respHeaders.properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.documentText(e.getValue())));
             }
             JsonNode multiHeaders = node.get("multiValueHeaders");
             if (multiHeaders != null && multiHeaders.isObject()) {
                 multiHeaders.properties().iterator().forEachRemaining(e -> {
-                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.asText(v)));
+                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.documentText(v)));
                 });
             }
             if (payloadV2) {
                 JsonNode cookies = node.get("cookies");
                 if (cookies != null && cookies.isArray()) {
-                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, JsonNodes.asText(cookie)));
+                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, JsonNodes.documentText(cookie)));
                 }
             }
 

@@ -277,10 +277,10 @@ public class LambdaUrlInvocationController {
     }
 
     private static void applyHeadersAndCookies(Response.ResponseBuilder builder, JsonNode response) {
-        response.path("headers").properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
+        response.path("headers").properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.documentText(e.getValue())));
         JsonNode cookies = response.path("cookies");
         if (cookies.isArray()) {
-            cookies.forEach(cookie -> builder.header("Set-Cookie", JsonNodes.asText(cookie)));
+            cookies.forEach(cookie -> builder.header("Set-Cookie", JsonNodes.documentText(cookie)));
         }
     }
 
@@ -376,7 +376,7 @@ public class LambdaUrlInvocationController {
                 Response.ResponseBuilder builder = Response.status(status);
                 applyHeadersAndCookies(builder, node);
                 if (node.has("body")) {
-                    String body = JsonNodes.asText(node.get("body"));
+                    String body = JsonNodes.documentText(node.get("body"));
                     boolean isBase64 = JsonNodes.asBoolean(node.path("isBase64Encoded"), false);
                     byte[] bytes = isBase64 ? Base64.getDecoder().decode(body) : body.getBytes(StandardCharsets.UTF_8);
                     builder.entity(bytes);

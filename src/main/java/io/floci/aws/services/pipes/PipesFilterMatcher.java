@@ -244,7 +244,7 @@ public class PipesFilterMatcher {
             if (excluded.has("equals-ignore-case")) {
                 JsonNode names = excluded.get("equals-ignore-case");
                 for (JsonNode name : names.isArray() ? names : List.of(names)) {
-                    if (value.isString() && value.stringValue(null).equalsIgnoreCase(JsonNodes.asText(name))) {
+                    if (value.isString() && value.stringValue(null).equalsIgnoreCase(JsonNodes.documentText(name))) {
                         return true;
                     }
                 }
@@ -274,7 +274,7 @@ public class PipesFilterMatcher {
             int offset = prefix ? 0 : text.length() - wanted.length();
             return offset >= 0 && text.regionMatches(true, offset, wanted, 0, wanted.length());
         }
-        return prefix ? text.startsWith(JsonNodes.asText(affix)) : text.endsWith(JsonNodes.asText(affix));
+        return prefix ? text.startsWith(JsonNodes.documentText(affix)) : text.endsWith(JsonNodes.documentText(affix));
     }
 
     public static boolean matchesNumeric(JsonNode conditions, JsonNode value) {

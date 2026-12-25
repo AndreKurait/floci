@@ -241,13 +241,13 @@ public class ApiGatewayController {
             JsonNode responseHeaders = responseNode.get("headers");
             if (responseHeaders != null && responseHeaders.isObject()) {
                 responseHeaders.properties().iterator().forEachRemaining(e ->
-                        builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
+                        builder.header(e.getKey(), JsonNodes.documentText(e.getValue())));
             }
             JsonNode multiValueHeaders = responseNode.get("multiValueHeaders");
             if (multiValueHeaders != null && multiValueHeaders.isObject()) {
                 multiValueHeaders.properties().iterator().forEachRemaining(e -> {
                     if (e.getValue().isArray()) {
-                        e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.asText(v)));
+                        e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.documentText(v)));
                     }
                 });
             }

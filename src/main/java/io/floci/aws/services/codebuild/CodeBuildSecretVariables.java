@@ -98,7 +98,7 @@ public class CodeBuildSecretVariables {
         if (member.isMissingNode()) {
             throw new AwsException("ResourceNotFoundException", "The secret has no key " + jsonKey + ".", 400);
         }
-        return member.isValueNode() ? JsonNodes.asText(member) : member.toString();
+        return member.isValueNode() ? JsonNodes.documentText(member) : member.toString();
     }
 
     /** What a failed read reports, which names the parameter or the secret as the buildspec does. */

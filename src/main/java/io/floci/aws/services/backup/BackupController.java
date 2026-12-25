@@ -332,7 +332,7 @@ public class BackupController {
     public Response updateBackupPlan(@PathParam("backupPlanId") String planId, String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
         JsonNode planNode = req.path("BackupPlan");
-        String planName = planNode.has("BackupPlanName") ? JsonNodes.asText(planNode.path("BackupPlanName")) : null;
+        String planName = planNode.hasNonNull("BackupPlanName") ? JsonNodes.asText(planNode.path("BackupPlanName")) : null;
 
         BackupPlan plan = service.updateBackupPlan(planId, readPlan(planNode, planName));
 

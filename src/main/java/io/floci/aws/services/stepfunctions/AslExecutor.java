@@ -3284,7 +3284,7 @@ public class AslExecutor {
             case "putItem" -> {
                 requireTableKeys("PutItem", input, region, roleArn);
                 JsonNode item = input.path("Item");
-                String conditionExpr = input.has("ConditionExpression")
+                String conditionExpr = input.hasNonNull("ConditionExpression")
                         ? JsonNodes.asText(input.get("ConditionExpression")) : null;
                 JsonNode exprAttrNames = input.has("ExpressionAttributeNames")
                         ? input.get("ExpressionAttributeNames") : null;
@@ -3301,7 +3301,7 @@ public class AslExecutor {
             case "deleteItem" -> {
                 requireTableKeys("DeleteItem", input, region, roleArn);
                 JsonNode key = input.path("Key");
-                String conditionExpr = input.has("ConditionExpression")
+                String conditionExpr = input.hasNonNull("ConditionExpression")
                         ? JsonNodes.asText(input.get("ConditionExpression")) : null;
                 JsonNode exprAttrNames = input.has("ExpressionAttributeNames")
                         ? input.get("ExpressionAttributeNames") : null;
@@ -3320,13 +3320,13 @@ public class AslExecutor {
                 JsonNode key = input.path("Key");
                 JsonNode attributeUpdates = input.has("AttributeUpdates")
                         ? input.get("AttributeUpdates") : null;
-                String updateExpression = input.has("UpdateExpression")
+                String updateExpression = input.hasNonNull("UpdateExpression")
                         ? JsonNodes.asText(input.get("UpdateExpression")) : null;
                 JsonNode exprAttrNames = input.has("ExpressionAttributeNames")
                         ? input.get("ExpressionAttributeNames") : null;
                 JsonNode exprAttrValues = input.has("ExpressionAttributeValues")
                         ? input.get("ExpressionAttributeValues") : null;
-                String conditionExpression = input.has("ConditionExpression")
+                String conditionExpression = input.hasNonNull("ConditionExpression")
                         ? JsonNodes.asText(input.get("ConditionExpression")) : null;
                 String returnValues = JsonNodes.asText(input.path("ReturnValues"), "NONE");
 
@@ -3702,12 +3702,12 @@ public class AslExecutor {
             if (stateDef.has("Seconds")) {
                 waitNanos = secondsToNanos(JsonNodes.asLong(stateDef.get("Seconds"), 0L));
             } else if (stateDef.has("SecondsPath")) {
-                JsonNode val = resolvePath(JsonNodes.asText(stateDef.get("SecondsPath")), effectiveInput, context);
+                JsonNode val = resolvePath(JsonNodes.documentText(stateDef.get("SecondsPath")), effectiveInput, context);
                 waitNanos = secondsToNanos(JsonNodes.asLong(val, 0L));
             } else if (stateDef.has("Timestamp")) {
-                waitNanos = nanosUntil(JsonNodes.asText(stateDef.get("Timestamp")));
+                waitNanos = nanosUntil(JsonNodes.documentText(stateDef.get("Timestamp")));
             } else if (stateDef.has("TimestampPath")) {
-                JsonNode val = resolvePath(JsonNodes.asText(stateDef.get("TimestampPath")), effectiveInput, context);
+                JsonNode val = resolvePath(JsonNodes.documentText(stateDef.get("TimestampPath")), effectiveInput, context);
                 waitNanos = nanosUntil(JsonNodes.asText(val));
             }
         }
@@ -3831,10 +3831,10 @@ public class AslExecutor {
             }
         } else {
             if (stateDef.has("ErrorPath")) {
-                error = resolveFailDynamicField(JsonNodes.asText(stateDef.get("ErrorPath")), "ErrorPath", input, context);
+                error = resolveFailDynamicField(JsonNodes.documentText(stateDef.get("ErrorPath")), "ErrorPath", input, context);
             }
             if (stateDef.has("CausePath")) {
-                cause = resolveFailDynamicField(JsonNodes.asText(stateDef.get("CausePath")), "CausePath", input, context);
+                cause = resolveFailDynamicField(JsonNodes.documentText(stateDef.get("CausePath")), "CausePath", input, context);
             }
         }
         if (error == null && !stateDef.has("Cause") && !stateDef.has("CausePath")) {
@@ -5075,7 +5075,7 @@ public class AslExecutor {
         if ("GIVEN".equals(headerLocation)) {
             headers = new ArrayList<>();
             for (JsonNode header : readerConfig.path("CSVHeaders")) {
-                headers.add(JsonNodes.asText(header));
+                headers.add(JsonNodes.documentText(header));
             }
             firstDataRow = 0;
         } else if ("FIRST_ROW".equals(headerLocation)) {
@@ -5129,7 +5129,7 @@ public class AslExecutor {
                 && readerConfig.get("MaxItems").isString()
                 && JsonataEvaluator.isExpression(JsonNodes.asText(readerConfig.get("MaxItems")));
         if (hasMaxItemsPath) {
-            JsonNode value = resolvePath(JsonNodes.asText(readerConfig.get("MaxItemsPath")), mapInput, context);
+            JsonNode value = resolvePath(JsonNodes.documentText(readerConfig.get("MaxItemsPath")), mapInput, context);
             long maxItems;
             try {
                 maxItems = Long.parseLong(JsonNodes.asText(value));
@@ -5473,7 +5473,7 @@ public class AslExecutor {
         if (!stateDef.has("InputPath")) {
             return input;
         }
-        String path = JsonNodes.asText(stateDef.get("InputPath"));
+        String path = JsonNodes.documentText(stateDef.get("InputPath"));
         if (path == null || path.equals("null")) {
             return objectMapper.createObjectNode();
         }
@@ -5557,7 +5557,7 @@ public class AslExecutor {
         if (!stateDef.has("ResultPath")) {
             return result;
         }
-        String resultPath = JsonNodes.asText(stateDef.get("ResultPath"));
+        String resultPath = JsonNodes.documentText(stateDef.get("ResultPath"));
         try {
             return ResultPathMerge.merge(input, resultPath, result, objectMapper);
         } catch (ResultPathMerge.ResultPathMatchException e) {
@@ -5572,7 +5572,7 @@ public class AslExecutor {
         if (!stateDef.has("OutputPath")) {
             return output;
         }
-        String path = JsonNodes.asText(stateDef.get("OutputPath"));
+        String path = JsonNodes.documentText(stateDef.get("OutputPath"));
         if (path == null || path.equals("null")) {
             return objectMapper.createObjectNode();
         }
@@ -6327,7 +6327,7 @@ public class AslExecutor {
 
     private void addHeaderValues(MultiMap headers, String name, JsonNode value) {
         if (value.isArray()) {
-            value.forEach(headerValue -> headers.add(name, JsonNodes.asText(headerValue)));
+            value.forEach(headerValue -> headers.add(name, JsonNodes.documentText(headerValue)));
         } else if (!value.isNull()) {
             headers.add(name, JsonNodes.asText(value));
         }
@@ -6525,10 +6525,10 @@ public class AslExecutor {
             case "States.StringToJson" -> {
                 JsonNode arg = resolveIntrinsicArg(argsStr, root, context);
                 try {
-                    yield objectMapper.readTree(JsonNodes.asText(arg));
+                    yield objectMapper.readTree(JsonNodes.documentText(arg));
                 } catch (Exception e) {
                     throw new FailStateException("States.Runtime",
-                            "States.StringToJson could not parse: " + JsonNodes.asText(arg));
+                            "States.StringToJson could not parse: " + JsonNodes.documentText(arg));
                 }
             }
             case "States.JsonToString" -> {
