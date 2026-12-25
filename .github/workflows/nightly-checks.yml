@@ -69,7 +69,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          classes=$(git ls-files 'src/test/java/**/services/rds/**/*DockerNightlyIntegrationTest.java' | sed 's|^src/test/java/||; s|\.java$||' | tr '\n' ' ' | sed 's/ $//')
+          echo "matrix=[{\"group\":\"docker-e2e-1\",\"timeout\":100,\"classes\":\"$classes\"}]" >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.

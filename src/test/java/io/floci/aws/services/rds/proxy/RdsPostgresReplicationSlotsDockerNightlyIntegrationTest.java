@@ -18,6 +18,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +33,7 @@ import static io.floci.aws.testing.RdsRequests.assumeDocker;
 import static io.floci.aws.testing.RdsRequests.deleteInstance;
 import static io.floci.aws.testing.RdsRequests.rds;
 import static io.floci.aws.testing.RdsRequests.waitForAvailableInstance;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -88,6 +90,24 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             END
             $$""";
 
+    /** Has the functions call the built-ins themselves, as those of a database wrapped by Floci 2.7.0 do. */
+    private static final String CALL_BUILT_INS_DIRECTLY = """
+            DO $$
+            DECLARE
+                item record;
+            BEGIN
+                FOR item IN SELECT pg_get_functiondef(p.oid) AS definition FROM pg_proc p
+                        WHERE p.pronamespace = 'pg_catalog'::regnamespace
+                          AND p.prosrc LIKE '%FROM floci\\_call\\_%' LOOP
+                    EXECUTE replace(item.definition, 'FROM floci_call_', 'FROM floci_');
+                END LOOP;
+                FOR item IN SELECT p.oid::regprocedure AS signature FROM pg_proc p
+                        WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname LIKE 'floci\\_call\\_%' LOOP
+                    EXECUTE 'DROP FUNCTION ' || item.signature;
+                END LOOP;
+            END
+            $$""";
+
     @Inject
     RdsService rdsService;
 
@@ -108,6 +128,7 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             asMaster(port, "appdb", "CREATE ROLE password_user LOGIN PASSWORD '" + APP_PASSWORD + "'",
                     "CREATE ROLE token_user LOGIN", "GRANT rds_iam TO token_user",
                     "GRANT rds_replication TO password_user, token_user", "CREATE TABLE events (id int)");
+            createsASlotWhileACatalogChangeCommits(port, login("password_user", APP_PASSWORD), "beside_a_change");
             asSuperuser(id, "appdb", "SELECT pg_create_physical_replication_slot('physical')");
 
             usesLogicalSlotsUntilRevoked(port, login("password_user", APP_PASSWORD), major);
@@ -221,6 +242,12 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
                 assertEquals("again", row(sql, "SELECT slot_name FROM pg_create_logical_replication_slot("
                         + "'again', 'test_decoding', true)"));
             }
+            asSuperuser(id, "appdb", CALL_BUILT_INS_DIRECTLY);
+            assertEquals("0", asSuperuser(id, "appdb",
+                    "SELECT count(*) FROM pg_proc WHERE proname LIKE 'floci\\_call\\_%'"));
+            // Such a database gets its new functions as Floci starts the backend, after an upgrade too, not at a login.
+            rds("RebootDBInstance").formParam("DBInstanceIdentifier", id).when().post("/").then().statusCode(200);
+            createsASlotWhileACatalogChangeCommits(port, login("app_user", APP_PASSWORD), "wrapped_before");
 
             asSuperuser(id, "appdb", "REVOKE EXECUTE ON FUNCTION pg_drop_replication_slot(name) FROM PUBLIC");
             rds("CreateDBSnapshot").formParam("DBInstanceIdentifier", id)
@@ -241,6 +268,44 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             deleteInstance(id);
             rds("DeleteDBParameterGroup").formParam("DBParameterGroupName", id).when().post("/");
         }
+    }
+
+    /**
+     * Creates a slot in {@code member}'s session while another commits a catalog change. The creation waits for the
+     * transactions running when it starts, then for those running when that wait ends, and PostgreSQL applies the
+     * invalidations of what commits during the second wait.
+     */
+    private static void createsASlotWhileACatalogChangeCommits(int port, Properties member, String slot)
+            throws Exception {
+        ExecutorService creation = Executors.newSingleThreadExecutor();
+        try (Connection creator = connect(port, "appdb", member);
+             Statement sql = creator.createStatement();
+             Connection earlier = connect(port, "appdb", login(MASTER, PASSWORD));
+             Statement first = earlier.createStatement();
+             Connection later = connect(port, "appdb", login(MASTER, PASSWORD));
+             Statement second = later.createStatement()) {
+            earlier.setAutoCommit(false);
+            later.setAutoCommit(false);
+            String running = row(first, "SELECT txid_current()");
+            Future<String> created = creation.submit(() -> row(sql, "SELECT slot_name FROM "
+                    + "pg_create_logical_replication_slot('" + slot + "', 'test_decoding', true)"));
+            awaitWaitingForTransaction(second, running, created);
+            String startedMeanwhile = row(second, "SELECT txid_current()");
+            earlier.commit();
+            awaitWaitingForTransaction(second, startedMeanwhile, created);
+            asMaster(port, "appdb", "CREATE TABLE " + slot + " (id int)");
+            later.commit();
+            assertEquals(slot, created.get(60, TimeUnit.SECONDS));
+        } finally {
+            creation.shutdownNow();
+        }
+    }
+
+    /** Returns once a session waits for {@code transaction} to end, or {@code waiting} has ended without. */
+    private static void awaitWaitingForTransaction(Statement sql, String transaction, Future<?> waiting) {
+        await().atMost(Duration.ofSeconds(30)).until(() -> waiting.isDone() || "t".equals(row(sql,
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted"
+                        + " AND transactionid::text = '" + transaction + "')")));
     }
 
     private void usesLogicalSlotsUntilRevoked(int port, Properties member, String major) throws Exception {
