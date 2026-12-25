@@ -10075,7 +10075,8 @@ class EksClusterManagerTest {
                     null);
 
             for (Response response : List.of(
-                    controller.createCluster(null, mapper.createObjectNode()),
+                    controller.createCluster(null, mapper.createObjectNode()
+                            .put("roleArn", "arn:aws:iam::000000000000:role/eks")),
                     controller.describeCluster("wire-cluster"),
                     controller.deleteCluster("wire-cluster"))) {
                 @SuppressWarnings("unchecked")
