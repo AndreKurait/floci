@@ -11,7 +11,9 @@ import io.floci.aws.services.ecs.model.Attribute;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -44,16 +46,22 @@ public class RegisteredInstanceIdentity {
         return new RegisteredInstanceIdentity(new InstanceIdentitySignature(), null, null, null);
     }
 
-    /** Refuses the call unless it sends neither a document nor a signature, and so names no EC2 instance, or both fit. */
+    /**
+     * Refuses the call unless it sends neither a document nor a signature, and so names no EC2 instance, or both fit.
+     * AWS's evaluation suite records the first two messages, for text that is no document and for an empty one, and the
+     * third for a call that sends neither.
+     */
     void check(String document, String signature, String region) {
         if (isBlank(document) && isBlank(signature)) {
             return;
         }
-        if (isBlank(document) || !signatures.matches(document, signature)) {
-            throw new AwsException("InvalidParameterException",
-                    "instanceIdentityDocumentSignature is not the signature of instanceIdentityDocument.", 400);
+        JsonNode fields = isBlank(document) ? MissingNode.getInstance() : fields(document);
+        if (fields.isObject() && isBlank(JsonNodes.asText(fields.path("accountId"), null))) {
+            throw invalid("accountId cannot be blank.");
         }
-        JsonNode fields = JacksonConfig.jsonMapper().readTree(document);
+        if (!signatures.matches(document, signature)) {
+            throw invalid("The identity document and identity document signature were not valid.");
+        }
         String account = regionResolver.getAccountId();
         Optional<Instance> instance = account.equals(JsonNodes.asText(fields.path("accountId"), null))
                 && region.equals(JsonNodes.asText(fields.path("region"), null))
@@ -78,6 +86,22 @@ public class RegisteredInstanceIdentity {
                         + " calling account: " + attribute.value(), 400);
             }
         }
+    }
+
+    private static JsonNode fields(String document) {
+        try {
+            JsonNode fields = JacksonConfig.jsonMapper().readTree(document);
+            if (fields.isObject()) {
+                return fields;
+            }
+        } catch (JacksonException _) {
+            // Refused below, as any other text that is no document.
+        }
+        throw invalid("An identity document was provided, but not valid.");
+    }
+
+    private static AwsException invalid(String message) {
+        return new AwsException("InvalidParameterException", message, 400);
     }
 
     private static boolean exists(Instance instance) {

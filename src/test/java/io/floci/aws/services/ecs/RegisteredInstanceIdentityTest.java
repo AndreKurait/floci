@@ -15,6 +15,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -65,13 +66,23 @@ class RegisteredInstanceIdentityTest {
         String document = document(ACCOUNT, REGION, INSTANCE);
         String other = document(ACCOUNT, REGION, "i-0fedcba9876543210");
 
-        assertRefused("InvalidParameterException", document, null);
-        assertRefused("InvalidParameterException", document, " ");
-        assertRefused("InvalidParameterException", document, "c2lnbmF0dXJl");
-        assertRefused("InvalidParameterException", document, signatures.of(other));
-        assertRefused("InvalidParameterException", document, new InstanceIdentitySignature().of(document));
-        assertRefused("InvalidParameterException", null, signatures.of(document));
-        assertRefused("InvalidParameterException", "not json", null);
+        for (String signature : Arrays.asList(null, " ", "c2lnbmF0dXJl", signatures.of(other),
+                new InstanceIdentitySignature().of(document))) {
+            assertInvalid("The identity document and identity document signature were not valid.", document, signature);
+        }
+        assertInvalid("The identity document and identity document signature were not valid.", null,
+                signatures.of(document));
+    }
+
+    /** The answers AWS's evaluation suite records for the first text and for the empty document. */
+    @ParameterizedTest
+    @CsvSource({"not-a-valid-instance-identity-document, 'An identity document was provided, but not valid.'",
+            "[], 'An identity document was provided, but not valid.'",
+            "{}, accountId cannot be blank."})
+    void aTextThatIsNoDocumentIsRefusedAsAwsRefusesIt(String document, String message) {
+        assertInvalid(message, document, "not-a-valid-signature");
+        assertInvalid(message, document, null);
+        assertInvalid(message, document, signatures.of(document));
     }
 
     @ParameterizedTest
@@ -125,10 +136,15 @@ class RegisteredInstanceIdentityTest {
         assertThrows(AwsException.class, () -> RegisteredInstanceIdentity.acceptingNone().checkProfile(attributes));
     }
 
-    private void assertRefused(String code, String document, String signature) {
+    private void assertInvalid(String message, String document, String signature) {
+        assertEquals(message, assertRefused("InvalidParameterException", document, signature).getMessage());
+    }
+
+    private AwsException assertRefused(String code, String document, String signature) {
         AwsException refusal = assertThrows(AwsException.class, () -> identity.check(document, signature, REGION));
         assertEquals(code, refusal.getErrorCode());
         assertEquals(400, refusal.getHttpStatus());
+        return refusal;
     }
 
     private static String document(String account, String region, String id) {
