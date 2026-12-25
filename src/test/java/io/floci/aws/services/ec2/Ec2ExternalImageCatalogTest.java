@@ -120,12 +120,27 @@ class Ec2ExternalImageCatalogTest {
         assertThrows(IllegalStateException.class, () -> extension("", "swapDevice: ../sdc").images());
     }
 
+    @Test
+    void anImageNamesItsFileSystemsInMemory() throws Exception {
+        String mount = "tmpfsMounts: [{target: /var/cache/metrics, sizeMib: 64}]";
+        assertEquals(List.of(new Ec2ImageCatalog.TmpfsMount("/var/cache/metrics", 64)),
+                new AmiImageResolver(extension("", mount)).resolveImage("ami-local-worker").tmpfsMounts());
+        for (String refused : List.of("tmpfsMounts: [{target: /var/cache/metrics}]",
+                "tmpfsMounts: [{target: var/cache, sizeMib: 1}]", "tmpfsMounts: [{target: /, sizeMib: 1}]",
+                "tmpfsMounts: [{target: /proc/x, sizeMib: 1}]", "tmpfsMounts: [{sizeMib: 1}]",
+                "tmpfsMounts: [{target: /a, sizeMib: 1}, {target: /a/, sizeMib: 2}]",
+                mount + "\n    volumeMounts: [{device: /dev/sdf, target: /var/cache/metrics, filesystem: ext4}]",
+                mount + "\n    guestVmMemoryOverheadMib: 512")) {
+            assertThrows(IllegalStateException.class, () -> extension("", refused).images(), refused);
+        }
+    }
+
     private Ec2ImageCatalog extension(String settings, String field) throws Exception {
         Path file = directory.resolve("extension.yaml");
         String id = field.startsWith("imageId: ") ? field.substring("imageId: ".length()) : "ami-local-worker";
         String aliases = field.startsWith("aliases: ") ? field : "aliases: [ami-worker-alias]";
-        String parameter = field.startsWith("publicParameterNames: ") || field.startsWith("swapDevice: ")
-                ? "    " + field + "\n" : "";
+        String parameter = field.isEmpty() || field.startsWith("imageId: ") || field.startsWith("aliases: ")
+                ? "" : "    " + field + "\n";
         Files.writeString(file, settings + """
                 includeDefaultImages: true
                 images:

@@ -1763,6 +1763,7 @@ public class Ec2ContainerManager {
                 }
             }
         }
+        image.tmpfsMounts().forEach(mount -> specBuilder.withTmpfs(mount.target(), "size=" + mount.sizeMib() + "m"));
         if (!image.imageRuntime()) {
             specBuilder.withCmd(image.systemd() ? SYSTEMD_INIT_COMMAND : List.of("tail", "-f", "/dev/null"));
         }
