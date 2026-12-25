@@ -565,6 +565,26 @@ class MemoryDbServiceTest {
         assertFalse(service.authenticate("closed", "default", ""));
     }
 
+    /** MemoryDB's guide on open-access: "This is the only ACL the default user can be a member of." */
+    @Test
+    void aClusterWhoseAclHasTheDefaultUserAloneRequiresSigningIn() {
+        createAcl("only-default", "default");
+        createCluster("closed", "only-default");
+
+        assertTrue(startedWithAuth());
+    }
+
+    @Test
+    void takingTheLastUserWithACredentialOffAnAclStillRequiresSigningIn() {
+        createUser("app", "on ~* +@all");
+        createAcl("team", "default", "app");
+        createCluster("c", "team");
+
+        service.updateAcl("team", List.of(), List.of("app"), "us-east-1");
+
+        assertTrue(endedSessions(true).test("app"));
+    }
+
     @Test
     void updateUserChangesWhatItIsGivenAndRefreshesOpenSessions() {
         createUser("app", "on ~* +@all");

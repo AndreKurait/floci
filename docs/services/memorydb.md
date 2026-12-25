@@ -15,9 +15,9 @@ Set `FLOCI_SERVICES_MEMORYDB_MOCK=true` to manage clusters as control-plane-only
 
 A cluster bound to an ACL of its own runs each connection under the `AccessString` of the user it
 signs in as. The proxy installs that access string on a private backend ACL user, and the backend
-answers a command, key or channel outside it with `NOPERM`, as on AWS. A connection that does not
-authenticate runs as the ACL's `default` user, but signing in as `default` is refused: AWS lets the
-built-in `default` user belong only to the `open-access` ACL. Once the first connection is set up, the backend's
+answers a command, key or channel outside it with `NOPERM`, as on AWS. Every connection has to sign in,
+whichever users the ACL has, and signing in as `default` is refused: AWS lets the built-in `default`
+user belong only to the `open-access` ACL. Once the first connection is set up, the backend's
 own `default` account is disabled, so an `AUTH` sent after the proxy has bridged the connection
 cannot reach unrestricted permissions.
 

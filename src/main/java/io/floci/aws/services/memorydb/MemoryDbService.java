@@ -313,7 +313,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         List<String> members = open ? List.of(DEFAULT_USER)
                 : ownedResourceGet(acls, account, aclName, region).map(Acl::getUserNames).orElse(List.of());
         proxyManager.aclChanged(identityName(account, region, cluster.getName()),
-                isAuthRequired(aclName, region, account),
+                isAuthRequired(aclName),
                 user -> wasOpen || !members.contains(user) || !open && DEFAULT_USER.equals(user));
     }
 
@@ -539,8 +539,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
                         cluster.setContainerId(handle.getContainerId());
                         cluster.setContainerHost(handle.getHost());
                         cluster.setContainerPort(handle.getPort());
-                        proxyManager.startProxy(identity,
-                                isAuthRequired(cluster.getAclName(), cluster.getRegion(), entry.accountId()),
+                        proxyManager.startProxy(identity, isAuthRequired(cluster.getAclName()),
                                 cluster.getProxyPort(),
                                 handle.getHost(), handle.getPort(),
                                 clusterAuthenticator(cluster, entry.accountId()));
@@ -1143,15 +1142,12 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         };
     }
 
-    /** False for the open-access ACL, and for one that holds none but users who need no credential. */
-    private boolean isAuthRequired(String aclName, String region, String accountId) {
-        if (DEFAULT_ACL.equals(aclName)) {
-            return false;
-        }
-        List<String> members = ownedResourceGet(acls, accountId, aclName, region).map(Acl::getUserNames)
-                .orElse(List.of());
-        return members.isEmpty() || members.stream().map(name -> resolveUser(name, region, accountId))
-                .anyMatch(user -> user == null || user.getAuthMode() != AuthMode.NO_PASSWORD);
+    /**
+     * False for the open-access ACL alone. Another may list the {@code default} user here, which on AWS only
+     * open-access has, but no connection runs as it for want of a credential.
+     */
+    private static boolean isAuthRequired(String aclName) {
+        return !DEFAULT_ACL.equals(aclName);
     }
 
     private void requireParameterGroupExists(String name, String region) {
@@ -1308,8 +1304,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
                     cluster.setContainerPort(handle.getPort());
 
                     // Read here, under the lock an ACL change of this cluster takes too: none can come in between.
-                    proxyManager.startProxy(identity, isAuthRequired(cluster.getAclName(), cluster.getRegion(),
-                            cluster.getAccountId()), proxyPort,
+                    proxyManager.startProxy(identity, isAuthRequired(cluster.getAclName()), proxyPort,
                             handle.getHost(), handle.getPort(),
                             clusterAuthenticator(cluster, cluster.getAccountId()));
                 } else {
