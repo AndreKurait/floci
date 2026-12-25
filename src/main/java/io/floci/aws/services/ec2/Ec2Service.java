@@ -431,6 +431,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * while the network is removed, not their state, tags or a repeated deletion. Moves under the same monitor.
      */
     private final Map<String, VpcEndpoint> removingVpcEndpoints = new ConcurrentHashMap<>();
+    /** The addresses that an endpoint had before a change of it, by its ID, until the routes have followed. */
+    private final Map<String, List<String>> closingEndpointAddresses = new ConcurrentHashMap<>();
     private final StorageBackend<String, NatGateway> natGateways;
     private final StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints;
     private final StorageBackend<String, SpotInstanceRequest> spotInstanceRequests;
@@ -8385,15 +8387,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The Interface endpoints for AWS services in a VPC, with the security groups of their interfaces, for the policy
-     * of a protected namespace there. A policy pass asks for them outside any request, so they are read by account.
+     * of a protected namespace there. An address that an endpoint gives up stays in it until no route leads there any
+     * more, so that nothing opens in between. A policy pass asks outside any request, so they are read by account.
      */
     public List<SecurityGroupNftCompiler.ServiceEndpoint> serviceEndpoints(String accountId, String region,
                                                                            String vpcId) {
         List<VpcEndpoint> stored = AccountAwareStorageBackend.scanInAccount(vpcEndpoints, accountId,
                 key -> key.startsWith(region + "::"));
-        return VpcRouteSelection.interfaceEndpoints(region, vpcId, stored).values().stream().map(endpoint -> {
-            List<SecurityGroup> groups = interfaceGroups(accountId, endpoint);
-            return new SecurityGroupNftCompiler.ServiceEndpoint(VpcRouteSelection.addresses(endpoint),
+        Map<VpcEndpoint, Set<String>> served = new LinkedHashMap<>();
+        VpcRouteSelection.interfaceEndpoints(region, vpcId, stored).values().forEach(endpoint ->
+                served.put(endpoint, new TreeSet<>(VpcRouteSelection.addresses(endpoint))));
+        // What an endpoint gives up in a change of it, or with its deletion.
+        Stream.concat(stored.stream().map(endpoint -> Map.entry(endpoint,
+                                closingEndpointAddresses.getOrDefault(endpoint.getVpcEndpointId(), List.of()))),
+                        Stream.of(deletingVpcEndpoints, removingVpcEndpoints).flatMap(gone -> gone.values().stream())
+                                .map(endpoint -> Map.entry(endpoint, VpcRouteSelection.addresses(endpoint))))
+                .filter(closing -> !closing.getValue().isEmpty() && vpcId.equals(closing.getKey().getVpcId())
+                        && endpointPrivateDnsName(closing.getKey()) != null)
+                .forEach(closing -> served.computeIfAbsent(closing.getKey(), ignored -> new TreeSet<>())
+                        .addAll(closing.getValue()));
+        return served.entrySet().stream().map(entry -> {
+            List<SecurityGroup> groups = interfaceGroups(accountId, entry.getKey());
+            return new SecurityGroupNftCompiler.ServiceEndpoint(List.copyOf(entry.getValue()),
                     groups.stream().map(SecurityGroup::getGroupId).collect(Collectors.toSet()), groups,
                     policyPrefixLists(accountId, region, groups));
         }).toList();
@@ -13730,19 +13745,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // each caller reads the same association list, adds its own id, and the last write
         // wins -- leaving the other caller's waiter polling for an association that was
         // silently dropped.
-        VpcEndpoint modified;
-        synchronized (attachmentTopologyLock(region)) {
-            synchronized (lockFor(key(region, endpointId))) {
-                modified = modifyVpcEndpointLocked(region, endpointId,
-                        addRouteTableIds, removeRouteTableIds, addSubnetIds, removeSubnetIds,
-                        addSecurityGroupIds, removeSecurityGroupIds,
-                        policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType, dryRun,
-                        dnsOptions);
+        return changedOnNetwork(region, endpointId, () -> modifyVpcEndpointLocked(region, endpointId,
+                addRouteTableIds, removeRouteTableIds, addSubnetIds, removeSubnetIds,
+                addSecurityGroupIds, removeSecurityGroupIds,
+                policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType, dryRun,
+                dnsOptions));
+    }
+
+    /** Changes an endpoint and then its network. Until then its groups decide about the addresses that it had, too. */
+    private VpcEndpoint changedOnNetwork(String region, String endpointId, Supplier<VpcEndpoint> change) {
+        List<String> before = VpcRouteSelection.addresses(getRequiredVpcEndpoint(region, endpointId));
+        closingEndpointAddresses.put(endpointId, before);
+        try {
+            VpcEndpoint changed;
+            synchronized (attachmentTopologyLock(region)) {
+                synchronized (lockFor(key(region, endpointId))) {
+                    changed = change.get();
+                }
             }
+            syncPrivateLink(callerAccountId(), changed);
+            notifyGatewayEndpointChanged(changed);
+            return changed;
+        } finally {
+            closingEndpointAddresses.remove(endpointId, before);
         }
-        syncPrivateLink(callerAccountId(), modified);
-        notifyGatewayEndpointChanged(modified);
-        return modified;
     }
 
     private VpcEndpoint modifyVpcEndpointLocked(String region, String endpointId,
@@ -13795,27 +13821,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * ModifyVpcEndpoint it also takes away DNS options {@code before} did not have.
      */
     public void restoreVpcEndpoint(String region, VpcEndpoint before) {
-        String id = before.getVpcEndpointId();
-        VpcEndpoint restored;
-        synchronized (attachmentTopologyLock(region)) {
-            synchronized (lockFor(key(region, id))) {
-                restored = getRequiredVpcEndpoint(region, id);
-                for (String securityGroupId : before.getSecurityGroupIds()) {
-                    getRequiredSecurityGroup(region, securityGroupId);
-                }
-                restored.setRouteTableIds(new ArrayList<>(before.getRouteTableIds()));
-                restored.setSubnetIds(new ArrayList<>(before.getSubnetIds()));
-                restored.setSubnetConfigurations(new ArrayList<>(before.getSubnetConfigurations()));
-                restored.setSecurityGroupIds(new ArrayList<>(before.getSecurityGroupIds()));
-                restored.setPolicyDocument(before.getPolicyDocument());
-                restored.setPrivateDnsEnabled(before.isPrivateDnsEnabled());
-                restored.setIpAddressType(before.getIpAddressType());
-                restored.setDnsOptions(before.getDnsOptions());
-                storeWithInterfaceAddresses(region, restored);
+        changedOnNetwork(region, before.getVpcEndpointId(), () -> {
+            VpcEndpoint restored = getRequiredVpcEndpoint(region, before.getVpcEndpointId());
+            for (String securityGroupId : before.getSecurityGroupIds()) {
+                getRequiredSecurityGroup(region, securityGroupId);
             }
-        }
-        syncPrivateLink(callerAccountId(), restored);
-        notifyGatewayEndpointChanged(restored);
+            restored.setRouteTableIds(new ArrayList<>(before.getRouteTableIds()));
+            restored.setSubnetIds(new ArrayList<>(before.getSubnetIds()));
+            restored.setSubnetConfigurations(new ArrayList<>(before.getSubnetConfigurations()));
+            restored.setSecurityGroupIds(new ArrayList<>(before.getSecurityGroupIds()));
+            restored.setPolicyDocument(before.getPolicyDocument());
+            restored.setPrivateDnsEnabled(before.isPrivateDnsEnabled());
+            restored.setIpAddressType(before.getIpAddressType());
+            restored.setDnsOptions(before.getDnsOptions());
+            storeWithInterfaceAddresses(region, restored);
+            return restored;
+        });
     }
 
     /**
