@@ -237,6 +237,7 @@ public class Ec2ImageCatalog {
             require(image.architecture, "architecture");
             require(image.creationDate, "creationDate");
             image.validateVolumeMounts();
+            image.validateTmpfsMounts();
             image.validateSwapDevice();
             image.validateGuestVm();
 
@@ -299,6 +300,26 @@ public class Ec2ImageCatalog {
         public List<CatalogImage> images = List.of();
     }
 
+    private static String mountTarget(String target, String field) {
+        Path path = Path.of(require(target, field)).normalize();
+        if (!path.isAbsolute() || path.equals(Path.of("/"))
+                || path.startsWith("/dev") || path.startsWith("/proc") || path.startsWith("/sys")) {
+            throw new IllegalStateException("Invalid EC2 image catalog " + field + ": " + target);
+        }
+        return path.toString();
+    }
+
+    /** A file system in memory that holds at most {@code sizeMib}. */
+    @RegisterForReflection
+    public record TmpfsMount(String target, int sizeMib) {
+        public TmpfsMount {
+            target = mountTarget(target, "tmpfsMounts.target");
+            if (sizeMib < 1) {
+                throw new IllegalStateException("EC2 image catalog tmpfs mount " + target + " needs a sizeMib above 0");
+            }
+        }
+    }
+
     @RegisterForReflection
     public record VolumeMount(String device, String target, String filesystem) {
         public VolumeMount {
@@ -307,12 +328,7 @@ public class Ec2ImageCatalog {
                 throw new IllegalStateException("Invalid EC2 image catalog volume device: " + device);
             }
             device = Ec2Service.normalizedDevice(device);
-            Path path = Path.of(require(target, "volumeMounts.target")).normalize();
-            if (!path.isAbsolute() || path.equals(Path.of("/"))
-                    || path.startsWith("/dev") || path.startsWith("/proc") || path.startsWith("/sys")) {
-                throw new IllegalStateException("Invalid EC2 image catalog volume target: " + target);
-            }
-            target = path.toString();
+            target = mountTarget(target, "volumeMounts.target");
             if (!"ext4".equals(filesystem)) {
                 throw new IllegalStateException("EC2 image catalog volume filesystem must be ext4");
             }
@@ -367,8 +383,15 @@ public class Ec2ImageCatalog {
         public String provenance;
         public List<VolumeMount> volumeMounts = List.of();
 
+        /** What the image's boot mounts in memory on AWS. In a container it lacks the privilege, so Docker does it. */
+        public List<TmpfsMount> tmpfsMounts = List.of();
+
         public List<VolumeMount> volumeMounts() {
             return volumeMounts == null ? List.of() : List.copyOf(volumeMounts);
+        }
+
+        public List<TmpfsMount> tmpfsMounts() {
+            return tmpfsMounts == null ? List.of() : List.copyOf(tmpfsMounts);
         }
 
         /** The most an emulator may claim beside its guest's memory. */
@@ -389,9 +412,9 @@ public class Ec2ImageCatalog {
                 throw new IllegalStateException("EC2 image catalog guest VM " + imageId
                         + " needs guestVmMemoryOverheadMib from 1 to " + MAX_GUEST_VM_MEMORY_OVERHEAD_MIB);
             }
-            if (!volumeMounts().isEmpty()) {
+            if (!volumeMounts().isEmpty() || !tmpfsMounts().isEmpty()) {
                 throw new IllegalStateException("EC2 image catalog guest VM " + imageId
-                        + " cannot declare container volume mounts");
+                        + " cannot declare mounts of its container");
             }
         }
 
@@ -409,6 +432,16 @@ public class Ec2ImageCatalog {
                             || Path.of(previous.target()).startsWith(mount.target())) {
                         throw new IllegalStateException("Conflicting EC2 image catalog volume mounts");
                     }
+                }
+            }
+        }
+
+        private void validateTmpfsMounts() {
+            Set<String> targets = new HashSet<>(volumeMounts().stream().map(VolumeMount::target).toList());
+            for (TmpfsMount mount : tmpfsMounts()) {
+                if (!targets.add(mount.target())) {
+                    throw new IllegalStateException("EC2 image catalog image " + imageId + " has two mounts at "
+                            + mount.target());
                 }
             }
         }
