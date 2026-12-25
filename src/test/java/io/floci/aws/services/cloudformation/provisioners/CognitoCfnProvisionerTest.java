@@ -265,7 +265,7 @@ class CognitoCfnProvisionerTest {
         verify(cognito, never()).createUserPoolDomain(any(), any(), any(), any());
         verify(cognito, never()).deleteUserPoolDomain(any(), any());
         assertEquals(DOMAIN, r.getPhysicalId());
-        assertEquals(Map.of("UserPoolId", POOL_ID, "CloudFrontDistribution", CLOUDFRONT), r.getAttributes());
+        assertEquals(Map.of("UserPoolId", POOL_ID, "CloudFrontDistribution", CLOUDFRONT), published(r));
     }
 
     @Test
@@ -1114,5 +1114,12 @@ class CognitoCfnProvisionerTest {
         assertDoesNotThrow(() -> provisioner.delete(USER_POOL_CLIENT, "", REGION));
         verify(cognito, never()).deleteUserPool(any());
         verify(cognito, never()).deleteUserPoolClient(any());
+    }
+
+    /** What a template can read of the resource, without what Floci keeps for a rollback. */
+    private static Map<String, String> published(StackResource r) {
+        Map<String, String> published = new HashMap<>(r.getAttributes());
+        published.keySet().removeIf(key -> key.startsWith("__Floci"));
+        return published;
     }
 }

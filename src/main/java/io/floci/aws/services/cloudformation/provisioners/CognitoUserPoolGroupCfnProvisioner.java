@@ -1,16 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognito.model.CognitoGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
@@ -29,10 +28,9 @@ import java.util.Set;
  * unless the record predates the name mode.
  */
 @ApplicationScoped
-public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisioner {
+public class CognitoUserPoolGroupCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final Logger LOG = Logger.getLogger(CognitoUserPoolGroupCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Attribute holding the owning pool id, the half of the key the physical id cannot carry. */
     static final String USER_POOL_ID_ATTR = "UserPoolId";
@@ -68,6 +66,7 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String userPoolId = ctx.resolveOptional(props, "UserPoolId");
         if (userPoolId == null || userPoolId.isBlank()) {
@@ -97,10 +96,13 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
             ctx.requireCreate(r, props);
             cognitoService.createGroup(userPoolId, groupName, description, precedence, roleArn);
         } else {
-            cognitoService.updateGroup(userPoolId, groupName, description, precedence, roleArn);
-            if (description == null && ctx.changes(r.getResourceType(), props).dropped().contains("Description")) {
-                cognitoService.replaceGroupDescription(userPoolId, groupName, null);
-            }
+            r.getAttributes().put(USER_POOL_ID_ATTR, userPoolId);
+            change(r, ctx, () -> {
+                cognitoService.updateGroup(userPoolId, groupName, description, precedence, roleArn);
+                if (description == null && ctx.changes(r.getResourceType(), props).dropped().contains("Description")) {
+                    cognitoService.replaceGroupDescription(userPoolId, groupName, null);
+                }
+            });
         }
 
         r.setPhysicalId(groupName);
@@ -174,10 +176,25 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
     }
 
     /** Deletes a displaced group from the pool the map recorded for its name. */
-    private ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
-        return (resourceType, groupName, region) -> deleteGroup(
-                JsonNodes.asText(groupPools(resource).path(groupName), resource.getAttributes().get(USER_POOL_ID_ATTR)),
+    @Override
+    void deleteOwned(StackResource owner, String resourceType, String groupName, String region) {
+        deleteGroup(JsonNodes.asText(groupPools(owner).path(groupName), owner.getAttributes().get(USER_POOL_ID_ATTR)),
                 groupName);
+    }
+
+    @Override
+    Object heldOf(StackResource owner, String region) {
+        return cognitoService.getGroup(owner.getAttributes().get(USER_POOL_ID_ATTR), owner.getPhysicalId());
+    }
+
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        throw new UnsupportedOperationException("A group is found by its pool: heldOf");
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        cognitoService.restoreGroupSettings(MAPPER.convertValue(held, CognitoGroup.class));
     }
 
     private static ObjectNode groupPools(StackResource r) {
@@ -194,35 +211,14 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
         return MAPPER.createObjectNode();
     }
 
-    @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
-    }
-
-    @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, displacedDeleter(resource));
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        ReplacementCleanup.clear(resource);
-    }
-
     /**
      * A replacement is undone through the cleanup record. A named pool move kept the physical id,
      * so its rollback points the resource at the old pool's group again and, as on AWS, leaves the
-     * new one. Without a record the group was updated in place, and putting that back needs a
-     * snapshot this provisioner does not keep.
+     * new one. A group updated in place gets the settings it had; its members stay.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, displacedDeleter(resource));
+        return undoUpdate(resource);
     }
 
     private static Integer parsePrecedence(String value) {

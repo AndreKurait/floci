@@ -2290,8 +2290,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (!userPoolDomain.getUserPoolId().equals(userPoolId)) {
             throw new AwsException("ResourceNotFoundException", "Domain does not exist", 400);
         }
-        String previousCertificateArn = userPoolDomain.getCertificateArn();
-        String certificateArn = previousCertificateArn;
+        String certificateArn = userPoolDomain.getCertificateArn();
         if (customDomainConfig != null) {
             requireCustomDomainsAvailable(regionResolver.getRegion());
             if (!userPoolDomain.isCustomDomain()) {
@@ -2304,31 +2303,39 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         "CertificateArn is required in CustomDomainConfig", 400);
             }
         }
+        Object securityPolicy = customDomainConfig == null ? null : customDomainConfig.get("SecurityPolicy");
+        rewriteDomain(userPoolDomain, certificateArn,
+                securityPolicy == null ? userPoolDomain.getSecurityPolicy() : securityPolicy.toString(),
+                managedLoginVersion == null ? userPoolDomain.getManagedLoginVersion() : managedLoginVersion);
+        LOG.infov("Updated User Pool Domain: {0} for pool {1}", domain, userPoolId);
+        return userPoolDomain;
+    }
+
+    /** Gives a domain the certificate, the security policy and the login version it had {@code before} an update. */
+    public void restoreUserPoolDomain(UserPoolDomain before) {
+        rewriteDomain(describeUserPoolDomain(before.getDomain()), before.getCertificateArn(),
+                before.getSecurityPolicy(), before.getManagedLoginVersion());
+    }
+
+    private void rewriteDomain(UserPoolDomain domain, String certificateArn, String securityPolicy,
+                               Integer managedLoginVersion) {
+        String previousCertificateArn = domain.getCertificateArn();
         // A new certificate is checked and registered before anything changes, so a failure leaves
         // the domain on its current certificate.
         boolean certificateChanged = !Objects.equals(certificateArn, previousCertificateArn);
         if (certificateChanged) {
             requireUsableCertificate(certificateArn);
-            registerCertificateUse(certificateArn, userPoolDomain);
+            registerCertificateUse(certificateArn, domain);
         }
-        if (customDomainConfig != null) {
-            userPoolDomain.setCertificateArn(certificateArn);
-            Object securityPolicy = customDomainConfig.get("SecurityPolicy");
-            if (securityPolicy != null) {
-                userPoolDomain.setSecurityPolicy(securityPolicy.toString());
-            }
-        }
-        if (managedLoginVersion != null) {
-            userPoolDomain.setManagedLoginVersion(managedLoginVersion);
-        }
-        userPoolDomain.setLastModifiedDate(System.currentTimeMillis() / 1000L);
-        domainStore.put(domain, userPoolDomain);
+        domain.setCertificateArn(certificateArn);
+        domain.setSecurityPolicy(securityPolicy);
+        domain.setManagedLoginVersion(managedLoginVersion);
+        domain.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+        domainStore.put(domain.getDomain(), domain);
         if (certificateChanged) {
             acmService.removeInUseBy(previousCertificateArn,
-                    cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), certificateRegion());
+                    cloudFrontDistributionArn(regionResolver.getPartition(), domain), certificateRegion());
         }
-        LOG.infov("Updated User Pool Domain: {0} for pool {1}", domain, userPoolId);
-        return userPoolDomain;
     }
 
     public void deleteUserPoolDomain(String domain, String userPoolId) {
@@ -4433,6 +4440,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         CognitoGroup group = rewriteGroup(userPoolId, groupName, stored -> stored.setDescription(description));
         LOG.infov("Replaced Cognito group description: {0} in pool {1}", groupName, userPoolId);
         return group;
+    }
+
+    /** Gives a group the description, the precedence and the role it had {@code before} an update. */
+    public void restoreGroupSettings(CognitoGroup before) {
+        rewriteGroup(before.getUserPoolId(), before.getGroupName(), stored -> {
+            stored.setDescription(before.getDescription());
+            stored.setPrecedence(before.getPrecedence());
+            stored.setRoleArn(before.getRoleArn());
+        });
     }
 
     /** Reads the stored group, applies {@code change} to it, stamps the modification date and stores it. */

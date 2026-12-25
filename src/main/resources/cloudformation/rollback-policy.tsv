@@ -156,8 +156,8 @@ AWS::Cognito::LogDeliveryConfiguration	own
 AWS::Cognito::ManagedLoginBranding	own
 AWS::Cognito::UserPool	own
 AWS::Cognito::UserPoolClient	own
-AWS::Cognito::UserPoolDomain	none:the update keeps a property the template drops
-AWS::Cognito::UserPoolGroup	none:the update cannot clear every property
+AWS::Cognito::UserPoolDomain	own
+AWS::Cognito::UserPoolGroup	own
 AWS::Cognito::UserPoolIdentityProvider	own
 AWS::Cognito::UserPoolResourceServer	own
 AWS::Cognito::UserPoolRiskConfigurationAttachment	own

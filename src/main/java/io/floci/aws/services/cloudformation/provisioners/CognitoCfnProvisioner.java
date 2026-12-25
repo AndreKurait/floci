@@ -106,7 +106,10 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 ReplacementCleanup.record(r, ctx, attributesBefore);
             }
             // The dispatcher records a replaced domain: replacement-policy.tsv has it as engine.
-            case USER_POOL_DOMAIN -> provisionUserPoolDomain(r, props, ctx);
+            case USER_POOL_DOMAIN -> {
+                r.getAttributes().remove(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR);
+                provisionUserPoolDomain(r, props, ctx);
+            }
             default -> throw new IllegalStateException("CognitoCfnProvisioner cannot handle " + r.getResourceType());
         }
     }
@@ -184,16 +187,12 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
      * A replacement is undone through the cleanup record, and an in-place update of a pool or a
      * client from the snapshot taken before it. With neither, a pool or client provision failed
      * before it changed anything, since its update call is preceded by the snapshot, so there is
-     * nothing to undo. A domain keeps no snapshot: its in-place update is still reported as not
-     * rolled back.
+     * nothing to undo.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
-        }
-        if (USER_POOL_DOMAIN.equals(resource.getResourceType())) {
-            return false;
         }
         // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
         // place for the next attempt instead of reporting a rollback that never happened.
@@ -202,10 +201,11 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         try {
-            if (USER_POOL.equals(resource.getResourceType())) {
-                cognitoService.restoreUserPoolSettings(MAPPER.readValue(raw, UserPool.class));
-            } else {
-                cognitoService.restoreUserPoolClientSettings(MAPPER.readValue(raw, UserPoolClient.class));
+            switch (resource.getResourceType()) {
+                case USER_POOL -> cognitoService.restoreUserPoolSettings(MAPPER.readValue(raw, UserPool.class));
+                case USER_POOL_DOMAIN ->
+                        cognitoService.restoreUserPoolDomain(MAPPER.readValue(raw, UserPoolDomain.class));
+                default -> cognitoService.restoreUserPoolClientSettings(MAPPER.readValue(raw, UserPoolClient.class));
             }
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the Cognito update snapshot for "
@@ -482,6 +482,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         UserPoolDomain existing = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId()) : null;
         UserPoolDomain provisioned;
         if (existing != null && ctx.reusesPriorEntity(domain) && userPoolId.equals(existing.getUserPoolId())) {
+            snapshot(r, existing);
             provisioned = cognitoService.updateUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
         } else {
             ctx.requireCreate(r, props);
