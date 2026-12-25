@@ -172,7 +172,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         // EncryptionConfiguration is create-only, so it is read only when the repository is created.
         JsonNode encryption = props != null ? props.get("EncryptionConfiguration") : null;
         Repository repo = reusing
-                ? reconcileExisting(r, repoName, mutability, filters, scanOnPushToApply, tags, region)
+                ? reconcileExisting(r, props, repoName, mutability, filters, scanOnPushToApply, tags, ctx)
                 : ecrService.createRepository(repoName, null, mutability, filters, scanOnPush,
                         ctx.resolveOptional(encryption, "EncryptionType"), ctx.resolveOptional(encryption, "KmsKey"),
                         tags, region);
@@ -185,9 +185,14 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, !reusing, () -> ecrService.deleteRepository(repoName, null, true, region),
                 () -> { }, () -> {
             // Both policies are updatable: a template that declares one sets it, and on the update
-            // path a template that no longer declares one deletes it, tolerating "none set".
-            putOrDeleteLifecyclePolicy(repoName, lifecyclePolicy, reusing, region);
-            putOrDeleteRepositoryPolicy(repoName, repositoryPolicyText(props, ctx), reusing, region);
+            // path a template that no longer declares one deletes it, tolerating "none set". One the update
+            // does not change stays as it is, whatever was set outside the stack.
+            if (!reusing || !ctx.leaves(REPOSITORY, props, "LifecyclePolicy")) {
+                putOrDeleteLifecyclePolicy(repoName, lifecyclePolicy, reusing, region);
+            }
+            if (!reusing || !ctx.leaves(REPOSITORY, props, "RepositoryPolicyText")) {
+                putOrDeleteRepositoryPolicy(repoName, repositoryPolicyText(props, ctx), reusing, region);
+            }
         });
 
         r.setPhysicalId(repoName);
@@ -258,9 +263,10 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
      * a scanning configuration the update drops, and null for one nobody declared, which leaves the
      * stored setting intact.
      */
-    private Repository reconcileExisting(StackResource r, String repoName, String mutability,
+    private Repository reconcileExisting(StackResource r, JsonNode props, String repoName, String mutability,
                                          List<ExclusionFilter> filters, Boolean scanOnPush,
-                                         Map<String, String> tags, String region) {
+                                         Map<String, String> tags, ProvisionContext ctx) {
+        String region = ctx.region();
         Map<String, String> currentTags = ecrService.listTagsForResource(repoName, null, region);
         Repository current = ecrService.describeRepositories(List.of(repoName), null, region).getFirst();
         ObjectNode snapshot = MAPPER.createObjectNode();
@@ -277,16 +283,22 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         touchedKeys.addAll(tags.keySet());
         CfnRollback.putTagSnapshot(snapshot, touchedKeys, currentTags);
         r.getAttributes().put(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-        List<String> stale = ProvisionContext.staleTagKeys(currentTags, tags);
-        if (!stale.isEmpty()) {
-            ecrService.untagResource(repoName, null, stale, region);
+        if (!ctx.leaves(REPOSITORY, props, "Tags")) {
+            List<String> stale = ProvisionContext.staleTagKeys(currentTags, tags);
+            if (!stale.isEmpty()) {
+                ecrService.untagResource(repoName, null, stale, region);
+            }
+            if (!tags.isEmpty()) {
+                ecrService.tagResource(repoName, null, tags, region);
+            }
         }
-        if (!tags.isEmpty()) {
-            ecrService.tagResource(repoName, null, tags, region);
+        Repository repo = current;
+        if (!ctx.leaves(REPOSITORY, props, "ImageTagMutability")
+                || !ctx.leaves(REPOSITORY, props, "ImageTagMutabilityExclusionFilters")) {
+            repo = ecrService.putImageTagMutability(repoName, null,
+                    mutability != null ? mutability : DEFAULT_IMAGE_TAG_MUTABILITY, filters, region);
         }
-        Repository repo = ecrService.putImageTagMutability(repoName, null,
-                mutability != null ? mutability : DEFAULT_IMAGE_TAG_MUTABILITY, filters, region);
-        if (scanOnPush != null) {
+        if (scanOnPush != null && !ctx.leaves(REPOSITORY, props, "ImageScanningConfiguration")) {
             repo = ecrService.putImageScanningConfiguration(repoName, null, scanOnPush, region);
         }
         return repo;

@@ -1,0 +1,103 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.backup.BackupClient;
+import software.amazon.awssdk.services.ecr.EcrClient;
+import software.amazon.awssdk.services.ecr.model.Repository;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.kinesis.model.StreamDescription;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * As {@link CloudFormationUnchangedSettingsIamIntegrationTest}, for the types that hold messages, images, secrets,
+ * backups and rows: an update asks for what it changes, and leaves the rest as it finds it.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormationEnforcementFixture {
+
+    @Test
+    void aRepositoryKeepsTheSettingsThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String template = resource("AWS::ECR::Repository", """
+                "RepositoryName":"%s","ImageTagMutability":"IMMUTABLE","ImageScanningConfiguration":{"ScanOnPush":true},
+                "RepositoryPolicyText":%s,"LifecyclePolicy":{"LifecyclePolicyText":%s},
+                "Tags":[{"Key":"team","Value":"red"}]""".formatted(name, accountPolicy("ecr:BatchGetImage", null),
+                quoted(expiry(7))));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        EcrClient ecr = AwsTestClients.create(EcrClient.builder(), account, Region.US_EAST_1, baseUri);
+        ecr.putImageTagMutability(request -> request.repositoryName(name).imageTagMutability("MUTABLE"));
+        ecr.putImageScanningConfiguration(request -> request.repositoryName(name)
+                .imageScanningConfiguration(scanning -> scanning.scanOnPush(false)));
+        ecr.setRepositoryPolicy(request -> request.repositoryName(name)
+                .policyText(accountPolicy("ecr:DescribeImages", null)));
+        List<String> outside = settings(ecr, name);
+
+        String retagged = template.replace("\"red\"", "\"blue\"");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("ecr:TagResource")), retagged, "UPDATE_COMPLETE");
+        assertEquals(outside, settings(ecr, name));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("ecr:PutLifecyclePolicy")),
+                retagged.replace(quoted(expiry(7)), quoted(expiry(9))), "UPDATE_COMPLETE");
+        assertEquals(outside, settings(ecr, name));
+        assertEquals(expiry(9), ecr.getLifecyclePolicy(request -> request.repositoryName(name)).lifecyclePolicyText());
+        ecr.close();
+    }
+
+    /** A policy that lets the account do {@code action}, on {@code resource} where the service has it name one. */
+    private String accountPolicy(String action, String resource) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
+                + account + ":root\"},\"Action\":\"" + action + "\""
+                + (resource == null ? "" : ",\"Resource\":\"" + resource + "\"") + "}]}";
+    }
+
+    private static String expiry(int days) {
+        return "{\"rules\":[{\"rulePriority\":1,\"selection\":{\"tagStatus\":\"untagged\",\"countType\":"
+                + "\"sinceImagePushed\",\"countUnit\":\"days\",\"countNumber\":" + days
+                + "},\"action\":{\"type\":\"expire\"}}]}";
+    }
+
+    private static String quoted(String json) {
+        return "\"" + json.replace("\"", "\\\"") + "\"";
+    }
+
+    private static List<String> settings(EcrClient ecr, String name) {
+        Repository repository = ecr.describeRepositories(request -> request.repositoryNames(name)).repositories()
+                .getFirst();
+        return Stream.of(repository.imageTagMutability(), repository.imageScanningConfiguration(),
+                ecr.getRepositoryPolicy(request -> request.repositoryName(name)).policyText())
+                .map(Object::toString).toList();
+    }
+
+    private static List<String> settings(KinesisClient kinesis, String name) {
+        StreamDescription stream = kinesis.describeStream(request -> request.streamName(name)).streamDescription();
+        return Stream.of(stream.retentionPeriodHours(), stream.encryptionType(), stream.enhancedMonitoring(),
+                kinesis.listTagsForStream(request -> request.streamName(name)).tags()).map(Object::toString).toList();
+    }
+
+    private static List<String> settings(SqsClient sqs, String url) {
+        Map<QueueAttributeName, String> attributes = sqs.getQueueAttributes(request -> request.queueUrl(url)
+                .attributeNames(QueueAttributeName.ALL)).attributes();
+        return List.of(attributes.get(QueueAttributeName.VISIBILITY_TIMEOUT),
+                attributes.get(QueueAttributeName.MESSAGE_RETENTION_PERIOD),
+                attributes.get(QueueAttributeName.DELAY_SECONDS));
+    }
+
+    private static List<String> settings(BackupClient backup, String name) {
+        return Stream.of(backup.getBackupVaultAccessPolicy(request -> request.backupVaultName(name)).policy(),
+                backup.getBackupVaultNotifications(request -> request.backupVaultName(name)).backupVaultEvents())
+                .map(Object::toString).toList();
+    }
+}
