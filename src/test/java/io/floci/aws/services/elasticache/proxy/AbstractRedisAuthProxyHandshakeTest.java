@@ -5,6 +5,8 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -291,6 +293,61 @@ class AbstractRedisAuthProxyHandshakeTest {
         }
     }
 
+    /** A client that has not signed in reaches the cache with no command, and its connection ends. */
+    @ParameterizedTest
+    @ValueSource(strings = {"PING", "GET key", "SET key value", "FLUSHALL"})
+    void aCommandBeforeSigningInIsRefusedAndNeverForwarded(String command) throws Exception {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
+            try (Socket client = openClient(proxy.proxyPort())) {
+                write(client, respArray(command.split(" ")));
+
+                assertEquals("-NOAUTH Authentication required.\r\n", readLine(client));
+                assertRefusedForGood(client, backendServer);
+                assertEquals(0, proxy.authenticationAttempts());
+            } finally {
+                proxy.stop();
+            }
+        }
+    }
+
+    /** The password alone signs in the default user, which is not the one the proxy knows here. */
+    @ParameterizedTest
+    @ValueSource(strings = {"AUTH app wrong", "AUTH other secret", "AUTH wrong", "AUTH secret"})
+    void authWithCredentialsThatDoNotMatchIsRefusedAndNeverForwarded(String command) throws Exception {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
+            try (Socket client = openClient(proxy.proxyPort())) {
+                write(client, respArray(command.split(" ")));
+
+                assertEquals("-ERR invalid username-password pair or user is disabled.\r\n", readLine(client));
+                assertRefusedForGood(client, backendServer);
+                assertEquals(1, proxy.authenticationAttempts());
+            } finally {
+                proxy.stop();
+            }
+        }
+    }
+
+    @Test
+    void authWithMatchingCredentialsLetsTheNextCommandThrough() throws Exception {
+        try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            TestProxy proxy = startProxy(backendServer, true, USERNAME, PASSWORD);
+            try (Socket client = openClient(proxy.proxyPort())) {
+                write(client, respArray("AUTH", USERNAME, PASSWORD));
+                assertEquals("+OK\r\n", readLine(client));
+
+                byte[] ping = respArray("PING");
+                write(client, ping);
+                try (Socket backend = acceptBackend(backendServer)) {
+                    assertArrayEquals(ping, backend.getInputStream().readNBytes(ping.length));
+                }
+            } finally {
+                proxy.stop();
+            }
+        }
+    }
+
     private static TestProxy startProxy(ServerSocket backendServer, boolean authRequired,
                                         String username, String password) throws IOException {
         return startProxy(backendServer, authRequired, username, password,
@@ -318,6 +375,13 @@ class AbstractRedisAuthProxyHandshakeTest {
         Socket backend = backendServer.accept();
         backend.setSoTimeout(SOCKET_TIMEOUT_MILLIS);
         return backend;
+    }
+
+    /** Checks the proxy closed {@code client} and opened no connection to the cache for it. */
+    private static void assertRefusedForGood(Socket client, ServerSocket backendServer) throws IOException {
+        assertEquals(-1, client.getInputStream().read());
+        backendServer.setSoTimeout(200);
+        assertThrows(SocketTimeoutException.class, backendServer::accept);
     }
 
     private static void write(Socket socket, byte[] bytes) throws IOException {
