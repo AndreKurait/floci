@@ -2378,11 +2378,11 @@ public class RdsQueryHandler {
 
         try {
             RdsService.requireOneSnapshot(snapshotId, clusterSnapshotId);
-            service.requireSnapshotEngine(params.getFirst("Engine"), snapshotId, clusterSnapshotId, region);
             Integer requestedPort = parseIntegerParam(params, "Port");
             Boolean iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
             String storageType = params.getFirst("StorageType");
             String caCertificate = params.getFirst("CACertificateIdentifier");
+            service.requireSnapshotEngine(params.getFirst("Engine"), snapshotId, clusterSnapshotId, region);
             DbInstance instance = ofCluster
                     ? service.restoreDbInstanceFromDbClusterSnapshot(instanceId, clusterSnapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
@@ -3305,7 +3305,6 @@ public class RdsQueryHandler {
                     params.getFirst("PreferredBackupWindow"),
                     parseOptionalBoolean(params, "DeletionProtection"),
                     parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"));
-            service.requireSourceEngine(params.getFirst("Engine"), request, region);
             DbInstance instance = service.restoreDbInstanceToPointInTime(request, region);
             return Response.ok(AwsQueryResponse.envelope(
                     "RestoreDBInstanceToPointInTime", AwsNamespaces.RDS, dbInstanceXml(instance))).build();

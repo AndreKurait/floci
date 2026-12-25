@@ -1284,12 +1284,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
                 || sourceResourceId != null;
         if (pointInTime) {
-            PointInTimeRestoreRequest request = new PointInTimeRestoreRequest(id, source, sourceResourceId,
+            rdsService.restoreDbInstanceToPointInTime(new PointInTimeRestoreRequest(id, source, sourceResourceId,
                     sourceBackups, restoreTime, latestTime, instanceClass, port, availabilityZone, multiAz, null,
                     blankToNull(resolveOptional(props, "DBName", engine)), null, null, null, subnetGroup, groups, null,
-                    iamAuthentication, null, null, null, tags);
-            rdsService.requireSourceEngine(resolveOptional(props, "Engine", engine), request, region);
-            rdsService.restoreDbInstanceToPointInTime(request, region);
+                    iamAuthentication, null, null, null, tags), region);
         } else if (source != null) {
             rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
                     multiAz, null, null, null, null, subnetGroup, groups, null, iamAuthentication, null,

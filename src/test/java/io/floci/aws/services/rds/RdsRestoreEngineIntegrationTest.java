@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -14,7 +15,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.RdsRequests.rds;
 import static org.hamcrest.Matchers.containsString;
 
-/** A restore makes an instance of its source's engine, so one asking for another is refused and makes none. */
+/** A restore makes an instance of its source's engine; one of a snapshot asking for an incompatible one is refused. */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
 class RdsRestoreEngineIntegrationTest {
@@ -33,7 +34,7 @@ class RdsRestoreEngineIntegrationTest {
 
     /** AWS's recorded answer to a MySQL snapshot restored as PostgreSQL. */
     @ParameterizedTest
-    @CsvSource({"mysql, postgres", "mysql, mariadb", "postgres, aurora-postgresql"})
+    @CsvSource({"mysql, postgres", "postgres, mysql"})
     void aSnapshotIsNotRestoredToAnotherEngine(String engine, String asked) {
         create(engine);
         restoreSnapshot().formParam("Engine", asked).post("/").then().statusCode(400)
@@ -42,30 +43,22 @@ class RdsRestoreEngineIntegrationTest {
         noTarget();
     }
 
+    /** AWS allows MariaDB for a MySQL snapshot, which Floci does not convert. */
     @ParameterizedTest
-    @ValueSource(strings = {"mysql", "MySQL", ""})
+    @ValueSource(strings = {"mysql", "MySQL", "", "mariadb"})
     void aSnapshotIsRestoredToItsOwnEngine(String asked) {
         create("mysql");
         restoreSnapshot().formParam("Engine", asked).post("/").then().statusCode(200)
                 .body(containsString("<Engine>mysql</Engine>"));
     }
 
-    @ParameterizedTest
-    @CsvSource({"SourceDBInstanceIdentifier, mysql, 400", "SourceDbiResourceId, mysql, 400",
-            "SourceDBInstanceIdentifier, Postgres, 200", "SourceDbiResourceId, postgres, 200"})
-    void aPointInTimeRestoreIsOfItsSourcesEngine(String member, String asked, int status) {
+    @Test
+    void aPointInTimeRestoreIsOfItsSourcesEngine() {
         create("postgres");
-        String named = "SourceDbiResourceId".equals(member) ? rds("DescribeDBInstances")
-                .formParam("DBInstanceIdentifier", source).post("/").then().statusCode(200).extract().xmlPath()
-                .getString("**.find { it.name() == 'DbiResourceId' }") : source;
         rds("RestoreDBInstanceToPointInTime").formParam("TargetDBInstanceIdentifier", target)
-                .formParam(member, named).formParam("UseLatestRestorableTime", true).formParam("Engine", asked)
-                .post("/").then().statusCode(status)
-                .body(containsString(status == 200 ? "<Engine>postgres</Engine>"
-                        : "<Code>InvalidParameterCombination</Code>"));
-        if (status != 200) {
-            noTarget();
-        }
+                .formParam("SourceDBInstanceIdentifier", source).formParam("UseLatestRestorableTime", true)
+                .formParam("Engine", "mysql").post("/").then().statusCode(200)
+                .body(containsString("<Engine>postgres</Engine>"));
     }
 
     private void create(String engine) {

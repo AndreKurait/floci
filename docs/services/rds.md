@@ -182,8 +182,8 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and KMS key |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`); an Aurora cluster's snapshot is refused, and so is an `Engine` other than the snapshot's |
-| `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; an `Engine` other than the source's is refused; see [Point in time restore](#point-in-time-restore) |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`); an Aurora cluster's snapshot is refused, and so is an `Engine` that is not compatible with the snapshot's |
+| `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
 | `StartDBInstanceAutomatedBackupsReplication` | Replicate a source instance's automated backups from its Region to this one (metadata only) |
@@ -335,10 +335,12 @@ Performance Insights is enabled.
     one moment; as with `mysqldump --single-transaction` elsewhere, a MyISAM or other
     non-transactional table written to during the snapshot may not be.
 
-    A restore makes an instance of the snapshot's engine. One asking for another `Engine` is refused with
-    `InvalidParameterCombination`, "Requested DBSnapshot and Engine are incompatible.", as AWS refuses a MySQL
-    snapshot restored as PostgreSQL. AWS makes a MariaDB instance of some MySQL snapshots; Floci refuses that too.
-    A point in time restore is held to its source's engine the same way; AWS's message for it was not measured.
+    A restore makes an instance of its source's engine; Floci converts none. A snapshot restore asking for an `Engine`
+    that is not compatible with the snapshot's is refused with `InvalidParameterCombination`, "Requested DBSnapshot and
+    Engine are incompatible.", as AWS refuses a MySQL snapshot restored as PostgreSQL. MariaDB for a MySQL snapshot,
+    which [AWS](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBInstanceFromDBSnapshot.html)
+    allows for some versions, gives a MySQL instance here. A point in time restore ignores an `Engine` other than its
+    source's: AWS documents that it must be compatible, and not how it refuses one that is not.
 
 ## Renaming
 

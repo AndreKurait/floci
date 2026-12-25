@@ -2118,9 +2118,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * Refuses an {@code engine} asked of a restore other than that of the snapshot it restores, the one of an instance
-     * or of a Multi-AZ DB cluster, as AWS refuses one incompatible with its snapshot's. AWS makes a MariaDB instance of
-     * some MySQL snapshots; Floci restores a snapshot to its own engine alone, so that one is refused too.
+     * Refuses an {@code engine} asked of a restore that is not compatible with that of the snapshot it restores, the one
+     * of an instance or of a Multi-AZ DB cluster. AWS documents one other engine as compatible, MariaDB for a MySQL
+     * snapshot; Floci converts none, and makes that instance with the snapshot's engine.
      */
     public void requireSnapshotEngine(String engine, String snapshotId, String clusterSnapshotId, String region) {
         if (isBlank(engine)) {
@@ -2137,21 +2137,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             source = isBlank(snapshot.getEngineIdentifier()) ? snapshot.getEngine().name()
                     : snapshot.getEngineIdentifier();
         }
-        if (!engine.trim().equalsIgnoreCase(source)) {
+        String asked = engine.trim();
+        if (!asked.equalsIgnoreCase(source)
+                && !("mariadb".equalsIgnoreCase(asked) && "mysql".equalsIgnoreCase(source))) {
             throw new AwsException("InvalidParameterCombination", "Requested DBSnapshot and Engine are incompatible.",
                     400);
-        }
-    }
-
-    /** As {@link #requireSnapshotEngine}, for a restore of the instance {@code request} names to a point in time. */
-    public void requireSourceEngine(String engine, PointInTimeRestoreRequest request, String region) {
-        if (isBlank(engine)) {
-            return;
-        }
-        DbInstance source = resolvePointInTimeSource(request, effectiveRegion(region), Instant.now()).instance();
-        if (!engine.trim().equalsIgnoreCase(engineName(source))) {
-            throw new AwsException("InvalidParameterCombination", "Engine must be that of DB instance "
-                    + source.getDbInstanceIdentifier() + ".", 400);
         }
     }
 
