@@ -26,7 +26,7 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 | `BatchDisableStandards` | Removes subscriptions, answered as `DELETING`; an unknown one is `ResourceNotFoundException`, and then none of the batch is removed |
 | `GetEnabledStandards` | Lists subscriptions, all or the named ones. Controls and findings are not evaluated |
 | `BatchImportFindings` | Imports up to 100 ASFF findings for the caller's default product, with per-finding failures |
-| `GetFindings` | Reads imported findings with eight string-filter fields and cursor pagination |
+| `GetFindings` | Reads imported findings, filtered by any attribute AWS offers and sorted |
 | `ListFindingAggregators` | - |
 | `CreateFindingAggregator` | - |
 | `GetFindingAggregator` | - |
@@ -62,7 +62,7 @@ Member accounts follow the AWS organization model. `CreateMembers` from the dele
 
 Finding aggregators support `ALL_REGIONS`, `ALL_REGIONS_EXCEPT_SPECIFIED`, `SPECIFIED_REGIONS`, and `NO_REGIONS`. `GetFindingAggregator` accepts the complete finding-aggregator ARN carried in the greedy AWS REST path.
 
-`BatchImportFindings` stores findings in the requested Region and reports invalid items individually. `GetFindings` reads findings from that Region and supports the `EQUALS`, `NOT_EQUALS`, and `PREFIX` comparisons for its documented string filters. `SortCriteria`, other filter comparisons, cross-Region aggregation of findings, and `BatchUpdateFindings` are not implemented.
+`BatchImportFindings` stores findings in the requested Region and reports invalid items individually. `GetFindings` reads findings from that Region, with up to ten [filters](https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_AwsSecurityFindingFilters.html) and in the order of `SortCriteria`. Several filters of one attribute go together as [`StringFilter`](https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_StringFilter.html) and [`MapFilter`](https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_MapFilter.html) say. Where AWS's pages say nothing, a finding without the attribute matches no filter except one of a map that excludes a value and comes last in the order, `SeverityLabel` is ordered by severity, and `Keyword` finds a word anywhere in the finding, whatever its letter case. Cross-Region aggregation of findings and `BatchUpdateFindings` are not implemented.
 
 Central organization configuration models asynchronous convergence. Changing to `CENTRAL` first reports organization status `PENDING`; a subsequent poll converges to `ENABLED`. Central configuration forces `AutoEnable` to `false` and `AutoEnableStandards` to `NONE`, as AWS does in the home and linked Regions. Configuration-policy association behaves similarly with `PENDING` followed by `SUCCESS`. Disassociation is represented as a pending transition before the association disappears.
 

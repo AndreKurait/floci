@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor the Security Hub request constraints used by findings import and retrieval."""
+"""Vendor the Security Hub request constraints of findings, insights, custom actions and automation rules."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -23,11 +23,6 @@ MEMBERS = {
     "Severity": ("Label",),
     "FindingProviderFields": ("Confidence", "Criticality", "Severity", "RelatedFindings", "Types"),
     "FindingProviderSeverity": ("Label",),
-    "GetFindingsRequest": ("Filters", "MaxResults"),
-    "AwsSecurityFindingFilters": ("ComplianceAssociatedStandardsId", "RecordState",
-                                  "WorkflowStatus", "ComplianceStatus", "ComplianceSecurityControlId",
-                                  "ProductArn", "AwsAccountId", "Region"),
-    "StringFilter": ("Value", "Comparison"),
 }
 
 

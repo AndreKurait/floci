@@ -10,17 +10,18 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
-/** Checks the modeled part of Security Hub findings requests. */
+/** Checks the modeled part of Security Hub's requests. */
 final class SecurityHubRequestShapes {
 
-    private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(
+    private static final JsonNode MODEL =
             VendoredResources.read("aws/securityhub-request-shapes.json", "Security Hub request shapes", input -> {
                 JsonNode model = JacksonConfig.jsonMapper().readTree(input);
                 ObjectNode nonEmptyString = (ObjectNode) model.path("shapes").path("NonEmptyString");
                 // Java's dot excludes line breaks, but Security Hub accepts multiline non-blank text.
                 nonEmptyString.put("pattern", "(?s:" + JsonNodes.asText(nonEmptyString.path("pattern")) + ")");
                 return model;
-            }),
+            });
+    private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(MODEL,
             new RequestConstraintCheck.Messages() {
                 @Override
                 public AwsException type(String path, String type) {
@@ -70,8 +71,14 @@ final class SecurityHubRequestShapes {
         CHECK.checkShape("VerificationState", value);
     }
 
-    static void checkGetFindings(JsonNode request) {
-        CHECK.check("GetFindings", request);
+    static void check(String operation, JsonNode request) {
+        CHECK.check(operation, request);
+    }
+
+    /** The shape of a finding attribute's filters, {@code StringFilterList} for one, null for no attribute. */
+    static String filterKind(String attribute) {
+        return JsonNodes.asText(MODEL.path("shapes").path("AwsSecurityFindingFilters").path("members")
+                .path(attribute), null);
     }
 
     private static AwsException invalid(String message) {

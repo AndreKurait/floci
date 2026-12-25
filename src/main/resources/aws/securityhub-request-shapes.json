@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_securityhub_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
     "BatchImportFindings": "BatchImportFindingsRequest",
@@ -48,14 +48,113 @@
     "AwsSecurityFindingFilters": {
       "type": "structure",
       "members": {
-        "ComplianceAssociatedStandardsId": "StringFilterList",
-        "RecordState": "StringFilterList",
-        "WorkflowStatus": "StringFilterList",
-        "ComplianceStatus": "StringFilterList",
-        "ComplianceSecurityControlId": "StringFilterList",
         "ProductArn": "StringFilterList",
         "AwsAccountId": "StringFilterList",
-        "Region": "StringFilterList"
+        "Id": "StringFilterList",
+        "GeneratorId": "StringFilterList",
+        "Region": "StringFilterList",
+        "Type": "StringFilterList",
+        "FirstObservedAt": "DateFilterList",
+        "LastObservedAt": "DateFilterList",
+        "CreatedAt": "DateFilterList",
+        "UpdatedAt": "DateFilterList",
+        "SeverityProduct": "NumberFilterList",
+        "SeverityNormalized": "NumberFilterList",
+        "SeverityLabel": "StringFilterList",
+        "Confidence": "NumberFilterList",
+        "Criticality": "NumberFilterList",
+        "Title": "StringFilterList",
+        "Description": "StringFilterList",
+        "RecommendationText": "StringFilterList",
+        "SourceUrl": "StringFilterList",
+        "ProductFields": "MapFilterList",
+        "ProductName": "StringFilterList",
+        "CompanyName": "StringFilterList",
+        "UserDefinedFields": "MapFilterList",
+        "MalwareName": "StringFilterList",
+        "MalwareType": "StringFilterList",
+        "MalwarePath": "StringFilterList",
+        "MalwareState": "StringFilterList",
+        "NetworkDirection": "StringFilterList",
+        "NetworkProtocol": "StringFilterList",
+        "NetworkSourceIpV4": "IpFilterList",
+        "NetworkSourceIpV6": "IpFilterList",
+        "NetworkSourcePort": "NumberFilterList",
+        "NetworkSourceDomain": "StringFilterList",
+        "NetworkSourceMac": "StringFilterList",
+        "NetworkDestinationIpV4": "IpFilterList",
+        "NetworkDestinationIpV6": "IpFilterList",
+        "NetworkDestinationPort": "NumberFilterList",
+        "NetworkDestinationDomain": "StringFilterList",
+        "ProcessName": "StringFilterList",
+        "ProcessPath": "StringFilterList",
+        "ProcessPid": "NumberFilterList",
+        "ProcessParentPid": "NumberFilterList",
+        "ProcessLaunchedAt": "DateFilterList",
+        "ProcessTerminatedAt": "DateFilterList",
+        "ThreatIntelIndicatorType": "StringFilterList",
+        "ThreatIntelIndicatorValue": "StringFilterList",
+        "ThreatIntelIndicatorCategory": "StringFilterList",
+        "ThreatIntelIndicatorLastObservedAt": "DateFilterList",
+        "ThreatIntelIndicatorSource": "StringFilterList",
+        "ThreatIntelIndicatorSourceUrl": "StringFilterList",
+        "ResourceType": "StringFilterList",
+        "ResourceId": "StringFilterList",
+        "ResourcePartition": "StringFilterList",
+        "ResourceRegion": "StringFilterList",
+        "ResourceTags": "MapFilterList",
+        "ResourceAwsEc2InstanceType": "StringFilterList",
+        "ResourceAwsEc2InstanceImageId": "StringFilterList",
+        "ResourceAwsEc2InstanceIpV4Addresses": "IpFilterList",
+        "ResourceAwsEc2InstanceIpV6Addresses": "IpFilterList",
+        "ResourceAwsEc2InstanceKeyName": "StringFilterList",
+        "ResourceAwsEc2InstanceIamInstanceProfileArn": "StringFilterList",
+        "ResourceAwsEc2InstanceVpcId": "StringFilterList",
+        "ResourceAwsEc2InstanceSubnetId": "StringFilterList",
+        "ResourceAwsEc2InstanceLaunchedAt": "DateFilterList",
+        "ResourceAwsS3BucketOwnerId": "StringFilterList",
+        "ResourceAwsS3BucketOwnerName": "StringFilterList",
+        "ResourceAwsIamAccessKeyUserName": "StringFilterList",
+        "ResourceAwsIamAccessKeyPrincipalName": "StringFilterList",
+        "ResourceAwsIamAccessKeyStatus": "StringFilterList",
+        "ResourceAwsIamAccessKeyCreatedAt": "DateFilterList",
+        "ResourceAwsIamUserUserName": "StringFilterList",
+        "ResourceContainerName": "StringFilterList",
+        "ResourceContainerImageId": "StringFilterList",
+        "ResourceContainerImageName": "StringFilterList",
+        "ResourceContainerLaunchedAt": "DateFilterList",
+        "ResourceDetailsOther": "MapFilterList",
+        "ComplianceStatus": "StringFilterList",
+        "VerificationState": "StringFilterList",
+        "WorkflowState": "StringFilterList",
+        "WorkflowStatus": "StringFilterList",
+        "RecordState": "StringFilterList",
+        "RelatedFindingsProductArn": "StringFilterList",
+        "RelatedFindingsId": "StringFilterList",
+        "NoteText": "StringFilterList",
+        "NoteUpdatedAt": "DateFilterList",
+        "NoteUpdatedBy": "StringFilterList",
+        "Keyword": "KeywordFilterList",
+        "FindingProviderFieldsConfidence": "NumberFilterList",
+        "FindingProviderFieldsCriticality": "NumberFilterList",
+        "FindingProviderFieldsRelatedFindingsId": "StringFilterList",
+        "FindingProviderFieldsRelatedFindingsProductArn": "StringFilterList",
+        "FindingProviderFieldsSeverityLabel": "StringFilterList",
+        "FindingProviderFieldsSeverityOriginal": "StringFilterList",
+        "FindingProviderFieldsTypes": "StringFilterList",
+        "Sample": "BooleanFilterList",
+        "ComplianceSecurityControlId": "StringFilterList",
+        "ComplianceAssociatedStandardsId": "StringFilterList",
+        "VulnerabilitiesExploitAvailable": "StringFilterList",
+        "VulnerabilitiesFixAvailable": "StringFilterList",
+        "ComplianceSecurityControlParametersName": "StringFilterList",
+        "ComplianceSecurityControlParametersValue": "StringFilterList",
+        "AwsAccountName": "StringFilterList",
+        "ResourceApplicationName": "StringFilterList",
+        "ResourceApplicationArn": "StringFilterList",
+        "ResourceOwnerAccountId": "StringFilterList",
+        "ResourceOwnerOrgId": "StringFilterList",
+        "ResourceProvider": "StringFilterList"
       }
     },
     "BatchImportFindingsRequest": {
@@ -73,6 +172,19 @@
       "max": 100,
       "member": "AwsSecurityFinding"
     },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "BooleanFilter": {
+      "type": "structure",
+      "members": {
+        "Value": "Boolean"
+      }
+    },
+    "BooleanFilterList": {
+      "type": "list",
+      "member": "BooleanFilter"
+    },
     "Compliance": {
       "type": "structure",
       "members": {
@@ -87,6 +199,42 @@
         "FAILED",
         "NOT_AVAILABLE"
       ]
+    },
+    "DateFilter": {
+      "type": "structure",
+      "members": {
+        "Start": "NonEmptyString",
+        "End": "NonEmptyString",
+        "DateRange": "DateRange"
+      }
+    },
+    "DateFilterList": {
+      "type": "list",
+      "member": "DateFilter"
+    },
+    "DateRange": {
+      "type": "structure",
+      "members": {
+        "Value": "Integer",
+        "Unit": "DateRangeUnit",
+        "Comparison": "DateRangeComparison"
+      }
+    },
+    "DateRangeComparison": {
+      "type": "string",
+      "enum": [
+        "WITHIN",
+        "OLDER_THAN"
+      ]
+    },
+    "DateRangeUnit": {
+      "type": "string",
+      "enum": [
+        "DAYS"
+      ]
+    },
+    "Double": {
+      "type": "double"
     },
     "FieldMap": {
       "type": "map",
@@ -113,17 +261,80 @@
       "type": "structure",
       "members": {
         "Filters": "AwsSecurityFindingFilters",
+        "SortCriteria": "SortCriteria",
+        "NextToken": "NextToken",
         "MaxResults": "MaxResults"
       }
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "IpFilter": {
+      "type": "structure",
+      "members": {
+        "Cidr": "NonEmptyString"
+      }
+    },
+    "IpFilterList": {
+      "type": "list",
+      "member": "IpFilter"
+    },
+    "KeywordFilter": {
+      "type": "structure",
+      "members": {
+        "Value": "NonEmptyString"
+      }
+    },
+    "KeywordFilterList": {
+      "type": "list",
+      "member": "KeywordFilter"
+    },
+    "MapFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "NonEmptyString",
+        "Value": "NonEmptyString",
+        "Comparison": "MapFilterComparison"
+      }
+    },
+    "MapFilterComparison": {
+      "type": "string",
+      "enum": [
+        "EQUALS",
+        "NOT_EQUALS",
+        "CONTAINS",
+        "NOT_CONTAINS"
+      ]
+    },
+    "MapFilterList": {
+      "type": "list",
+      "member": "MapFilter"
     },
     "MaxResults": {
       "type": "integer",
       "min": 1,
       "max": 100
     },
+    "NextToken": {
+      "type": "string"
+    },
     "NonEmptyString": {
       "type": "string",
       "pattern": ".*\\S.*"
+    },
+    "NumberFilter": {
+      "type": "structure",
+      "members": {
+        "Gte": "Double",
+        "Lte": "Double",
+        "Eq": "Double",
+        "Gt": "Double",
+        "Lt": "Double"
+      }
+    },
+    "NumberFilterList": {
+      "type": "list",
+      "member": "NumberFilter"
     },
     "RatioScale": {
       "type": "integer",
@@ -181,6 +392,24 @@
         "MEDIUM",
         "HIGH",
         "CRITICAL"
+      ]
+    },
+    "SortCriteria": {
+      "type": "list",
+      "member": "SortCriterion"
+    },
+    "SortCriterion": {
+      "type": "structure",
+      "members": {
+        "Field": "NonEmptyString",
+        "SortOrder": "SortOrder"
+      }
+    },
+    "SortOrder": {
+      "type": "string",
+      "enum": [
+        "asc",
+        "desc"
       ]
     },
     "StringFilter": {

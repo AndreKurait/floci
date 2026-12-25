@@ -17,22 +17,25 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 @ApplicationScoped
 public class SecurityHubFindingsService implements Resettable {
     private static final int MAX_FINDING_BYTES = 240 * 1024;
-    private static final Set<String> FILTER_FIELDS = Set.of("ComplianceAssociatedStandardsId", "RecordState",
-            "WorkflowStatus", "ComplianceStatus", "ComplianceSecurityControlId", "ProductArn",
-            "AwsAccountId", "Region");
+    private static final int MAX_FILTERS = 10;
     private static final List<String> INVESTIGATION_FIELDS = List.of(
             "Note", "UserDefinedFields", "VerificationState", "Workflow");
     private static final List<String> PROVIDER_FIELDS = List.of(
@@ -41,20 +44,22 @@ public class SecurityHubFindingsService implements Resettable {
     private final AccountAwareStorageBackend<Map<String, ObjectNode>> findings;
     private final SecurityHubService securityHubService;
     private final RegionResolver regionResolver;
+    private final Clock clock;
 
     @Inject
     public SecurityHubFindingsService(StorageFactory storageFactory, SecurityHubService securityHubService,
-                                      RegionResolver regionResolver) {
+                                      RegionResolver regionResolver, Clock clock) {
         this(storageFactory.createPartitioned("securityhub", "securityhub-findings.json",
                         new TypeReference<Map<String, Map<String, ObjectNode>>>() {}, ObjectNode.class, 32),
-                securityHubService, regionResolver);
+                securityHubService, regionResolver, clock);
     }
 
     SecurityHubFindingsService(AccountAwareStorageBackend<Map<String, ObjectNode>> findings,
-                               SecurityHubService securityHubService, RegionResolver regionResolver) {
+                               SecurityHubService securityHubService, RegionResolver regionResolver, Clock clock) {
         this.findings = findings;
         this.securityHubService = securityHubService;
         this.regionResolver = regionResolver;
+        this.clock = clock;
     }
 
     public synchronized ImportResult batchImportFindings(String region, JsonNode request) {
@@ -119,25 +124,36 @@ public class SecurityHubFindingsService implements Resettable {
         if (request == null || !request.isObject()) {
             throw invalid("GetFindings request must be a JSON object.");
         }
-        if (request.has("SortCriteria")) {
-            throw invalid("SortCriteria is not supported.");
+        SecurityHubRequestShapes.check("GetFindings", request);
+        JsonNode filters = request.path("Filters");
+        if (filters.size() > MAX_FILTERS) {
+            throw invalid("Filters must contain at most " + MAX_FILTERS + " finding attributes.");
         }
-        SecurityHubRequestShapes.checkGetFindings(request);
-        Map<String, List<StringPredicate>> filters = parseFilters(request.get("Filters"));
+        Predicate<JsonNode> matching = SecurityHubFindingFilters.matching(filters, clock.instant(), false);
+        JsonNode criteria = request.path("SortCriteria");
+        Comparator<JsonNode> order = SecurityHubFindingFilters.order(criteria)
+                .thenComparing(SecurityHubFindingsService::keyOf);
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
         if (nextToken != null && nextToken.isEmpty()) {
             throw invalid("NextToken is invalid.");
         }
         String accountId = regionResolver.getAccountId();
-        List<ObjectNode> matches = new ArrayList<>();
-        findings.getForAccount(accountId, region).ifPresent(stored -> stored.values().stream()
-                .filter(finding -> matches(finding, filters)).map(ObjectNode::deepCopy).forEach(matches::add));
-        String namespace = "securityhub-findings:" + scopeDigest(accountId, region, filters);
-        return Pagination.paginate(matches,
-                finding -> findingKey(JsonNodes.asText(finding.path("ProductArn")), JsonNodes.asText(finding.path("Id"))),
-                maxResults == null ? 100 : maxResults, nextToken, namespace,
-                token -> invalid("NextToken is invalid."));
+        List<ObjectNode> matches = findings.getForAccount(accountId, region).map(stored -> stored.values().stream()
+                .filter(matching).sorted(order).toList()).orElse(List.of());
+        int pageSize = maxResults == null ? 100 : maxResults;
+        String namespace = "securityhub-findings:" + scopeDigest(accountId, region, filters, criteria);
+        Function<String, AwsException> badToken = token -> invalid("NextToken is invalid.");
+        if (criteria.isEmpty()) {
+            PaginatedResult<ObjectNode> page = Pagination.paginate(matches, SecurityHubFindingsService::keyOf, pageSize,
+                    nextToken, namespace, badToken);
+            return new PaginatedResult<>(page.items().stream().map(ObjectNode::deepCopy).toList(), page.nextToken());
+        }
+        // Its key doesn't say where a finding stands in this order, so the next page starts at the place after the last.
+        PaginatedResult<Integer> page = Pagination.paginate(IntStream.range(0, matches.size()).boxed().toList(),
+                "%08d"::formatted, pageSize, nextToken, namespace, badToken);
+        return new PaginatedResult<>(page.items().stream().map(place -> matches.get(place).deepCopy()).toList(),
+                page.nextToken());
     }
 
     private ImportError validateFinding(JsonNode finding, String region, String accountId) {
@@ -312,110 +328,15 @@ public class SecurityHubFindingsService implements Resettable {
         }
     }
 
-    private static Map<String, List<StringPredicate>> parseFilters(JsonNode input) {
-        Map<String, List<StringPredicate>> filters = new TreeMap<>();
-        if (input == null || input.isNull()) {
-            return filters;
-        }
-        if (!input.isObject() || input.size() > 10) {
-            throw invalid("Filters must contain at most 10 finding attributes.");
-        }
-        input.properties().iterator().forEachRemaining(entry -> {
-            String field = entry.getKey();
-            JsonNode values = entry.getValue();
-            if (!FILTER_FIELDS.contains(field)) {
-                throw invalid("Filter " + field + " is not supported.");
-            }
-            if (!values.isArray() || values.isEmpty() || values.size() > 20) {
-                throw invalid(field + " must contain between 1 and 20 filter values.");
-            }
-            List<StringPredicate> predicates = new ArrayList<>();
-            boolean equals = false;
-            boolean negative = false;
-            for (JsonNode value : values) {
-                String text = text(value, "Value");
-                String comparison = value.has("Comparison") ? text(value, "Comparison") : "EQUALS";
-                if (text == null || text.isEmpty() || !List.of("EQUALS", "PREFIX", "NOT_EQUALS")
-                        .contains(comparison)) {
-                    throw invalid(field + " requires a nonempty Value and EQUALS, PREFIX, or NOT_EQUALS.");
-                }
-                equals |= "EQUALS".equals(comparison);
-                negative |= "NOT_EQUALS".equals(comparison);
-                predicates.add(new StringPredicate(text, comparison));
-            }
-            if (equals && negative) {
-                throw invalid(field + " cannot combine EQUALS with NOT_EQUALS.");
-            }
-            filters.put(field, predicates);
-        });
-        return filters;
+    private static String scopeDigest(String accountId, String region, JsonNode filters, JsonNode criteria) {
+        Map<String, String> attributes = new TreeMap<>();
+        filters.properties().forEach(filter -> attributes.put(filter.getKey(), filter.getValue().toString()));
+        return Base64Url.encode(Digests.sha256((accountId + ':' + region + ':' + attributes + criteria)
+                .getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static boolean matches(ObjectNode finding, Map<String, List<StringPredicate>> filters) {
-        for (Map.Entry<String, List<StringPredicate>> filter : filters.entrySet()) {
-            List<String> values = valuesFor(finding, filter.getKey());
-            if (values.isEmpty()) {
-                return false;
-            }
-            boolean hasPositive = false;
-            boolean positiveMatched = false;
-            for (StringPredicate predicate : filter.getValue()) {
-                if ("NOT_EQUALS".equals(predicate.comparison())) {
-                    if (values.contains(predicate.value())) {
-                        return false;
-                    }
-                } else {
-                    hasPositive = true;
-                    positiveMatched |= values.stream().anyMatch(value -> "EQUALS".equals(predicate.comparison())
-                            ? value.equals(predicate.value()) : value.startsWith(predicate.value()));
-                }
-            }
-            if (hasPositive && !positiveMatched) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static List<String> valuesFor(ObjectNode finding, String field) {
-        if ("ComplianceAssociatedStandardsId".equals(field)) {
-            List<String> values = new ArrayList<>();
-            JsonNode associated = finding.path("Compliance").path("AssociatedStandards");
-            if (associated.isArray()) {
-                for (JsonNode standard : associated) {
-                    addText(values, standard.path("StandardsId"));
-                }
-            }
-            return values;
-        }
-        JsonNode value = switch (field) {
-            case "WorkflowStatus" -> finding.path("Workflow").path("Status");
-            case "ComplianceStatus" -> finding.path("Compliance").path("Status");
-            case "ComplianceSecurityControlId" -> finding.path("Compliance").path("SecurityControlId");
-            default -> finding.path(field);
-        };
-        List<String> values = new ArrayList<>();
-        addText(values, value);
-        return values;
-    }
-
-    private static void addText(List<String> values, JsonNode node) {
-        if (node.isString()) {
-            values.add(node.stringValue(null));
-        }
-    }
-
-    private static String scopeDigest(String accountId, String region,
-                                      Map<String, List<StringPredicate>> filters) {
-        StringBuilder scope = new StringBuilder(accountId).append(':').append(region);
-        filters.forEach((field, predicates) -> {
-            scope.append(':').append(field.length()).append(':').append(field);
-            for (StringPredicate predicate : predicates) {
-                scope.append(':').append(predicate.comparison()).append(':')
-                        .append(predicate.value().length()).append(':').append(predicate.value());
-            }
-        });
-        return Base64Url.encode(Digests.sha256(scope.toString().getBytes(StandardCharsets.UTF_8)));
+    private static String keyOf(JsonNode finding) {
+        return findingKey(text(finding, "ProductArn"), text(finding, "Id"));
     }
 
     private static String findingKey(String productArn, String id) {
@@ -451,6 +372,4 @@ public class SecurityHubFindingsService implements Resettable {
     public record ImportResult(int successCount, List<ImportFailure> failedFindings) {}
 
     private record ImportError(String code, String message) {}
-
-    private record StringPredicate(String value, String comparison) {}
 }

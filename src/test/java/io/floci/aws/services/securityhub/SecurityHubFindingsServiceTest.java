@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -53,7 +55,8 @@ class SecurityHubFindingsServiceTest {
         SecurityHubState state = new SecurityHubState();
         state.setEnabled(true);
         when(hub.state(anyString())).thenReturn(state);
-        service = new SecurityHubFindingsService(storage, hub, new RegionResolver(REGION, ACCOUNT));
+        service = new SecurityHubFindingsService(storage, hub, new RegionResolver(REGION, ACCOUNT),
+                Clock.systemUTC());
     }
 
     @Test
@@ -94,14 +97,14 @@ class SecurityHubFindingsServiceTest {
     void importedFindingSurvivesPersistentStoreRestart() {
         StorageFactory firstFactory = persistentFactory();
         SecurityHubFindingsService first = new SecurityHubFindingsService(firstFactory, hub,
-                new RegionResolver(REGION, ACCOUNT));
+                new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
         assertEquals(1, first.batchImportFindings(REGION, batch(finding("persisted", ACCOUNT, REGION)))
                 .successCount());
         firstFactory.shutdownAll();
 
         StorageFactory secondFactory = persistentFactory();
         SecurityHubFindingsService reopened = new SecurityHubFindingsService(secondFactory, hub,
-                new RegionResolver(REGION, ACCOUNT));
+                new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
         assertEquals("persisted", onlyFinding(reopened, REGION).path("Id").asString());
         secondFactory.shutdownAll();
     }
@@ -668,10 +671,28 @@ class SecurityHubFindingsServiceTest {
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(differentFilter, 1, first.nextToken()))).getErrorCode());
         SecurityHubFindingsService other = new SecurityHubFindingsService(storage, hub,
-                new RegionResolver(REGION, OTHER_ACCOUNT));
+                new RegionResolver(REGION, OTHER_ACCOUNT), Clock.systemUTC());
         assertTrue(other.getFindings(REGION, objectMapper.createObjectNode()).items().isEmpty());
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> other.getFindings(REGION, query(null, 1, first.nextToken()))).getErrorCode());
+    }
+
+    @Test
+    void findingsComeInTheOrderAskedForPageByPage() {
+        for (String label : List.of("LOW", "CRITICAL", "HIGH", "MEDIUM")) {
+            ObjectNode finding = finding(label, ACCOUNT, REGION);
+            finding.putObject("Severity").put("Label", label);
+            service.batchImportFindings(REGION, batch(finding));
+        }
+        ObjectNode request = query(null, 3, null);
+        request.putArray("SortCriteria").addObject().put("Field", "SeverityLabel").put("SortOrder", "desc");
+        PaginatedResult<ObjectNode> page = service.getFindings(REGION, request);
+        assertEquals(List.of("CRITICAL", "HIGH", "MEDIUM"), page.items().stream()
+                .map(finding -> finding.path("Id").asString()).toList());
+        request.put("NextToken", page.nextToken());
+        PaginatedResult<ObjectNode> last = service.getFindings(REGION, request);
+        assertEquals("LOW", last.items().getFirst().path("Id").asString());
+        assertNull(last.nextToken());
     }
 
     @Test
@@ -681,11 +702,11 @@ class SecurityHubFindingsServiceTest {
                     () -> service.getFindings(REGION, query(null, size, null))).getErrorCode());
         }
         ObjectNode sort = objectMapper.createObjectNode();
-        sort.putArray("SortCriteria");
+        sort.putArray("SortCriteria").addObject().put("Field", "Nonsense");
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, sort)).getErrorCode());
         ObjectNode unsupported = objectMapper.createObjectNode();
-        unsupported.set("Title", predicates("title", "EQUALS"));
+        unsupported.set("Nonsense", predicates("title", "EQUALS"));
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(unsupported, null, null))).getErrorCode());
 

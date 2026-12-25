@@ -691,7 +691,9 @@ def test_securityhub_shapes_keep_modelled_findings_and_filter_constraints():
     assert shapes["AwsSecurityFinding"]["members"]["ProductFields"] == "FieldMap"
     assert shapes["FindingProviderFields"]["members"]["RelatedFindings"] == "RelatedFindingList"
     assert shapes["RelatedFinding"]["required"] == ["ProductArn", "Id"]
-    assert "Double" not in shapes
+    kinds = shapes["AwsSecurityFindingFilters"]["members"]
+    assert {kinds[name] for name in ("Title", "ResourceTags", "Confidence", "UpdatedAt", "NetworkSourceIpV4")} == {
+        "StringFilterList", "MapFilterList", "NumberFilterList", "DateFilterList", "IpFilterList"}
 
 
 def test_rekognition_shapes_keep_constraints_and_leave_image_bytes_to_the_image_validator():
