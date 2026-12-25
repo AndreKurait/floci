@@ -684,6 +684,11 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 \\"Action\\":\\"backup:CopyIntoBackupVault\\",
                                 \\"Resource\\":\\"*\\"}]}'}""".replace("\n", "")))
                         .read(rest("backup", "GET", "/backup-vaults/{name}/access-policy", null), "outside"),
+                kept("AWS::SSO::Instance", "'Name':'template'" + LIST)
+                        .tags("sso:TagResource")
+                        .change(json("sso", "SWBExternalService.UpdateInstance",
+                                "{'InstanceArn':'{ref}','Name':'outside'}"))
+                        .read(json("sso", "SWBExternalService.DescribeInstance", "{'InstanceArn':'{ref}'}"), "outside"),
                 kept("AWS::BedrockAgentCore::Memory", """
                         'Name':'kept','EventExpiryDuration':30,'Description':'template'""" + MAP)
                         .tags("bedrock-agentcore:TagResource")

@@ -101,12 +101,12 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && AwsArnUtils.isArn(ctx.priorPhysicalId())) {
             instance = ssoAdminService.describeInstance(instanceRequest(ctx.priorPhysicalId()));
             String current = ssoAdminService.instanceUpdateState(instance).name();
-            if (name != null && !Objects.equals(name, current)) {
+            if (name != null && !Objects.equals(name, current) && !ctx.changesTagsAlone(resource)) {
                 ObjectNode update = instanceRequest(instance.instanceArn());
                 update.put("Name", name);
                 ssoAdminService.updateInstance(update, ctx.accountId());
             }
-            if (tagsResolvable) {
+            if (tagsResolvable && !ctx.leavesTags(resource)) {
                 reconcileTags(instance.instanceArn(), tags);
             }
         } else {
