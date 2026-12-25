@@ -214,6 +214,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * record once they are.
      */
     private static final String DB_TAGS_UNDO_ATTR = "__FlociDbTagsUndo";
+    /** The ARN of a DB cluster parameter group, which the type has no attribute for. */
+    private static final String CLUSTER_PARAMETER_GROUP_ARN_ATTR = "__FlociDbClusterParameterGroupArn";
+
     /**
      * The {@code Tags} the template declared at the last successful provision of a DB instance or
      * cluster, a JSON object of key to value. An update removes only keys this record names and the
@@ -516,12 +519,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (RdsCfnParameters.rollback(rdsService, resource)) {
-            return true;
-        }
         if (!ReplacementCleanup.hasReplacement(resource)) {
             // Before the records go back, so that a refused restore leaves what a retry needs.
             restoreTagsOfInPlaceUpdate(resource);
+        }
+        if (RdsCfnParameters.rollback(rdsService, resource)) {
+            DB_TAGS.restorePrior(resource);
+            return true;
         }
         boolean replaced;
         try {
@@ -709,6 +713,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String arnAttribute = switch (resource.getResourceType()) {
             case "AWS::RDS::DBCluster" -> "DBClusterArn";
             case "AWS::RDS::DBSubnetGroup" -> "DBSubnetGroupArn";
+            case "AWS::RDS::DBParameterGroup" -> "DBParameterGroupArn";
+            case "AWS::RDS::DBClusterParameterGroup" -> CLUSTER_PARAMETER_GROUP_ARN_ATTR;
             default -> "DBInstanceArn";
         };
         String arn = attributes.get(arnAttribute);
@@ -910,7 +916,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = existing;
-            updateParameters(r, props, ctx, name, region);
+            updateGroup(r, props, ctx, name, region, group.getDbParameterGroupArn(), attributesBefore);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);
@@ -918,6 +924,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
             setParameters(r, props, engine, name, region,
                     () -> rdsService.deleteDbParameterGroup(name, region));
+            recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbParameterGroupName());
         r.getAttributes().put("DBParameterGroupName", group.getDbParameterGroupName());
@@ -953,7 +960,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = existing;
-            updateParameters(r, props, ctx, name, region);
+            r.getAttributes().put(CLUSTER_PARAMETER_GROUP_ARN_ATTR, group.getDbClusterParameterGroupArn());
+            updateGroup(r, props, ctx, name, region, group.getDbClusterParameterGroupArn(), attributesBefore);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);
@@ -961,10 +969,31 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     region);
             setParameters(r, props, engine, name, region,
                     () -> rdsService.deleteDbClusterParameterGroup(name, region));
+            recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
         r.getAttributes().put("DBClusterParameterGroupName", group.getDbClusterParameterGroupName());
         ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
+    }
+
+    /** Moves a kept parameter group to the template's tags and parameters; a failure puts back what it changed. */
+    private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
+                             String arn, Map<String, String> attributesBefore) {
+        Map<String, String> declared = declaredTags(props, ctx.engine());
+        String record = DB_TAGS.read(attributesBefore);
+        // A group from before its tags were recorded has those of the previous template.
+        Map<String, String> before = record != null ? recordedTags(record)
+                : ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine());
+        TagUndo undo = ctx.leavesTags(r) || declared.equals(before) ? null : changeStoredTags(arn, before, declared);
+        try {
+            updateParameters(r, props, ctx, name, region);
+        } catch (RuntimeException failure) {
+            if (undo != null) {
+                undoTagChange(arn, undo, failure);
+            }
+            throw failure;
+        }
+        recordTags(r, ctx, attributesBefore, declared, undo);
     }
 
     private void updateParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
