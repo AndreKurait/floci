@@ -77,7 +77,7 @@ public class AmiImageResolver {
                 dockerPlatform(image.architecture),
                 image.volumeMounts(),
                 image.guestVmMemoryOverheadMib == null ? 0 : image.guestVmMemoryOverheadMib,
-                image.swapDevice, 0);
+                image.swapDevice, 0, image.tmpfsMounts());
     }
 
     // EC2's i386, which Docker runs as linux/386, beside the two architectures every service names.
