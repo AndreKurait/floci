@@ -34,6 +34,8 @@ below for what's simplified.
 | `ListResources` | Lists shared resource ARNs, with the RAM resource type derived from the ARN, e.g. `ec2:TransitGateway` (`POST /listresources`) |
 <!-- floci:actions:end -->
 
+`CreateResourceShare` without a `name` is refused with `InvalidParameterException`.
+
 ## Configuration
 
 | Environment variable | Default | Description |

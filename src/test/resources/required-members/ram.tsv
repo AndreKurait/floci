@@ -1,0 +1,1 @@
+POST /createresourceshare	{}	name	InvalidParameterException	Name cannot be empty. Specify a value for Name and try again.

@@ -2432,10 +2432,10 @@ class IamRestRouteEnforcementIntegrationTest {
         String action = "ram:CreateResourceShare";
         String shares = "arn:aws:ram:us-east-1:" + ACCOUNT + ":resource-share/*";
         String permission = "arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet";
-        String named = "{\"permissionArns\":[\"" + permission + "\"]}";
+        String named = "{\"name\":\"share\",\"permissionArns\":[\"" + permission + "\"]}";
 
         policy(user, allow(action, shares));
-        madeShare(request(user, "ram", "POST", "/createresourceshare", "{}"));
+        madeShare(request(user, "ram", "POST", "/createresourceshare", "{\"name\":\"share\"}"));
         refused(request(user, "ram", "POST", "/createresourceshare", named), action);
 
         policy(user, allow(action, shares) + "," + allow(action, permission));
@@ -2447,7 +2447,7 @@ class IamRestRouteEnforcementIntegrationTest {
         // Its tags go on the share it makes.
         policy(user, allow(action, shares) + "," + allow("ram:TagResource", shares));
         madeShare(request(user, "ram", "POST", "/createresourceshare",
-                "{\"tags\":[{\"key\":\"team\",\"value\":\"red\"}]}"));
+                "{\"name\":\"share\",\"tags\":[{\"key\":\"team\",\"value\":\"red\"}]}"));
     }
 
     @Test
@@ -2645,7 +2645,8 @@ class IamRestRouteEnforcementIntegrationTest {
                 "resource-explorer-2:TagResource", team -> "{\"Tags\":{\"team\":\"" + team + "\"}}",
                 refusedByTheService);
         createIsCheckedWithItsTags("ram", "/createresourceshare", "ram:CreateResourceShare", "ram:TagResource",
-                team -> "{\"tags\":[{\"key\":\"team\",\"value\":\"" + team + "\"}]}", this::madeShare);
+                team -> "{\"name\":\"share\",\"tags\":[{\"key\":\"team\",\"value\":\"" + team + "\"}]}",
+                this::madeShare);
     }
 
     /**
@@ -2657,7 +2658,7 @@ class IamRestRouteEnforcementIntegrationTest {
         String user = user("route-tags-" + service);
 
         policy(user, allow(action, "*"));
-        passed.accept(request(user, service, "POST", path, "{}"));
+        passed.accept(request(user, service, "POST", path, "{\"name\":\"share\"}"));
         refused(request(user, service, "POST", path, body.apply("red")), tagging);
 
         policy(user, allow(action, "*") + "," + allow(tagging, "*") + ",{\"Effect\":\"Deny\",\"Action\":\"" + action

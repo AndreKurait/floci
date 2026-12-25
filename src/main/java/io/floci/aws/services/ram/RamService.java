@@ -141,6 +141,10 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
+        if (name == null || name.isEmpty()) {
+            throw new AwsException("InvalidParameterException",
+                    "Name cannot be empty. Specify a value for Name and try again.", 400);
+        }
         requireAllowed(principals, allowExternalPrincipals, owningAccountId);
         String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, RamResourceType.RESOURCE_SHARE.prefix() + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
