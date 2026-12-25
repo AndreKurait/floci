@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import io.vertx.core.Context;
+import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClosedException;
 import io.vertx.core.http.HttpConnection;
@@ -83,19 +85,70 @@ public final class WebSocketUpgrades {
     /**
      * Copies everything {@code source} reads to {@code destination}, pausing the source while the
      * destination's write queue is full. {@code onData} takes each buffer's length, and {@code close}
-     * runs when the source ends, closes or fails.
+     * runs when the source ends, closes or fails, after everything it sent before that.
      */
     public static void relay(NetSocket source, NetSocket destination, IntConsumer onData, Runnable close) {
+        Backlog backlog = new Backlog(source, close);
         source.handler(buffer -> {
+            Context context = Vertx.currentContext();
             onData.accept(buffer.length());
-            destination.write(buffer);
+            // A destination that has gone never drains: what the source still sends is read to its end, for nothing.
+            destination.write(buffer).onFailure(gone -> context.runOnContext(ignored -> backlog.resume(context)));
             if (destination.writeQueueFull()) {
-                source.pause();
-                destination.drainHandler(ignored -> source.resume());
+                backlog.pause();
+                destination.drainHandler(ignored -> context.runOnContext(drained -> backlog.resume(context)));
             }
         });
-        source.endHandler(ignored -> close.run());
-        source.closeHandler(ignored -> close.run());
-        source.exceptionHandler(err -> close.run());
+        // Not the close handler: a paused connection closes before it delivers its last bytes, and ends after them.
+        source.endHandler(ignored -> backlog.end());
+        source.exceptionHandler(err -> backlog.end());
+    }
+
+    /**
+     * What a source has read and not delivered, because it is paused until its destination takes more. The source's end
+     * can be told before that is delivered, as the client's side of an upgrade tells it, so the end waits for it here.
+     * Used on the source's context alone.
+     */
+    private static final class Backlog {
+        private final NetSocket source;
+        private final Runnable close;
+        private boolean paused;
+        private boolean undelivered;
+        private boolean ended;
+
+        private Backlog(NetSocket source, Runnable close) {
+            this.source = source;
+            this.close = close;
+        }
+
+        private void pause() {
+            paused = true;
+            undelivered = true;
+            source.pause();
+        }
+
+        private void resume(Context context) {
+            if (!paused) {
+                return;
+            }
+            paused = false;
+            source.resume();
+            // A resumed source delivers on a turn of its own, which comes before this one.
+            context.runOnContext(delivered -> {
+                if (!paused) {
+                    undelivered = false;
+                    if (ended) {
+                        close.run();
+                    }
+                }
+            });
+        }
+
+        private void end() {
+            ended = true;
+            if (!undelivered) {
+                close.run();
+            }
+        }
     }
 }

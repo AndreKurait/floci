@@ -2040,19 +2040,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         NetClient upstreamClient = nativeNode ? vertx.createNetClient(new NetClientOptions()
                 .setConnectTimeout(5000).setTcpKeepAlive(true).setProxyOptions(proxy.vertxProxy())) : tcpClient;
+        // Only for the log: what a client sent before it left still goes to its target.
         AtomicBoolean disconnected = new AtomicBoolean();
-        socket.closeHandler(ignored -> {
-            disconnected.set(true);
-            if (nativeNode) {
-                upstreamClient.close();
-            }
-        });
+        socket.closeHandler(ignored -> disconnected.set(true));
         Supplier<Future<NetSocket>> fromNode = () -> vertx.executeBlocking(
                         () -> ElbV2TargetResolver.resolveCheckedAddress(host))
-                .compose(address -> disconnected.get() ? Future.<NetSocket>failedFuture("Client disconnected")
-                        : upstreamClient.connect(encryptsAgain && header == null
-                                ? new ConnectOptions().setHost(address).setPort(port).setSsl(true).setSslOptions(targetTls())
-                                : new ConnectOptions().setHost(address).setPort(port)))
+                .compose(address -> upstreamClient.connect(encryptsAgain && header == null
+                        ? new ConnectOptions().setHost(address).setPort(port).setSsl(true).setSslOptions(targetTls())
+                        : new ConnectOptions().setHost(address).setPort(port)))
                 .compose(upstream -> header == null ? Future.succeededFuture(upstream)
                         : introduced(upstream, header, encryptsAgain));
         kept.map(protectedTarget -> connectForCaller(protectedTarget).transform(relay -> {
@@ -2069,10 +2064,6 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 }))
                 .orElseGet(fromNode)
                 .onSuccess(upstream -> {
-                    if (disconnected.get()) {
-                        upstream.close();
-                        return;
-                    }
                     long idleTimeoutMillis = tcpIdleTimeoutMillis(listener.arn(), listener.region());
                     AtomicBoolean answered = new AtomicBoolean();
                     tunnel(socket, upstream, idleTimeoutMillis, ignored -> { }, ignored -> answered.set(true), byTarget -> {
@@ -2093,6 +2084,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                                 listener.arn(), host, String.valueOf(port));
                     } else {
                         targetConnectFailed(listener.arn(), host, port, nativeNode ? "namespace proxy" : "direct", err);
+                    }
+                    if (nativeNode) {
+                        upstreamClient.close();
                     }
                     socket.close();
                 });

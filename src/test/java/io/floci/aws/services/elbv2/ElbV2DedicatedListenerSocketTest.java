@@ -23,6 +23,7 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testing.LastBytes;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.RecordingVpcAdmission;
@@ -62,6 +63,7 @@ import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
@@ -71,12 +73,17 @@ import java.security.KeyStore;
 import java.security.cert.CertificateExpiredException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -87,6 +94,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -1225,6 +1233,105 @@ class ElbV2DedicatedListenerSocketTest {
             String answer = new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(answer.startsWith("HTTP/1.1 200") && answer.endsWith("waits"), answer);
         }
+    }
+
+    // Catches: what a client sent lost because it ended its side before its target's connection was made, as `nc` does.
+    @ParameterizedTest
+    @CsvSource({"1,true", "65536,true", "1,false", "65536,false"})
+    void aTargetGetsAllAClientSentThatThenEndedItsSide(int size, boolean onlyItsSide) throws Exception {
+        BlockingQueue<Integer> received = new LinkedBlockingQueue<>();
+        Listener selected = listener("oneway", "TCP");
+        int targetPort = listen(new NetServerOptions(), socket -> {
+            AtomicInteger total = new AtomicInteger();
+            socket.handler(bytes -> total.addAndGet(bytes.length()));
+            socket.closeHandler(ignored -> received.add(total.get()));
+        });
+        publishRuntime(plane, selected, REGION, null,
+                List.of(forward(selected, targetGroup("oneway", targetPort))));
+        int port = plane.dedicatedPort(selected.getListenerArn(), candidate -> false);
+
+        List<Integer> arrived = new ArrayList<>();
+        for (int attempt = 0; attempt < 20; attempt++) {
+            try (Socket client = new Socket(InetAddress.getLoopbackAddress(), port)) {
+                client.getOutputStream().write(new byte[size]);
+                if (onlyItsSide) {
+                    client.shutdownOutput();
+                } else {
+                    client.close();
+                }
+                arrived.add(received.poll(5, TimeUnit.SECONDS));
+            }
+        }
+
+        assertEquals(Collections.nCopies(20, size), arrived);
+    }
+
+    // Catches: the end of what a target sent lost because it closed while the client was still reading.
+    @Test
+    void aSlowClientGetsAllThatItsTargetSentBeforeItClosed() throws Exception {
+        Listener selected = listener("answer", "TCP");
+        int targetPort = listen(new NetServerOptions(), socket -> {
+            socket.write(Buffer.buffer(LastBytes.sent()));
+            socket.close();
+        });
+        publishRuntime(plane, selected, REGION, null, List.of(forward(selected, targetGroup("answer", targetPort))));
+
+        try (Socket client = slowReader()) {
+            client.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),
+                    plane.dedicatedPort(selected.getListenerArn(), candidate -> false)));
+            Thread.sleep(500);
+            assertArrayEquals(LastBytes.sent(), client.getInputStream().readAllBytes());
+        }
+    }
+
+    // Catches: a connection kept open to a target that does not read, by bytes of a client that has closed, or of one
+    // whose listener is gone.
+    @ParameterizedTest
+    @ValueSource(strings = {"idle timeout", "removed listener"})
+    void aTargetWhoseBytesStillWaitIsClosed(String reason) throws Exception {
+        boolean idle = reason.equals("idle timeout");
+        Listener selected = listener("stuck", "TCP");
+        selected.setAttributes(Map.of("tcp.idle_timeout.seconds", idle ? "1" : "350"));
+        when(plane.elbV2Service.getListener(REGION, selected.getListenerArn())).thenReturn(selected);
+        try (ServerSocket targets = new ServerSocket()) {
+            targets.setReceiveBufferSize(65536);
+            targets.setSoTimeout(10_000);
+            targets.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            publishRuntime(plane, selected, REGION, null,
+                    List.of(forward(selected, targetGroup("stuck", targets.getLocalPort()))));
+            int port = plane.dedicatedPort(selected.getListenerArn(), candidate -> false);
+
+            try (Socket client = new Socket(InetAddress.getLoopbackAddress(), port); Socket target = targets.accept()) {
+                target.setSoTimeout(10_000);
+                Thread.ofVirtual().start(() -> sendAll(client, idle));
+                Thread.sleep(idle ? 2500 : 500);
+                if (!idle) {
+                    removeRuntime(plane, selected.getListenerArn(), sharedPort);
+                }
+                byte[] arrived = target.getInputStream().readAllBytes();
+
+                assertArrayEquals(Arrays.copyOf(LastBytes.sent(), arrived.length), arrived);
+                assertTrue(!idle || arrived.length < LastBytes.sent().length, "the idle timeout did not end it");
+            }
+        }
+    }
+
+    private static void sendAll(Socket client, boolean thenClose) {
+        try {
+            client.getOutputStream().write(LastBytes.sent());
+            if (thenClose) {
+                client.close();
+            }
+        } catch (IOException listenerWentFirst) {
+            // What arrived at the target is what counts.
+        }
+    }
+
+    private static Socket slowReader() throws IOException {
+        Socket socket = new Socket();
+        socket.setReceiveBufferSize(65536);
+        socket.setSoTimeout(10_000);
+        return socket;
     }
 
     /** The socket closes on its event loop, a moment after the call that closes it returns. */

@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.testing.LastBytes;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.junit.QuarkusTest;
@@ -41,6 +42,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -75,6 +77,8 @@ class ElbV2WebSocketIntegrationTest {
                 .requestHandler(withHealthCheck(request -> {
                     if (!"websocket".equalsIgnoreCase(request.getHeader("Upgrade"))) {
                         request.response().setStatusCode(400).end("not an upgrade");
+                    } else if (request.path().startsWith("/last-bytes/")) {
+                        LastBytes.sendAndClose(request);
                     } else if (request.path().startsWith("/broken/")) {
                         request.response().setChunked(true).setStatusCode(503).write("partial")
                                 .onSuccess(ignored -> request.connection().close());
@@ -132,6 +136,12 @@ class ElbV2WebSocketIntegrationTest {
         } finally {
             socket.close();
         }
+    }
+
+    // Catches: the end of what a target sent lost because it closed while the client was still reading.
+    @Test
+    void aSlowClientGetsAllThatItsTargetSentBeforeItClosed() throws Exception {
+        assertArrayEquals(LastBytes.sent(), LastBytes.readLate(LISTENER_PORT, "localhost", "/last-bytes/"));
     }
 
     @Test

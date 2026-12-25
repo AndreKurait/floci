@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
+import io.floci.aws.testing.LastBytes;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -46,6 +47,7 @@ import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -99,6 +101,8 @@ class CloudFrontWebSocketIntegrationTest {
                     if (request.path().startsWith("/stall/")) {
                         // Refuses the upgrade, then never finishes the body.
                         request.response().setChunked(true).setStatusCode(503).write("partial");
+                    } else if (request.path().startsWith("/last-bytes/")) {
+                        LastBytes.sendAndClose(request);
                     } else if (!request.path().startsWith("/socket.io/")) {
                         request.response().headers().add("X-Multi", "one").add("X-Multi", "two");
                         request.response().setStatusCode(404).end("upgrade refused");
@@ -148,6 +152,15 @@ class CloudFrontWebSocketIntegrationTest {
             socket.close();
         }
         assertEquals("shared-secret", originCustomHeader.get());
+    }
+
+    // Catches: the end of what an origin sent lost because it closed while the viewer was still reading.
+    @Test
+    void aSlowViewerGetsAllThatTheOriginSentBeforeItClosed() throws Exception {
+        Distribution distribution = createDistribution(policyBehavior(ALL_VIEWER));
+
+        assertArrayEquals(LastBytes.sent(),
+                LastBytes.readLate(RestAssured.port, distribution.getDomainName(), "/last-bytes/"));
     }
 
     @Test

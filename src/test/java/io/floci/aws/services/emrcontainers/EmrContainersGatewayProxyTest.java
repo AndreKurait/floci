@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.WebSocketUpgrades;
+import io.floci.aws.testing.LastBytes;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -31,6 +32,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -66,6 +68,10 @@ class EmrContainersGatewayProxyTest {
         // A gateway that answers a request with what it got, and echoes each WebSocket message; at /partial it
         // breaks off its answer after a part of the body it gave the length of.
         gateway = await(vertx.createHttpServer().requestHandler(request -> {
+            if (request.path().equals("/last-bytes")) {
+                LastBytes.sendAndClose(request);
+                return;
+            }
             if (WebSocketUpgrades.isHandshake(request)) {
                 request.toWebSocket().onSuccess(socket -> socket.textMessageHandler(message ->
                         socket.writeTextMessage("echo " + message + " on " + request.uri())));
@@ -216,6 +222,14 @@ class EmrContainersGatewayProxyTest {
         assertEquals("echo execute_request on /api/kernels/k1/channels?session_id=s1",
                 echoed.get(10, TimeUnit.SECONDS));
         await(socket.close());
+        awaitCount(requestsEnded, 1);
+    }
+
+    // Catches: the end of what a gateway sent lost because it closed while the viewer was still reading.
+    @Test
+    void aSlowViewerGetsAllThatTheGatewaySentBeforeItClosed() throws Exception {
+        assertArrayEquals(LastBytes.sent(), LastBytes.readLate(floci.actualPort(), "localhost", BASE + "/last-bytes",
+                "Authorization: token " + TOKEN));
         awaitCount(requestsEnded, 1);
     }
 
