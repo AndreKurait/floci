@@ -4656,6 +4656,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 throw mapVerificationCodeException(e);
             } catch (CustomEmailSenderException e) {
                 throw e;
+            } catch (CognitoTriggerInvoker.NotPermittedException e) {
+                // As with a custom sender, the user stays signed up and may ask for another code at once.
+                verificationCodeService.invalidatePrevious(pool.getId(), user.getUsername(),
+                        VerificationCode.Purpose.SIGNUP_CONFIRMATION);
+                throw e;
             } catch (CognitoSmsRole.RefusedException e) {
                 rollbackSignUpConfirmationArtifacts(user);
                 throw e;
@@ -4823,7 +4828,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw mapVerificationCodeException(e);
         } catch (CustomEmailSenderException e) {
             throw e;
-        } catch (CognitoSmsRole.RefusedException e) {
+        } catch (CognitoSmsRole.RefusedException | CognitoTriggerInvoker.NotPermittedException e) {
             verificationCodeService.invalidatePrevious(pool.getId(), user.getUsername(),
                     VerificationCode.Purpose.SIGNUP_CONFIRMATION);
             throw e;

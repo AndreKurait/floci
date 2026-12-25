@@ -24,12 +24,20 @@ final class CognitoTriggerInvoker {
         this.serviceCalls = serviceCalls;
     }
 
-    /** Throws {@code AccessDeniedException}, as Lambda answers Cognito, for a function Cognito may not invoke. */
-    InvokeResult invoke(UserPool pool, String region, String functionArn, byte[] payload, InvocationType type) {
+    InvokeResult invoke(UserPool pool, String trigger, String region, String functionArn, byte[] payload,
+                        InvocationType type) {
         if (serviceCalls.authorize("cognito-idp", "lambda:InvokeFunction", functionArn, pool.getArn(),
                 AwsArnUtils.parse(pool.getArn()).accountId()) != Decision.ALLOW) {
-            throw new AwsException("AccessDeniedException", "Amazon Cognito may not invoke the function.", 403);
+            throw new NotPermittedException(trigger);
         }
         return lambdaService.invoke(region, functionArn, payload, type);
+    }
+
+    /** What Cognito answers a request whose trigger's function it may not invoke. */
+    static final class NotPermittedException extends AwsException {
+        NotPermittedException(String trigger) {
+            super("UnexpectedLambdaException",
+                    trigger + " invocation failed due to error AccessDeniedException.", 400);
+        }
     }
 }

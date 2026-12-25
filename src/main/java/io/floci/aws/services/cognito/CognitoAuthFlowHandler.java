@@ -2213,7 +2213,7 @@ final class CognitoAuthFlowHandler {
 
         try {
             byte[] payload = MAPPER.writeValueAsBytes(event);
-            InvokeResult result = triggers.invoke(pool, region, functionRef, payload,
+            InvokeResult result = triggers.invoke(pool, triggerKey, region, functionRef, payload,
                     InvocationType.RequestResponse);
             if (result.getFunctionError() != null) {
                 String errorMessage = lambdaFunctionErrorMessage(result);
@@ -2245,6 +2245,9 @@ final class CognitoAuthFlowHandler {
             }
             Map<String, Object> respMap = response instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
             return TriggerResult.success(respMap);
+        } catch (CognitoTriggerInvoker.NotPermittedException e) {
+            // Fails the request whatever the trigger, unlike a function that was invoked and failed.
+            throw e;
         } catch (AwsException ae) {
             LOG.warnv("Cognito trigger {0} not invokable: {1}", triggerKey, ae.getMessage());
             return TriggerResult.error(TriggerErrorKind.INVOCATION_FAILED, ae.getMessage());
@@ -2366,6 +2369,7 @@ final class CognitoAuthFlowHandler {
         req.put("clientMetadata", clientMetadata == null ? Map.of() : clientMetadata);
         // PostConfirmation is fire-and-forget per AWS Cognito semantics:
         // trigger errors are logged but never block the confirm operation.
+        // A function Cognito may not invoke fails the request, and the user stays confirmed.
         invokeTrigger(pool, client, user, "PostConfirmation", triggerSource, req);
     }
 
@@ -2427,8 +2431,9 @@ final class CognitoAuthFlowHandler {
      * Fires the CustomMessage trigger, if configured, so the function can override the
      * subject/body Cognito would otherwise deliver. Non-blocking: an unconfigured or
      * failing trigger falls back to the pool's default templated message, mirroring how
-     * {@link #firePostConfirmation} tolerates errors. {@code clientMetadata} is the request's
-     * ClientMetadata; a sign-in code's event omits the member when it carries none.
+     * {@link #firePostConfirmation} tolerates errors; one Cognito may not invoke fails the request.
+     * {@code clientMetadata} is the request's ClientMetadata; a sign-in code's event omits the
+     * member when it carries none.
      */
     Map<String, Object> fireCustomMessage(UserPool pool, UserPoolClient client, CognitoUser user,
                                            String triggerSource, Map<String, String> clientMetadata) {
@@ -2511,8 +2516,8 @@ final class CognitoAuthFlowHandler {
         } catch (JacksonException e) {
             throw new IllegalStateException("Cannot serialize the CustomEmailSender event", e);
         }
-        triggers.invoke(pool, regionForPool(pool), resolveTriggerArn(pool, "CustomEmailSender"), payload,
-                InvocationType.Event);
+        triggers.invoke(pool, "CustomEmailSender", regionForPool(pool), resolveTriggerArn(pool, "CustomEmailSender"),
+                payload, InvocationType.Event);
     }
 
     private CognitoService.ClaimsOverride firePreTokenGeneration(UserPool pool, UserPoolClient client, CognitoUser user,
@@ -2693,7 +2698,7 @@ final class CognitoAuthFlowHandler {
 
         try {
             byte[] payload = MAPPER.writeValueAsBytes(event);
-            InvokeResult result = triggers.invoke(pool, regionForPool(pool),
+            InvokeResult result = triggers.invoke(pool, "UserMigration", regionForPool(pool),
                     resolveTriggerArn(pool, "UserMigration"), payload, InvocationType.RequestResponse);
             if (result.getFunctionError() != null) {
                 LOG.warnv("UserMigration trigger errored: {0}", result.getFunctionError());

@@ -61,7 +61,7 @@ class CognitoSesSenderAuthorizationIntegrationTest {
 
         putPolicy(address, grant(identityArn, poolArn, ""));
         sendFrom(poolId, identityArn).statusCode(200);
-        cognito("DescribeUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").statusCode(200)
+        CognitoRequests.send(OWNER, "DescribeUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").statusCode(200)
                 .body("UserPool.EmailConfiguration.SourceArn", equalTo(identityArn));
 
         // An explicit Deny for the user pool wins over the Allow.
@@ -103,14 +103,14 @@ class CognitoSesSenderAuthorizationIntegrationTest {
     }
 
     private String userPool() {
-        String poolId = cognito("CreateUserPool", "{\"PoolName\":\"sender-" + suffix() + "\"}").statusCode(200)
+        String poolId = CognitoRequests.send(OWNER, "CreateUserPool", "{\"PoolName\":\"sender-" + suffix() + "\"}").statusCode(200)
                 .extract().path("UserPool.Id");
-        cleanup.register(() -> cognito("DeleteUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").statusCode(200));
+        cleanup.register(() -> CognitoRequests.send(OWNER, "DeleteUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").statusCode(200));
         return poolId;
     }
 
     private static ValidatableResponse sendFrom(String poolId, String sourceArn) {
-        return cognito("UpdateUserPool", """
+        return CognitoRequests.send(OWNER, "UpdateUserPool", """
                 {"UserPoolId":"%s","EmailConfiguration":{"EmailSendingAccount":"COGNITO_DEFAULT","SourceArn":"%s"}}"""
                 .formatted(poolId, sourceArn));
     }
@@ -118,15 +118,6 @@ class CognitoSesSenderAuthorizationIntegrationTest {
     private static void putPolicy(String address, String policy) {
         query("PutIdentityPolicy", Map.of("Identity", address, "PolicyName", "cognito", "Policy", policy))
                 .statusCode(200);
-    }
-
-    private static ValidatableResponse cognito(String operation, String body) {
-        return given()
-                .header("Authorization", EnforcementFixtures.auth(OWNER, "cognito-idp"))
-                .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + operation)
-                .contentType("application/x-amz-json-1.1")
-                .body(body)
-                .when().post("/").then();
     }
 
     private static ValidatableResponse query(String action, Map<String, String> params) {

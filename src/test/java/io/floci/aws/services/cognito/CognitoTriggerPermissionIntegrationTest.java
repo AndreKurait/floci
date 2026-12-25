@@ -3,7 +3,6 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -20,7 +19,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.nio.charset.StandardCharsets;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,6 +33,7 @@ import static org.mockito.Mockito.verify;
 @TestProfile(IamEnforcementProfile.class)
 class CognitoTriggerPermissionIntegrationTest {
 
+    private static final String ACCOUNT = "000000000000";
     private static final String COGNITO = "cognito-idp.amazonaws.com";
 
     @RegisterExtension
@@ -62,65 +61,113 @@ class CognitoTriggerPermissionIntegrationTest {
     }
 
     @Test
-    void aTriggerThatDecidesOnAUserRefusesTheRequestWhileItMayNotBeInvoked() {
+    void aRequestFailsWhileCognitoMayNotInvokeItsTrigger() {
         String poolId = pool("PreSignUp");
 
-        createUser(poolId).statusCode(400).body("__type", equalTo("UnexpectedLambdaException"));
+        notInvoked(adminCreateUser(poolId), "PreSignUp");
 
         ServiceInvokedFunctions.allow(port, functionArn, COGNITO, poolArn(poolId) + "-sibling");
-        createUser(poolId).statusCode(400).body("__type", equalTo("UnexpectedLambdaException"));
+        notInvoked(adminCreateUser(poolId), "PreSignUp");
         ServiceInvokedFunctions.revoke(port, functionArn);
 
         ServiceInvokedFunctions.allow(port, functionArn, "apigateway.amazonaws.com", poolArn(poolId));
-        createUser(poolId).statusCode(400).body("__type", equalTo("UnexpectedLambdaException"));
+        notInvoked(adminCreateUser(poolId), "PreSignUp");
         ServiceInvokedFunctions.revoke(port, functionArn);
         verify(lambda, never()).invoke(anyString(), eq(functionArn), any(byte[].class), any(InvocationType.class));
 
         ServiceInvokedFunctions.allow(port, functionArn, COGNITO, poolArn(poolId));
-        createUser(poolId).statusCode(200);
+        adminCreateUser(poolId).statusCode(200);
+    }
+
+    @Test
+    void aConfirmedUserStaysConfirmedWhenThePostConfirmationTriggerMayNotBeInvoked() {
+        String poolId = pool("PostConfirmation");
+        String clientId = client(poolId);
+        send("SignUp", signUp(clientId)).statusCode(200);
+
+        notInvoked(send("AdminConfirmSignUp", user(poolId)), "PostConfirmation");
+
+        send("AdminGetUser", user(poolId)).statusCode(200).body("UserStatus", equalTo("CONFIRMED"));
+    }
+
+    @Test
+    void aCodeIsNotSentWhileTheCustomMessageTriggerMayNotBeInvoked() {
+        String poolId = pool("CustomMessage");
+        String clientId = client(poolId);
+
+        notInvoked(send("SignUp", signUp(clientId)), "CustomMessage");
+        send("AdminGetUser", user(poolId)).statusCode(200).body("UserStatus", equalTo("UNCONFIRMED"));
+        notInvoked(send("ResendConfirmationCode", codeRequest(clientId)), "CustomMessage");
+        send("AdminConfirmSignUp", user(poolId)).statusCode(200);
+        send("AdminUpdateUserAttributes", """
+                {"UserPoolId":"%s","Username":"alice","UserAttributes":[{"Name":"email_verified","Value":"true"}]}"""
+                .formatted(poolId)).statusCode(200);
+        notInvoked(send("ForgotPassword", codeRequest(clientId)), "CustomMessage");
+
+        // The code of the refused request is withdrawn, so another may be asked for at once.
+        ServiceInvokedFunctions.allow(port, functionArn, COGNITO, poolArn(poolId));
+        send("ForgotPassword", codeRequest(clientId)).statusCode(200);
     }
 
     @Test
     void aUserIsMigratedOnlyByAFunctionCognitoMayInvoke() {
         String poolId = pool("UserMigration");
-        String clientId = cognito("CreateUserPoolClient", """
-                {"UserPoolId":"%s","ClientName":"app","ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH",
-                "ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(poolId)).statusCode(200)
-                .extract().path("UserPoolClient.ClientId");
         String signIn = """
                 {"AuthFlow":"USER_PASSWORD_AUTH","ClientId":"%s","AuthParameters":{"USERNAME":"moved",
-                "PASSWORD":"Perm1234!"}}""".formatted(clientId);
+                "PASSWORD":"Perm1234!"}}""".formatted(client(poolId));
 
-        cognito("InitiateAuth", signIn).statusCode(400);
+        send("InitiateAuth", signIn).statusCode(400);
         verify(lambda, never()).invoke(anyString(), eq(functionArn), any(byte[].class), any(InvocationType.class));
 
         ServiceInvokedFunctions.allow(port, functionArn, COGNITO, poolArn(poolId));
-        cognito("InitiateAuth", signIn).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
+        send("InitiateAuth", signIn).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
+    }
+
+    private static void notInvoked(ValidatableResponse response, String trigger) {
+        response.statusCode(400)
+                .body("__type", equalTo("UnexpectedLambdaException"))
+                .body("message", equalTo(trigger + " invocation failed due to error AccessDeniedException."));
     }
 
     private String pool(String trigger) {
-        String poolId = cognito("CreateUserPool", """
-                {"PoolName":"trigger-permission","LambdaConfig":{"%s":"%s"}}""".formatted(trigger, functionArn))
-                .statusCode(200).extract().path("UserPool.Id");
-        cleanup.register(() -> cognito("DeleteUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").statusCode(200));
+        String poolId = send("CreateUserPool", """
+                {"PoolName":"trigger-permission","AutoVerifiedAttributes":["email"],"LambdaConfig":{"%s":"%s"}}"""
+                .formatted(trigger, functionArn)).statusCode(200).extract().path("UserPool.Id");
+        cleanup.register(() -> send("DeleteUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").statusCode(200));
         return poolId;
     }
 
-    private static ValidatableResponse createUser(String poolId) {
-        return cognito("AdminCreateUser", """
+    private static String client(String poolId) {
+        return send("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"app","ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH",
+                "ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(poolId)).statusCode(200)
+                .extract().path("UserPoolClient.ClientId");
+    }
+
+    private static ValidatableResponse adminCreateUser(String poolId) {
+        return send("AdminCreateUser", """
                 {"UserPoolId":"%s","Username":"alice","MessageAction":"SUPPRESS"}""".formatted(poolId));
     }
 
-    private static String poolArn(String poolId) {
-        return "arn:aws:cognito-idp:us-east-1:000000000000:userpool/" + poolId;
+    private static String signUp(String clientId) {
+        return """
+                {"ClientId":"%s","Username":"alice","Password":"Perm1234!",
+                "UserAttributes":[{"Name":"email","Value":"alice@example.com"}]}""".formatted(clientId);
     }
 
-    private static ValidatableResponse cognito(String operation, String body) {
-        return given()
-                .header("Authorization", EnforcementFixtures.auth("000000000000", "cognito-idp"))
-                .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + operation)
-                .contentType("application/x-amz-json-1.1")
-                .body(body)
-                .when().post("/").then();
+    private static String user(String poolId) {
+        return "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"alice\"}";
+    }
+
+    private static String codeRequest(String clientId) {
+        return "{\"ClientId\":\"" + clientId + "\",\"Username\":\"alice\"}";
+    }
+
+    private static String poolArn(String poolId) {
+        return "arn:aws:cognito-idp:us-east-1:" + ACCOUNT + ":userpool/" + poolId;
+    }
+
+    private static ValidatableResponse send(String operation, String body) {
+        return CognitoRequests.send(ACCOUNT, operation, body);
     }
 }

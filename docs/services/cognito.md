@@ -31,9 +31,9 @@ With [IAM enforcement](iam.md) on, the policy of a trigger's function has to let
 `cognito-idp.amazonaws.com` invoke it, where a condition may name the user pool in `aws:SourceArn` and its
 account in `aws:SourceAccount`, as
 [AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-working-with-lambda-triggers.html#important-lambda-considerations).
-A function without that is not invoked, which each trigger treats as any function that cannot be: a sign-up,
-sign-in or token request fails with `UnexpectedLambdaException`, a `UserMigration` finds no user, and a
-`CustomMessage` leaves the pool's own text.
+A function without that is not invoked: the request fails with `UnexpectedLambdaException` and the message
+`<Trigger> invocation failed due to error AccessDeniedException.`, as on AWS, and what it stored before the trigger
+stays, such as a confirmed user or a changed email. A `UserMigration` that may not be invoked finds no user.
 
 Sign-in by a disabled user fails with `NotAuthorizedException` (`User is disabled.`), as on AWS.
 
