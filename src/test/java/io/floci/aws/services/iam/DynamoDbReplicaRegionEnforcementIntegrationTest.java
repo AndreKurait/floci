@@ -231,6 +231,52 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         }
     }
 
+    /** AWS lists tags among the settings that are not synchronized across the replicas of a global table. */
+    @Test
+    void theTablesTagsSayNothingOfItsReplica() {
+        String table = tableName();
+        String tagged = "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"red\"}}}";
+        User allowedByTag = userWith("{\"Effect\":\"Allow\",\"Action\":\"dynamodb:*\",\"Resource\":\"*\"," + tagged);
+        User deniedByTag = userWith("{\"Effect\":\"Allow\",\"Action\":\"dynamodb:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"dynamodb:CreateTableReplica\",\"Resource\":\"*\"," + tagged);
+        try (DynamoDbClient allowed = allowedByTag.client();
+             DynamoDbClient denied = deniedByTag.client();
+             DynamoDbClient admin = admin()) {
+            create(admin, table);
+            admin.tagResource(r -> r.resourceArn(arn("us-east-1", table)).tags(t -> t.key("team").value("red")));
+            allowed.describeTable(r -> r.tableName(table));
+            assertDenied(allowedByTag, "dynamodb:CreateTableReplica", arn("eu-west-1", table),
+                    () -> allowed.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"))));
+            denied.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
+        }
+    }
+
+    /** AWS lists resource-based policies there too, so one naming the table in every Region is the table's alone. */
+    @Test
+    void theTablesPolicySaysNothingOfItsReplica() {
+        String table = tableName();
+        User allowedByPolicy = userWith(table, "eu-west-1", List.of());
+        User deniedByPolicy = userWith("{\"Effect\":\"Allow\",\"Action\":\"dynamodb:*\",\"Resource\":\"*\"}");
+        try (DynamoDbClient allowed = allowedByPolicy.client();
+             DynamoDbClient denied = deniedByPolicy.client();
+             DynamoDbClient admin = admin()) {
+            create(admin, table);
+            admin.putResourcePolicy(r -> r.resourceArn(arn("us-east-1", table)).policy(
+                    "{\"Version\":\"2012-10-17\",\"Statement\":["
+                            + policyStatement("Allow", allowedByPolicy, "dynamodb:*", table) + ","
+                            + policyStatement("Deny", deniedByPolicy, "dynamodb:CreateTableReplica", table) + "]}"));
+            allowed.describeTable(r -> r.tableName(table));
+            assertDenied(allowedByPolicy, "dynamodb:CreateTableReplica", arn("eu-west-1", table),
+                    () -> allowed.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"))));
+            denied.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
+        }
+    }
+
+    private static String policyStatement(String effect, User user, String action, String table) {
+        return "{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT_ID + ":user/"
+                + user.name() + "\"},\"Action\":\"" + action + "\",\"Resource\":\"" + arn("*", table) + "\"}";
+    }
+
     private static String inRegions(String region, List<String> actions) {
         return "{\"Effect\":\"Allow\",\"Action\":[\"" + String.join("\",\"", actions) + "\"],\"Resource\":\"*\","
                 + "\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":[\"" + region + "\"]}}}";
