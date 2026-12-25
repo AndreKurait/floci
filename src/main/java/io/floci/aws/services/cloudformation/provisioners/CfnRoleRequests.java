@@ -342,7 +342,6 @@ final class CfnRoleRequests {
         return List.of(new RoleRequest("athena:CreateWorkGroup", body), new RoleRequest("athena:UpdateWorkGroup", body));
     }
 
-    /** The API writes the name of the role's member another way. */
     /** The request has the selection's role in a structure the template does not have. */
     private static List<RoleRequest> restoreTesting(ObjectNode props) {
         ObjectNode body = JsonNodeFactory.instance.objectNode();
@@ -350,6 +349,7 @@ final class CfnRoleRequests {
         return List.of(new RoleRequest("backup:CreateRestoreTestingSelection", body));
     }
 
+    /** The API writes the name of the role's member another way. */
     private static List<RoleRequest> realtimeLogs(ObjectNode props) {
         ObjectNode body = props.deepCopy();
         body.path("EndPoints").forEach(endPoint -> {
