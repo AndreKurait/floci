@@ -66,6 +66,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -2336,11 +2337,47 @@ class RdsCfnProvisionerTest {
         saved.put("passwordHeld", UUID.randomUUID().toString());
         r.getAttributes().put(IN_PLACE_ATTR, saved.toString());
 
-        assertFalse(provisioner.rollbackUpdate(r));
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
 
+        assertTrue(refused.getMessage().contains("mydb still has the master password of the failed update"),
+                refused.getMessage());
         assertEquals("current-Pw-2", onFile.getMasterPassword());
         assertFalse(onFile.isIamDatabaseAuthenticationEnabled(), "the rest is back");
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
+    }
+
+    /** The stack gives the reason thrown here, and the first refused role does not keep the rest from going back. */
+    @Test
+    void aRefusedRoleFailsTheRollbackOfAnInstanceWithItsReasonAfterTheRest() {
+        DbInstance onFile = instanceOnFile();
+        onFile.setIamDatabaseAuthenticationEnabled(true);
+        onFile.setAssociatedRoles(List.of(new DbRoleAssociation("arn:role/added", "s3Import")));
+        StackResource r = new StackResource();
+        r.setLogicalId("Db");
+        r.setResourceType("AWS::RDS::DBInstance");
+        r.setPhysicalId("mydb");
+        r.getAttributes().put(IN_PLACE_ATTR, """
+                {"region":"us-east-1","otherChanges":false,"iamAuthentication":false,
+                 "rolesAdded":[{"RoleArn":"arn:role/added","FeatureName":"s3Import"}],
+                 "rolesRemoved":[{"RoleArn":"arn:role/a","FeatureName":"Lambda"},
+                                 {"RoleArn":"arn:role/b","FeatureName":"s3Export"}]}
+                """);
+        AwsException refusal = new AwsException("AccessDenied", "not authorized to perform: iam:PassRole", 403);
+        AwsException busy = new AwsException("InvalidDBInstanceState", "not available", 400);
+        when(rdsService.addRoleToDbInstance("us-east-1", "mydb", "arn:role/a", "Lambda")).thenThrow(refusal);
+        when(rdsService.addRoleToDbInstance("us-east-1", "mydb", "arn:role/b", "s3Export")).thenThrow(busy);
+
+        AwsException reason = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertSame(refusal, reason);
+        assertEquals(List.of(busy), List.of(reason.getSuppressed()));
+        assertFalse(onFile.isIamDatabaseAuthenticationEnabled());
+        verify(rdsService).removeRoleFromDbInstance("us-east-1", "mydb", "arn:role/added", "s3Import");
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
+
+        doReturn(onFile).when(rdsService).addRoleToDbInstance(any(), any(), any(), any());
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
     }
 
     /** An update of {@code mydb}, whose template had {@code previous}, to another password and IAM authentication. */
@@ -3483,7 +3520,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.addRoleToDbCluster("us-east-1", "cluster", "arn:role/a", null))
                 .thenThrow(new AwsException("InvalidDBClusterStateFault", "not available", 400));
 
-        assertFalse(provisioner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        assertEquals("not available", refused.getMessage());
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retry has the record to work from");
 
         doReturn(null).when(rdsService).addRoleToDbCluster("us-east-1", "cluster", "arn:role/a", null);
@@ -3817,8 +3855,9 @@ class RdsCfnProvisionerTest {
         doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
                 .when(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
 
-        assertFalse(provisioner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 
+        assertEquals("busy", refused.getMessage());
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
     }
 
@@ -3971,8 +4010,9 @@ class RdsCfnProvisionerTest {
         doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
                 .when(rdsService).setClusterEngineSettings("us-east-1", "mycluster", DECLARED_ENGINE_SETTINGS);
 
-        assertFalse(provisioner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 
+        assertEquals("busy", refused.getMessage());
         assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
     }
 
@@ -4352,7 +4392,8 @@ class RdsCfnProvisionerTest {
                 engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
                 props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
 
-        assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        assertEquals("Could not restore DB cluster after failed update: busy",
+                attempted.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         StackResource previous = new StackResource();
         previous.setResourceType("AWS::RDS::DBCluster");
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);

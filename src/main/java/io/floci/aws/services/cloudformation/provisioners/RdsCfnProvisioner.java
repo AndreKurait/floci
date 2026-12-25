@@ -742,8 +742,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts back what an update that kept the instance changed, and answers whether that undid the whole
      * update. The saved record is dropped only once all of it is back, so an instance gone since the
-     * update fails the rollback, and a retried one tries again. A record carrying the {@code cluster}
-     * flag puts back a DB cluster's settings the same way.
+     * update fails the rollback, and a retried one tries again. What cannot be put back is thrown, so the stack
+     * gives the reason. A record carrying the {@code cluster} flag puts back a DB cluster's settings the same way.
      */
     private boolean restoreDbInstanceInPlaceUpdate(StackResource resource) {
         JsonNode prior = inPlaceRecord(resource);
@@ -752,21 +752,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         String id = resource.getPhysicalId();
         String region = JsonNodes.asText(prior.path("region"));
-        boolean restored;
         if (!JsonNodes.asBoolean(prior.path("cluster"), false)) {
-            restored = restoreDbInstance(id, region, prior);
+            restoreDbInstance(id, region, prior);
         } else if (!prior.path("httpEndpoint").isMissingNode()) {
-            restored = DbClusterInPlaceState.restore(rdsService, id, prior, recordPassword(prior),
+            DbClusterInPlaceState.restore(rdsService, id, prior, recordPassword(prior),
                     operationCaller.caller(region));
-        } else {
+        } else if (prior.path("vpcSecurityGroups").isArray()) {
             // a cluster record from before the settings were kept holds only the groups
-            if (prior.path("vpcSecurityGroups").isArray()) {
-                rdsService.setDbClusterRequestSettings(id, region, groups(prior), null, null);
-            }
-            restored = true;
-        }
-        if (!restored) {
-            return false;
+            rdsService.setDbClusterRequestSettings(id, region, groups(prior), null, null);
         }
         dropInPlaceRecord(resource);
         return !JsonNodes.asBoolean(prior.path("otherChanges"), true);
@@ -786,8 +779,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         return prior.path("vpcSecurityGroups").valueStream().map(JsonNodes::asText).toList();
     }
 
-    /** Puts back what the record {@code prior} has; false when a role or the password it names could not be. */
-    private boolean restoreDbInstance(String id, String region, JsonNode prior) {
+    /**
+     * Puts back what the record {@code prior} has. A role that cannot be, or a former password that is not known any
+     * more, is thrown after everything else is back.
+     */
+    private void restoreDbInstance(String id, String region, JsonNode prior) {
         if (prior.path("vpcSecurityGroups").isArray()) {
             rdsService.setDbInstanceVpcSecurityGroups(region, id, groups(prior));
         }
@@ -804,16 +800,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.restoreDbInstanceSettings(region, id,
                     MAPPER.convertValue(prior.path("instanceSettings"), DbInstanceStoredSettings.class));
         }
-        boolean restored = password != null || !prior.has("passwordHeld");
+        RuntimeException failure = null;
         for (DbRoleAssociation role : readAssociatedRoles(prior.path("rolesAdded").toString())) {
             if (containsRole(rdsService.getDbInstance(id, region).getAssociatedRoles(), role)) {
-                restored &= undoStep(() -> rdsService.removeRoleFromDbInstance(region, id, role.getRoleArn(),
+                failure = undoStep(failure, () -> rdsService.removeRoleFromDbInstance(region, id, role.getRoleArn(),
                         role.getFeatureName()), "remove", role, "DB instance", id);
             }
         }
         for (DbRoleAssociation role : readAssociatedRoles(prior.path("rolesRemoved").toString())) {
             if (!containsRole(rdsService.getDbInstance(id, region).getAssociatedRoles(), role)) {
-                restored &= undoStep(() -> rdsService.addRoleToDbInstance(region, id, role.getRoleArn(),
+                failure = undoStep(failure, () -> rdsService.addRoleToDbInstance(region, id, role.getRoleArn(),
                         role.getFeatureName()), "restore", role, "DB instance", id);
             }
         }
@@ -821,7 +817,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (prior.path("backupReplication").isObject()) {
             restoreBackupReplication(rdsService.getDbInstance(id, region), prior.path("backupReplication"));
         }
-        return restored;
+        if (password == null && prior.has("passwordHeld")) {
+            failure = firstFailure(failure, passwordNotKnown("DB instance", id, "ModifyDBInstance"));
+        }
+        if (failure != null) {
+            throw failure;
+        }
     }
 
     private void provisionDbSubnetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -1884,11 +1885,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
         /**
          * Puts the settings and roles back, {@code password} being the master password the record names
-         * ({@link RdsCfnProvisioner#recordPassword}); false when a role could not be, so the rollback has not completed.
-         * A former password that is not known any more is refused after everything else is back.
+         * ({@link RdsCfnProvisioner#recordPassword}). A role or a setting that cannot be, or a former password that is
+         * not known any more, is thrown after everything else is back, so the rollback has not completed.
          * {@code caller} is checked for a managed password it brings back, before anything is put back.
          */
-        static boolean restore(RdsService rds, String id, JsonNode p, String password, Caller caller) {
+        static void restore(RdsService rds, String id, JsonNode p, String password, Caller caller) {
             String region = JsonNodes.asText(p.path("region"));
             Double min = p.path("min").isNull() || p.path("min").isMissingNode() ? null : JsonNodes.doubleValue(p.path("min"));
             Double max = p.path("max").isNull() || p.path("max").isMissingNode() ? null : JsonNodes.doubleValue(p.path("max"));
@@ -1933,16 +1934,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // the roles this update itself added come off and the ones it removed go back; a role
             // a third party associates or drops while a sibling resource's failure is still
             // unwinding the stack is left alone, as it was never this update's to touch
-            boolean restored = true;
+            RuntimeException failure = null;
             for (DbRoleAssociation role : readAssociatedRoles(p.path("rolesAdded").toString())) {
                 if (containsRole(rds.getDbCluster(id, region).getAssociatedRoles(), role)) {
-                    restored &= undoStep(() -> rds.removeRoleFromDbCluster(region, id, role.getRoleArn(),
+                    failure = undoStep(failure, () -> rds.removeRoleFromDbCluster(region, id, role.getRoleArn(),
                             role.getFeatureName()), "remove", role, "DB cluster", id);
                 }
             }
             for (DbRoleAssociation role : readAssociatedRoles(p.path("rolesRemoved").toString())) {
                 if (!containsRole(rds.getDbCluster(id, region).getAssociatedRoles(), role)) {
-                    restored &= undoStep(() -> rds.addRoleToDbCluster(region, id, role.getRoleArn(),
+                    failure = undoStep(failure, () -> rds.addRoleToDbCluster(region, id, role.getRoleArn(),
                             role.getFeatureName()), "restore", role, "DB cluster", id);
                 }
             }
@@ -1953,14 +1954,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             } catch (AwsException e) {
                 LOG.warnv("Could not put the settings of DB cluster {0} back while undoing a failed update: {1}",
                         id, e.getMessage());
-                restored = false;
+                failure = firstFailure(failure, e);
             }
             if (password == null && p.has("passwordHeld") && declared(p, "MasterUserPassword")) {
-                throw new IllegalStateException("DB cluster " + id + " still has the master password of the failed"
-                        + " update, as Floci no longer knows the former one since a restart. Set it with"
-                        + " ModifyDBCluster, and name the resource in ResourcesToSkip when you continue the rollback.");
+                failure = firstFailure(failure, passwordNotKnown("DB cluster", id, "ModifyDBCluster"));
             }
-            return restored;
+            if (failure != null) {
+                throw failure;
+            }
         }
 
         // a record from before the flags were kept restores, as it did
@@ -2222,7 +2223,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     ? changeStoredTags(cluster.getDbClusterArn(), tagsBefore, declaredTags) : null;
         } catch (RuntimeException e) {
             if (!created) {
-                restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges, e);
+                restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges);
             }
             throw e;
         }
@@ -2621,7 +2622,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private void restoreFailedClusterUpdate(StackResource r, DbClusterInPlaceState stateBefore,
                                             String passwordReference, ProvisionContext ctx, String region, String id,
-                                            RoleReconcile roleChanges, RuntimeException failure) {
+                                            RoleReconcile roleChanges) {
         // a record this attempt saved before it failed is replaced by this one
         dropInPlaceRecord(r);
         ObjectNode record = clusterRecord(stateBefore, passwordReference, region, ctx, roleChanges.added(),
@@ -2630,22 +2631,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
             return;
         }
-        boolean restored;
         try {
-            restored = DbClusterInPlaceState.restore(rdsService, id, record, recordPassword(record),
+            DbClusterInPlaceState.restore(rdsService, id, record, recordPassword(record),
                     operationCaller.caller(region));
+            forgetHeldPassword(record.toString());
         } catch (RuntimeException restoreFailure) {
             LOG.warnv("Could not restore DB cluster {0} after a failed update: {1}", id, restoreFailure.getMessage());
-            restored = false;
-        }
-        if (restored) {
-            forgetHeldPassword(record.toString());
-        } else {
             // kept, and carried to the restored resource, so ContinueUpdateRollback can try again
             r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
             r.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
-                    "Could not restore DB cluster after failed update: " + failure.getMessage());
+                    "Could not restore DB cluster after failed update: " + restoreFailure.getMessage());
         }
     }
 
@@ -2654,15 +2650,33 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
     }
 
-    private static boolean undoStep(Runnable step, String verb, DbRoleAssociation role, String kind, String id) {
+    /** Runs a step of an undo that goes on after a refused one, and gives the failure to throw at its end, if any. */
+    private static RuntimeException undoStep(RuntimeException failure, Runnable step, String verb,
+                                             DbRoleAssociation role, String kind, String id) {
         try {
             step.run();
-            return true;
+            return failure;
         } catch (AwsException e) {
             LOG.warnv("Could not {0} role {1} on {2} {3} while undoing a failed update: {4}",
                     verb, role.getRoleArn(), kind, id, e.getMessage());
-            return false;
+            return firstFailure(failure, e);
         }
+    }
+
+    private static RuntimeException firstFailure(RuntimeException failure, RuntimeException next) {
+        if (failure == null) {
+            return next;
+        }
+        if (failure != next) {
+            failure.addSuppressed(next);
+        }
+        return failure;
+    }
+
+    private static IllegalStateException passwordNotKnown(String kind, String id, String operation) {
+        return new IllegalStateException(kind + " " + id + " still has the master password of the failed"
+                + " update, as Floci no longer knows the former one since a restart. Set it with "
+                + operation + ", and name the resource in ResourcesToSkip when you continue the rollback.");
     }
 
     /**
