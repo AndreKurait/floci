@@ -569,10 +569,14 @@ AWS::SSO::Assignment	engine
 AWS::SSO::Instance	engine
 AWS::SSO::InstanceAccessControlAttributeConfiguration	engine
 AWS::SSO::PermissionSet	engine
+AWS::SageMaker::CodeRepository	engine
 AWS::SageMaker::Domain	engine
 AWS::SageMaker::Endpoint	engine
 AWS::SageMaker::EndpointConfig	engine
 AWS::SageMaker::Model	engine
+AWS::SageMaker::ModelPackageGroup	engine
+AWS::SageMaker::NotebookInstance	engine
+AWS::SageMaker::NotebookInstanceLifecycleConfig	engine
 AWS::SageMaker::UserProfile	engine
 AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Moving groups can keep the name.
 AWS::Scheduler::ScheduleGroup	provisioner

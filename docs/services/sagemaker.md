@@ -231,8 +231,12 @@ A stack creates, updates and deletes
 [`AWS::SageMaker::Model`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-model.html),
 [`EndpointConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpointconfig.html),
 [`Endpoint`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpoint.html),
-[`Domain`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-domain.html) and
-[`UserProfile`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-userprofile.html).
+[`Domain`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-domain.html),
+[`UserProfile`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-userprofile.html),
+[`NotebookInstance`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-notebookinstance.html),
+[`NotebookInstanceLifecycleConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-notebookinstancelifecycleconfig.html),
+[`CodeRepository`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-coderepository.html) and
+[`ModelPackageGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-modelpackagegroup.html).
 
 - The stack waits until an endpoint is `InService`. One whose container does not start fails the stack with the
   endpoint's `FailureReason`, and a failed update starts the former configuration again.
@@ -247,6 +251,11 @@ A stack creates, updates and deletes
 - The roles in the settings of a domain or user profile need `iam:PassRole` for `sagemaker.amazonaws.com`.
 - A domain has no file system, security groups or IAM Identity Center application of its own, so `Url`,
   `HomeEfsFileSystemId` and the like have no value. One that still has user profiles is not deleted.
+- `Ref` returns the ARN of the last four types. An update keeps a setting that the template drops, except for
+  `ModelPackageGroupPolicy`, whose policy it deletes, and a failed one puts the former settings back.
+- An update of a notebook instance that runs stops it, changes it and starts it again, and a deletion stops it first.
+  With IAM enforcement on, that takes `sagemaker:StopNotebookInstance` and, for an update,
+  `sagemaker:StartNotebookInstance`, along with what the direct calls need.
 
 ## Examples
 

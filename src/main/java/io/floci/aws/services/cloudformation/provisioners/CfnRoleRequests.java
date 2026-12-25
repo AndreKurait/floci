@@ -201,6 +201,7 @@ final class CfnRoleRequests {
                     "DefaultSpaceSettings", "DomainSettings")),
             entry("AWS::SageMaker::EndpointConfig", same("sagemaker:CreateEndpointConfig", "ExecutionRoleArn")),
             entry("AWS::SageMaker::Model", same("sagemaker:CreateModel", "ExecutionRoleArn")),
+            entry("AWS::SageMaker::NotebookInstance", same("sagemaker:CreateNotebookInstance", "RoleArn")),
             entry("AWS::SageMaker::UserProfile", same("sagemaker:CreateUserProfile", "UserSettings")),
             entry("AWS::Scheduler::Schedule", same("scheduler:CreateSchedule", "Target")),
             entry("AWS::ServiceCatalog::LaunchRoleConstraint", new Roles(List.of("RoleArn", "LocalRoleName"),

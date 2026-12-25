@@ -569,10 +569,14 @@ AWS::SSO::Assignment	SsoAssignmentCfnProvisioner
 AWS::SSO::Instance	SsoInstanceCfnProvisioner
 AWS::SSO::InstanceAccessControlAttributeConfiguration	SsoApplicationCfnProvisioner
 AWS::SSO::PermissionSet	SsoPermissionSetCfnProvisioner
+AWS::SageMaker::CodeRepository	SageMakerNamedResourceCfnProvisioner
 AWS::SageMaker::Domain	SageMakerDomainCfnProvisioner
 AWS::SageMaker::Endpoint	SageMakerCfnProvisioner
 AWS::SageMaker::EndpointConfig	SageMakerCfnProvisioner
 AWS::SageMaker::Model	SageMakerCfnProvisioner
+AWS::SageMaker::ModelPackageGroup	SageMakerNamedResourceCfnProvisioner
+AWS::SageMaker::NotebookInstance	SageMakerNamedResourceCfnProvisioner
+AWS::SageMaker::NotebookInstanceLifecycleConfig	SageMakerNamedResourceCfnProvisioner
 AWS::SageMaker::UserProfile	SageMakerDomainCfnProvisioner
 AWS::Scheduler::Schedule	SchedulerScheduleCfnProvisioner
 AWS::Scheduler::ScheduleGroup	SchedulerScheduleGroupCfnProvisioner

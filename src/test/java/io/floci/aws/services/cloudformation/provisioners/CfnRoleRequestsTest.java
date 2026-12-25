@@ -185,6 +185,7 @@ class CfnRoleRequestsTest {
             AWS::SageMaker::Domain | {"DefaultUserSettings":{"ExecutionRole":"@a"},"DefaultSpaceSettings":{"ExecutionRole":"@b"},"DomainSettings":{"RStudioServerProDomainSettings":{"DomainExecutionRoleArn":"@c"}}} | a>sagemaker b>sagemaker c>sagemaker
             AWS::SageMaker::EndpointConfig | {"ExecutionRoleArn":"@a"} | a>sagemaker
             AWS::SageMaker::Model | {"ExecutionRoleArn":"@a"} | a>sagemaker
+            AWS::SageMaker::NotebookInstance | {"RoleArn":"@a"} | a>sagemaker
             AWS::SageMaker::UserProfile | {"UserSettings":{"ExecutionRole":"@a"}} | a>sagemaker
             AWS::Scheduler::Schedule | {"Target":{"RoleArn":"@a"}} | a>scheduler
             AWS::ServiceCatalog::LaunchRoleConstraint | {"RoleArn":"@a"} | a>servicecatalog

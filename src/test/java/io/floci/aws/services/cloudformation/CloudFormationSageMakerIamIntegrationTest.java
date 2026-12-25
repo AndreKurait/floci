@@ -1,7 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.sagemaker.SageMakerDomainService;
+import io.floci.aws.services.sagemaker.SageMakerModelPackageGroupService;
+import io.floci.aws.services.sagemaker.SageMakerNotebookService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -9,6 +12,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
@@ -17,8 +21,9 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** A stack changes a SageMaker domain only for a caller who may update that domain and pass it its roles. */
+/** A stack makes, changes and deletes SageMaker resources only for a caller who may do so and pass their roles. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcementFixture {
@@ -28,6 +33,10 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
 
     @Inject
     SageMakerDomainService studio;
+    @Inject
+    SageMakerNotebookService notebooks;
+    @Inject
+    SageMakerModelPackageGroupService groups;
     @Inject
     ObjectMapper mapper;
 
@@ -98,6 +107,52 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
         deleteStack(root);
     }
 
+    @Test
+    void aNotebookThatRunsIsChangedAndDeletedOnlyByWhoMayStopAndStartIt() {
+        String role = role("notebook");
+        String passes = statement("Allow", "iam:PassRole", role);
+        assertCreateRefused(caller(STACKS_ONLY, allow("sagemaker:*")), notebook(role, "ml.t3.medium"),
+                "iam:PassRole", role);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("sagemaker:CreateNotebookInstance"), passes),
+                notebook(role, "ml.t3.medium"), "CREATE_COMPLETE");
+
+        String update = "sagemaker:UpdateNotebookInstance";
+        String stop = "sagemaker:StopNotebookInstance";
+        String start = "sagemaker:StartNotebookInstance";
+        String larger = notebook(role, "ml.t3.large");
+        assertNotebookKept(caller(STACKS_ONLY, passes, allow(stop, start)), larger, update);
+        assertNotebookKept(caller(STACKS_ONLY, passes, allow(update, start)), larger, stop);
+        assertNotebookKept(caller(STACKS_ONLY, passes, allow(update, stop)), larger, start);
+        deploy("UpdateStack", caller(STACKS_ONLY, passes, allow(update, stop, start)), larger, "UPDATE_COMPLETE");
+        assertNotebook("ml.t3.large");
+
+        cfn("DeleteStack", caller(STACKS_ONLY, allow("sagemaker:DeleteNotebookInstance"))).when().post("/").then()
+                .statusCode(200);
+        assertEquals("DELETE_FAILED", terminal());
+        assertNotebook("ml.t3.large");
+        deleteStack(caller(STACKS_ONLY, allow("sagemaker:DeleteNotebookInstance", stop)));
+    }
+
+    @Test
+    void aModelPackageGroupsPolicyIsWrittenAndTakenAwayOnlyByWhoMayDoThat() {
+        String create = "sagemaker:CreateModelPackageGroup";
+        String put = "sagemaker:PutModelPackageGroupPolicy";
+        String take = "sagemaker:DeleteModelPackageGroupPolicy";
+        String delete = "sagemaker:DeleteModelPackageGroup";
+        assertCreateRefused(caller(STACKS_ONLY, allow(create, delete)), group("one"), put, "");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow(create, put)), group("one"), "CREATE_COMPLETE");
+
+        assertGroupKept(caller(STACKS_ONLY, allow(create, take)), group("two"), put);
+        // Taking the policy away is allowed to one who may do either.
+        assertGroupKept(caller(STACKS_ONLY, allow(create, delete)), group(null), put);
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(take));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(take)), group(null), "UPDATE_COMPLETE");
+        assertThat(assertThrows(AwsException.class, this::groupPolicy).getMessage(), containsString("Policy"));
+        deleteStack(caller(STACKS_ONLY, allow(delete)));
+    }
+
     private String role(String name) {
         return EnforcementFixtures.createRole(cleanup, port(), account, "/", name + "-" + suffix, TRUST_SAGEMAKER,
                 NOTHING);
@@ -119,6 +174,48 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
         assertEquals("ENABLED", RequestScopes.callAs(account, REGION, () -> studio.describeDomain(
                 mapper.createObjectNode().put("DomainId", domainId()), REGION))
                 .path("DomainSettings").path("DockerSettings").path("EnableDockerAccess").asString());
+    }
+
+    private void assertNotebookKept(Map<String, String> caller, String template, String action) {
+        deploy("UpdateStack", caller, template, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action));
+        assertNotebook("ml.t3.medium");
+    }
+
+    private void assertNotebook(String instanceType) {
+        JsonNode notebook = RequestScopes.callAs(account, REGION, () -> notebooks.describeNotebookInstance(
+                mapper.createObjectNode().put("NotebookInstanceName", "notebook-" + suffix), REGION));
+        assertEquals(instanceType, notebook.path("InstanceType").asString());
+        assertEquals("InService", notebook.path("NotebookInstanceStatus").asString());
+    }
+
+    private void assertGroupKept(Map<String, String> caller, String template, String action) {
+        deploy("UpdateStack", caller, template, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action));
+        assertThat(groupPolicy(), containsString("\"one\""));
+    }
+
+    private String groupPolicy() {
+        return RequestScopes.callAs(account, REGION, () -> groups.getPolicy(mapper.createObjectNode()
+                .put("ModelPackageGroupName", "models-" + suffix), REGION)).path("ResourcePolicy").asString();
+    }
+
+    private String notebook(String role, String instanceType) {
+        return resource("AWS::SageMaker::NotebookInstance", """
+                "NotebookInstanceName": "notebook-%s", "RoleArn": "%s", "InstanceType": "%s\""""
+                .formatted(suffix, role, instanceType));
+    }
+
+    /** A group whose policy has one statement of that ID, or a group without a policy. */
+    private String group(String sid) {
+        String policy = sid == null ? "" : """
+                , "ModelPackageGroupPolicy": {"Version": "2012-10-17", "Statement": [{"Sid": "%s", "Effect": "Allow",
+                  "Principal": {"AWS": "%s"}, "Action": "sagemaker:DescribeModelPackageGroup", "Resource": "*"}]}"""
+                .formatted(sid, account);
+        return resource("AWS::SageMaker::ModelPackageGroup", "\"ModelPackageGroupName\": \"models-" + suffix + "\""
+                + policy);
     }
 
     private String model(boolean isolated) {

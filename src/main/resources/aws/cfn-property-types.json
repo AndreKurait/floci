@@ -299,10 +299,14 @@
     "AWS::SSO::Application": "AWS::SSO::Application",
     "AWS::SSO::ApplicationAssignment": "AWS::SSO::ApplicationAssignment",
     "AWS::SSO::InstanceAccessControlAttributeConfiguration": "AWS::SSO::InstanceAccessControlAttributeConfiguration",
+    "AWS::SageMaker::CodeRepository": "AWS::SageMaker::CodeRepository",
     "AWS::SageMaker::Domain": "AWS::SageMaker::Domain",
     "AWS::SageMaker::Endpoint": "AWS::SageMaker::Endpoint",
     "AWS::SageMaker::EndpointConfig": "AWS::SageMaker::EndpointConfig",
     "AWS::SageMaker::Model": "AWS::SageMaker::Model",
+    "AWS::SageMaker::ModelPackageGroup": "AWS::SageMaker::ModelPackageGroup",
+    "AWS::SageMaker::NotebookInstance": "AWS::SageMaker::NotebookInstance",
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig": "AWS::SageMaker::NotebookInstanceLifecycleConfig",
     "AWS::SageMaker::UserProfile": "AWS::SageMaker::UserProfile",
     "AWS::SecurityHub::ConfigurationPolicy": "AWS::SecurityHub::ConfigurationPolicy",
     "AWS::SecurityHub::DelegatedAdmin": "AWS::SecurityHub::DelegatedAdmin",
@@ -31249,6 +31253,54 @@
       "member": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeValueSource",
       "maxItems": 1
     },
+    "AWS::SageMaker::CodeRepository": {
+      "type": "structure",
+      "members": {
+        "GitConfig": "AWS::SageMaker::CodeRepository/GitConfig",
+        "CodeRepositoryName": "AWS::SageMaker::CodeRepository.CodeRepositoryName",
+        "CodeRepositoryArn": "AWS::SageMaker::CodeRepository.CodeRepositoryArn",
+        "Tags": "AWS::SageMaker::CodeRepository.Tags"
+      },
+      "required": [
+        "GitConfig"
+      ]
+    },
+    "AWS::SageMaker::CodeRepository.CodeRepositoryArn": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::SageMaker::CodeRepository.CodeRepositoryName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::CodeRepository.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::CodeRepository/Tag",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::CodeRepository/GitConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "String",
+        "RepositoryUrl": "String",
+        "Branch": "String"
+      },
+      "required": [
+        "RepositoryUrl"
+      ]
+    },
+    "AWS::SageMaker::CodeRepository/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
     "AWS::SageMaker::Domain": {
       "type": "structure",
       "members": {
@@ -32725,6 +32777,182 @@
       "type": "list",
       "member": "String",
       "uniqueItems": false
+    },
+    "AWS::SageMaker::ModelPackageGroup": {
+      "type": "structure",
+      "members": {
+        "Tags": "AWS::SageMaker::ModelPackageGroup.Tags",
+        "ModelPackageGroupArn": "AWS::SageMaker::ModelPackageGroup/ModelPackageGroupArn",
+        "ModelPackageGroupName": "AWS::SageMaker::ModelPackageGroup/ModelPackageGroupName",
+        "ModelPackageGroupDescription": "AWS::SageMaker::ModelPackageGroup/ModelPackageGroupDescription",
+        "ModelPackageGroupPolicy": "Json",
+        "CreationTime": "String",
+        "ModelPackageGroupStatus": "String"
+      },
+      "required": [
+        "ModelPackageGroupName"
+      ]
+    },
+    "AWS::SageMaker::ModelPackageGroup.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::ModelPackageGroup/Tag",
+      "maxItems": 50
+    },
+    "AWS::SageMaker::ModelPackageGroup/ModelPackageGroupArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "arn:.*"
+    },
+    "AWS::SageMaker::ModelPackageGroup/ModelPackageGroupDescription": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"
+    },
+    "AWS::SageMaker::ModelPackageGroup/ModelPackageGroupName": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9])*$"
+    },
+    "AWS::SageMaker::ModelPackageGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SageMaker::ModelPackageGroup/Tag.Key",
+        "Value": "AWS::SageMaker::ModelPackageGroup/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SageMaker::ModelPackageGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::SageMaker::ModelPackageGroup/Tag.Value": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::SageMaker::NotebookInstance": {
+      "type": "structure",
+      "members": {
+        "AcceleratorTypes": "AWS::SageMaker::NotebookInstance.AcceleratorTypes",
+        "AdditionalCodeRepositories": "AWS::SageMaker::NotebookInstance.AdditionalCodeRepositories",
+        "DefaultCodeRepository": "String",
+        "DirectInternetAccess": "String",
+        "InstanceMetadataServiceConfiguration": "AWS::SageMaker::NotebookInstance/InstanceMetadataServiceConfiguration",
+        "InstanceType": "String",
+        "KmsKeyId": "String",
+        "LifecycleConfigName": "String",
+        "NotebookInstanceArn": "String",
+        "NotebookInstanceName": "AWS::SageMaker::NotebookInstance.NotebookInstanceName",
+        "PlatformIdentifier": "String",
+        "RoleArn": "String",
+        "RootAccess": "String",
+        "SubnetId": "String",
+        "SecurityGroupIds": "AWS::SageMaker::NotebookInstance.SecurityGroupIds",
+        "Tags": "AWS::SageMaker::NotebookInstance.Tags",
+        "VolumeSizeInGB": "Integer"
+      },
+      "required": [
+        "InstanceType",
+        "RoleArn"
+      ]
+    },
+    "AWS::SageMaker::NotebookInstance.AcceleratorTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::NotebookInstance.AdditionalCodeRepositories": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::NotebookInstance.NotebookInstanceName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::NotebookInstance.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::NotebookInstance.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::NotebookInstance/Tag",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::NotebookInstance/InstanceMetadataServiceConfiguration": {
+      "type": "structure",
+      "members": {
+        "MinimumInstanceMetadataServiceVersion": "String"
+      },
+      "required": [
+        "MinimumInstanceMetadataServiceVersion"
+      ]
+    },
+    "AWS::SageMaker::NotebookInstance/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig": {
+      "type": "structure",
+      "members": {
+        "OnStart": "AWS::SageMaker::NotebookInstanceLifecycleConfig.OnStart",
+        "NotebookInstanceLifecycleConfigArn": "String",
+        "NotebookInstanceLifecycleConfigName": "AWS::SageMaker::NotebookInstanceLifecycleConfig.NotebookInstanceLifecycleConfigName",
+        "OnCreate": "AWS::SageMaker::NotebookInstanceLifecycleConfig.OnCreate",
+        "Tags": "AWS::SageMaker::NotebookInstanceLifecycleConfig.Tags"
+      }
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig.NotebookInstanceLifecycleConfigName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig.OnCreate": {
+      "type": "list",
+      "member": "AWS::SageMaker::NotebookInstanceLifecycleConfig/NotebookInstanceLifecycleHook",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig.OnStart": {
+      "type": "list",
+      "member": "AWS::SageMaker::NotebookInstanceLifecycleConfig/NotebookInstanceLifecycleHook",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::NotebookInstanceLifecycleConfig/Tag",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig/NotebookInstanceLifecycleHook": {
+      "type": "structure",
+      "members": {
+        "Content": "String"
+      }
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
     },
     "AWS::SageMaker::UserProfile": {
       "type": "structure",

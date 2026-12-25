@@ -2572,6 +2572,11 @@
     "InstanceArn",
     "Name"
   ],
+  "AWS::SageMaker::CodeRepository": [
+    "CodeRepositoryName",
+    "GitConfig/Branch",
+    "GitConfig/RepositoryUrl"
+  ],
   "AWS::SageMaker::Domain": [
     "AuthMode",
     "DomainName",
@@ -2602,6 +2607,21 @@
     "ModelName",
     "PrimaryContainer",
     "VpcConfig"
+  ],
+  "AWS::SageMaker::ModelPackageGroup": [
+    "ModelPackageGroupDescription",
+    "ModelPackageGroupName"
+  ],
+  "AWS::SageMaker::NotebookInstance": [
+    "DirectInternetAccess",
+    "KmsKeyId",
+    "NotebookInstanceName",
+    "PlatformIdentifier",
+    "SecurityGroupIds",
+    "SubnetId"
+  ],
+  "AWS::SageMaker::NotebookInstanceLifecycleConfig": [
+    "NotebookInstanceLifecycleConfigName"
   ],
   "AWS::SageMaker::UserProfile": [
     "DomainId",

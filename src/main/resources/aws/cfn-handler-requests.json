@@ -35694,6 +35694,59 @@
         ]
       }
     },
+    "AWS::SageMaker::CodeRepository": {
+      "identifier": [
+        "CodeRepositoryArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sagemaker:CreateCodeRepository",
+            "call": "sagemaker:CreateCodeRepository",
+            "members": {
+              "CodeRepositoryName": "CodeRepositoryName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sagemaker:UpdateCodeRepository",
+            "call": "sagemaker:UpdateCodeRepository",
+            "members": {
+              "CodeRepositoryName": "CodeRepositoryArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sagemaker:DeleteCodeRepository",
+            "call": "sagemaker:DeleteCodeRepository",
+            "members": {
+              "CodeRepositoryName": "CodeRepositoryArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sagemaker:AddTags",
+            "call": "sagemaker:AddTags",
+            "members": {
+              "ResourceArn": "CodeRepositoryArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sagemaker:DeleteTags",
+            "call": "sagemaker:DeleteTags",
+            "members": {
+              "ResourceArn": "CodeRepositoryArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::SageMaker::Domain": {
       "identifier": [
         "DomainId"
@@ -36007,6 +36060,243 @@
             "call": "sagemaker:DeleteTags",
             "members": {
               "ResourceArn": "ModelArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SageMaker::ModelPackageGroup": {
+      "identifier": [
+        "ModelPackageGroupArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sagemaker:CreateModelPackageGroup",
+            "call": "sagemaker:CreateModelPackageGroup",
+            "members": {
+              "ModelPackageGroupName": "ModelPackageGroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sagemaker:DeleteModelPackageGroupPolicy",
+            "call": "sagemaker:DeleteModelPackageGroupPolicy",
+            "members": {
+              "ModelPackageGroupName": "ModelPackageGroupArn"
+            }
+          },
+          {
+            "action": "sagemaker:PutModelPackageGroupPolicy",
+            "call": "sagemaker:PutModelPackageGroupPolicy",
+            "members": {
+              "ModelPackageGroupName": "ModelPackageGroupArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sagemaker:DeleteModelPackageGroup",
+            "call": "sagemaker:DeleteModelPackageGroup",
+            "members": {
+              "ModelPackageGroupName": "ModelPackageGroupArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sagemaker:AddTags",
+            "call": "sagemaker:AddTags",
+            "members": {
+              "ResourceArn": "ModelPackageGroupArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sagemaker:DeleteTags",
+            "call": "sagemaker:DeleteTags",
+            "members": {
+              "ResourceArn": "ModelPackageGroupArn"
+            }
+          }
+        ]
+      },
+      "takes": {
+        "sagemaker:DeleteModelPackageGroupPolicy": [
+          "ModelPackageGroupName"
+        ]
+      },
+      "drops": {
+        "sagemaker:DeleteModelPackageGroupPolicy": [
+          "ModelPackageGroupPolicy"
+        ]
+      },
+      "writes": {
+        "sagemaker:PutModelPackageGroupPolicy": [
+          "ModelPackageGroupName",
+          "ModelPackageGroupPolicy"
+        ]
+      },
+      "creating": {
+        "ModelPackageGroupPolicy": [
+          {
+            "action": "sagemaker:PutModelPackageGroupPolicy",
+            "call": "sagemaker:PutModelPackageGroupPolicy",
+            "members": {
+              "ModelPackageGroupName": "ModelPackageGroupName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SageMaker::NotebookInstance": {
+      "identifier": [
+        "NotebookInstanceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sagemaker:CreateNotebookInstance",
+            "call": "sagemaker:CreateNotebookInstance",
+            "members": {
+              "NotebookInstanceName": "NotebookInstanceName"
+            },
+            "conditions": {
+              "DirectInternetAccess": "DirectInternetAccess",
+              "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "InstanceMetadataServiceConfiguration/MinimumInstanceMetadataServiceVersion",
+              "InstanceType": "InstanceType",
+              "KmsKeyId": "KmsKeyId",
+              "LifecycleConfigName": "LifecycleConfigName",
+              "RootAccess": "RootAccess",
+              "SecurityGroupIds[]": "SecurityGroupIds",
+              "SubnetId": "SubnetId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sagemaker:StartNotebookInstance",
+            "call": "sagemaker:StartNotebookInstance",
+            "members": {
+              "NotebookInstanceName": "NotebookInstanceArn"
+            }
+          },
+          {
+            "action": "sagemaker:StopNotebookInstance",
+            "call": "sagemaker:StopNotebookInstance",
+            "members": {
+              "NotebookInstanceName": "NotebookInstanceArn"
+            }
+          },
+          {
+            "action": "sagemaker:UpdateNotebookInstance",
+            "call": "sagemaker:UpdateNotebookInstance",
+            "members": {
+              "NotebookInstanceName": "NotebookInstanceArn"
+            },
+            "changed": {
+              "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "InstanceMetadataServiceConfiguration/MinimumInstanceMetadataServiceVersion",
+              "InstanceType": "InstanceType",
+              "LifecycleConfigName": "LifecycleConfigName",
+              "RootAccess": "RootAccess"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sagemaker:DeleteNotebookInstance",
+            "call": "sagemaker:DeleteNotebookInstance",
+            "members": {
+              "NotebookInstanceName": "NotebookInstanceArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sagemaker:AddTags",
+            "call": "sagemaker:AddTags",
+            "members": {
+              "ResourceArn": "NotebookInstanceArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sagemaker:DeleteTags",
+            "call": "sagemaker:DeleteTags",
+            "members": {
+              "ResourceArn": "NotebookInstanceArn"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "sagemaker:UpdateNotebookInstance": [
+          "AdditionalCodeRepositories",
+          "DefaultCodeRepository",
+          "InstanceMetadataServiceConfiguration",
+          "InstanceType",
+          "LifecycleConfigName",
+          "NotebookInstanceName",
+          "PlatformIdentifier",
+          "RoleArn",
+          "RootAccess",
+          "VolumeSizeInGB"
+        ]
+      }
+    },
+    "AWS::SageMaker::NotebookInstanceLifecycleConfig": {
+      "identifier": [
+        "NotebookInstanceLifecycleConfigArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sagemaker:CreateNotebookInstanceLifecycleConfig",
+            "call": "sagemaker:CreateNotebookInstanceLifecycleConfig",
+            "members": {
+              "NotebookInstanceLifecycleConfigName": "NotebookInstanceLifecycleConfigName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sagemaker:UpdateNotebookInstanceLifecycleConfig",
+            "call": "sagemaker:UpdateNotebookInstanceLifecycleConfig",
+            "members": {
+              "NotebookInstanceLifecycleConfigName": "NotebookInstanceLifecycleConfigArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sagemaker:DeleteNotebookInstanceLifecycleConfig",
+            "call": "sagemaker:DeleteNotebookInstanceLifecycleConfig",
+            "members": {
+              "NotebookInstanceLifecycleConfigName": "NotebookInstanceLifecycleConfigArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sagemaker:AddTags",
+            "call": "sagemaker:AddTags",
+            "members": {
+              "ResourceArn": "NotebookInstanceLifecycleConfigArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sagemaker:DeleteTags",
+            "call": "sagemaker:DeleteTags",
+            "members": {
+              "ResourceArn": "NotebookInstanceLifecycleConfigArn"
             }
           }
         ]

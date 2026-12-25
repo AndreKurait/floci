@@ -104,6 +104,8 @@ RestApi	ba	apigateway-apis.disableExecuteApiEndpoint	open: no AWS page says what
 RestApi	ba	apigateway-apis.endpointAccessMode	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.securityPolicy	open: no AWS page says what dropping it does
 Role	ba	iam-roles.description	UpdateRole can empty a description, not remove it
+SageMakerCodeRepository	ba	sagemaker-code-repositories.gitConfig.SecretArn	UpdateCodeRepository gives a repository another secret, but can't take it away
+SageMakerNotebookLifecycleConfig	ba	sagemaker-notebook-lifecycle-configs.onStart[].Content	UpdateNotebookInstanceLifecycleConfig leaves a script it is not given
 Secret	both	secretsmanager-secrets.versions	the previous version stays
 SecurityGroup	ba	ec2-security-group	AWS gives a group no default egress rule after its rules are removed
 Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list

@@ -924,6 +924,10 @@ public class CloudControlService {
             case "AWS::ElasticLoadBalancingV2::TrustStoreRevocation" -> "RevocationId";
             case "AWS::ElasticLoadBalancingV2::TrustStore" -> "TrustStoreArn";
             case "AWS::Backup::RestoreTestingPlan" -> "RestoreTestingPlanName";
+            case "AWS::SageMaker::CodeRepository" -> "CodeRepositoryArn";
+            case "AWS::SageMaker::ModelPackageGroup" -> "ModelPackageGroupArn";
+            case "AWS::SageMaker::NotebookInstance" -> "NotebookInstanceArn";
+            case "AWS::SageMaker::NotebookInstanceLifecycleConfig" -> "NotebookInstanceLifecycleConfigArn";
             default -> "Id";
         };
     }

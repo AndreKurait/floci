@@ -569,10 +569,14 @@ AWS::SSO::Assignment	none:no property is updated in place
 AWS::SSO::Instance	replay
 AWS::SSO::InstanceAccessControlAttributeConfiguration	own
 AWS::SSO::PermissionSet	own
+AWS::SageMaker::CodeRepository	own
 AWS::SageMaker::Domain	own
 AWS::SageMaker::Endpoint	own
 AWS::SageMaker::EndpointConfig	own
 AWS::SageMaker::Model	own
+AWS::SageMaker::ModelPackageGroup	own
+AWS::SageMaker::NotebookInstance	own
+AWS::SageMaker::NotebookInstanceLifecycleConfig	own
 AWS::SageMaker::UserProfile	own
 AWS::Scheduler::Schedule	own
 AWS::Scheduler::ScheduleGroup	own
