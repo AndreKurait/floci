@@ -209,11 +209,16 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     /**
      * The counters of each volume that has a loop device, by the volume's ID. None before this process has given a volume
      * one.
+     *
+     * @throws IllegalStateException if they cannot be read, so that a busy volume does not pass for an idle one
      */
     public Map<String, IoCounters> ioCounters() {
-        String helperId = isAvailable() ? presentHelper() : null;
-        if (helperId == null) {
+        if (!hasHadHelper()) {
             return Map.of();
+        }
+        String helperId = isAvailable() ? ensureHelperContainer() : null;
+        if (helperId == null) {
+            throw new IllegalStateException("The volumes' I/O counters could not be read: no helper container");
         }
         ContainerExec.Result result = execInContainer(helperId, new String[]{"sh", "-c", IO_COUNTERS_SCRIPT},
                 DEFAULT_TIMEOUT_SECONDS);
@@ -1405,9 +1410,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         return false;
     }
 
-    /** The helper container if this process has had one: without it no volume has a loop device of this process. */
-    private synchronized String presentHelper() {
-        return checkedHelperId == null ? null : ensureHelperContainer();
+    /** Whether this process has had a helper container: without one no volume has a loop device of this process. */
+    private synchronized boolean hasHadHelper() {
+        return checkedHelperId != null;
     }
 
     private synchronized String ensureHelperContainer() {
