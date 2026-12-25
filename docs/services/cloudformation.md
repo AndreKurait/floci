@@ -771,7 +771,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   `MutualTlsAuthentication` an action of their own, `apigateway:UpdateRestApiPolicy` and
   `apigateway:AddCertificateToDomain`. A stage made with an `AccessLogSetting` also needs `apigateway:PATCH` on the
   stage, as `UpdateStage` sets it and `CreateStage` does not take it. Each request is checked with the
-  [keys](api-gateway.md#iam-enforcement-of-management-calls) of what the template gives it.
+  [keys](api-gateway.md#iam-enforcement-of-management-calls) of what the template gives it, and an API with a `Body` or
+  `BodyS3Location` with those of the methods, routes and authorizers its definition makes: when it is created, and when
+  an update imports another definition. AWS does not say whether the definition of a new REST API is in the request that
+  makes it or in one after that, so a policy refuses it only where it refuses both, `apigateway:POST` and
+  `apigateway:PUT` with such a definition.
 - Attaching an `AWS::Organizations::Policy` to a target and detaching it from one need `organizations:AttachPolicy` and
   `organizations:DetachPolicy` on the policy and on that target, and its `Content` needs `organizations:UpdatePolicy`. An
   `AWS::Organizations::Account` that the template puts elsewhere than at the root needs `organizations:MoveAccount`

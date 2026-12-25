@@ -1363,11 +1363,11 @@ A create that leaves `disableExecuteApiEndpoint` out holds the key as `false`: [
 import an API, the `DisableExecuteApiEndpoint` condition key is always
 populated"](https://docs.aws.amazon.com/apigateway/latest/developerguide/security_iam_id-based-policy-examples.html).
 A `PutMethod` or `CreateRoute` without an `authorizationType` holds `RouteAuthorizationType` as `NONE`, so the policy
-of the same page refuses a route that has no authorization. A stack's API is checked the same way, but for one with an
-OpenAPI definition, which may say what the template's properties do not. An update that takes the `AuthorizationType` of
-a method or a route away, or leaves it blank, holds the key as `NONE` too, and one that leaves it as it is may be made
-whatever type it is. A route whose template has no type is given `NONE` by an update, so one that was given another
-outside the stack is checked with that.
+of the same page refuses a route that has no authorization. A stack's API is checked the same way, and one with an
+OpenAPI definition with what that makes too. An update that takes the `AuthorizationType` of a method or a route away,
+or leaves it blank, holds the key as `NONE` too, and one that leaves it as it is may be made whatever type it is. A
+route whose template has no type is given `NONE` by an update, so one that was given another outside the stack is
+checked with that.
 
 An import or a reimport is checked with what its OpenAPI definition makes. The keys the
 [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html)

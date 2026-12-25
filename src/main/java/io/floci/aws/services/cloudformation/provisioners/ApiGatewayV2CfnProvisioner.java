@@ -13,9 +13,11 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.apigatewayv2.model.VpcLink;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -66,6 +68,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String DEPLOYMENT = "AWS::ApiGatewayV2::Deployment";
     private static final String VPC_LINK = "AWS::ApiGatewayV2::VpcLink";
     private static final String DEFAULT_ROUTE = "$default";
+    private static final Needed IMPORT = CfnHandlerAccess.request("apigateway:PUT", "apigateway:ImportApi");
+    private static final Needed REIMPORT = CfnHandlerAccess.request("apigateway:PUT", "apigateway:ReimportApi");
 
     private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
     private static final String API_SNAPSHOT = CfnRollback.API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR;
@@ -412,6 +416,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && !req.get("protocolType").equals(
                 apiGatewayV2Service.getApi(region, ctx.priorPhysicalId()).getProtocolType())) {
             ctx.requireCreate(r, props);
+            requireImport(r, body, req, null, ctx);
             replaceApi(r, body, routePrefix, ctx, req);
             return;
         }
@@ -422,6 +427,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         // every child it still has, or left marked for the stack's rollback when that delete fails.
         if (ctx.isUpdate()) {
             String apiId = ctx.priorPhysicalId();
+            requireImport(r, body, req, apiId, ctx);
             rememberApi(r, region, apiId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackApiUpdate(r), () -> {
                 setApiAttributes(r, apiGatewayV2Service.updateApi(region, apiId, req), ctx);
@@ -430,12 +436,34 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         ctx.requireCreate(r, props);
+        requireImport(r, body, req, null, ctx);
         Api api = apiGatewayV2Service.createApi(region, req);
         setApiAttributes(r, api, ctx);
         CfnRollback.guarded(r, ctx, true,
                 () -> deleteApi(region, api.getApiId()),
                 () -> { },
                 () -> reconcileBodyRoutes(r, region, api.getApiId(), body, routePrefix));
+    }
+
+    /**
+     * Requires what importing {@code body}, null for none, into the API {@code apiId}, or into a new one where that is
+     * null, needs by what it makes. A template that disables the default endpoint beside a definition that says nothing
+     * of it is taken to have it do so: AWS does not say what the stack's request holds then.
+     */
+    private void requireImport(StackResource resource, JsonNode body, Map<String, Object> request, String apiId,
+                               ProvisionContext ctx) {
+        ObjectNode imported = null;
+        if (body instanceof ObjectNode document) {
+            ObjectNode definition = document.deepCopy();
+            if (Boolean.TRUE.equals(request.get("disableExecuteApiEndpoint"))) {
+                definition.putArray("servers").addObject().put("url", "/")
+                        .putObject(ApiGatewayV2OpenApiImporter.EXT_ENDPOINT_CONFIGURATION)
+                        .put("disableExecuteApiEndpoint", true);
+            }
+            imported = objectMapper.createObjectNode().put("body", definition.toString());
+        }
+        ctx.requireImport(resource, List.of(apiId == null ? IMPORT : REIMPORT), imported,
+                apiId == null ? Map.of() : Map.of("ApiId", apiId));
     }
 
     /** The role of the integration a quick create makes and those the OpenAPI document names. */

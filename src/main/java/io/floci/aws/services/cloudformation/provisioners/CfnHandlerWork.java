@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
@@ -12,6 +13,7 @@ import io.floci.aws.services.cloudformation.CfnUpdatedValues;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -48,6 +50,8 @@ public final class CfnHandlerWork {
     static final String VALUES_ATTR = "__FlociHandlerValues";
     /** The requests the provisioner asked for in it, a JSON list. */
     static final String CALLS_ATTR = "__FlociHandlerCalls";
+    /** The digest of the definition the resource was last imported from, with how it was. */
+    private static final String DEFINITION_ATTR = "__FlociHandlerDefinition";
     private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, VALUES_ATTR,
             CALLS_ATTR);
     /** The update left the resource as it was. */
@@ -349,6 +353,28 @@ public final class CfnHandlerWork {
             handlers.requireCreate(resource.getResourceType(), applied(resource, properties, ctx),
                     ctx.engine()::resolveNode, ctx.engine().stackTagKeys(), ctx.region());
         }
+    }
+
+    /**
+     * Requires what importing a definition needs by what it makes, as one of {@code requests}. An update that changes
+     * something else imports the one the resource has again, which needs nothing.
+     *
+     * @param definition the body of the requests, or null where the template has no definition
+     * @param held       the members naming the resource it is imported into, empty for a new one
+     */
+    void requireImport(StackResource resource, List<Needed> requests, ObjectNode definition, Map<String, String> held,
+                       ProvisionContext ctx) {
+        if (definition == null) {
+            resource.getAttributes().remove(DEFINITION_ATTR);
+            return;
+        }
+        String digest = Digests.sha256Hex(definition.toString());
+        if (held.isEmpty() || !restores && !digest.equals(resource.getAttributes().get(DEFINITION_ATTR))) {
+            ObjectNode body = definition.deepCopy();
+            held.forEach(body::put);
+            handlers.requireOneOf(requests, body, ctx.region());
+        }
+        resource.getAttributes().put(DEFINITION_ATTR, digest);
     }
 
     /** {@code properties} without those that have no effect on the resource: they don't say what it is made from. */

@@ -156,6 +156,32 @@ public final class CfnHandlerAccess {
                 || "false".equals(unless) && CfnPropertyValues.isOff(value);
     }
 
+    /** A request for {@code operation}, which AWS authorizes as {@code action}, known by its body alone. */
+    public static Needed request(String action, String operation) {
+        return new Needed(action, operation, null, null, List.of(), Map.of(), ANY_TAGS);
+    }
+
+    /**
+     * Requires what one of {@code requests} with the JSON {@code body} needs, where AWS does not say which of them the
+     * handler makes.
+     *
+     * @throws AwsException {@code AccessDenied} when none is allowed
+     */
+    public void requireOneOf(List<Needed> requests, JsonNode body, String region) {
+        if (!enforces()) {
+            return;
+        }
+        Optional<String> refused = Optional.empty();
+        for (Needed request : requests) {
+            Optional<String> reason = access.neededRefusal(request, body, region);
+            if (reason.isEmpty()) {
+                return;
+            }
+            refused = refused.or(() -> reason);
+        }
+        refuse(refused);
+    }
+
     /** The keys the request of {@code need} may have beside those it is known to, {@code tags} among them. */
     private static List<String> mayHave(Need need, List<String> tags, Function<String, JsonNode> given) {
         List<String> open = new ArrayList<>(need.requestTags() ? tags : ANY_TAGS);

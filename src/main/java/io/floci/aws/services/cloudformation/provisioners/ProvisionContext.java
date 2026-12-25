@@ -7,7 +7,9 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -173,6 +175,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     void requireCreate(StackResource resource, JsonNode props) {
         if (handlerWork != null && isUpdate()) {
             handlerWork.requireCreate(resource, props, this);
+        }
+    }
+
+    /** Requires what importing {@code definition} needs by what it makes ({@link CfnHandlerWork#requireImport}). */
+    void requireImport(StackResource resource, List<Needed> requests, ObjectNode definition, Map<String, String> held) {
+        if (handlerWork != null) {
+            handlerWork.requireImport(resource, requests, definition, held, this);
         }
     }
 

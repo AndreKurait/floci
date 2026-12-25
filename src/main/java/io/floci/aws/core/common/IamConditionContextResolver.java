@@ -110,6 +110,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -1279,12 +1280,19 @@ public class IamConditionContextResolver {
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? new MultivaluedHashMap<>()
                 : ctx.getUriInfo().getQueryParameters();
         Map<String, String> labels = IamActionRegistry.pathLabels("apigateway", ctx);
-        String region = requestRegion();
-        for (ImportConditions service : importConditions) {
-            Map<String, List<String>> conditions = service.importConditions(operation, () -> bodyText(ctx), region,
-                    name -> labels.containsKey(name) ? labels.get(name) : query.getFirst(name));
-            if (!conditions.isEmpty()) {
-                return conditions;
+        return importConditions(operation, () -> bodyText(ctx), requestRegion(),
+                name -> labels.containsKey(name) ? labels.get(name) : query.getFirst(name));
+    }
+
+    /** What the definition an import holds says of what it makes, null for a request that imports none. */
+    private Map<String, List<String>> importConditions(String operation, Supplier<String> body, String region,
+                                                       UnaryOperator<String> parameter) {
+        if (importConditions != null) {
+            for (ImportConditions service : importConditions) {
+                Map<String, List<String>> conditions = service.importConditions(operation, body, region, parameter);
+                if (!conditions.isEmpty()) {
+                    return conditions;
+                }
             }
         }
         return null;
@@ -3177,8 +3185,20 @@ public class IamConditionContextResolver {
                 }
                 yield keys;
             }
-            default -> conditions;
+            default -> !"apigateway".equals(namespace) || body == null ? conditions
+                    : withAbsentConditions(sentImportConditions(action, request, region), conditions);
         };
+    }
+
+    /**
+     * What the definition an import sent as JSON holds says of what it makes. The body is the direct request's, a REST
+     * API's definition itself, with what that request's path and query string name beside it: so it has the
+     * {@code mode} or, for an HTTP API, the {@code body}, but where the definition is not known yet.
+     */
+    private Map<String, List<String>> sentImportConditions(String action, SentRequest request, String region) {
+        return !request.body().has("mode") && !request.body().has("body") ? null
+                : importConditions(action, request.body()::toString, region,
+                        name -> request.value("restapi_id".equals(name) ? "restApiId" : name));
     }
 
     /** The text {@code body} holds at {@code outer.inner}, null when it holds no scalar there. */

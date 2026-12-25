@@ -14,10 +14,12 @@ import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -96,6 +98,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String STAGE_VARIABLE_PATH = "/variables/";
     /** What a request that gives an API a resource policy needs besides its own action. */
     private static final String UPDATE_POLICY_ACTION = "apigateway:UpdateRestApiPolicy";
+    /** AWS does not say whether a stack's new API is made with its definition or gets it right afterwards. */
+    private static final Needed IMPORT = CfnHandlerAccess.request("apigateway:POST", "apigateway:ImportRestApi");
+    private static final Needed REIMPORT = CfnHandlerAccess.request("apigateway:PUT", "apigateway:PutRestApi");
     /** The key of an OpenAPI document that gives the API a resource policy. */
     private static final String POLICY_EXTENSION = "x-amazon-apigateway-policy";
     private static final String VPC_ENDPOINT_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
@@ -574,6 +579,13 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // nobody declared, set on the API outside the stack, stays.
         boolean dropsPolicy = existing != null && policy == null && ctx.previouslyDeclared("Policy");
         requirePolicyAccess(existing, ctx, props, name, policy, dropsPolicy, openApiDocument);
+        // Mode and FailOnWarnings only govern how the Body is imported; overwrite is what a stack has always done.
+        String mode = Objects.requireNonNullElse(ctx.resolveOptionalWritten(props, "Mode"), "overwrite");
+        Boolean failOnWarnings = ctx.resolveOptionalBoolean(props, "FailOnWarnings");
+        ObjectNode definition = openApiDocument instanceof ObjectNode document
+                ? document.deepCopy().put("mode", mode).without("restApiId") : null;
+        ctx.requireImport(r, existing == null ? List.of(IMPORT, REIMPORT) : List.of(REIMPORT), definition,
+                existing == null ? Map.of() : Map.of("restApiId", existing.getId()));
         // The declared Name and Description; null clears an undeclared Description.
         List<Map<String, String>> nameAndDescription = List.of(
                 replacePatchOp("/name", name), replacePatchOp("/description", description));
@@ -612,9 +624,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (endpointAccessMode != null) {
             settings.add(replacePatchOp("/endpointAccessMode", endpointAccessMode));
         }
-        // Mode and FailOnWarnings only govern how the Body is imported; overwrite is what a stack has always done.
-        String mode = ctx.resolveOptionalWritten(props, "Mode");
-        Boolean failOnWarnings = ctx.resolveOptionalBoolean(props, "FailOnWarnings");
 
         RestApi api;
         Map<String, String> currentTags = existing == null ? Map.of() : new HashMap<>(existing.getTags());
@@ -700,7 +709,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                         markPolicyApplied(r);
                     }
                     if (openApiDocument != null) {
-                        apiGatewayService.putRestApi(region, api.getId(), mode == null ? "overwrite" : mode,
+                        apiGatewayService.putRestApi(region, api.getId(), mode,
                                 openApiDocument.toString(), Boolean.TRUE.equals(failOnWarnings));
                         markDocumentApplied(r);
                         // putRestApi overwrites Name and Description from the document's info, and the
