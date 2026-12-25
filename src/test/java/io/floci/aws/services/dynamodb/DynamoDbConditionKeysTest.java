@@ -443,10 +443,12 @@ class DynamoDbConditionKeysTest {
         assertTrue(result.attributes().contains("nickname"), result.attributes().toString());
     }
 
-    @Test
-    void queryAgainstGsiResolvesGsiPartitionKeyAsLeadingKey() {
+    // An index named by a number is the one of that name.
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {"EmailGSI,\"EmailGSI\"", "1234567890,1234567890"})
+    void queryAgainstGsiResolvesGsiPartitionKeyAsLeadingKey(String indexName, String sent) {
         GlobalSecondaryIndex gsi = new GlobalSecondaryIndex();
-        gsi.setIndexName("EmailGSI");
+        gsi.setIndexName(indexName);
         gsi.setKeySchema(List.of(
                 new KeySchemaElement("GSI_PK", "HASH"),
                 new KeySchemaElement("GSI_SK", "RANGE")));
@@ -456,9 +458,9 @@ class DynamoDbConditionKeysTest {
                 "dynamodb:Query",
                 json("""
                     {"TableName":"FgacTable",
-                     "IndexName":"EmailGSI",
+                     "IndexName":%s,
                      "KeyConditionExpression":"GSI_PK = :email",
-                     "ExpressionAttributeValues":{":email":{"S":"alice@example.com"}}}"""),
+                     "ExpressionAttributeValues":{":email":{"S":"alice@example.com"}}}""".formatted(sent)),
                 table);
 
         assertEquals(List.of("alice@example.com"), result.leadingKeys());
