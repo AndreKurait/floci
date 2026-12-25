@@ -6396,6 +6396,13 @@ floci populates:
   gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
   operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
   is checked on, at the present time.
+- `ecs:capacity-provider`: the ARN of each capacity provider a request's strategy names, `capacityProviderStrategy` of
+  `RunTask`, `CreateService`, `UpdateService` and `CreateTaskSet` or `defaultCapacityProviderStrategy` of
+  `CreateCluster` and `PutClusterCapacityProviders`. A strategy gives "the [short
+  name](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CapacityProviderStrategyItem.html) of the capacity
+  provider", and the key is "the [ARN for the capacity
+  provider](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security_iam_service-with-iam.html)", so
+  `FARGATE_SPOT` is checked as `arn:aws:ecs:us-east-1:123456789012:capacity-provider/FARGATE_SPOT`.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the

@@ -2849,23 +2849,30 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
             resource = _key_resource(action, key, paths[0], formats.get(namespace, {}),
                                      operations.get(action, {}).get("resources", []), filled.get(namespace, {}), page)
             if resource is None:
-                resource = _own_type_resource(namespace, key, operations)
+                resource = _own_type_resource(namespace, key, paths[0], formats.get(namespace, {}), operations)
             if resource is not None:
                 found.setdefault(action, {})[key] = resource
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
-def _own_type_resource(namespace: str, key: str, operations: dict[str, dict]) -> dict | None:
+def _own_type_resource(namespace: str, key: str, member: str, formats: dict[str, str],
+                       operations: dict[str, dict]) -> dict | None:
     """The resource of its own namespace a key named for a type of it is the ARN of, where no member fills the type's
     variables: the type the request resources table finds, in an action of the namespace, by what a member gives
     (`find`), which its service then finds by what the key's member gives (`ecs:task-definition`, a task definition's
-    ARN of its family and revision, which a request names by its family, by `family:revision`, or by the ARN). None for
-    a key not named for such a type."""
+    ARN of its family and revision, which a request names by its family, by `family:revision`, or by the ARN), or the
+    type of one variable that the key's member, named for it too, then fills (`ecs:capacity-provider`, the
+    `capacityProvider` of each item of a strategy, which gives the name, the list's items spelled `[]` as the request
+    resources table does). None for a key not named for such a type."""
     own = key.split(":", 1)[1]
-    found = any(resource.get("type") == own and resource.get("find")
-                for action, entry in operations.items() if action.split(":", 1)[0] == namespace
-                for resource in entry.get("resources", []))
-    return {"namespace": namespace, "type": own} if found else None
+    if any(resource.get("type") == own and resource.get("find")
+           for action, entry in operations.items() if action.split(":", 1)[0] == namespace
+           for resource in entry.get("resources", [])):
+        return {"namespace": namespace, "type": own}
+    variables = _own_variables(formats.get(own, ""))
+    if len(variables) != 1 or member.split(".")[-1].lower() != own.replace("-", "").lower():
+        return None
+    return {"type": own, "fill": {variables[0]: member.replace(".*", "[]")}}
 
 
 def _placed_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],

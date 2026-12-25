@@ -2289,14 +2289,14 @@ def test_the_vendored_table_reads_the_trailing_days_without_key_usage_from_the_l
         "ReEncrypt": ["KeyId", "SourceKeyId"]}
 
 
-def arn_key_table(tmp_path, operations):
+def arn_key_table(tmp_path, operations, formats=None):
     table = tmp_path / "iam-request-resources.json"
     table.write_text(json.dumps({"arnFormats": {"svc": {
         "cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}",
         "service": "arn:${Partition}:svc:${Region}:${Account}:service/${ClusterName}/${ServiceName}",
         "task-definition": "arn:${Partition}:svc:${Region}:${Account}:task-definition/${Family}:${Revision}",
-        "template": "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"}},
-        "operations": operations}))
+        "template": "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}",
+        **(formats or {})}}, "operations": operations}))
     return table
 
 
@@ -2342,15 +2342,30 @@ def test_an_arn_key_named_for_a_type_the_table_finds_by_a_member_is_the_resource
         "svc:UpdateService": {"resources": [{**SERVICE, "made": True}]},
         "svc:RunTask": {"resources": [{"type": "task-definition", "fill": {}, "find": ["taskDefinition"]}]}}))
     members = {"svc:UpdateService": {"svc:cluster": ["cluster"], "svc:task-definition": ["taskDefinition"]},
-               "svc:CreateTemplate": {"svc:template": ["template"]}}
+               "svc:CreateTemplate": {"svc:template": ["source"]}}
     key_types = {"svc:cluster": ["ARN"], "svc:task-definition": ["ARN"], "svc:template": ["ARN"]}
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     # A task definition's ARN has a family and a revision, which one member cannot fill, and the table finds it by the
     # member RunTask gives, so UpdateService's key takes it as its service finds it by that member; a template, which
-    # the table finds by no member, is left no resource.
+    # the table finds by no member and the key's is not named for, is left no resource.
     assert r.arn_key_resources(members, key_types) == {
         "svc:UpdateService": {"svc:cluster": cluster,
                               "svc:task-definition": {"namespace": "svc", "type": "task-definition"}}}
+
+
+def test_an_arn_key_named_for_a_type_its_member_is_named_for_too_is_the_resource_of_that_name(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {"svc:RunTask": {"resources": []}}, {
+        "capacity-provider": "arn:${Partition}:svc:${Region}:${Account}:capacity-provider/${CapacityProviderName}",
+        "pool": "arn:${Partition}:svc:${Region}:${Account}:pool/${ClusterName}/${PoolName}"}))
+    member = "capacityProviderStrategy.*.capacityProvider"
+    members = {"svc:RunTask": {"svc:capacity-provider": [member], "svc:pool": ["pool"]},
+               "svc:StartTask": {"svc:capacity-provider": ["provider"]}}
+    # A pool's ARN has a cluster too, which its member does not give, and StartTask's member is not named for the type.
+    assert r.arn_key_resources(members, {"svc:capacity-provider": ["ArrayOfARN"], "svc:pool": ["ARN"]}) == {
+        "svc:RunTask": {"svc:capacity-provider": {"type": "capacity-provider",
+                                                  "fill": {"CapacityProviderName":
+                                                           "capacityProviderStrategy[].capacityProvider"}}}}
 
 
 def test_an_arn_key_whose_member_names_two_resources_or_one_read_otherwise_is_refused(monkeypatch, tmp_path):
@@ -2549,14 +2564,14 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     resources = document["arnKeyResources"]
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
-        "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn", "lambda:FunctionArn",
+        "bedrock:GuardrailIdentifier", "ecs:capacity-provider", "ecs:cluster", "ecs:namespace", "ecs:service",
+        "ecs:task", "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn", "lambda:FunctionArn",
         "s3:x-amz-server-side-encryption-aws-kms-key-id",
         "s3express:x-amz-server-side-encryption-aws-kms-key-id", "sagemaker:ModelArn",
         "secretsmanager:KmsKeyArn", "secretsmanager:SecretId", "servicediscovery:NamespaceArn",
         "servicediscovery:ServiceArn", "ses:AddonSubscriptionArn", "ses:MailManagerRuleSetArn",
         "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 82
+    assert sum(len(keys) for keys in resources.values()) == 88
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {
@@ -2591,6 +2606,15 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     assert document["members"]["ecs:CreateService"]["ecs:task-definition"] == ["taskDefinition"]
     assert document["members"]["ecs:UpdateService"]["ecs:task-definition"] == ["taskDefinition"]
     assert document["members"]["ecs:CreateTaskSet"]["ecs:task-definition"] == ["taskDefinition"]
+    # The capacity provider each item of a strategy gives the short name of.
+    assert {action: keys["ecs:capacity-provider"] for action, keys in resources.items()
+            if "ecs:capacity-provider" in keys} == {
+        f"ecs:{operation}": {"type": "capacity-provider",
+                             "fill": {"CapacityProviderName": f"{strategy}[].capacityProvider"}}
+        for strategy, operations in {
+            "capacityProviderStrategy": ("CreateService", "CreateTaskSet", "RunTask", "UpdateService"),
+            "defaultCapacityProviderStrategy": ("CreateCluster", "PutClusterCapacityProviders")}.items()
+        for operation in operations}
     assert document["members"]["s3:PutObject"].get("s3:object-lock-mode") is None
     # The job template StartJobRun's jobTemplateId gives by its ID, as the vendored reference names it.
     assert resources["emr-containers:StartJobRun"] == {"emr-containers:JobTemplateArn": {

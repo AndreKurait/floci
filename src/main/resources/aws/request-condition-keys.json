@@ -21080,7 +21080,21 @@
         "place": "^X-Amzn-Bedrock-GuardrailIdentifier"
       }
     },
+    "ecs:CreateCluster": {
+      "ecs:capacity-provider": {
+        "type": "capacity-provider",
+        "fill": {
+          "CapacityProviderName": "defaultCapacityProviderStrategy[].capacityProvider"
+        }
+      }
+    },
     "ecs:CreateService": {
+      "ecs:capacity-provider": {
+        "type": "capacity-provider",
+        "fill": {
+          "CapacityProviderName": "capacityProviderStrategy[].capacityProvider"
+        }
+      },
       "ecs:namespace": {
         "namespace": "servicediscovery",
         "type": "namespace"
@@ -21091,6 +21105,12 @@
       }
     },
     "ecs:CreateTaskSet": {
+      "ecs:capacity-provider": {
+        "type": "capacity-provider",
+        "fill": {
+          "CapacityProviderName": "capacityProviderStrategy[].capacityProvider"
+        }
+      },
       "ecs:cluster": {
         "type": "cluster",
         "fill": {
@@ -21247,7 +21267,21 @@
         }
       }
     },
+    "ecs:PutClusterCapacityProviders": {
+      "ecs:capacity-provider": {
+        "type": "capacity-provider",
+        "fill": {
+          "CapacityProviderName": "defaultCapacityProviderStrategy[].capacityProvider"
+        }
+      }
+    },
     "ecs:RunTask": {
+      "ecs:capacity-provider": {
+        "type": "capacity-provider",
+        "fill": {
+          "CapacityProviderName": "capacityProviderStrategy[].capacityProvider"
+        }
+      },
       "ecs:cluster": {
         "type": "cluster",
         "fill": {
@@ -21288,6 +21322,12 @@
       }
     },
     "ecs:UpdateService": {
+      "ecs:capacity-provider": {
+        "type": "capacity-provider",
+        "fill": {
+          "CapacityProviderName": "capacityProviderStrategy[].capacityProvider"
+        }
+      },
       "ecs:namespace": {
         "namespace": "servicediscovery",
         "type": "namespace"

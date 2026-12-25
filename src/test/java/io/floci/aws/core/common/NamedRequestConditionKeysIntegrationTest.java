@@ -579,6 +579,38 @@ class NamedRequestConditionKeysIntegrationTest {
         }
     }
 
+    /**
+     * {@code ecs:capacity-provider} holds the ARN of each capacity provider a strategy gives the name of, so a
+     * condition on the ARN of {@code FARGATE_SPOT} refuses a strategy naming it beside another, and serves one that
+     * does not.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            CreateCluster | defaultCapacityProviderStrategy | "clusterName": "named-keys-%s", "capacityProviders": ["FARGATE", "FARGATE_SPOT"]
+            CreateService | capacityProviderStrategy | "cluster": "missing-%s", "serviceName": "api", "taskDefinition": "web"
+            CreateTaskSet | capacityProviderStrategy | "cluster": "missing-%s", "service": "api", "taskDefinition": "web"
+            PutClusterCapacityProviders | defaultCapacityProviderStrategy | "cluster": "missing-%s", "capacityProviders": ["FARGATE", "FARGATE_SPOT"]
+            RunTask | capacityProviderStrategy | "cluster": "missing-%s", "taskDefinition": "web"
+            UpdateService | capacityProviderStrategy | "cluster": "missing-%s", "service": "api"
+            """)
+    void anEcsCapacityProviderNamedInAStrategyIsCheckedOnItsArn(String operation, String strategy, String members) {
+        String id = suffix();
+        cleanup.register(() -> json("ecs", ECS + "DeleteCluster", ACCOUNT,
+                "{\"cluster\":\"named-keys-" + id + "\"}"));
+        UserCredentials user = deniedWhen("ecs:" + operation, """
+                {"ForAnyValue:ArnEquals":
+                  {"ecs:capacity-provider": "arn:aws:ecs:us-east-1:%s:capacity-provider/FARGATE_SPOT"}}"""
+                .formatted(ACCOUNT));
+        String body = "{" + members.formatted(id) + ", \"" + strategy
+                + "\": [{\"capacityProvider\": \"FARGATE\", \"weight\": 1}%s]}";
+
+        json("ecs", ECS + operation, user.accessKeyId(),
+                body.formatted(", {\"capacityProvider\": \"FARGATE_SPOT\", \"weight\": 1}"))
+                .statusCode(400).body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+        json("ecs", ECS + operation, user.accessKeyId(), body.formatted(""))
+                .body(not(containsString("AccessDenied")));
+    }
+
     /** The ARN of revision 1 of a new task definition of the family {@code family}, deregistered after the test. */
     private String registerTaskDefinition(String family) {
         String arn = json("ecs", ECS + "RegisterTaskDefinition", ACCOUNT, "{\"family\":\"" + family
