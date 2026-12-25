@@ -675,7 +675,7 @@ public class Ec2IpamService {
         List<String> occupied = occupiedSpace(pool);
         pool.getProvisionedCidrs().removeIf(now -> cidrs.contains(now.getCidr())
                 && provisioned(before, now.getCidr()).isEmpty()
-                && occupied.stream().noneMatch(used -> Ipv4Cidrs.overlaps(used, now.getCidr())));
+                && occupied.stream().noneMatch(used -> IpamCidrs.overlaps(used, now.getCidr())));
         for (String cidr : cidrs) {
             Optional<IpamPoolCidr> had = provisioned(before, cidr);
             if (had.isPresent() && provisioned(pool, cidr).isEmpty()) {
@@ -859,8 +859,8 @@ public class Ec2IpamService {
 
     /**
      * Provisions a CIDR onto a pool, honouring {@code ClientToken}: a replay returns the CIDR the
-     * first call provisioned instead of adding a duplicate entry. A pool with a source pool can ask
-     * for a {@code netmaskLength} instead of a CIDR.
+     * first call provisioned instead of adding a duplicate entry. A pool with a source pool, and an IPv6
+     * pool of Amazon's addresses, can ask for a {@code netmaskLength} instead of a CIDR.
      */
     public synchronized IpamPoolCidr provisionIpamPoolCidr(String region, String ipamPoolId, String cidr,
                                               Integer netmaskLength, String clientToken) {
@@ -871,7 +871,7 @@ public class Ec2IpamService {
         if (replay.isPresent()) {
             return replay.get();
         }
-        String chosen = cidr == null || cidr.isBlank() ? freeBlockOfSource(region, pool, netmaskLength) : cidr;
+        String chosen = cidr == null || cidr.isBlank() ? freeBlockFor(region, pool, netmaskLength) : cidr;
         requireProvisionable(region, pool, chosen);
         IpamPoolCidr poolCidr = new IpamPoolCidr(chosen, "provisioned");
         poolCidr.setIpamPoolCidrId("ipam-pool-cidr-" + randomHex(17));
@@ -881,17 +881,21 @@ public class Ec2IpamService {
         return poolCidr;
     }
 
-    private String freeBlockOfSource(String region, IpamPool pool, Integer netmaskLength) {
+    private String freeBlockFor(String region, IpamPool pool, Integer netmaskLength) {
         if (netmaskLength == null) {
             throw new AwsException("MissingParameter", "Either NetmaskLength or Cidr is required.", 400);
         }
+        IpamCidrs.requireNetmaskLength(netmaskLength, pool.getAddressFamily());
         if (pool.getSourceIpamPoolId() == null) {
+            if (IpamCidrs.IPV6.equals(pool.getAddressFamily()) && "amazon".equals(pool.getPublicIpSource())) {
+                return amazonOwnedBlock(pool, netmaskLength);
+            }
             throw new AwsException("InvalidParameterValue",
                     "A pool without a source pool needs a Cidr, not a NetmaskLength.", 400);
         }
         IpamPool source = requirePool(region, pool.getSourceIpamPoolId());
         List<String> space = source.getProvisionedCidrs().stream().map(IpamPoolCidr::getCidr).toList();
-        String block = Ipv4Cidrs.firstFreeBlock(space, occupiedSpace(source), netmaskLength);
+        String block = IpamCidrs.firstFreeBlock(space, occupiedSpace(source), netmaskLength);
         if (block == null) {
             throw new AwsException("InsufficientCidrBlocks",
                     "Pool " + source.getIpamPoolId() + " has no free /" + netmaskLength + " block.", 400);
@@ -899,18 +903,43 @@ public class Ec2IpamService {
         return block;
     }
 
+    /**
+     * A block of Amazon's IPv6 addresses no pool of this deployment has. AWS gives such blocks to a pool with a locale,
+     * in a "netmask size between /40 and /52":
+     * https://docs.aws.amazon.com/vpc/latest/ipam/create-ipv6-reg-pool.html. They are not of the range the blocks of
+     * VPCs with AmazonProvidedIpv6CidrBlock are of.
+     */
+    private String amazonOwnedBlock(IpamPool pool, int netmaskLength) {
+        if (netmaskLength < 40 || netmaskLength > 52) {
+            throw new AwsException("InvalidParameterValue",
+                    "The netmask length of an Amazon-provided IPv6 CIDR is between /40 and /52.", 400);
+        }
+        if (pool.getLocale() == null) {
+            throw new AwsException("InvalidParameterValue",
+                    "An Amazon-provided IPv6 CIDR can only be provisioned to a pool with a locale.", 400);
+        }
+        List<String> held = allPools().stream().flatMap(other -> other.getProvisionedCidrs().stream())
+                .map(IpamPoolCidr::getCidr).toList();
+        String block = IpamCidrs.firstFreeBlock(List.of("2600:1f26::/32"), held, netmaskLength);
+        if (block == null) {
+            throw new AwsException("InsufficientCidrBlocks",
+                    "No Amazon-provided IPv6 CIDR of /" + netmaskLength + " is available.", 400);
+        }
+        return block;
+    }
+
     private void requireProvisionable(String region, IpamPool pool, String cidr) {
-        if (pool.getProvisionedCidrs().stream().anyMatch(held -> Ipv4Cidrs.overlaps(held.getCidr(), cidr))) {
+        IpamCidrs.require(cidr, pool.getAddressFamily());
+        if (pool.getProvisionedCidrs().stream().anyMatch(held -> IpamCidrs.overlaps(held.getCidr(), cidr))) {
             throw new AwsException("InvalidParameterValue",
                     "CIDR " + cidr + " overlaps a CIDR already provisioned to pool " + pool.getIpamPoolId() + ".", 400);
         }
         if (pool.getSourceIpamPoolId() == null) {
-            Ipv4Cidrs.contains(cidr, cidr); // validate syntax for top-level pools
             return;
         }
         IpamPool source = requirePool(region, pool.getSourceIpamPoolId());
         boolean inSource = source.getProvisionedCidrs().stream()
-                .anyMatch(provisioned -> Ipv4Cidrs.contains(provisioned.getCidr(), cidr));
+                .anyMatch(provisioned -> IpamCidrs.contains(provisioned.getCidr(), cidr));
         if (!inSource) {
             throw new AwsException("InvalidParameterValue",
                     "CIDR " + cidr + " is not within the provisioned CIDRs of source pool "
@@ -918,7 +947,7 @@ public class Ec2IpamService {
         }
         // Space the source already gave away, to an allocation or to any pool drawing on it,
         // cannot be given a second time.
-        if (occupiedSpace(source).stream().anyMatch(occupied -> Ipv4Cidrs.overlaps(occupied, cidr))) {
+        if (occupiedSpace(source).stream().anyMatch(occupied -> IpamCidrs.overlaps(occupied, cidr))) {
             throw new AwsException("InvalidParameterValue",
                     "CIDR " + cidr + " overlaps space already in use in source pool "
                             + pool.getSourceIpamPoolId() + ".", 400);
@@ -977,35 +1006,7 @@ public class Ec2IpamService {
         if (replay.isPresent()) {
             return replay.get();
         }
-        List<String> provisioned = pool.getProvisionedCidrs().stream()
-                .map(IpamPoolCidr::getCidr).toList();
-        List<String> occupied = occupiedSpace(pool);
-
-        Integer length = netmaskLength != null ? netmaskLength : pool.getAllocationDefaultNetmaskLength();
-        String chosen;
-        if (cidr != null && !cidr.isBlank()) {
-            boolean inPool = provisioned.stream().anyMatch(p -> Ipv4Cidrs.contains(p, cidr));
-            if (!inPool) {
-                throw new AwsException("InvalidParameterValue",
-                        "CIDR " + cidr + " is not within pool " + ipamPoolId + ".", 400);
-            }
-            boolean taken = occupied.stream().anyMatch(o -> Ipv4Cidrs.overlaps(o, cidr));
-            if (taken) {
-                throw new AwsException("InvalidParameterValue",
-                        "CIDR " + cidr + " overlaps an existing allocation in pool " + ipamPoolId + ".", 400);
-            }
-            chosen = cidr;
-        } else if (length != null) {
-            chosen = Ipv4Cidrs.firstFreeBlock(provisioned, occupied, length);
-            if (chosen == null) {
-                throw new AwsException("InsufficientCidrBlocks",
-                        "Pool " + ipamPoolId + " has no free /" + length + " block.", 400);
-            }
-        } else {
-            throw new AwsException("MissingParameter",
-                    "Either NetmaskLength or Cidr is required.", 400);
-        }
-
+        String chosen = freeBlock(pool, netmaskLength, cidr);
         IpamPoolAllocation allocation = new IpamPoolAllocation();
         allocation.setIpamPoolAllocationId("ipam-pool-alloc-" + randomHex(17));
         allocation.setCidr(chosen);
@@ -1020,6 +1021,50 @@ public class Ec2IpamService {
         }
         LOG.infov("Allocated {0} from IPAM pool {1}", chosen, ipamPoolId);
         return allocation;
+    }
+
+    /**
+     * {@code cidr}, if the pool has it free, or else its first free block of {@code netmaskLength}, by default of the
+     * pool's own length. The pool's bounds are "the largest size CIDR block that can be allocated from the pool" and
+     * "the smallest size": https://docs.aws.amazon.com/vpc/latest/ipam/create-top-ipam.html
+     */
+    private String freeBlock(IpamPool pool, Integer netmaskLength, String cidr) {
+        String id = pool.getIpamPoolId();
+        List<String> provisioned = pool.getProvisionedCidrs().stream().map(IpamPoolCidr::getCidr).toList();
+        List<String> occupied = occupiedSpace(pool);
+        if (cidr != null && !cidr.isBlank()) {
+            IpamCidrs.require(cidr, pool.getAddressFamily());
+            requireAllowedLength(pool, IpamCidrs.netmaskLength(cidr));
+            if (provisioned.stream().noneMatch(p -> IpamCidrs.contains(p, cidr))) {
+                throw new AwsException("InvalidParameterValue",
+                        "CIDR " + cidr + " is not within pool " + id + ".", 400);
+            }
+            if (occupied.stream().anyMatch(o -> IpamCidrs.overlaps(o, cidr))) {
+                throw new AwsException("InvalidParameterValue",
+                        "CIDR " + cidr + " overlaps an existing allocation in pool " + id + ".", 400);
+            }
+            return cidr;
+        }
+        Integer length = netmaskLength != null ? netmaskLength : pool.getAllocationDefaultNetmaskLength();
+        if (length == null) {
+            throw new AwsException("MissingParameter", "Either NetmaskLength or Cidr is required.", 400);
+        }
+        IpamCidrs.requireNetmaskLength(length, pool.getAddressFamily());
+        requireAllowedLength(pool, length);
+        String block = IpamCidrs.firstFreeBlock(provisioned, occupied, length);
+        if (block == null) {
+            throw new AwsException("InsufficientCidrBlocks", "Pool " + id + " has no free /" + length + " block.", 400);
+        }
+        return block;
+    }
+
+    private static void requireAllowedLength(IpamPool pool, int netmaskLength) {
+        Integer min = pool.getAllocationMinNetmaskLength();
+        Integer max = pool.getAllocationMaxNetmaskLength();
+        if (min != null && netmaskLength < min || max != null && netmaskLength > max) {
+            throw new AwsException("InvalidParameterValue", "A /" + netmaskLength + " block is outside the netmask "
+                    + "lengths that pool " + pool.getIpamPoolId() + " allows allocations of.", 400);
+        }
     }
 
     public synchronized boolean releaseIpamPoolAllocation(String region, String ipamPoolId,

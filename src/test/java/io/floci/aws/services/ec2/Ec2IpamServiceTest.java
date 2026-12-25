@@ -28,6 +28,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -637,6 +638,68 @@ class Ec2IpamServiceTest {
         AwsException topLevel = assertThrows(AwsException.class,
                 () -> service.provisionIpamPoolCidr(REGION, source.getIpamPoolId(), null, 24, null));
         assertEquals("InvalidParameterValue", topLevel.getErrorCode());
+    }
+
+    @Test
+    void anIpv6PoolHasItsCidrsAndAllocationsAsAnIpv4PoolHas() {
+        Ipam ipam = service.createIpam(REGION, null, List.of(REGION));
+        IpamPool top = service.createIpamPool(REGION, ipam.getPrivateDefaultScopeId(), null, null, "ipv6", null);
+        for (String refused : List.of("10.0.0.0/8", "2001:db8::/129", "2001:db8::")) {
+            assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                    () -> service.provisionIpamPoolCidr(REGION, top.getIpamPoolId(), refused)).getErrorCode());
+        }
+        service.provisionIpamPoolCidr(REGION, top.getIpamPoolId(), "2001:db8::/40");
+        assertThrows(AwsException.class,
+                () -> service.provisionIpamPoolCidr(REGION, top.getIpamPoolId(), "2001:db8:1::/48"));
+        IpamPool child = service.createIpamPool(REGION, ipam.getPrivateDefaultScopeId(), REGION, top.getIpamPoolId(),
+                "ipv6", null);
+        assertEquals("2001:db8::/48",
+                service.provisionIpamPoolCidr(REGION, child.getIpamPoolId(), null, 48, null).getCidr());
+        assertEquals("2001:db8::/56",
+                service.allocateIpamPoolCidr(REGION, child.getIpamPoolId(), 56, null, null).getCidr());
+        assertEquals("2001:db8:0:100::/56",
+                service.allocateIpamPoolCidr(REGION, child.getIpamPoolId(), 56, null, null).getCidr());
+        assertThrows(AwsException.class,
+                () -> service.allocateIpamPoolCidr(REGION, child.getIpamPoolId(), null, "2001:db8:0:1f0::/60", null));
+        assertEquals("2001:db8:1::/48",
+                service.allocateIpamPoolCidr(REGION, top.getIpamPoolId(), 48, null, null).getCidr());
+    }
+
+    @Test
+    void anIpv6PoolOfAmazonsAddressesGetsAContiguousCidrByLength() {
+        Ipam ipam = service.createIpam(REGION, null, List.of(REGION));
+        IpamPool pool = amazonPool(ipam, REGION);
+        for (int length : List.of(39, 53)) {
+            assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> service.provisionIpamPoolCidr(
+                    REGION, pool.getIpamPoolId(), null, length, null)).getErrorCode());
+        }
+        String first = service.provisionIpamPoolCidr(REGION, pool.getIpamPoolId(), null, 40, null).getCidr();
+        String second = service.provisionIpamPoolCidr(REGION, amazonPool(ipam, REGION).getIpamPoolId(), null, 52, null)
+                .getCidr();
+        assertTrue(first.endsWith("::/40"), first);
+        assertFalse(IpamCidrs.overlaps(first, second));
+        String nowhere = amazonPool(ipam, null).getIpamPoolId();
+        assertThrows(AwsException.class, () -> service.provisionIpamPoolCidr(REGION, nowhere, null, 52, null));
+    }
+
+    private IpamPool amazonPool(Ipam ipam, String locale) {
+        return service.createIpamPool(REGION, ipam.getPublicDefaultScopeId(), locale, null, "ipv6", null, null,
+                new Ec2IpamService.PoolSettings(null, null, null, null, null, null, "amazon", null), null, List.of());
+    }
+
+    @Test
+    void aPoolsNetmaskBoundsHoldForWhatIsAllocatedFromIt() {
+        IpamPool pool = poolWith("10.0.0.0/16");
+        service.modifyIpamPool(REGION, pool.getIpamPoolId(), null, null, 20, 24, null, false);
+        for (int length : List.of(19, 25)) {
+            assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> service.allocateIpamPoolCidr(
+                    REGION, pool.getIpamPoolId(), length, null, null)).getErrorCode());
+        }
+        assertThrows(AwsException.class, () -> service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), null,
+                "10.0.0.0/25", null));
+        assertEquals("10.0.0.0/20", service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), 20, null, null).getCidr());
+        assertEquals("10.0.16.0/24",
+                service.allocateIpamPoolCidr(REGION, pool.getIpamPoolId(), null, "10.0.16.0/24", null).getCidr());
     }
 
     @Test
