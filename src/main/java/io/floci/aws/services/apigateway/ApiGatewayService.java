@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
+import io.floci.aws.core.common.ImportConditions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
@@ -109,11 +110,14 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class ApiGatewayService implements ResourceProvider, Resettable, AccountPurgeable, PassedRoleLookup {
+public class ApiGatewayService implements ResourceProvider, Resettable, AccountPurgeable, PassedRoleLookup,
+        ImportConditions {
 
     /** The only partition where API Gateway offers edge-optimized APIs and custom domain names. */
     private static final Set<String> EDGE_OPTIMIZED_PARTITIONS = Set.of("aws");
@@ -2162,6 +2166,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
 
     public List<Authorizer> getAuthorizers(String region, String apiId) {
         getRestApi(region, apiId);
+        return storedAuthorizers(region, apiId);
+    }
+
+    private List<Authorizer> storedAuthorizers(String region, String apiId) {
         String prefix = region + "::" + apiId + "::";
         return authorizerStore.scan(k -> k.startsWith(prefix));
     }
@@ -6663,23 +6671,140 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         if (openAPI.getPaths() == null) {
             return schemes;
         }
-        for (Map.Entry<String, PathItem> entry : openAPI.getPaths().entrySet()) {
-            PathItem path = entry.getValue();
-            List<Operation> operations = new ArrayList<>(path.readOperations());
-            Object anyMethod = path.getExtensions() == null
-                    ? null : path.getExtensions().get("x-amazon-apigateway-any-method");
-            if (anyMethod != null) {
-                operations.add(parseAnyMethodOperation(entry.getKey(), anyMethod));
-            }
-            for (Operation operation : operations) {
-                List<SecurityRequirement> requirements = operation.getSecurity() != null
-                        ? operation.getSecurity() : openAPI.getSecurity();
-                if (requirements != null) {
-                    requirements.forEach(requirement -> schemes.addAll(requirement.keySet()));
-                }
+        for (Operation operation : importedOperations(openAPI)) {
+            List<SecurityRequirement> requirements = operation.getSecurity() != null
+                    ? operation.getSecurity() : openAPI.getSecurity();
+            if (requirements != null) {
+                requirements.forEach(requirement -> schemes.addAll(requirement.keySet()));
             }
         }
         return schemes;
+    }
+
+    /** The operations of the definition an import makes a method of each of, an ANY method's among them. */
+    private List<Operation> importedOperations(OpenAPI openAPI) {
+        List<Operation> operations = new ArrayList<>();
+        if (openAPI.getPaths() == null) {
+            return operations;
+        }
+        openAPI.getPaths().forEach((name, path) -> {
+            operations.addAll(path.readOperations());
+            Object anyMethod = path.getExtensions() == null
+                    ? null : path.getExtensions().get("x-amazon-apigateway-any-method");
+            if (anyMethod != null) {
+                operations.add(parseAnyMethodOperation(name, anyMethod));
+            }
+        });
+        return operations;
+    }
+
+    /**
+     * What the security schemes of a definition are for the methods that name them.
+     *
+     * @param authorizationTypes the method authorization type of each scheme, NONE for one that authorizes nobody
+     * @param apiKeySchemes      the schemes that ask for an API key
+     * @param authorizerTypes    the type of each authorizer the definition makes
+     */
+    private record ImportedSecurity(Map<String, String> authorizationTypes, Set<String> apiKeySchemes,
+                                    List<String> authorizerTypes) {
+    }
+
+    /** @param retained the authorizers of the API the definition is merged into, whose names its methods may use */
+    private ImportedSecurity importedSecurity(OpenAPI openAPI, List<Authorizer> retained) {
+        ImportedSecurity security = new ImportedSecurity(new HashMap<>(), new HashSet<>(), new ArrayList<>());
+        for (Authorizer authorizer : retained) {
+            String methodType = methodAuthorizationType(authorizer.getType());
+            if (authorizer.getName() != null && methodType != null) {
+                security.authorizationTypes().putIfAbsent(authorizer.getName(), methodType);
+            }
+        }
+        if (openAPI.getComponents() == null || openAPI.getComponents().getSecuritySchemes() == null) {
+            return security;
+        }
+        openAPI.getComponents().getSecuritySchemes().forEach((name, scheme) -> {
+            Map<String, Object> authorizer = importedAuthorizerDefinition(scheme, name);
+            if (authorizer != null) {
+                String type = importedAuthorizerType(authorizer, name).toUpperCase(Locale.ROOT);
+                security.authorizerTypes().add(type);
+                security.authorizationTypes().put(name, methodAuthorizationType(type));
+                return;
+            }
+            security.authorizationTypes().put(name,
+                    "awsSigv4".equalsIgnoreCase(importedAuthorizationType(scheme, name)) ? "AWS_IAM" : "NONE");
+            if (scheme != null && SecurityScheme.Type.APIKEY.equals(scheme.getType())
+                    && scheme.getIn() != null && "header".equalsIgnoreCase(scheme.getIn().toString())
+                    && "x-api-key".equalsIgnoreCase(scheme.getName())) {
+                security.apiKeySchemes().add(name);
+            }
+        });
+        return security;
+    }
+
+    /** How an imported method authorizes its callers, {@code scheme} the one it does so by, null for NONE. */
+    private record MethodSecurity(String authorizationType, String scheme, List<String> scopes,
+                                  boolean apiKeyRequired) {
+    }
+
+    /** What the security requirements of the operation, or else of the whole definition, ask of its method. */
+    private static MethodSecurity methodSecurity(Operation operation, OpenAPI openAPI, ImportedSecurity security) {
+        List<SecurityRequirement> requirements = operation.getSecurity() != null
+                ? operation.getSecurity() : openAPI.getSecurity();
+        String authorizedBy = null;
+        List<String> scopes = List.of();
+        boolean apiKeyRequired = false;
+        for (SecurityRequirement requirement : requirements == null ? List.<SecurityRequirement>of() : requirements) {
+            for (Map.Entry<String, List<String>> scheme : requirement.entrySet()) {
+                apiKeyRequired |= security.apiKeySchemes().contains(scheme.getKey());
+                if ("NONE".equals(security.authorizationTypes().getOrDefault(scheme.getKey(), "NONE"))) {
+                    continue;
+                }
+                if (authorizedBy != null) {
+                    throw new AwsException("BadRequestException",
+                            "Only one Authorizer or IAM authorization is allowed per operation", 400);
+                }
+                authorizedBy = scheme.getKey();
+                scopes = scheme.getValue() == null ? List.of() : scheme.getValue();
+            }
+        }
+        return new MethodSecurity(authorizedBy == null ? "NONE" : security.authorizationTypes().get(authorizedBy),
+                authorizedBy, scopes, apiKeyRequired);
+    }
+
+    /**
+     * Each key AWS says an import or a reimport holds as a collection has a value for each method or authorizer the
+     * definition makes, and an import says whether it disables the default endpoint even where the definition does not.
+     * A definition merged into an API may use the authorizers the API has.
+     */
+    @Override
+    public Map<String, List<String>> importConditions(String operation, Supplier<String> body, String region,
+                                                      UnaryOperator<String> parameter) {
+        boolean makes = "apigateway:ImportRestApi".equals(operation);
+        String document = makes || "apigateway:PutRestApi".equals(operation) ? body.get() : null;
+        if (document == null) {
+            return Map.of();
+        }
+        Map<String, List<String>> conditions = new HashMap<>();
+        try {
+            OpenAPI openAPI = parseOpenApiSpec(region, document, false).openAPI();
+            importedEndpointDisabled(openAPI).or(() -> makes ? Optional.of(false) : Optional.empty())
+                    .ifPresent(disabled -> conditions.put("apigateway:Request/DisableExecuteApiEndpoint",
+                            List.of(disabled.toString())));
+            ImportedSecurity security = importedSecurity(openAPI, makes || "overwrite".equals(parameter.apply("mode"))
+                    ? List.of() : storedAuthorizers(region, parameter.apply("restapi_id")));
+            List<MethodSecurity> methods = importedOperations(openAPI).stream()
+                    .map(method -> methodSecurity(method, openAPI, security)).toList();
+            conditions.put("apigateway:Request/AuthorizerType",
+                    security.authorizerTypes().stream().distinct().toList());
+            conditions.put("apigateway:Request/RouteAuthorizationType",
+                    methods.stream().map(MethodSecurity::authorizationType).distinct().toList());
+            conditions.put("apigateway:Request/ApiKeyRequired",
+                    methods.stream().map(method -> Boolean.toString(method.apiKeyRequired())).distinct().toList());
+        } catch (AwsException refused) {
+            LOG.debugv(refused, "A REST API definition the import refuses gives no condition keys");
+            return Map.of();
+        }
+        conditions.values().removeIf(List::isEmpty);
+        return conditions;
     }
 
     @SuppressWarnings("unchecked")
@@ -6955,16 +7080,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         // and record how each scheme name maps to a method authorizationType, so per-operation/root
         // `security` requirements can be applied to methods below. Without this, imported APIs with a
         // Lambda authorizer land as authorizationType=NONE and are silently open at runtime.
+        List<Authorizer> retained = getAuthorizers(region, apiId);
+        ImportedSecurity security = importedSecurity(openAPI, retained);
         Map<String, String> schemeToAuthorizerId = new HashMap<>();
-        Map<String, String> schemeToAuthType = new HashMap<>();
-        Set<String> apiKeySchemes = new HashSet<>();
         Map<String, String> authorizerNameToId = new HashMap<>();
-        for (Authorizer authorizer : getAuthorizers(region, apiId)) {
+        for (Authorizer authorizer : retained) {
             if (authorizer.getName() != null) {
                 authorizerNameToId.putIfAbsent(authorizer.getName(), authorizer.getId());
-                String methodType = methodAuthorizationType(authorizer.getType());
-                if (methodType != null) {
-                    schemeToAuthType.putIfAbsent(authorizer.getName(), methodType);
+                if (methodAuthorizationType(authorizer.getType()) != null) {
                     schemeToAuthorizerId.putIfAbsent(authorizer.getName(), authorizer.getId());
                 }
             }
@@ -6973,14 +7096,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             for (Map.Entry<String, SecurityScheme> schemeEntry : openAPI.getComponents().getSecuritySchemes().entrySet()) {
                 String schemeName = schemeEntry.getKey();
                 SecurityScheme scheme = schemeEntry.getValue();
-                String authtype = importedAuthorizationType(scheme, schemeName);
                 Map<String, Object> authDef = importedAuthorizerDefinition(scheme, schemeName);
-                if (authDef == null && scheme != null
-                        && SecurityScheme.Type.APIKEY.equals(scheme.getType())
-                        && scheme.getIn() != null && "header".equalsIgnoreCase(scheme.getIn().toString())
-                        && scheme.getName() != null && "x-api-key".equalsIgnoreCase(scheme.getName())) {
-                    apiKeySchemes.add(schemeName);
-                }
                 if (authDef != null) {
                     String t = importedAuthorizerType(authDef, schemeName); // token | request | cognito_user_pools
                     Map<String, Object> req = new HashMap<>();
@@ -7031,10 +7147,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                         if (providerArns != null) {
                             req.put("providerARNs", providerArns);
                         }
-                        schemeToAuthType.put(schemeName, "COGNITO_USER_POOLS");
                     } else {
-                        req.put("type", t == null ? "TOKEN" : t.toUpperCase());
-                        schemeToAuthType.put(schemeName, "CUSTOM");
+                        req.put("type", t.toUpperCase(Locale.ROOT));
                     }
                     Authorizer created = existingId == null
                             ? createAuthorizer(region, apiId, req)
@@ -7043,17 +7157,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     schemeToAuthorizerId.put(schemeName, created.getId());
                     if (existing != null) {
                         String oldMethodType = methodAuthorizationType(existing.getType());
-                        String newMethodType = schemeToAuthType.get(schemeName);
+                        String newMethodType = security.authorizationTypes().get(schemeName);
                         if (oldMethodType != null && !oldMethodType.equals(newMethodType)) {
                             alignRetainedAuthorizerMethods(region, apiId, existingId,
                                     oldMethodType, newMethodType);
                         }
                     }
-                } else if ("awsSigv4".equalsIgnoreCase(authtype)) {
-                    schemeToAuthType.put(schemeName, "AWS_IAM");
-                    schemeToAuthorizerId.remove(schemeName);
                 } else {
-                    schemeToAuthType.put(schemeName, "NONE"); // plain apiKey scheme
                     schemeToAuthorizerId.remove(schemeName);
                 }
             }
@@ -7087,8 +7197,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     String httpMethod = opEntry.getKey().name().toUpperCase();
                     try {
                         applyOperation(region, apiId, resourceId, path, httpMethod, opEntry.getValue(),
-                                pathItem.getParameters(), openAPI, schemeToAuthorizerId, schemeToAuthType,
-                                apiKeySchemes, validatorNameToId, defaultValidatorId);
+                                pathItem.getParameters(), openAPI, schemeToAuthorizerId, security,
+                                validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
                         if (PARAMETER_NAME_ERROR.equals(e.getMessage())) {
                             throw importParameterNameFailure(httpMethod, path, e);
@@ -7109,8 +7219,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     Operation anyOperation = parseAnyMethodOperation(path, anyMethodExt);
                     try {
                         applyOperation(region, apiId, resourceId, path, "ANY", anyOperation, null, openAPI,
-                                schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
-                                validatorNameToId, defaultValidatorId);
+                                schemeToAuthorizerId, security, validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
                         if (PARAMETER_NAME_ERROR.equals(e.getMessage())) {
                             throw importParameterNameFailure("ANY", path, e);
@@ -7194,48 +7303,22 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private void applyOperation(String region, String apiId, String resourceId, String path, String httpMethod,
             Operation operation, List<Parameter> pathParameters, OpenAPI openAPI,
             Map<String, String> schemeToAuthorizerId,
-            Map<String, String> schemeToAuthType, Set<String> apiKeySchemes,
+            ImportedSecurity importedSecurity,
             Map<String, String> validatorNameToId,
             String defaultValidatorId) {
         // Create the method
         Map<String, Object> methodRequest = new HashMap<>();
         // Apply the operation's (or the API root's) security requirement, resolving the scheme
         // to a method authorizationType (CUSTOM/AWS_IAM/COGNITO_USER_POOLS) + authorizerId.
-        List<SecurityRequirement> secReqs = operation.getSecurity() != null
-                ? operation.getSecurity() : openAPI.getSecurity();
-        boolean apiKeyRequired = secReqs != null && !secReqs.isEmpty()
-                && secReqs.stream().anyMatch(requirement -> requirement.keySet().stream()
-                        .anyMatch(apiKeySchemes::contains));
-        String authType = "NONE";
-        String authorizerId = null;
-        List<String> authorizationScopes = List.of();
-        if (secReqs != null) {
-            for (SecurityRequirement secReq : secReqs) {
-                for (String schemeName : secReq.keySet()) {
-                    String mapped = schemeToAuthType.get(schemeName);
-                    if (mapped == null || "NONE".equals(mapped)) {
-                        continue;
-                    }
-                    if (!"NONE".equals(authType)) {
-                        throw new AwsException("BadRequestException",
-                                "Only one Authorizer or IAM authorization is allowed per operation", 400);
-                    }
-                    authType = mapped;
-                    authorizerId = schemeToAuthorizerId.get(schemeName);
-                    List<String> requestedScopes = secReq.get(schemeName);
-                    if (requestedScopes != null) {
-                        authorizationScopes = requestedScopes;
-                    }
-                }
-            }
-        }
-        methodRequest.put("authorizationType", authType);
-        methodRequest.put("apiKeyRequired", apiKeyRequired);
+        MethodSecurity security = methodSecurity(operation, openAPI, importedSecurity);
+        String authorizerId = schemeToAuthorizerId.get(security.scheme());
+        methodRequest.put("authorizationType", security.authorizationType());
+        methodRequest.put("apiKeyRequired", security.apiKeyRequired());
         if (authorizerId != null) {
             methodRequest.put("authorizerId", authorizerId);
         }
-        if (!authorizationScopes.isEmpty()) {
-            methodRequest.put("authorizationScopes", authorizationScopes);
+        if (!security.scopes().isEmpty()) {
+            methodRequest.put("authorizationScopes", security.scopes());
         }
 
         // Link request models from operation requestBody

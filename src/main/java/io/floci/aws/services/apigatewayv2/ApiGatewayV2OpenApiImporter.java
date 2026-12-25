@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ImportConditions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.OpenApiLocalReferences;
@@ -35,9 +36,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * OpenAPI import for HTTP APIs (ImportApi / ReimportApi).
@@ -49,7 +54,7 @@ import java.util.stream.Collectors;
  * {@code x-amazon-apigateway-any-method} and {@code x-amazon-apigateway-cors}.
  */
 @ApplicationScoped
-public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
+public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportConditions {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2OpenApiImporter.class);
     private static final ObjectMapper MAP_VALUE_WRITER = JacksonConfig.jsonMapper();
@@ -141,6 +146,61 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             }
         });
         return roles;
+    }
+
+    /**
+     * What each definition the body can carry says ({@link #openApiDefinitions}), as the roles are read: the values of
+     * all of them, whichever is imported. No route of an HTTP API takes an API key, so an import says nothing of one.
+     */
+    @Override
+    public Map<String, List<String>> importConditions(String operation, Supplier<String> body, String region,
+                                                      UnaryOperator<String> parameter) {
+        boolean makes = "apigateway:ImportApi".equals(operation);
+        if (!makes && !"apigateway:ReimportApi".equals(operation)) {
+            return Map.of();
+        }
+        Map<String, List<String>> conditions = new HashMap<>();
+        for (String document : openApiDefinitions(operation, body.get(), region)) {
+            ImportPlan plan;
+            try {
+                plan = plan(document, null, false);
+            } catch (AwsException refused) {
+                LOG.debugv(refused, "An HTTP API definition the import refuses gives no condition keys");
+                continue;
+            }
+            importConditions(plan, makes).forEach((key, values) -> conditions.merge(key, values,
+                    (one, other) -> Stream.concat(one.stream(), other.stream()).distinct().toList()));
+        }
+        conditions.values().removeIf(List::isEmpty);
+        return conditions;
+    }
+
+    /** An import says whether it disables the default endpoint even where its definition does not. */
+    private static Map<String, List<String>> importConditions(ImportPlan plan, boolean makes) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        Object disabled = endpointConfiguration(plan.openAPI())
+                .getOrDefault("disableExecuteApiEndpoint", makes ? false : null);
+        if (disabled != null) {
+            conditions.put("apigateway:Request/DisableExecuteApiEndpoint", List.of(disabled.toString()));
+        }
+        conditions.put("apigateway:Request/AuthorizerType", authorizerMembers(plan, "authorizerType"));
+        conditions.put("apigateway:Request/AuthorizerUri", authorizerMembers(plan, "authorizerUri"));
+        Map<String, SchemeBinding> schemes = new HashMap<>();
+        plan.authorizerSpecs().forEach(spec -> schemes.put(spec.schemeName(),
+                new SchemeBinding(spec.authorizationType(), null)));
+        Set<String> routes = new LinkedHashSet<>();
+        forEachImportedOperation(plan.openAPI(), (method, path, operation) -> {
+            RouteSecurity security = resolveSecurity(securityOf(operation, plan.openAPI()), schemes);
+            routes.add(security == null ? "NONE" : security.binding().authorizationType());
+        });
+        conditions.put("apigateway:Request/RouteAuthorizationType", List.copyOf(routes));
+        return conditions;
+    }
+
+    /** What the CreateAuthorizer request of each authorizer the import makes gives {@code member}. */
+    private static List<String> authorizerMembers(ImportPlan plan, String member) {
+        return plan.authorizerSpecs().stream().map(AuthorizerSpec::request).filter(Objects::nonNull)
+                .map(request -> stringValue(request.get(member))).filter(Objects::nonNull).distinct().toList();
     }
 
     // ──────────────────────────── Entry points ────────────────────────────

@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -41,9 +42,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * {@code disableExecuteApiEndpoint}, v1's PutMethod and v2's CreateRoute {@code apiKeyRequired}, and both APIs'
  * CreateDeployment {@code stageName}. On an operation both APIs serve, a member only one API's request carries is read
  * in a request of that API alone (v2's CreateAuthorizer {@code authorizerType} and v1's {@code type}), as the
- * request's route tells the API. A v1 update gives the values its patch operations leave. And those on what an updated
- * or deleted resource is before the call ({@code apigateway:Resource/...}). The request condition key table gives each
- * from the vendored tables and botocore.
+ * request's route tells the API. A v1 update gives the values its patch operations leave, and an import those of what
+ * its definition makes. And those on what an updated or deleted resource is before the call
+ * ({@code apigateway:Resource/...}). The request condition key table gives each from the vendored tables and botocore.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -105,6 +106,22 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         refused(send(user, "POST", "/v2/apis", http.formatted("")));
         refused(send(user, "POST", "/v2/apis", http.formatted(disabled.formatted(false))));
         created(send(user, "POST", "/v2/apis", http.formatted(disabled.formatted(true))), "/v2/apis/", "apiId");
+
+        // An import that says nothing makes one with its endpoint, and a reimport leaves the one there is.
+        String silent = definition("");
+        String closing = silent.replaceFirst("\\{", "{\"servers\":[{\"url\":\"/\","
+                + "\"x-amazon-apigateway-endpoint-configuration\":{\"disableExecuteApiEndpoint\":true}}],");
+        String opening = closing.replace("Endpoint\":true", "Endpoint\":false");
+        refused(send(user, "POST", "/restapis?mode=import", silent));
+        refused(send(user, "POST", "/restapis?mode=import", opening));
+        String restApi = "/restapis/" + created(send(user, "POST", "/restapis?mode=import", closing), "/restapis/");
+        refused(send(user, "PUT", restApi, opening));
+        send(user, "PUT", restApi, silent).statusCode(200).body("disableExecuteApiEndpoint", equalTo(true));
+        refused(send(user, "PUT", "/v2/apis", silent));
+        refused(send(user, "PUT", "/v2/apis", opening));
+        String httpApi = "/v2/apis/" + created(send(user, "PUT", "/v2/apis", closing), "/v2/apis/", "apiId");
+        refused(send(user, "PUT", httpApi, opening));
+        send(user, "PUT", httpApi, silent).statusCode(201).body("disableExecuteApiEndpoint", equalTo(true));
     }
 
     @Test
@@ -293,6 +310,101 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"NONE\"}"));
         refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\"}"));
         send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
+    }
+
+    /** A definition makes several methods or routes at once, and the key holds a value for each of them. */
+    @Test
+    void anImportMakesAMethodOrRouteWithoutAuthorizationOnlyForWhoMayMakeOne() {
+        String user = user("apigw-keys-import-routes");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEqualsIgnoreCase",
+                "apigateway:Request/RouteAuthorizationType", "NONE"));
+        String closed = definition("'/a':{'get':{'security':[{'iam':[]}]}}");
+        String open = definition("'/a':{'get':{'security':[{'iam':[]}]},'post':{}}");
+        String any = definition("'/a':{'x-amazon-apigateway-any-method':{}}");
+
+        refused(send(user, "POST", "/restapis?mode=import", open));
+        refused(send(user, "POST", "/restapis?mode=import", any));
+        String restApi = "/restapis/" + created(send(user, "POST", "/restapis?mode=import", closed), "/restapis/");
+        refused(send(user, "PUT", restApi, open));
+        refused(send(user, "PUT", restApi + "?mode=overwrite", any));
+        send(user, "PUT", restApi, closed).statusCode(200);
+
+        refused(send(user, "PUT", "/v2/apis", open));
+        refused(send(user, "PUT", "/v2/apis", any));
+        refused(send(user, "PUT", "/v2/apis", enveloped(open)));
+        String httpApi = "/v2/apis/" + created(send(user, "PUT", "/v2/apis", enveloped(closed)), "/v2/apis/", "apiId");
+        refused(send(user, "PUT", httpApi, open));
+        send(user, "PUT", httpApi, closed).statusCode(201);
+    }
+
+    /** A definition merged into a REST API may use the authorizers the API has, one that overwrites it may not. */
+    @Test
+    void aMergedMethodIsAuthorizedByTheAuthorizerItsApiHas() {
+        String restApi = "/restapis/" + created(given().header("Authorization", auth(ADMIN, "apigateway"))
+                .contentType("application/json").body(definition("")).post("/restapis?mode=import").then(),
+                "/restapis/");
+        String user = user("apigw-keys-merge");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEqualsIgnoreCase",
+                "apigateway:Request/RouteAuthorizationType", "NONE"));
+        String merged = "{'openapi':'3.0.1','info':{'title':'a','version':'1'},'paths':{'/a':{'get':{'security':"
+                + "[{'lambda':[]}]}}}}";
+
+        refused(send(user, "PUT", restApi + "?mode=overwrite", merged.replace('\'', '"')));
+        send(user, "PUT", restApi, merged.replace('\'', '"')).statusCode(200);
+    }
+
+    /** "users can create multiple authorizers at once by importing an API", so the guide's policy uses ForAllValues. */
+    @Test
+    void anImportMakesOnlyAuthorizersItsCallerMayMake() {
+        String user = user("apigw-keys-import-authorizers");
+        policy(user, """
+                {"Effect":"Allow","Action":["apigateway:PUT","apigateway:POST"],"Resource":"*",
+                 "Condition":{"ForAllValues:StringEqualsIfExists":{
+                  "apigateway:Request/AuthorizerType":["REQUEST","JWT"]}}}""");
+        String request = definition("");
+        String token = request.replace("\"type\":\"request\"", "\"type\":\"token\"");
+
+        refused(send(user, "POST", "/restapis?mode=import", token));
+        String restApi = "/restapis/" + created(send(user, "POST", "/restapis?mode=import", request), "/restapis/");
+        refused(send(user, "PUT", restApi, token));
+        send(user, "PUT", restApi, request).statusCode(200);
+
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:PUT", "ForAnyValue:StringEquals",
+                "apigateway:Request/AuthorizerUri", AUTHORIZER_URI));
+        refused(send(user, "PUT", "/v2/apis", request));
+        created(send(user, "PUT", "/v2/apis", request.replace(":authorizer/", ":other/")), "/v2/apis/", "apiId");
+    }
+
+    @Test
+    void anImportMakesAMethodThatRequiresNoApiKeyOnlyForWhoMayMakeOne() {
+        String user = user("apigw-keys-import-apikey");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:Bool",
+                "apigateway:Request/ApiKeyRequired", "false"));
+        String keyed = "'get':{'security':[{'key':[]}]}";
+
+        refused(send(user, "POST", "/restapis?mode=import", definition("'/a':{" + keyed + ",'put':{}}")));
+        String restApi = "/restapis/" + created(send(user, "POST", "/restapis?mode=import",
+                definition("'/a':{" + keyed + "}")), "/restapis/");
+        refused(send(user, "PUT", restApi, definition("'/a':{'get':{}}")));
+        send(user, "PUT", restApi, definition("'/b':{" + keyed + "}")).statusCode(200);
+    }
+
+    /** A definition with {@code paths}, whose methods may name the schemes iam, key and lambda, an authorizer. */
+    private static String definition(String paths) {
+        return """
+                {'openapi':'3.0.1','info':{'title':'%s','version':'1'},'paths':{%s},'components':{'securitySchemes':{
+                 'iam':{'type':'apiKey','name':'Authorization','in':'header','x-amazon-apigateway-authtype':'awsSigv4'},
+                 'key':{'type':'apiKey','name':'x-api-key','in':'header'},
+                 'lambda':{'type':'apiKey','name':'Authorization','in':'header',
+                  'x-amazon-apigateway-authtype':'custom','x-amazon-apigateway-authorizer':{'type':'request',
+                  'authorizerUri':'%s','authorizerPayloadFormatVersion':'2.0','authorizerResultTtlInSeconds':0,
+                  'identitySource':'$request.header.Authorization'}}}}}""".formatted(name(), paths, AUTHORIZER_URI)
+                .replace('\'', '"');
+    }
+
+    /** {@code definition} as the SDKs send it to an HTTP API's import. */
+    private static String enveloped(String definition) {
+        return JacksonConfig.jsonMapper().createObjectNode().put("body", definition).toString();
     }
 
     /** v1's CreateStage takes no access log settings, so its update alone is checked with them. */

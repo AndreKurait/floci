@@ -206,6 +206,8 @@ public class IamConditionContextResolver {
     /** Prefixes the action whose numbered EC2 targets {@link #heldTargets} looked up for the request. */
     private static final String HELD_TARGETS = "floci.heldTargets.";
     private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
+    /** What an import and a reimport of an API are authorized as, beside what its resource policy or its tags need. */
+    private static final Set<String> IMPORT_ACTIONS = Set.of("apigateway:POST", "apigateway:PUT");
     private static final String INHERITANCE = "floci.inheritance.";
     private static final String ROUTED = "floci.routed.";
     private static final String REQUEST_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG);
@@ -224,6 +226,10 @@ public class IamConditionContextResolver {
 
     @Inject
     Instance<ApiGatewayDocumentationIamConditions> documentationConditions;
+
+    /** What the definition of an import says, read by each service that imports one. */
+    @Inject
+    Instance<ImportConditions> importConditions;
 
     @Inject
     Instance<CloudFormationDriftService> driftService;
@@ -1221,8 +1227,7 @@ public class IamConditionContextResolver {
         // A namespace's own reader reads the keys of the action a request is checked as, which hold what the table
         // reads them as for that action's request: a part S3 checks as s3:PutObject carries its upload's KMS key.
         Map<String, List<String>> serviceConditions = withFoundResourceArns(action, switch (credentialScope) {
-            case "apigateway" -> documentationConditions != null && documentationConditions.isResolvable()
-                    ? documentationConditions.get().resolve(action, ctx) : null;
+            case "apigateway" -> apiGatewayConditionContext(action, operation, ctx);
             case "cloudformation" -> driftConditionContext(action, ctx);
             case "batch" -> batchSchedulingPolicyConditions(action, ctx);
             case "account" -> accountRegionConditionContext(action, ctx);
@@ -1257,6 +1262,32 @@ public class IamConditionContextResolver {
         Map<String, List<String>> combined = new LinkedHashMap<>(serviceConditions);
         modeled.forEach(combined::putIfAbsent);
         return combined;
+    }
+
+    /**
+     * The tags a documentation version inherits from its API, or what the definition says that an import or a reimport
+     * is authorized by ({@link ImportConditions}).
+     */
+    private Map<String, List<String>> apiGatewayConditionContext(String action, String operation,
+                                                                 ContainerRequestContext ctx) {
+        Map<String, List<String>> documentation = documentationConditions != null
+                && documentationConditions.isResolvable() ? documentationConditions.get().resolve(action, ctx) : null;
+        if (documentation != null || operation == null || importConditions == null
+                || !IMPORT_ACTIONS.contains(action)) {
+            return documentation;
+        }
+        MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? new MultivaluedHashMap<>()
+                : ctx.getUriInfo().getQueryParameters();
+        Map<String, String> labels = IamActionRegistry.pathLabels("apigateway", ctx);
+        String region = requestRegion();
+        for (ImportConditions service : importConditions) {
+            Map<String, List<String>> conditions = service.importConditions(operation, () -> bodyText(ctx), region,
+                    name -> labels.containsKey(name) ? labels.get(name) : query.getFirst(name));
+            if (!conditions.isEmpty()) {
+                return conditions;
+            }
+        }
+        return null;
     }
 
     /**

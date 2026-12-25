@@ -1369,6 +1369,19 @@ a method or a route away, or leaves it blank, holds the key as `NONE` too, and o
 whatever type it is. A route whose template has no type is given `NONE` by an update, so one that was given another
 outside the stack is checked with that.
 
+An import or a reimport is checked with what its OpenAPI definition makes. The keys the
+[Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html)
+says it holds "as a collection" have a value for each method, route or authorizer: `RouteAuthorizationType`,
+`AuthorizerType`, for a REST API `ApiKeyRequired`, and for an HTTP API `AuthorizerUri`. So a policy uses them with
+`ForAnyValue` or `ForAllValues`, as
+[those of the guide](https://docs.aws.amazon.com/apigateway/latest/developerguide/security_iam_id-based-policy-examples.html)
+do. A method that names an authorizer the REST API already has, in a definition merged into it, has the type of that
+authorizer. `DisableExecuteApiEndpoint` is what the definition's `x-amazon-apigateway-endpoint-configuration` says;
+where it says nothing, an import holds the key as `false` and a reimport does not hold it. The page names
+`RouteAuthorizationType` for an import alone, but the guide's policy that refuses "attempts to create or update a route
+(including through import)" without authorization covers `apigateway:PUT` on an API, which is a reimport, so Floci reads
+it there as well.
+
 The rows of two keys name operations that carry no value: `SecurityPolicy` is said to be available
 during `CreateDomain` and `UpdateDomain`, which neither API has, and `DisableExecuteApiEndpoint`
 during `DeleteRestApi`. Floci reads them in the operations above, on whose resource types the Service
@@ -1405,7 +1418,7 @@ not serve yet.
 Not evaluated:
 
 - `ConditionBasePaths` and the portal keys, which no member of a request is known to hold, and
-  every key of an import or reimport, which sends its values in its OpenAPI definition.
+  `ApiKeyRequired` on the import of an HTTP API, whose routes take no API key.
 - A key the Service Reference lists on no type the operation's action acts on: `RoutingMode`
   on `CreateDomainName`.
 - A v2 call sent as JSON 1.1 (`X-Amz-Target: AmazonApiGatewayV2.<Operation>`), whose members
