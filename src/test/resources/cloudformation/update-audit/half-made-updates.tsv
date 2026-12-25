@@ -1,55 +1,44 @@
 AWS::APS::Workspace	aps-workspace-configurations.outOfOrderTimeWindowInSeconds	written out as the default a resource has that never named it
 AWS::APS::Workspace	aps-workspace-configurations.ruleQueryOffsetInSeconds	written out as the default a resource has that never named it
-AWS::AppSync::GraphQLApi	appsync-apis >>	an empty list for none
-AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.capacityRebalance	written out as the default a resource has that never named it
-AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.desiredCapacityType	written out as the default a resource has that never named it
-AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.maxInstanceLifetime	written out as the default a resource has that never named it
-AWS::BedrockAgentCore::Harness	bedrock-agentcore-harnesses >>	the update and its undo each give a harness its next version
-AWS::BedrockAgentCore::Runtime	bedrock-agentcore-runtimes.latestVersion	the update and its undo each give a runtime its next version
-AWS::BedrockAgentCore::Runtime	bedrock-agentcore-runtimes.versions	the update and its undo each give a runtime its next version
+AWS::BedrockAgentCore::Harness	bedrock-agentcore-harnesses >>	the update and its undo each give a harness its next version, https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness-versioning.html
+AWS::BedrockAgentCore::Runtime	bedrock-agentcore-runtimes.latestVersion	the update and its undo each give a runtime its next version, https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agent-runtime-versioning.html
+AWS::BedrockAgentCore::Runtime	bedrock-agentcore-runtimes.versions	the update and its undo each give a runtime its next version, https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agent-runtime-versioning.html
 AWS::CloudFormation::StackSet	no call seen	CloudFormation changes its stack sets itself, and the test does not stand before its own service
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.declaration.version	each update counts, the one that puts the pipeline back, too, https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_UpdatePipeline.html
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.transitions.Gate.lastChanged	a transition that is enabled again says when and by whom, https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_TransitionState.html
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.version	each update counts, the one that puts the pipeline back, too, https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_UpdatePipeline.html
 AWS::DynamoDB::GlobalTable	dynamodb-tables.ttl	the attribute and the time of a time to live that is off again
-AWS::DynamoDB::Table	dynamodb-tables.contributorInsights	written out as the default a resource has that never named it
-AWS::DynamoDB::Table	dynamodb-tables.onDemandMax	written out as the default a resource has that never named it
-AWS::DynamoDB::Table	dynamodb-tables.stream	the ARN and the time of a stream that is off again
+AWS::DynamoDB::Table	dynamodb-tables.stream	the ARN and the time of a stream that is off again, https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html
 AWS::DynamoDB::Table	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 AWS::DynamoDB::Table	dynamodb-tables.ttl	the attribute and the time of a time to live that is off again
-AWS::DynamoDB::Table	dynamodb-tables.warm	warm throughput is not lowered
-AWS::EC2::PrefixList	ec2-managed-prefix-lists.entriesByVersion	the update and its undo each give a prefix list its next version
-AWS::EC2::PrefixList	ec2-managed-prefix-lists.state	the update and its undo each give a prefix list its next version
-AWS::EC2::PrefixList	ec2-managed-prefix-lists.version	the update and its undo each give a prefix list its next version
-AWS::EC2::SecurityGroup	[ec2-security-group-rules.cidrIpv4 = 0.0.0.0/0, ec2-security-group-rules.cidrIpv6 = null, ec2-security-group-rules.description = null, ec2-security-group-rules.egress = true, ec2-security-group-rules.fromPort = -1, ec2-security-group-rules.groupId = <R>, ec2-security-group-rules.groupOwnerId = 000000000000, ec2-security-group-rules.ipProtocol = -1, ec2-security-group-rules.prefixListId = null, ec2-security-group-rules.referencedGroupInfo = null, ec2-security-group-rules.securityGroupRuleId = <id>, ec2-security-group-rules.tags = [], ec2-security-group-rules.toPort = -1]	the group's default egress rule does not come back once a rule of the template has replaced it
-AWS::EC2::SecurityGroup	ec2-security-groups.ipPermissionsEgress	the group's default egress rule does not come back once a rule of the template has replaced it
+AWS::DynamoDB::Table	dynamodb-tables.warm	warm throughput is not lowered, https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/warm-throughput.html
+AWS::EC2::PrefixList	ec2-managed-prefix-lists.entriesByVersion	the update and its undo each give a prefix list its next version, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyManagedPrefixList.html
+AWS::EC2::PrefixList	ec2-managed-prefix-lists.state	the update and its undo each give a prefix list its next version, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ManagedPrefixList.html
+AWS::EC2::PrefixList	ec2-managed-prefix-lists.version	the update and its undo each give a prefix list its next version, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyManagedPrefixList.html
+AWS::EC2::SecurityGroup	[ec2-security-group-rules.cidrIpv4 = 0.0.0.0/0, ec2-security-group-rules.cidrIpv6 = null, ec2-security-group-rules.description = null, ec2-security-group-rules.egress = true, ec2-security-group-rules.fromPort = -1, ec2-security-group-rules.groupId = <R>, ec2-security-group-rules.groupOwnerId = 000000000000, ec2-security-group-rules.ipProtocol = -1, ec2-security-group-rules.prefixListId = null, ec2-security-group-rules.referencedGroupInfo = null, ec2-security-group-rules.securityGroupRuleId = <id>, ec2-security-group-rules.tags = [], ec2-security-group-rules.toPort = -1]	the group's default egress rule does not come back once a rule of the template has replaced it, https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-securitygroup.html
+AWS::EC2::SecurityGroup	ec2-security-groups.ipPermissionsEgress	the group's default egress rule does not come back once a rule of the template has replaced it, https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-securitygroup.html
 AWS::ECS::CapacityProvider	ecs-capacity-providers.updateStatus = CREATE_COMPLETE	names the last change, which puts the provider back, https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CapacityProvider.html
 AWS::ECS::CapacityProvider	ecs-capacity-providers.updateStatus = UPDATE_COMPLETE	names the last change, which puts the provider back, https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CapacityProvider.html
-AWS::ECS::Cluster	cwlogs-groups >>	the service makes the log group of Container Insights and leaves it
+AWS::ECS::Cluster	cwlogs-groups >>	the service makes the log group of Container Insights and leaves it, https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContainerInsights.html
 AWS::EFS::FileSystem	efs-lifecycle >>	an empty list for none
 AWS::EKS::Cluster	eks-access-entries >>	the service makes the access entry of a node role and leaves it
-AWS::EKS::Cluster	eks-clusters.k3sVersion	the version of a cluster is not lowered
-AWS::EKS::Cluster	eks-clusters.version	the version of a cluster is not lowered
-AWS::EMR::Studio	emr-studios.description	taken away by an empty one, as an update does
-AWS::EMR::Studio	emr-studios.subnetIds	UpdateStudio takes no subnet away
-AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	UpdateApplication takes no setting away
-AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	UpdateApplication takes no setting away
+AWS::EKS::Cluster	eks-clusters.k3sVersion	Floci's own note of the k3s that runs, which no API answers
+AWS::EKS::Cluster	eks-clusters.version	a stack's rollback does not lower the version of a cluster, https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html
+AWS::EMR::Studio	emr-studios.subnetIds	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html
+AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	UpdateApplication has no way to take the value away, https://docs.aws.amazon.com/emr-serverless/latest/APIReference/API_UpdateApplication.html
 AWS::ElasticLoadBalancingV2::LoadBalancer	elbv2-load-balancers.<R>.attributes	written out as the default a resource has that never named it
 AWS::ElasticLoadBalancingV2::TargetGroup	elbv2-target-groups.<R>.attributes	written out as the default a resource has that never named it
-AWS::IAM::ManagedPolicy	iam-policies.versions	the update and its undo each give a policy its next version
-AWS::IAM::Role	iam-roles.description	taken away by an empty one, as an update does
+AWS::IAM::ManagedPolicy	iam-policies.versions	the update and its undo each give a policy its next version, https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreatePolicyVersion.html
 AWS::IoT::Policy	iot-policies >>	the version of the update stays, the default is the previous one, https://docs.aws.amazon.com/iot/latest/apireference/API_CreatePolicyVersion.html
-AWS::IoT::ThingGroup	iot-thing-groups.version	counts the update and its undo
+AWS::IoT::ThingGroup	iot-thing-groups.version	counts the update and its undo, https://docs.aws.amazon.com/iot/latest/apireference/API_UpdateThingGroup.html
 AWS::Lambda::MicrovmImage	lambda-microvm-images.latestActiveImageVersion	the update and the one that puts the image back each make a new version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html
 AWS::Lambda::MicrovmImage	lambda-microvm-images.state = CREATED	names the last change, which puts the image back, https://docs.aws.amazon.com/lambda/latest/microvm-api/API_UpdateMicrovmImage.html
 AWS::Lambda::MicrovmImage	lambda-microvm-images.state = UPDATED	names the last change, which puts the image back, https://docs.aws.amazon.com/lambda/latest/microvm-api/API_UpdateMicrovmImage.html
 AWS::Lambda::MicrovmImage	lambda-microvm-images.versions	the update and the one that puts the image back each make a new version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html
-AWS::Lambda::NetworkConnector	lambda-network-connectors.latestVersion	the update and its undo each give a connector its next version
-AWS::Lambda::NetworkConnector	lambda-network-connectors.stateReason	names the last change, which is the undo
-AWS::Lambda::NetworkConnector	lambda-network-connectors.versions	the update and its undo each give a connector its next version
-AWS::Lightsail::Instance	lightsail-resources.path	a detached disk keeps the path it was attached at
-AWS::Logs::Destination	kinesis-streams >>	the message that tries a destination out stays in its stream
-AWS::Organizations::Policy	organizations-policies.description	taken away by an empty one, as an update does
+AWS::Lambda::NetworkConnector	lambda-network-connectors.latestVersion	the update and its undo each give a connector its next version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
+AWS::Lambda::NetworkConnector	lambda-network-connectors.versions	the update and its undo each give a connector its next version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
+AWS::Logs::Destination	kinesis-streams >>	the message that tries a destination out stays in its stream, https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html
+AWS::Organizations::Policy	organizations-policies.description	an empty text for none, which the API answers alike
 AWS::RAM::ResourceShare	ram-resource-share-invitations >>	the invitation of a principal outlives its place in the share
 AWS::RDS::DBCluster	rds-clusters.iamDatabaseAuthenticationEnabled	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
 AWS::RDS::DBCluster	rds-clusters.preferredBackupWindow	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
@@ -68,25 +57,20 @@ AWS::RDS::DBInstance	rds-instances.parameterGroupName	stays, as on AWS: its hand
 AWS::RDS::DBInstance	rds-instances.preferredBackupWindow	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
 AWS::RDS::DBInstance	rds-instances.promotionTier	stays, as on AWS: its handler sends no tier when the previous template has none, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L489
 AWS::RDS::DBInstance	rds-instances.publiclyAccessible	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
-AWS::Redshift::ClusterParameterGroup	redshift-events >>	the event of the change stays
-AWS::Route53::HealthCheck	route53-health-checks.healthCheckVersion	counts the update and its undo
+AWS::Redshift::ClusterParameterGroup	redshift-events >>	the event of the change stays, https://docs.aws.amazon.com/redshift/latest/APIReference/API_DescribeEvents.html
+AWS::Route53::HealthCheck	route53-health-checks.healthCheckVersion	counts the update and its undo, https://docs.aws.amazon.com/Route53/latest/APIReference/API_UpdateHealthCheck.html
 AWS::SNS::Subscription	sns-subscriptions.Attributes = {}	written out as the default a resource has that never named it
-AWS::SNS::Subscription	sns-subscriptions.Attributes.DeliveryPolicy =	written out as the default a resource has that never named it
-AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicy =	written out as the default a resource has that never named it
 AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicyScope = MessageAttributes	written out as the default a resource has that never named it
 AWS::SNS::Subscription	sns-subscriptions.Attributes.RawMessageDelivery = false	written out as the default a resource has that never named it
-AWS::SNS::Subscription	sns-subscriptions.Attributes.RedrivePolicy =	written out as the default a resource has that never named it
-AWS::SNS::Topic	[sns-topics.Attributes.FifoThroughputScope = Topic]	written out as the default a resource has that never named it
 AWS::SNS::TopicPolicy	sns-topics.Attributes.Policy	the topic's default policy, written out
-AWS::SSM::Document	ssm-documents.Content	the version of the update stays, the default is the previous one
-AWS::SSM::Document	ssm-documents.DocumentVersion	the version of the update stays, the default is the previous one
-AWS::SSM::Document	ssm-documents.Versions	the version of the update stays, the default is the previous one
+AWS::SSM::Document	ssm-documents.Content	the version of the update stays, the default is the previous one, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateDocument.html
+AWS::SSM::Document	ssm-documents.DocumentVersion	the version of the update stays, the default is the previous one, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateDocument.html
+AWS::SSM::Document	ssm-documents.Versions	the version of the update stays, the default is the previous one, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateDocument.html
 AWS::SSO::Application	ssoadmin-application-update-overrides >>	the same settings, kept apart from those of the create
 AWS::SSO::Application	ssoadmin-resource-tag-overrides >>	the same tags, kept apart from those of the create
 AWS::SSO::Instance	ssoadmin-instance-update-states >>	what an update changed is kept apart from what the instance was created with
 AWS::SSO::Instance	ssoadmin-resource-tag-overrides >>	the same tags, kept apart from those of the create
 AWS::SSO::PermissionSet	ssoadmin-resource-tag-overrides >>	the same tags, kept apart from those of the create
-AWS::SecretsManager::Secret	secretsmanager-secrets >>	the version the update made stays, and each version keeps the key it had before
+AWS::SecretsManager::Secret	secretsmanager-secrets >>	the version the update made stays, and each version keeps the key it had before, https://docs.aws.amazon.com/secretsmanager/latest/userguide/whats-in-a-secret.html
 AWS::SecurityHub::ConfigurationPolicy	securityhub-state >>	a description written out as null
 AWS::SecurityHub::Standard	no call seen	its only setting that can change is accepted and ignored
-AWS::VerifiedPermissions::PolicyStore	verifiedpermissions-policy-stores.description	taken away by an empty one, as an update does

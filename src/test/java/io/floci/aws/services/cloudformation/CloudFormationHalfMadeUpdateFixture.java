@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -50,11 +51,14 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An update of a resource that fails half way is undone: where a service refuses one of the calls that an update makes,
@@ -69,8 +73,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  *
  * <p>{@code half-made-updates.tsv} has what stays: a type, the start of a field, and the reason. A field with its
  * value, as {@code RawMessageDelivery = false}, is for this value alone, and a file with {@code >>} is for a record
- * that the update added to it, not for a field of one that was there. A reason that begins with "gap:" is still to be
- * repaired. The test fails for a row that nothing needs any more, so the file only shrinks.
+ * that the update added to it, not for a field of one that was there, with {@code >> status = INACTIVE} for one that
+ * has this value. The test fails for a row that nothing needs any more, so the file only shrinks.
+ *
+ * <p>What stays though it should not is no such row. {@code open-half-made-updates.tsv} has it until it is repaired: a
+ * type, a field, the {@link Look looks} that see it, and what is wrong. The test fails once a look does not see it.
+ *
  * {@code types-without-a-case.txt} names the types that this does not reach.
  *
  * <p>Each {@link Look} has {@link #SHARES} classes, which can run at the same time: each deploys what it needs to a
@@ -89,7 +97,8 @@ abstract class CloudFormationHalfMadeUpdateFixture {
     /** How many tests of a class its types are shared among. */
     private static final int PARTS = 7;
     private static final String HALF_MADE = "half-made-updates.tsv";
-    /** Ends the field of a row that is for one more record of a file. */
+    private static final String OPEN = "open-half-made-updates.tsv";
+    /** Follows the file in a row that is for one more record of it, before the value that the record has, if any. */
     private static final String ADDED = " >>";
     /** Files that the audit leaves out, as other resources change them, too, by the types that keep their own there. */
     private static final Map<String, String> OWN_FILES = Map.of("AWS::Config::", "|(?<![a-z-])config-",
@@ -103,7 +112,7 @@ abstract class CloudFormationHalfMadeUpdateFixture {
     private static Map<String, JsonNode> cases;
 
     /** What an update left, or a line of half-made-updates.tsv, which has a reason in the place of the text. */
-    private record Left(String type, String field, String text) {
+    record Left(String type, String field, String text) {
 
         static Left of(String line) {
             String[] parts = line.split("\t");
@@ -115,8 +124,10 @@ abstract class CloudFormationHalfMadeUpdateFixture {
             if (!type.equals(left.type)) {
                 return false;
             }
-            if (field.endsWith(ADDED)) {
-                return field.equals(left.field + ADDED) && left.text.contains(ADDED + " one more record: ");
+            int added = field.indexOf(ADDED);
+            if (added >= 0) {
+                return field.substring(0, added).equals(left.field)
+                        && left.adds(field.substring(added + ADDED.length()).strip());
             }
             if (field.contains(" =")) {
                 // An added record in brackets has nothing but this value.
@@ -124,20 +135,31 @@ abstract class CloudFormationHalfMadeUpdateFixture {
             }
             return left.field.startsWith(field);
         }
+
+        /** Whether the update added a record to the file, one with {@code value} if there is any. */
+        private boolean adds(String value) {
+            String record = ADDED + " one more record: [";
+            int start = text.indexOf(record);
+            if (start < 0) {
+                return false;
+            }
+            String values = ", " + text.substring(start + record.length()).strip().replaceAll("]$", ", ");
+            return value.isEmpty() || values.contains(", " + field + "." + value + ", ");
+        }
     }
 
     /** When the test looks at what a failed update left. */
     enum Look {
 
         /** The stack rolls the update back, and nothing refuses that. */
-        AFTER_ITS_ROLLBACK(HALF_MADE),
+        AFTER_ITS_ROLLBACK(HALF_MADE, "rollback"),
 
         /**
          * With rollback disabled, and nothing undone as each call after the refused one is refused, too, unless it
          * only reads, the next operation that succeeds puts the resource right: an update back, or RollbackStack. What
          * stays has its rows in {@code not-undone-updates.tsv}, or in those of a rollback that nothing refuses.
          */
-        AFTER_THE_NEXT_OPERATION("not-undone-updates.tsv"),
+        AFTER_THE_NEXT_OPERATION("not-undone-updates.tsv", "next operation"),
 
         /**
          * A rollback of which each call is refused, unless it only reads, leaves the resource as the update made it.
@@ -147,12 +169,15 @@ abstract class CloudFormationHalfMadeUpdateFixture {
          * adds cases, most of them of types that only their previous properties put back, some of which the other
          * looks have no case for.
          */
-        AFTER_A_CONTINUED_ROLLBACK("continued-rollbacks.tsv");
+        AFTER_A_CONTINUED_ROLLBACK("continued-rollbacks.tsv", "continued rollback");
 
         private final String rows;
+        /** Its name in {@code open-half-made-updates.tsv}. */
+        final String title;
 
-        Look(String rows) {
+        Look(String rows, String title) {
             this.rows = rows;
+            this.title = title;
         }
     }
 
@@ -263,16 +288,48 @@ abstract class CloudFormationHalfMadeUpdateFixture {
                 }
             }
         }
-        List<Left> known = rows(look.rows);
-        List<Left> always = rows(HALF_MADE);
-        assertEquals(List.of(), found.stream().filter(left -> known.stream().noneMatch(one -> one.covers(left))
-                        && always.stream().noneMatch(one -> one.covers(left))).toList(),
+        check(look, found, own, typesOf(cases), rows(look.rows), rows(HALF_MADE), open().get(look));
+    }
+
+    /**
+     * Fails for what an update left and no row has, and for a row that nothing needs any more.
+     *
+     * @param own the types whose updates left what was {@code found}, of all {@code types} that the look has a case for
+     * @param known the rows of the look, {@code always} those of each look, and {@code open} what is to be repaired
+     */
+    static void check(Look look, List<Left> found, Set<String> own, Set<String> types, List<Left> known,
+                      List<Left> always, List<Left> open) {
+        List<Left> rows = Stream.of(known, always, open).flatMap(List::stream).toList();
+        assertEquals(List.of(), found.stream().filter(left -> rows.stream().noneMatch(one -> one.covers(left)))
+                        .toList(),
                 "An update that failed half way left something changed. < is what the resource had, > what it has now");
-        Set<String> types = typesOf(cases);
-        assertEquals(List.of(), known.stream()
-                        .filter(one -> own.contains(one.type) && found.stream().noneMatch(one::covers)
-                                || !types.contains(one.type)).toList(),
+        Predicate<Left> needless = one -> own.contains(one.type) && found.stream().noneMatch(one::covers)
+                || !types.contains(one.type);
+        assertEquals(List.of(), known.stream().filter(needless).toList(),
                 "These differences are gone, so their rows in " + look.rows + " go, too");
+        assertEquals(List.of(), open.stream().filter(needless).toList(),
+                "These are repaired, so \"" + look.title + "\" goes from their lines in " + OPEN
+                        + ", and a line without any other look");
+    }
+
+    /** What is still to be repaired, by the look that sees it. */
+    static Map<Look, List<Left>> open() throws IOException {
+        Map<Look, List<Left>> open = new EnumMap<>(Look.class);
+        Map<String, Look> named = new HashMap<>();
+        for (Look look : Look.values()) {
+            open.put(look, new ArrayList<>());
+            named.put(look.title, look);
+        }
+        for (String line : Files.readAllLines(RESOURCES.resolve(OPEN))) {
+            String[] parts = line.split("\t");
+            assertEquals(4, parts.length, "Expected type, field, looks and what is wrong in " + OPEN + ": " + line);
+            for (String title : parts[2].split(", ")) {
+                assertTrue(named.containsKey(title),
+                        "Expected some of " + named.keySet() + " in " + OPEN + ": " + line);
+                open.get(named.get(title)).add(new Left(parts[0], parts[1], parts[3]));
+            }
+        }
+        return open;
     }
 
     private static List<Left> rows(String file) throws IOException {
