@@ -459,7 +459,7 @@ public class WebSocketHandler {
             return;
         }
         // A route that asks for no caller still keeps one whose signature holds, for the integrations it runs.
-        keepCaller(ctx, verify(method, signedRequest), connectRoute);
+        keepCaller(ctx, verify(region, method, signedRequest), connectRoute);
         connect(ctx, connectRoute, connection, upgrade, stageVariables);
     }
 
@@ -510,11 +510,12 @@ public class WebSocketHandler {
         };
     }
 
-    /** The upgrade request's signature, checked as a REST or HTTP API request's is. */
-    private ExecuteApiSigV4Authorizer.Result verify(String method, ExecuteApiSigV4Authorizer.Request request) {
+    /** The signature of an upgrade request to an API of {@code region}, checked as a REST or HTTP API request's is. */
+    private ExecuteApiSigV4Authorizer.Result verify(String region, String method,
+                                                    ExecuteApiSigV4Authorizer.Request request) {
         return sigV4Authorizer == null
                 ? new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISSING, null, null)
-                : sigV4Authorizer.authorize(method, request, new byte[0]);
+                : sigV4Authorizer.authorize(region, method, request, new byte[0]);
     }
 
     /**
@@ -542,7 +543,8 @@ public class WebSocketHandler {
      */
     private ConnectCheck iamCheck(String method, ExecuteApiSigV4Authorizer.Request request, String accountId,
                                   Route connectRoute, ConnectionInfo connection, RequestConnection upgrade) {
-        ExecuteApiSigV4Authorizer.Result signed = verify(method, request);
+        String region = connection.getRegion();
+        ExecuteApiSigV4Authorizer.Result signed = verify(region, method, request);
         if (!signed.authorized()) {
             return new ConnectCheck(signed, signed.failure() + ": " + signed.detail());
         }
@@ -550,7 +552,6 @@ public class WebSocketHandler {
             return new ConnectCheck(signed, config.services().iam().enforcementEnabled()
                     ? "no IAM check is configured for the route" : null);
         }
-        String region = connection.getRegion();
         return new ConnectCheck(signed, resourcePolicy.webSocketRouteRefusal(regionResolver.partitionForRegion(region),
                 region, accountId, connection.getApiId(), connection.getStageName(), connectRoute.getRouteKey(),
                 AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential(), upgrade));

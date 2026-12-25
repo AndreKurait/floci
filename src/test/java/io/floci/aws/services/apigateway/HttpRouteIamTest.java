@@ -126,7 +126,7 @@ class HttpRouteIamTest {
     }
 
     private void signedBy(String accessKey, String callerArn) {
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(eq("us-east-1"), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(accessKey, OWNER, callerArn, "caller"),
                         accessKey + "/20261221/us-east-1/execute-api/aws4_request"));
@@ -176,7 +176,7 @@ class HttpRouteIamTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
         refuse();
         assertEquals(200, invoke());
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(eq("us-east-1"), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISMATCH, "bad", null));
         assertEquals(403, invoke());
     }

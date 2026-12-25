@@ -131,7 +131,7 @@ class WebSocketRouteIamTest {
     }
 
     private void signedBy(String accessKey, String callerArn) {
-        when(sigV4.authorize(anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any())).thenReturn(
+        when(sigV4.authorize(eq(REGION), anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(accessKey, OWNER, callerArn, "caller"),
                         accessKey + "/20261221/us-east-1/execute-api/aws4_request"));
@@ -189,7 +189,7 @@ class WebSocketRouteIamTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
         refuse();
         assertEquals(200, invoke());
-        when(sigV4.authorize(anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any())).thenReturn(
+        when(sigV4.authorize(eq(REGION), anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISMATCH, "bad", null));
         assertEquals(403, invoke());
     }

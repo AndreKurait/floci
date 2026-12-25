@@ -105,7 +105,7 @@ class HttpIntegrationCallerTest {
         when(lambda.invokeTarget(anyString(), anyString(), any(byte[].class), any())).thenReturn(
                 new InvokeResult(200, null, "{\"statusCode\":200,\"body\":\"ok\"}".getBytes(StandardCharsets.UTF_8), null, "request"));
         signature = mock(ExecuteApiSigV4Authorizer.class);
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(KEY, OWNER, USER, "caller")));
         when(iam.resolveAccountId(KEY)).thenReturn(Optional.of(OWNER));
@@ -141,7 +141,7 @@ class HttpIntegrationCallerTest {
             case "changed-principal" -> when(iam.resolveCallerArns(KEY))
                     .thenReturn(Optional.of(new IamService.CallerArns(ROLE, ROLE)));
             case "foreign-key" -> when(iam.resolveAccountId(KEY)).thenReturn(Optional.of("444455556666"));
-            case "unverified", "anonymous" -> when(signature.authorize(anyString(), any(), any(), any(), any()))
+            case "unverified", "anonymous" -> when(signature.authorize(any(), anyString(), any(), any(), any(), any()))
                     .thenReturn(new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISMATCH, "bad", null));
             case "partition" -> integration.setIntegrationUri(FUNCTION.replace("arn:aws:", "arn:aws-cn:"));
             default -> throw new AssertionError(cause);
@@ -169,7 +169,7 @@ class HttpIntegrationCallerTest {
                 + ",{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\",\"Resource\":\"*\"}]}";
         when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(policies)));
         assertEquals(200, invoke());
-        verify(signature).authorize(anyString(), any(), any(), any(), any());
+        verify(signature).authorize(any(), anyString(), any(), any(), any(), any());
         verify(lambda).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(byte[].class), any());
     }
 
@@ -208,7 +208,7 @@ class HttpIntegrationCallerTest {
     @ValueSource(booleans = {false, true})
     void actualSessionArnAndFullRolePathArePreserved(boolean attached) {
         String session = "arn:aws:sts::" + OWNER + ":assumed-role/integration/issued-session";
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(KEY, OWNER, session, "session")));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(
@@ -226,7 +226,7 @@ class HttpIntegrationCallerTest {
     @Test
     void resourceGrantUsesIssuedSessionArnWithoutSynthesizingAnother() {
         String session = "arn:aws:sts::" + OWNER + ":assumed-role/integration/issued-session";
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(KEY, OWNER, session, "session")));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(session, ROLE)));
@@ -241,7 +241,7 @@ class HttpIntegrationCallerTest {
     @Test
     void localRootStillObeysCurrentResourceAndScpDenials() {
         String root = "arn:aws:iam::" + OWNER + ":root";
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity("test", OWNER, root, "root")));
         assertEquals(200, invoke());
@@ -258,7 +258,7 @@ class HttpIntegrationCallerTest {
     @Test
     void disabledIamPreservesUnsignedCallerMode() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISSING, "missing", null));
         assertEquals(200, invoke());
         verify(iam, never()).resolveAccountId(anyString());

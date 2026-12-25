@@ -122,7 +122,8 @@ class WebSocketUpgradeRecordTest {
     }
 
     private void verified(Result result) {
-        when(sigV4.authorize(anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any())).thenReturn(result);
+        when(sigV4.authorize(any(), anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any()))
+                .thenReturn(result);
     }
 
     private Route connectRoute(String authorizationType) {

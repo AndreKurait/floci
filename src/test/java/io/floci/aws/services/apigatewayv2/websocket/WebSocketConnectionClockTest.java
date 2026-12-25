@@ -95,7 +95,7 @@ class WebSocketConnectionClockTest {
         api.setRouteSelectionExpression("$request.body.action");
         when(apiService.getApi(REGION, "api")).thenReturn(api);
         when(apiService.getStage(REGION, "api", "prod")).thenReturn(new Stage());
-        when(sigV4.authorize(anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any()))
+        when(sigV4.authorize(any(), anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any()))
                 .thenReturn(new Result(Failure.MISSING, "unsigned fixture", null));
 
         upgrade(handler, context);

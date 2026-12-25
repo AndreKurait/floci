@@ -128,7 +128,7 @@ class RestIntegrationCallerTest {
         when(lambda.invokeTarget(anyString(), anyString(), any(byte[].class), any())).thenReturn(
                 new InvokeResult(200, null, "{\"statusCode\":200,\"body\":\"ok\"}".getBytes(StandardCharsets.UTF_8), null, "request"));
         signature = mock(ExecuteApiSigV4Authorizer.class);
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(KEY, OWNER, USER, "caller")));
         when(iam.resolveAccountId(KEY)).thenReturn(Optional.of(OWNER));
@@ -199,7 +199,7 @@ class RestIntegrationCallerTest {
             case "changed-principal" -> when(iam.resolveCallerArns(KEY))
                     .thenReturn(Optional.of(new IamService.CallerArns(ROLE, ROLE)));
             case "foreign-key" -> when(iam.resolveAccountId(KEY)).thenReturn(Optional.of("444455556666"));
-            case "unverified", "anonymous" -> when(signature.authorize(anyString(), any(), any(), any(), any()))
+            case "unverified", "anonymous" -> when(signature.authorize(any(), anyString(), any(), any(), any(), any()))
                     .thenReturn(new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISMATCH, "bad", null));
             case "partition" -> integration.setUri(FUNCTION.replace("arn:aws:", "arn:aws-cn:"));
             default -> throw new AssertionError(cause);
@@ -214,7 +214,7 @@ class RestIntegrationCallerTest {
         integration.setType(type);
         integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
                 + FUNCTION + "/invocations");
-        when(signature.authorize(anyString(), any(), any(), any(), any()))
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any()))
                 .thenReturn(new ExecuteApiSigV4Authorizer.Result(
                         ExecuteApiSigV4Authorizer.Failure.MISSING, "unsigned", null));
         when(direct.authorize(eq("apigateway"), eq("lambda:InvokeFunction"), eq(FUNCTION), anyString(), eq(OWNER)))
@@ -233,7 +233,7 @@ class RestIntegrationCallerTest {
     @ParameterizedTest
     @ValueSource(strings = {"MALFORMED", "UNKNOWN_KEY", "INVALID_TOKEN", "EXPIRED", "MISMATCH"})
     void anInvalidSignatureCannotFallBackToTheBackendServicePolicy(String failure) {
-        when(signature.authorize(anyString(), any(), any(), any(), any()))
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any()))
                 .thenReturn(new ExecuteApiSigV4Authorizer.Result(
                         ExecuteApiSigV4Authorizer.Failure.valueOf(failure), "invalid", null));
         when(direct.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
@@ -261,7 +261,7 @@ class RestIntegrationCallerTest {
         when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(ALLOW,
                 "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\",\"Resource\":\"*\"}}")));
         assertEquals(200, invoke());
-        verify(signature).authorize(anyString(), any(), any(), any(), any());
+        verify(signature).authorize(any(), anyString(), any(), any(), any(), any());
         verify(lambda).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(byte[].class), any());
     }
 
@@ -300,7 +300,7 @@ class RestIntegrationCallerTest {
     @ValueSource(booleans = {false, true})
     void actualSessionArnAndFullRolePathArePreserved(boolean attached) {
         String session = "arn:aws:sts::" + OWNER + ":assumed-role/integration/issued-session";
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(KEY, OWNER, session, "session")));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(
@@ -318,7 +318,7 @@ class RestIntegrationCallerTest {
     @Test
     void resourceGrantUsesIssuedSessionArnWithoutSynthesizingAnother() {
         String session = "arn:aws:sts::" + OWNER + ":assumed-role/integration/issued-session";
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity(KEY, OWNER, session, "session")));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(session, ROLE)));
@@ -333,7 +333,7 @@ class RestIntegrationCallerTest {
     @Test
     void localRootStillObeysCurrentResourceAndScpDenials() {
         String root = "arn:aws:iam::" + OWNER + ":root";
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity("test", OWNER, root, "root")));
         assertEquals(200, invoke());
@@ -350,7 +350,7 @@ class RestIntegrationCallerTest {
     @Test
     void disabledIamPreservesUnsignedCallerMode() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISSING, "missing", null));
         assertEquals(200, invoke());
         verify(iam, never()).resolveAccountId(anyString());

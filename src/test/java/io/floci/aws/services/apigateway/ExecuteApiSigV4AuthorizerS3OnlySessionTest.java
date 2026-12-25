@@ -35,11 +35,11 @@ class ExecuteApiSigV4AuthorizerS3OnlySessionTest {
         when(regions.getAccountId()).thenReturn(S3OnlySessions.ACCOUNT);
         ExecuteApiSigV4Authorizer authorizer = new ExecuteApiSigV4Authorizer(fixture.iam(), regions);
         for (Credential credential : fixture.restricted()) {
-            assertFalse(authorizer.authorize("GET", request(signed(credential)), new byte[0]).authorized(),
+            assertFalse(authorizer.authorize("us-east-1", "GET", request(signed(credential)), new byte[0]).authorized(),
                     credential.name());
         }
         for (Credential credential : fixture.ordinary()) {
-            assertTrue(authorizer.authorize("GET", request(signed(credential)), new byte[0]).authorized(),
+            assertTrue(authorizer.authorize("us-east-1", "GET", request(signed(credential)), new byte[0]).authorized(),
                     credential.name());
         }
     }

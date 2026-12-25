@@ -95,7 +95,7 @@ class WebSocketHandlerFailureTest {
         when(request.method()).thenReturn(HttpMethod.GET);
         when(request.absoluteURI()).thenReturn("http://api.execute-api.us-east-1.amazonaws.com/prod");
         when(request.path()).thenReturn("/prod");
-        when(sigV4.authorize(anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any()))
+        when(sigV4.authorize(any(), anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any()))
                 .thenReturn(new Result(Failure.MISSING, "unsigned fixture", null));
         when(request.params()).thenReturn(MultiMap.caseInsensitiveMultiMap());
         when(context.queryParams()).thenReturn(MultiMap.caseInsensitiveMultiMap());

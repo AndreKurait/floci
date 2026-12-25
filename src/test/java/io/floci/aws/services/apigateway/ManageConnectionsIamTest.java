@@ -74,7 +74,7 @@ class ManageConnectionsIamTest {
         info = new ConnectionInfo("id", "api", "prod", "us-west-2", 0, 0, "127.0.0.1", "test");
         when(connections.getConnectionInfo("id")).thenReturn(info);
         signature = mock(ExecuteApiSigV4Authorizer.class);
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity("key", OWNER, USER, "caller"),
                         "key/20261221/us-west-2/execute-api/aws4_request"));
@@ -111,7 +111,7 @@ class ManageConnectionsIamTest {
 
     @Test
     void unverifiedRequestNeverReadsOrMutatesConnection() {
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISSING, "missing", null));
         assertEquals(403, invoke("POST"));
         verifyNoInteractions(connections);
@@ -168,7 +168,7 @@ class ManageConnectionsIamTest {
     @Test
     void optionalIamPreservesUnsignedAccessToOwnedConnection() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        when(signature.authorize(anyString(), any(), any(), any(), any()))
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any()))
                 .thenReturn(new ExecuteApiSigV4Authorizer.Result(null, null, null));
         assertEquals(200, invoke("POST"));
         verify(connections).sendMessage("id", "hello");
@@ -180,7 +180,7 @@ class ManageConnectionsIamTest {
         allow();
         routeContext.recordSignedRequestPath("/prod/%40connections/id");
         assertEquals(200, invoke("POST"));
-        verify(signature).authorize(eq("POST"), same(headers), same(uri),
+        verify(signature).authorize(any(), eq("POST"), same(headers), same(uri),
                 eq("hello".getBytes(StandardCharsets.UTF_8)), eq("/prod/%40connections/id"));
     }
 

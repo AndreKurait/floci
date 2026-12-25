@@ -63,7 +63,7 @@ class ManageConnectionsRetainedContractTest {
         CallerCallAuthorizer callers = new CallerCallAuthorizer(config, mock(IamService.class),
                 new IamPolicyEvaluator(mapper), providers, scpInstance);
         signature = mock(ExecuteApiSigV4Authorizer.class);
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(null, null,
                         new ExecuteApiSigV4Authorizer.CallerIdentity("key", OWNER, USER, "id"),
                         "key/20261221/us-west-2/execute-api/aws4_request"));
@@ -105,7 +105,7 @@ class ManageConnectionsRetainedContractTest {
     @ParameterizedTest
     @ValueSource(strings = {"GET", "POST", "DELETE"})
     void missingSignatureDoesNotReachConnections(String method) {
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISSING, "missing", null));
         assertEquals(403, invoke(method));
         verifyNoInteractions(connections);
@@ -142,7 +142,7 @@ class ManageConnectionsRetainedContractTest {
     @ValueSource(strings = {"GET", "POST", "DELETE"})
     void disabledIamRetainsUnsignedLocalBehavior(String method) {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        when(signature.authorize(anyString(), any(), any(), any(), any())).thenReturn(
+        when(signature.authorize(any(), anyString(), any(), any(), any(), any())).thenReturn(
                 new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISSING, "missing", null));
         assertEquals("DELETE".equals(method) ? 204 : 200, invoke(method));
     }

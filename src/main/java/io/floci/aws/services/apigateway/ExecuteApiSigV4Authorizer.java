@@ -54,8 +54,6 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
  *       enforcement on, the verified caller of a REST API method, an HTTP API route or a WebSocket
  *       API's {@code $connect} route is authorized afterwards, in {@link ExecuteApiResourcePolicy}, by
  *       its own policies and the REST API's resource policy, where it has one.</li>
- *   <li><strong>The credential scope's region is not pinned</strong> to the API's region. Floci
- *       resolves a request's region <em>from</em> that scope, so pinning it would be circular.</li>
  *   <li>The well-known local-dev {@code test}/{@code test} credential pair is honoured, mirroring
  *       the identical fallback in {@code S3Service}, {@code PreSignedUrlFilter} and the
  *       ElastiCache/RDS validators. No other unregistered access key is accepted.</li>
@@ -66,7 +64,7 @@ public class ExecuteApiSigV4Authorizer {
 
     private static final Logger LOG = Logger.getLogger(ExecuteApiSigV4Authorizer.class);
 
-    private static final String SIGNING_SERVICE = "execute-api";
+    static final String SIGNING_SERVICE = "execute-api";
 
     /** Where a temporary credential's session token rides: a header, or a presigned query parameter. */
     private static final String SECURITY_TOKEN = "X-Amz-Security-Token";
@@ -84,8 +82,12 @@ public class ExecuteApiSigV4Authorizer {
     public enum Failure {
         /** Nothing on the request even claims to be SigV4-signed. */
         MISSING,
-        /** SigV4 credentials are present but unparsable, incomplete, or not scoped to execute-api. */
+        /** SigV4 credentials are present but unparsable or incomplete. */
         MALFORMED,
+        /** The credential is scoped to another service than execute-api. */
+        OTHER_SERVICE,
+        /** The credential is scoped to another Region than the API's. */
+        OTHER_REGION,
         /** The credential names an access key this emulator has never issued. */
         UNKNOWN_KEY,
         /** A session token came that was not issued with the access key. */
@@ -165,19 +167,27 @@ public class ExecuteApiSigV4Authorizer {
         }
     }
 
-    public Result authorize(String httpMethod, HttpHeaders headers, UriInfo uriInfo, byte[] body,
+    /**
+     * Verifies the signature of a request to an API of {@code region}, which its credential has to be scoped to.
+     *
+     * @param region the Region the API is in, not the one the request names; none takes no signature
+     */
+    public Result authorize(String region, String httpMethod, HttpHeaders headers, UriInfo uriInfo, byte[] body,
                             String signedRequestPath) {
-        return authorize(httpMethod, () -> Request.of(headers, uriInfo, signedRequestPath), body);
+        return authorize(region, httpMethod, () -> Request.of(headers, uriInfo, signedRequestPath), body);
     }
 
-    /** As {@link #authorize(String, HttpHeaders, UriInfo, byte[], String)}, for a request read as {@code request}. */
-    public Result authorize(String httpMethod, Request request, byte[] body) {
-        return authorize(httpMethod, () -> request, body);
+    /**
+     * As {@link #authorize(String, String, HttpHeaders, UriInfo, byte[], String)}, for a request read as
+     * {@code request}.
+     */
+    public Result authorize(String region, String httpMethod, Request request, byte[] body) {
+        return authorize(region, httpMethod, () -> request, body);
     }
 
-    private Result authorize(String httpMethod, Supplier<Request> request, byte[] body) {
+    private Result authorize(String region, String httpMethod, Supplier<Request> request, byte[] body) {
         try {
-            return verify(httpMethod, request.get(), body);
+            return verify(region, httpMethod, request.get(), body);
         } catch (Exception e) {
             // A malformed credential, an unparsable date, an unsupported charset: every one of
             // these is a request we could not verify, and an unverifiable request is not
@@ -187,7 +197,7 @@ public class ExecuteApiSigV4Authorizer {
         }
     }
 
-    private Result verify(String httpMethod, Request request, byte[] body) throws Exception {
+    private Result verify(String region, String httpMethod, Request request, byte[] body) throws Exception {
         Function<String, String> header = request.header();
         Function<String, String> queryParameter = request.queryParameter();
         String authorization = header.apply(HttpHeaders.AUTHORIZATION);
@@ -209,8 +219,12 @@ public class ExecuteApiSigV4Authorizer {
             return Result.rejected(Failure.MALFORMED, "credential scope is malformed");
         }
         if (!SIGNING_SERVICE.equals(scope.service())) {
-            return Result.rejected(Failure.MALFORMED,
+            return Result.rejected(Failure.OTHER_SERVICE,
                     "credential is scoped to service " + scope.service() + ", not " + SIGNING_SERVICE);
+        }
+        if (!scope.region().equals(region)) {
+            return Result.rejected(Failure.OTHER_REGION,
+                    "credential is scoped to Region " + scope.region() + ", not " + region);
         }
         if (!signed.amzDate().startsWith(scope.date())) {
             return Result.rejected(Failure.MALFORMED, "credential scope date does not match X-Amz-Date");

@@ -615,7 +615,7 @@ upgrades the connection, see [WebSocket APIs under IAM authorization](#websocket
 An OpenAPI document asks for it with an `apiKey` security scheme that carries
 [`x-amazon-apigateway-authtype: awsSigv4`](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-swagger-extensions-authtype.html).
 
-REST invocation URLs identify the API owner independently of the caller's account.
+REST invocation URLs identify the API owner independently of the caller's account and Region.
 An unsigned request can therefore reach a public method, or receive the method's
 authentication error, when the API belongs to a nondefault account. Signed callers
 from another account use the same resource lookup and still undergo signature
@@ -629,7 +629,8 @@ that reaches the API through a [custom domain](#custom-domain-names) or an `exec
 host is verified against the path the caller signed, not the `/execute-api/...` form Floci
 rewrites it to internally. Both
 placements AWS accepts are honoured: an `Authorization` header and a presigned query string
-(`X-Amz-Algorithm=AWS4-HMAC-SHA256`). The credential must be scoped to the `execute-api` service.
+(`X-Amz-Algorithm=AWS4-HMAC-SHA256`). The credential must be scoped to the `execute-api` service and
+to the Region the API is in.
 
 REST `AWS_IAM` permission checks retain a request's trailing slash in the
 execution ARN. A request to `/items/` is evaluated against `.../GET/items/`,
@@ -651,7 +652,9 @@ Rejections are `403`, and never reach the integration:
 | Condition | REST (v1) `message` / `x-amzn-ErrorType` | HTTP API (v2) |
 |---|---|---|
 | No SigV4 credentials at all | `Missing Authentication Token` / `MissingAuthenticationTokenException` | `Forbidden` |
-| Credentials present but incomplete, or scoped to another service | `Incomplete Signature` / `IncompleteSignatureException` | `Forbidden` |
+| Credentials present but incomplete | `Incomplete Signature` / `IncompleteSignatureException` | `Forbidden` |
+| Credential scoped to another service | `Credential should be scoped to correct service: 'execute-api'. ` / `InvalidSignatureException` | `Forbidden` |
+| Credential scoped to another Region than the API's | `Credential should be scoped to a valid region. ` / `InvalidSignatureException` | `Forbidden` |
 | Access key the emulator never issued | `The security token included in the request is invalid.` / `UnrecognizedClientException` | `Forbidden` |
 | Temporary credential presenting no `X-Amz-Security-Token`, or an empty one with any key | `The security token included in the request is invalid.` / `UnrecognizedClientException` | `Forbidden` |
 | `X-Amz-Security-Token` that is not the token the key was issued with, or any token with a long-term key | `The security token included in the request is invalid` / `UnrecognizedClientException` | `Forbidden` |
@@ -852,7 +855,7 @@ This is what lets a browser read a `401`/`403`/`400` as such instead of as a COR
 |---|---|---|
 | No resource matches the path, or none declares the method (`403 Missing Authentication Token`) | `MISSING_AUTHENTICATION_TOKEN` | `MissingAuthenticationTokenException` |
 | `AWS_IAM` method without a signature | `MISSING_AUTHENTICATION_TOKEN` | `MissingAuthenticationTokenException` |
-| `AWS_IAM` signature malformed or mismatching | `INVALID_SIGNATURE` | `IncompleteSignatureException` / `InvalidSignatureException` |
+| `AWS_IAM` signature malformed, mismatching, or for another service or Region | `INVALID_SIGNATURE` | `IncompleteSignatureException` / `InvalidSignatureException` |
 | `AWS_IAM` signature outside the 5-minute window, or a presigned URL past its expiry | `EXPIRED_TOKEN` | `InvalidSignatureException` |
 | `AWS_IAM` access key the emulator never issued | `ACCESS_DENIED` | `UnrecognizedClientException` |
 | Lambda authorizer returns `Deny` | `ACCESS_DENIED` | `AccessDeniedException` |

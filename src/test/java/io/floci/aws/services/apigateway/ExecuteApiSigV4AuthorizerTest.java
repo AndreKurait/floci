@@ -81,7 +81,7 @@ class ExecuteApiSigV4AuthorizerTest {
     @Test
     void unsignedRequestIsReportedAsMissingRatherThanMismatched() {
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(Map.of()), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(Map.of()), uriInfo(PATH, null), null, null);
 
         assertFalse(result.authorized());
         assertEquals(ExecuteApiSigV4Authorizer.Failure.MISSING, result.failure());
@@ -93,7 +93,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "GET", PATH, HOST, "test", "test", REGION, Instant.now(), 900);
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(Map.of()), uriInfo(PATH, query), null, null);
+                REGION, "GET", headers(Map.of()), uriInfo(PATH, query), null, null);
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));
         assertEquals("test", result.identity().accessKey());
@@ -105,12 +105,12 @@ class ExecuteApiSigV4AuthorizerTest {
         URI signed = AwsRequestSigner.signedAs("test", "test", "execute-api")
                 .presignedUri("POST", URI.create("http://" + HOST + PATH), Map.of(), body);
         ExecuteApiSigV4Authorizer.Result original = authorizer.authorize(
-                "POST", headers(Map.of()), uriInfo(PATH, signed.getRawQuery()), body, null);
+                REGION, "POST", headers(Map.of()), uriInfo(PATH, signed.getRawQuery()), body, null);
         assertTrue(original.authorized(), String.valueOf(original.detail()));
 
         byte[] changed = "{\"operation\":\"changed\"}".getBytes(StandardCharsets.UTF_8);
         ExecuteApiSigV4Authorizer.Result tampered = authorizer.authorize(
-                "POST", headers(Map.of()), uriInfo(PATH, signed.getRawQuery()), changed, null);
+                REGION, "POST", headers(Map.of()), uriInfo(PATH, signed.getRawQuery()), changed, null);
         assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH, tampered.failure());
     }
 
@@ -124,8 +124,8 @@ class ExecuteApiSigV4AuthorizerTest {
                 + "/execute-api/aws4_request, SignedHeaders=host, Signature=x";
 
         ExecuteApiSigV4Authorizer.Result presigned = authorizer.authorize(
-                "GET", headers(Map.of("Authorization", unverified)), uriInfo(PATH, query), null, null);
-        ExecuteApiSigV4Authorizer.Result headerSigned = authorizer.authorize("GET",
+                REGION, "GET", headers(Map.of("Authorization", unverified)), uriInfo(PATH, query), null, null);
+        ExecuteApiSigV4Authorizer.Result headerSigned = authorizer.authorize(REGION, "GET",
                 headers(ExecuteApiRequestSigner.signedHeaders("GET", PATH, Map.of(), HOST, null, "test", "test",
                         REGION, now)), uriInfo(PATH, null), null, null);
 
@@ -148,9 +148,9 @@ class ExecuteApiSigV4AuthorizerTest {
         String query = ExecuteApiRequestSigner.presignedQueryString(
                 "GET", path, HOST, "ASIAPRESIGNED", "session-secret", REGION, Instant.now(), 900, ISSUED_TOKEN);
 
-        ExecuteApiSigV4Authorizer.Result signed = authorizer.authorize("GET",
+        ExecuteApiSigV4Authorizer.Result signed = authorizer.authorize(REGION, "GET",
                 ExecuteApiSigV4Authorizer.Request.of(upgrade(path, query, Map.of("Host", HOST), null)), new byte[0]);
-        ExecuteApiSigV4Authorizer.Result moved = authorizer.authorize("GET",
+        ExecuteApiSigV4Authorizer.Result moved = authorizer.authorize(REGION, "GET",
                 ExecuteApiSigV4Authorizer.Request.of(upgrade("/ws/api2/test", query, Map.of("Host", HOST), null)),
                 new byte[0]);
 
@@ -175,7 +175,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 .collect(Collectors.joining("&"));
 
         for (String query : List.of(encoded, literal)) {
-            ExecuteApiSigV4Authorizer.Result result = authorizer.authorize("GET",
+            ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(REGION, "GET",
                     ExecuteApiSigV4Authorizer.Request.of(upgrade(path, query, Map.of("Host", HOST), null)),
                     new byte[0]);
             assertTrue(result.authorized(), query + ": " + result.detail());
@@ -192,15 +192,16 @@ class ExecuteApiSigV4AuthorizerTest {
         Map<String, String> withoutHost = new LinkedHashMap<>(signed);
         withoutHost.keySet().removeIf("Host"::equalsIgnoreCase);
 
-        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize("GET", ExecuteApiSigV4Authorizer.Request.of(
-                upgrade(path, null, withoutHost, HostAndPort.create("localhost", 4566))), new byte[0]);
+        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(REGION, "GET",
+                ExecuteApiSigV4Authorizer.Request.of(
+                        upgrade(path, null, withoutHost, HostAndPort.create("localhost", 4566))), new byte[0]);
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));
     }
 
     @Test
     void anUnsignedUpgradeIsReportedAsMissing() {
-        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize("GET",
+        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(REGION, "GET",
                 ExecuteApiSigV4Authorizer.Request.of(upgrade("/ws/api1/test", null, Map.of("Host", HOST), null)),
                 new byte[0]);
 
@@ -210,7 +211,7 @@ class ExecuteApiSigV4AuthorizerTest {
     @Test
     void aRejectedRequestReportsNoCredential() {
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(Map.of()), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(Map.of()), uriInfo(PATH, null), null, null);
 
         assertNull(result.credential());
     }
@@ -222,7 +223,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 Instant.now().minus(1, ChronoUnit.HOURS), 60);
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(Map.of()), uriInfo(PATH, query), null, null);
+                REGION, "GET", headers(Map.of()), uriInfo(PATH, query), null, null);
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.EXPIRED, result.failure());
     }
@@ -235,11 +236,26 @@ class ExecuteApiSigV4AuthorizerTest {
         String s3Scoped = signed.get("Authorization").replace("/execute-api/", "/s3/");
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(Map.of("X-Amz-Date", signed.get("X-Amz-Date"),
+                REGION, "GET", headers(Map.of("X-Amz-Date", signed.get("X-Amz-Date"),
                         HttpHeaders.AUTHORIZATION, s3Scoped)),
                 uriInfo(PATH, null), null, null);
 
-        assertEquals(ExecuteApiSigV4Authorizer.Failure.MALFORMED, result.failure());
+        assertEquals(ExecuteApiSigV4Authorizer.Failure.OTHER_SERVICE, result.failure());
+    }
+
+    @Test
+    void credentialScopedToAnotherRegionThanTheApisIsRejected() throws Exception {
+        Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
+                "GET", PATH, Map.of(), HOST, null, "test", "test", REGION, Instant.now());
+        String query = ExecuteApiRequestSigner.presignedQueryString(
+                "GET", PATH, HOST, "test", "test", REGION, Instant.now(), 900);
+
+        for (String apiRegion : new String[] {"eu-west-1", null}) {
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.OTHER_REGION, authorizer.authorize(apiRegion,
+                    "GET", headers(signed), uriInfo(PATH, null), null, null).failure());
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.OTHER_REGION, authorizer.authorize(apiRegion,
+                    "GET", headers(Map.of()), uriInfo(PATH, query), null, null).failure());
+        }
     }
 
     @Test
@@ -251,7 +267,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "AKIAUNKNOWN", "AKIAUNKNOWN", REGION, Instant.now());
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.UNKNOWN_KEY, result.failure());
     }
@@ -265,7 +281,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "GET", PATH, Map.of(), HOST, null, "test", "test", REGION, Instant.now(), false);
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.MALFORMED, result.failure());
     }
@@ -283,7 +299,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "ASIAEXPIRED", "session-secret", REGION, Instant.now());
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.UNKNOWN_KEY, result.failure());
     }
@@ -299,7 +315,7 @@ class ExecuteApiSigV4AuthorizerTest {
         Map<String, String> signed = signedWithSessionToken("ASIALIVE", ISSUED_TOKEN);
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));
         assertEquals("arn:aws:sts::111122223333:assumed-role/app/floci-session",
@@ -317,7 +333,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "ASIANOTOKEN", "session-secret", REGION, Instant.now());
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.UNKNOWN_KEY, result.failure());
     }
@@ -330,7 +346,7 @@ class ExecuteApiSigV4AuthorizerTest {
         Map<String, String> signed = signedWithSessionToken("ASIAFORGED", "forged-session-token");
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.INVALID_TOKEN, result.failure());
     }
@@ -343,14 +359,14 @@ class ExecuteApiSigV4AuthorizerTest {
         String signed = ExecuteApiRequestSigner.presignedQueryString(
                 "GET", PATH, HOST, "ASIAPRESIGNED", "session-secret", REGION,
                 Instant.now(), 900, ISSUED_TOKEN);
-        assertTrue(authorizer.authorize("GET", headers(Map.of()), uriInfo(PATH, signed), null, null)
+        assertTrue(authorizer.authorize(REGION, "GET", headers(Map.of()), uriInfo(PATH, signed), null, null)
                 .authorized());
 
         String forged = ExecuteApiRequestSigner.presignedQueryString(
                 "GET", PATH, HOST, "ASIAPRESIGNED", "session-secret", REGION,
                 Instant.now(), 900, "forged-session-token");
         assertEquals(ExecuteApiSigV4Authorizer.Failure.INVALID_TOKEN,
-                authorizer.authorize("GET", headers(Map.of()), uriInfo(PATH, forged), null, null)
+                authorizer.authorize(REGION, "GET", headers(Map.of()), uriInfo(PATH, forged), null, null)
                         .failure());
     }
 
@@ -361,19 +377,19 @@ class ExecuteApiSigV4AuthorizerTest {
 
         Map<String, String> signed = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders(
                 "GET", PATH, Map.of(), HOST, null, "AKIALONGTERM", "s3cr3t", REGION, Instant.now()));
-        assertTrue(authorizer.authorize("GET", headers(signed), uriInfo(PATH, null), null, null).authorized());
+        assertTrue(authorizer.authorize(REGION, "GET", headers(signed), uriInfo(PATH, null), null, null).authorized());
         signed.put("X-Amz-Security-Token", "bogus");
         assertEquals(ExecuteApiSigV4Authorizer.Failure.INVALID_TOKEN,
-                authorizer.authorize("GET", headers(signed), uriInfo(PATH, null), null, null).failure());
+                authorizer.authorize(REGION, "GET", headers(signed), uriInfo(PATH, null), null, null).failure());
 
         signed.put("X-Amz-Security-Token", "");
         assertEquals(ExecuteApiSigV4Authorizer.Failure.UNKNOWN_KEY,
-                authorizer.authorize("GET", headers(signed), uriInfo(PATH, null), null, null).failure());
+                authorizer.authorize(REGION, "GET", headers(signed), uriInfo(PATH, null), null, null).failure());
 
         String presigned = ExecuteApiRequestSigner.presignedQueryString(
                 "GET", PATH, HOST, "AKIALONGTERM", "s3cr3t", REGION, Instant.now(), 900, "bogus");
         assertEquals(ExecuteApiSigV4Authorizer.Failure.INVALID_TOKEN,
-                authorizer.authorize("GET", headers(Map.of()), uriInfo(PATH, presigned), null, null).failure());
+                authorizer.authorize(REGION, "GET", headers(Map.of()), uriInfo(PATH, presigned), null, null).failure());
     }
 
     @Test
@@ -384,12 +400,12 @@ class ExecuteApiSigV4AuthorizerTest {
         Map<String, String> query = Map.of("X-Amz-Security-Token", "bogus");
         Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
                 "GET", PATH, query, HOST, null, "AKIALONGTERM", "s3cr3t", REGION, Instant.now());
-        assertTrue(authorizer.authorize("GET", headers(signed),
+        assertTrue(authorizer.authorize(REGION, "GET", headers(signed),
                 uriInfo(PATH, "X-Amz-Security-Token=bogus"), null, null).authorized());
 
         String presigned = ExecuteApiRequestSigner.presignedQueryString(
                 "GET", PATH, HOST, "AKIALONGTERM", "s3cr3t", REGION, Instant.now(), 900);
-        assertTrue(authorizer.authorize("GET", headers(Map.of("X-Amz-Security-Token", "bogus")),
+        assertTrue(authorizer.authorize(REGION, "GET", headers(Map.of("X-Amz-Security-Token", "bogus")),
                 uriInfo(PATH, presigned), null, null).authorized());
     }
 
@@ -399,7 +415,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "GET", PATH, Map.of(), HOST, null, "test", "test", REGION, Instant.now());
         UriInfo uri = uriInfo(PATH, null);
         withRequest(null, uri, () -> {
-            assertTrue(authorizer.authorize("GET", headers(signed), uri, null, null).authorized());
+            assertTrue(authorizer.authorize(REGION, "GET", headers(signed), uri, null, null).authorized());
             verify(uri, never()).getQueryParameters();
         });
     }
@@ -409,7 +425,7 @@ class ExecuteApiSigV4AuthorizerTest {
         UriInfo uri = uriInfo(PATH, null);
         withRequest(null, uri, () -> {
             assertEquals(ExecuteApiSigV4Authorizer.Failure.MISSING,
-                    authorizer.authorize("GET", headers(Map.of()), uri, null, null).failure());
+                    authorizer.authorize(REGION, "GET", headers(Map.of()), uri, null, null).failure());
             verify(uri, never()).getQueryParameters();
         });
     }
@@ -421,7 +437,7 @@ class ExecuteApiSigV4AuthorizerTest {
         UriInfo uri = uriInfo(PATH, "limit=10&admin=true");
         withRequest("limit=10&admin=true", uri, () -> {
             assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH,
-                    authorizer.authorize("GET", headers(signed), uri, null, null).failure());
+                    authorizer.authorize(REGION, "GET", headers(signed), uri, null, null).failure());
             verify(uri).getQueryParameters();
         });
     }
@@ -435,7 +451,7 @@ class ExecuteApiSigV4AuthorizerTest {
         UriInfo uri = uriInfo(PATH, query);
         withRequest(query, uri, () -> {
             assertEquals(ExecuteApiSigV4Authorizer.Failure.INVALID_TOKEN,
-                    authorizer.authorize("GET", headers(Map.of()), uri, null, null).failure());
+                    authorizer.authorize(REGION, "GET", headers(Map.of()), uri, null, null).failure());
             verify(uri).getQueryParameters();
         });
     }
@@ -471,7 +487,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "AKIADEACTIVATED", "s3cr3t", REGION, Instant.now());
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.UNKNOWN_KEY,
-                authorizer.authorize("GET", headers(signed), uriInfo(PATH, null), null, null)
+                authorizer.authorize(REGION, "GET", headers(signed), uriInfo(PATH, null), null, null)
                         .failure());
     }
 
@@ -490,7 +506,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "GET", PATH, Map.of(), HOST, null, "AKIAREGISTERED", "s3cr3t", REGION, Instant.now());
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed), uriInfo(PATH, null), null, null);
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));
         assertEquals("111122223333", result.identity().accountId());
@@ -504,10 +520,10 @@ class ExecuteApiSigV4AuthorizerTest {
         Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
                 "POST", PATH, Map.of(), HOST, body, "test", "test", REGION, Instant.now());
 
-        assertTrue(authorizer.authorize("POST", headers(signed), uriInfo(PATH, null), body, null)
+        assertTrue(authorizer.authorize(REGION, "POST", headers(signed), uriInfo(PATH, null), body, null)
                 .authorized());
         assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH,
-                authorizer.authorize("POST", headers(signed), uriInfo(PATH, null),
+                authorizer.authorize(REGION, "POST", headers(signed), uriInfo(PATH, null),
                         "{\"amount\":9999}".getBytes(), null).failure());
     }
 
@@ -522,7 +538,7 @@ class ExecuteApiSigV4AuthorizerTest {
         signed.put("x-amz-content-sha256", Digests.sha256Hex(signedBody));
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "POST", headers(signed), uriInfo(PATH, null), "{\"amount\":9999}".getBytes(), null);
+                REGION, "POST", headers(signed), uriInfo(PATH, null), "{\"amount\":9999}".getBytes(), null);
 
         assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH, result.failure());
     }
@@ -532,10 +548,10 @@ class ExecuteApiSigV4AuthorizerTest {
         Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
                 "GET", PATH, Map.of("limit", "10"), HOST, null, "test", "test", REGION, Instant.now());
 
-        assertTrue(authorizer.authorize("GET", headers(signed), uriInfo(PATH, "limit=10"), null, null)
+        assertTrue(authorizer.authorize(REGION, "GET", headers(signed), uriInfo(PATH, "limit=10"), null, null)
                 .authorized());
         assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH,
-                authorizer.authorize("GET", headers(signed), uriInfo(PATH, "limit=10&admin=true"),
+                authorizer.authorize(REGION, "GET", headers(signed), uriInfo(PATH, "limit=10&admin=true"),
                         null, null).failure());
     }
 
@@ -550,7 +566,7 @@ class ExecuteApiSigV4AuthorizerTest {
                 "test", "test", REGION, Instant.now());
 
         ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
-                "GET", headers(signed, "api1.execute-api.localhost:4566"),
+                REGION, "GET", headers(signed, "api1.execute-api.localhost:4566"),
                 uriInfo(PATH, null), null, clientPath);
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));

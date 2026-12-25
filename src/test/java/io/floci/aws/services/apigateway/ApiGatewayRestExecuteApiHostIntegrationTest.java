@@ -93,6 +93,23 @@ class ApiGatewayRestExecuteApiHostIntegrationTest {
                     .then().statusCode(200).body("route", equalTo("ping"))
                     .body("callerAccount", equalTo(caller))
                     .body("callerArn", equalTo("arn:aws:iam::" + caller + ":user/" + userName));
+            Map<String, String> otherRegion = ExecuteApiRequestSigner.signedHeaders(
+                    "GET", path, Map.of(), host, null, key.getAccessKeyId(),
+                    key.getSecretAccessKey(), "us-east-1", Instant.now());
+            given().header("Host", host).headers(otherRegion).get(path).then().statusCode(403)
+                    .header("x-amzn-ErrorType", "InvalidSignatureException")
+                    .body("message", equalTo("Credential should be scoped to a valid region. "));
+            given().header("Host", host).urlEncodingEnabled(false)
+                    .get(path + "?" + ExecuteApiRequestSigner.presignedQueryString("GET", path, host,
+                            key.getAccessKeyId(), key.getSecretAccessKey(), "us-east-1", Instant.now(), 900))
+                    .then().statusCode(403)
+                    .header("x-amzn-ErrorType", "InvalidSignatureException")
+                    .body("message", equalTo("Credential should be scoped to a valid region. "));
+            Map<String, String> otherService = new LinkedHashMap<>(signed);
+            otherService.put("Authorization", signed.get("Authorization").replace("/execute-api/", "/lambda/"));
+            given().header("Host", host).headers(otherService).get(path).then().statusCode(403)
+                    .header("x-amzn-ErrorType", "InvalidSignatureException")
+                    .body("message", equalTo("Credential should be scoped to correct service: 'execute-api'. "));
             Map<String, String> tampered = new LinkedHashMap<>(signed);
             String header = signed.get("Authorization");
             tampered.put("Authorization", header.substring(0, header.length() - 1)

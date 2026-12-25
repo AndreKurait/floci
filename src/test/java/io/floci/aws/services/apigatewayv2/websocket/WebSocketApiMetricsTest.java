@@ -121,7 +121,7 @@ class WebSocketApiMetricsTest {
         when(request.params()).thenReturn(MultiMap.caseInsensitiveMultiMap());
         when(request.toWebSocket()).thenReturn(Future.succeededFuture(socket));
         when(context.queryParams()).thenReturn(MultiMap.caseInsensitiveMultiMap());
-        when(sigV4.authorize(anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any()))
+        when(sigV4.authorize(any(), anyString(), any(ExecuteApiSigV4Authorizer.Request.class), any()))
                 .thenReturn(new Result(Failure.MISSING, "unsigned fixture", null));
         Api api = new Api();
         api.setProtocolType("WEBSOCKET");

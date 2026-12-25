@@ -395,7 +395,8 @@ public class ApiGatewayExecuteController {
             return null;
         }
         ExecuteApiSigV4Authorizer.Result signed =
-                sigV4Authorizer.authorize(httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+                sigV4Authorizer.authorize(owner.region(), httpMethod, headers, uriInfo, body,
+                        routeContext.signedRequestPath());
         if (!signed.authorized()) {
             LOG.debugv("@connections call to API {0} refused: {1} ({2})", apiId, signed.failure(), signed.detail());
             return connectionsForbidden();
@@ -782,11 +783,10 @@ public class ApiGatewayExecuteController {
                 ? apiGatewayService.findRestApiOwner(apiId,
                         regionUnresolved ? null : requestContext.getAccountId(), region) : Optional.empty();
         if (restOwner.isPresent()) {
+            // The call is the API owner's, in its account and Region, whatever the request's credential names.
             requestContext.setAccountId(restOwner.get().accountId());
-            if (regionUnresolved) {
-                region = restOwner.get().region();
-                requestContext.applyRegion(region, regionResolver);
-            }
+            region = restOwner.get().region();
+            requestContext.applyRegion(region, regionResolver);
         }
         if (regionUnresolved && mappedDomain == null) {
             region = apiGatewayService.resolveRestApiRegion(region, apiId);
@@ -889,7 +889,8 @@ public class ApiGatewayExecuteController {
         String verifiedCredential = null;
         if ("AWS_IAM".equalsIgnoreCase(method.getAuthorizationType())) {
             ExecuteApiSigV4Authorizer.Result iamResult =
-                    sigV4Authorizer.authorize(httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+                    sigV4Authorizer.authorize(region, httpMethod, headers, uriInfo, body,
+                            routeContext.signedRequestPath());
             if (!iamResult.authorized()) {
                 return restIamRejection(scope, iamResult);
             }
@@ -1235,7 +1236,7 @@ public class ApiGatewayExecuteController {
                 boolean unsigned = false;
                 if (caller == null) {
                     ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
-                            httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+                            scope.region(), httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
                     if (verified.authorized()) {
                         caller = verified.identity();
                     } else {
@@ -3797,7 +3798,8 @@ public class ApiGatewayExecuteController {
         ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity = null;
         if ("AWS_IAM".equalsIgnoreCase(route.getAuthorizationType())) {
             ExecuteApiSigV4Authorizer.Result iamResult =
-                    sigV4Authorizer.authorize(httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+                    sigV4Authorizer.authorize(region, httpMethod, headers, uriInfo, body,
+                            routeContext.signedRequestPath());
             if (!iamResult.authorized()) {
                 return httpApiIamRejection(iamResult);
             }
@@ -3909,7 +3911,7 @@ public class ApiGatewayExecuteController {
                 ExecuteApiSigV4Authorizer.CallerIdentity caller = iamIdentity;
                 if (caller == null) {
                     ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
-                            httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+                            region, httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
                     if (verified.authorized()) {
                         caller = verified.identity();
                     }
@@ -4444,6 +4446,12 @@ public class ApiGatewayExecuteController {
                     "Missing Authentication Token", GatewayResponseType.MISSING_AUTHENTICATION_TOKEN);
             case MALFORMED -> new RestIamError("IncompleteSignatureException",
                     "Incomplete Signature", GatewayResponseType.INVALID_SIGNATURE);
+            // AWS ends both messages in a space.
+            case OTHER_SERVICE -> new RestIamError("InvalidSignatureException",
+                    "Credential should be scoped to correct service: '" + ExecuteApiSigV4Authorizer.SIGNING_SERVICE
+                            + "'. ", GatewayResponseType.INVALID_SIGNATURE);
+            case OTHER_REGION -> new RestIamError("InvalidSignatureException",
+                    "Credential should be scoped to a valid region. ", GatewayResponseType.INVALID_SIGNATURE);
             case UNKNOWN_KEY -> new RestIamError("UnrecognizedClientException",
                     "The security token included in the request is invalid.", GatewayResponseType.ACCESS_DENIED);
             // AWS drops the period when a session token came and does not fit the key.
