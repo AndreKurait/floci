@@ -1369,12 +1369,31 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         boolean keepsBucket = ctx.isUpdate() && bucketName.equals(ctx.priorPhysicalId());
         String peerPolicy = keepsBucket ? null
                 : policyAnotherResourceWrote(bucketName, CfnWrittenPolicy.peersOf(ctx, r));
+        if (peerPolicy == null && !keepsBucket) {
+            peerPolicy = policyOwedBack(r, bucketName);
+        }
         s3Service.putBucketPolicy(bucketName, policy);
         if (peerPolicy != null) {
             r.getAttributes().put(POLICY_TAKEOVER_ATTR, MAPPER.createObjectNode().put("bucket", bucketName)
                     .put("previous", peerPolicy).put("wrote", CfnWrittenPolicy.digest(policy)).toString());
         }
         CfnWrittenPolicy.claim(r.getAttributes(), List.of(bucketKey(bucketName)), policy);
+    }
+
+    /**
+     * The policy of another resource that an earlier rollback of {@code r} could not put back on {@code bucketName},
+     * while the bucket still holds what that update wrote, otherwise null. An update that takes the bucket again
+     * records it as the policy to put back, so a rollback of that update does not take it off the bucket.
+     */
+    private String policyOwedBack(StackResource r, String bucketName) {
+        String owed = ReplacementCleanup.noted(r, bucketName, OWED_PUT_BACK_NOTE);
+        if (owed == null) {
+            return null;
+        }
+        JsonNode taken = MAPPER.readTree(owed);
+        return isTakeoverOf(taken, bucketName)
+                && holdsPolicyOfTheCreate(bucketName, CfnRollback.snapshotText(taken, "wrote"))
+                ? CfnRollback.snapshotText(taken, "previous") : null;
     }
 
     /** The policy the bucket holds when another resource of the stack ({@code peers}) wrote it, otherwise null. */

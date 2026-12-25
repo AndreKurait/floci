@@ -131,6 +131,20 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         assertEquals(MOVED_POLICY, held.get("b"), "the bucket must keep the policy it holds");
     }
 
+    // Catches: the same move tried again after a skipped rollback, and rolled back too, clearing the bucket.
+    @Test
+    void aSecondAttemptOfTheMoveThatIsRolledBackPutsTheOtherResourcesPolicyBack() throws Exception {
+        createAndFailAnUpdateThatMovesThePolicy();
+        cfn.continueUpdateRollback("stack", List.of("Moved"), false, REGION).get(30, TimeUnit.SECONDS);
+        otherPolicyCannotBeWritten = false;
+
+        deploy(template("b", MOVED_POLICY, "2013-02-01", "bad"));
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack().getStatus(), stack().getStatusReason());
+        assertEquals(OTHERS_POLICY, held.get("b"));
+        assertEquals(MOVED_POLICY, held.get("a"));
+    }
+
     // Guard, passes without the fix too: a retry once the policy can be written puts it back.
     @Test
     void aRetriedRollbackPutsTheOtherResourcesPolicyBackOnceItCanBeWritten() throws Exception {
