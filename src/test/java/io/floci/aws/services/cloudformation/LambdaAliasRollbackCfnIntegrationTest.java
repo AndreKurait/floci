@@ -62,6 +62,8 @@ class LambdaAliasRollbackCfnIntegrationTest {
                 lambda.listAliases(request -> request.functionName(function)).aliases().stream()
                         .map(alias -> alias.name() + " " + alias.description() + " " + alias.functionVersion())
                         .sorted().toList());
+        // It names the stack's version, which can't be deleted with the stack as long as the alias is there.
+        lambda.deleteAlias(request -> request.functionName(function).name("live"));
     }
 
     private static String template(String function, boolean moved, String failing) {
