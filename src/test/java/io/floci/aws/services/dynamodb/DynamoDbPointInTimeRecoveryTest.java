@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.DynamoDbPointInTimeRecovery.ItemChange;
 import io.floci.aws.services.dynamodb.DynamoDbPointInTimeRecovery.Reading;
+import io.floci.aws.services.dynamodb.DynamoDbPointInTimeRecovery.RestoreWindow;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
@@ -79,6 +80,27 @@ class DynamoDbPointInTimeRecoveryTest {
         recovery.keepAtMost(0);
         write("k0", item("one more"));
         assertEquals(11, store.keys().size());
+    }
+
+    /** The latest time of AWS lies five minutes back, and the earliest one moves on with each write here. */
+    @Test
+    void aHistoryThatTheLimitMadeShorterThanTheLagIsRestorableUpToNow() {
+        startRecovery();
+        RestoreWindow whole = recovery.window(ACCOUNT, TABLE_KEY, table);
+        assertEquals(whole.earliest(), whole.latest());
+
+        recovery.keepAtMost(10);
+        for (int write = 0; write < 90; write++) {
+            write("k", item("v" + write));
+            clock.advance(Duration.ofSeconds(1));
+        }
+        RestoreWindow shorter = recovery.window(ACCOUNT, TABLE_KEY, table);
+        assertEquals(0, Duration.between(shorter.latest(), clock.instant()).toSeconds());
+        assertEquals(10, Duration.between(shorter.earliest(), shorter.latest()).toSeconds());
+
+        clock.advance(Duration.ofHours(1));
+        Instant latest = recovery.window(ACCOUNT, TABLE_KEY, table).latest();
+        assertEquals(300, Duration.between(latest, clock.instant()).toSeconds());
     }
 
     @Test
