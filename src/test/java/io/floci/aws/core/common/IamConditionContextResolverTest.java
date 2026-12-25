@@ -1862,13 +1862,11 @@ class IamConditionContextResolverTest {
     }
 
     @Test
-    void resolveReturnsNullForUnsupportedServiceOrAction() {
+    void resolveReturnsNullForUnsupportedServiceOrAction() throws Exception {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
-        UriInfo uriInfo = mock(UriInfo.class);
-        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
-        when(uriInfo.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
 
-        assertNull(resolver.resolve("lambda", "lambda:InvokeFunction", containerRequest));
+        assertNull(resolver.resolve("lambda", "lambda:InvokeFunction",
+                webRequest("POST", "/2015-03-31/functions/app/invocations", "")));
         // s3:DeleteObject is unsupported on purpose: real AWS gives it no object-tag keys, so a
         // delete conditioned on s3:ExistingObjectTag is denied.
         assertNull(resolver.resolve("s3", "s3:DeleteObject", containerRequest));
