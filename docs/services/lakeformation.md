@@ -56,7 +56,8 @@ A stack makes `AWS::LakeFormation::DataLakeSettings`, `Resource`, `Tag`, `TagAss
 - A location that is registered already, and an LF-Tag that exists, are refused.
 - With IAM enforcement on, the stack's caller needs `iam:PassRole` for the `RoleArn` of a `Resource`, and
   `lakeformation:AddLFTagsToResource` and `lakeformation:RemoveLFTagsFromResource` for the LF-Tags a `TagAssociation`
-  puts on a resource and takes off it.
+  puts on a resource and takes off it. The rollback of an update needs the first for the LF-Tags it puts back and the
+  second for those the update added.
 
 ## Implementation Details
 Floci currently supports basic CRUD operations for Lake Formation resources, permissions, and tags. This state is persisted and, apart from the Redshift Spectrum enforcement below, not consulted by other data-plane emulators.

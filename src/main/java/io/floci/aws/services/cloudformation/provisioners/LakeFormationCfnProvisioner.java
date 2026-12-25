@@ -252,9 +252,19 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
         String id = LakeFormationIds.association(resource, keys);
         if (ctx.isUpdate() && sameResource(ctx.priorPhysicalId(), id)) {
             List<String> dropped = keys(ctx.priorPhysicalId()).stream().filter(key -> !keys.contains(key)).toList();
-            ctx.requireCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
+            List<LFTagPair> held = lakeFormation.resourceLFTags(region, null, tagged(id));
+            List<String> heldKeys = held.stream().map(LFTagPair::getTagKey).toList();
+            List<LFTagPair> added = tags.stream().filter(tag -> !heldKeys.contains(tag.getTagKey())).toList();
+            ctx.requireUpdateCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
             if (!dropped.isEmpty()) {
-                ctx.requireCall(r, REMOVE_TAGS, MAPPER.valueToTree(removing(id, associated(id, dropped, region))));
+                ctx.requireUpdateCall(r, REMOVE_TAGS,
+                        MAPPER.valueToTree(removing(id, associated(id, dropped, region))));
+            }
+            if (!added.isEmpty()) {
+                ctx.undoneBy(r, REMOVE_TAGS, MAPPER.valueToTree(removing(id, added)));
+            }
+            if (!held.isEmpty()) {
+                ctx.undoneBy(r, ADD_TAGS, MAPPER.valueToTree(adding(id, held)));
             }
             r.setPhysicalId(id);
             takeOver(r, null, Map.of(), ctx, () -> {
@@ -262,7 +272,7 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                 addTags(id, tags, region);
             });
         } else {
-            ctx.requireCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
+            ctx.requireUpdateCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
             addTags(id, tags, region);
             r.setPhysicalId(id);
         }

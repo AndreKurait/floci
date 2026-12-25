@@ -19,8 +19,11 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -109,12 +112,52 @@ class LakeFormationCloudFormationIamIntegrationTest {
         }
     }
 
-    private static String association(String database, String key) {
+    @Test
+    void aRollbackTakesTagsOffAndPutsThemOnOnlyForWhoMay() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String anything = statement("Allow", "*", "*");
+            String noRemove = anything + "," + statement("Deny", REMOVE_TAGS, "*");
+            String stack = uniqueName("lake-");
+            String one = association(stack, "team");
+            String two = association(stack, "team", "stage");
+            CfnStackWaits.createStack(owner, stack, one, "CREATE_COMPLETE");
+
+            allow(iam, user, noRemove);
+            CfnStackWaits.updateStack(caller, stack, failing(two), "UPDATE_ROLLBACK_FAILED");
+            assertEquals(Set.of("team", "stage"), Set.copyOf(tagKeys(stack)));
+            assertThat(owner.describeStackEvents(request -> request.stackName(stack)).toString(),
+                    containsString("is not authorized to perform: " + REMOVE_TAGS));
+            allow(iam, user, anything);
+            caller.continueUpdateRollback(request -> request.stackName(stack));
+            CfnStackWaits.awaitStatus(owner, stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(List.of("team"), tagKeys(stack));
+
+            // Nothing is taken off where the update only took tags off.
+            CfnStackWaits.updateStack(owner, stack, two, "UPDATE_COMPLETE");
+            CfnStackWaits.updateStack(caller, stack, failing(one), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Set.of("team", "stage"), Set.copyOf(tagKeys(stack)));
+            CfnStackWaits.deleteStack(owner, stack);
+        }
+    }
+
+    private static String failing(String association) {
+        return association.replace("}}}}", "}}" + CfnStackWaits.failingResourceAfter("Tagged") + "}}");
+    }
+
+    private static String association(String database, String... keys) {
+        String tags = Arrays.stream(keys).map("""
+                {"CatalogId": "%s", "TagKey": "%%s", "TagValues": ["v"]}""".formatted(ACCOUNT)::formatted)
+                .collect(Collectors.joining(", "));
         return """
                 {"Resources": {"Tagged": {"Type": "AWS::LakeFormation::TagAssociation", "Properties": {
-                  "Resource": {"Database": {"CatalogId": "%1$s", "Name": "%2$s"}},
-                  "LFTags": [{"CatalogId": "%1$s", "TagKey": "%3$s", "TagValues": ["v"]}]}}}}"""
-                .formatted(ACCOUNT, database, key);
+                  "Resource": {"Database": {"CatalogId": "%s", "Name": "%s"}}, "LFTags": [%s]}}}}"""
+                .formatted(ACCOUNT, database, tags);
     }
 
     private List<String> tagKeys(String database) {
