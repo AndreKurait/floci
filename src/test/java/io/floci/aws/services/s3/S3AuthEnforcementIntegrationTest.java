@@ -807,7 +807,9 @@ class S3AuthEnforcementIntegrationTest {
             .get("/" + PRIVATE_BUCKET + "/" + PRIVATE_KEY)
         .then()
             .statusCode(400)
-            .body(containsString("AuthorizationQueryParametersError"));
+            .body("Error.Code", equalTo("AuthorizationQueryParametersError"))
+            .body("Error.Message", equalTo("X-Amz-Expires must be less than a week (in seconds); that is, the given "
+                    + "X-Amz-Expires must be less than 604800 seconds"));
     }
 
     @Test

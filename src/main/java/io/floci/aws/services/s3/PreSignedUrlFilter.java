@@ -180,7 +180,9 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                 errorResponse(
                     400,
                     "AuthorizationQueryParametersError",
-                    "X-Amz-Expires must be between 1 and 604800 seconds."
+                    expires < 1 ? "X-Amz-Expires must be between 1 and 604800 seconds."
+                            : "X-Amz-Expires must be less than a week (in seconds); that is, the given "
+                            + "X-Amz-Expires must be less than 604800 seconds"
                 )
             );
             return;
