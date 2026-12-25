@@ -403,6 +403,11 @@ it has, the size of each and whether they are NVMe disks. The AWS SDK regression
 answered on 2026-12-24 for every type of the catalog. AWS called these of its families previous
 generation: `c4`, `c5`, `c6g`, `c6gn`, `c6i`, `c7g`, `i2`, `i4g`, `m3`, `m4`, `m5`, `m6g`, `m6gd`, `m6i`, `m7g`, `m7gd`, `r3`, `r4`, `r5`, `r6g`, `r6gd`, `r6i`, `r7g` and `r7gd`.
 
+AWS's [page of instance types](https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-types.html)
+says otherwise for some of them and lists M5, C5 and M7g, for example, as current generation. Floci
+follows the API. The answer is in `tools/aws/sources/ec2-instance-types.json`, and
+`tools/aws/regen_ec2_instance_types.py` brings the catalog to a newer one.
+
 ### Processor manufacturer metadata
 
 `DescribeInstanceTypes` includes `ProcessorInfo.Manufacturer` for the bundled

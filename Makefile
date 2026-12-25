@@ -225,7 +225,7 @@ PREFIX ?= $(HOME)/.local
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
         slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify data-exports-tables-fetch data-exports-tables-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
-        aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync eks-access-policies-sync \
+        aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync ec2-instance-types-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
         iam-action-resources-test iam-authorized-actions-sync iam-authorized-actions-check \
@@ -661,6 +661,12 @@ aws-data-check: aws-data-check-botocore ## CI gate: the vendored AWS data must m
 		echo "       Run 'make eks-addons-sync' and commit the result."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_ec2_instance_types.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/ec2/instance-type-catalog.yaml differs from tools/aws/sources/ec2-instance-types.json."; \
+		echo "       Run 'make ec2-instance-types-sync' and commit the result."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_eks_access_policies.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/eks/access-policies.json is malformed."; \
@@ -1030,6 +1036,9 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 
 eks-addons-sync: ## Regenerate src/main/resources/eks/addon-versions.json from EKS (needs AWS credentials; commit the result)
 	$(PYTHON) tools/aws/regen_eks_addon_versions.py
+
+ec2-instance-types-sync: ## Bring src/main/resources/ec2/instance-type-catalog.yaml to what EC2 answers (needs AWS credentials; commit the result)
+	$(PYTHON) tools/aws/regen_ec2_instance_types.py
 
 eks-access-policies-sync: ## Refresh the EKS access-policy catalog (needs AWS credentials; commit the result)
 	$(PYTHON) tools/aws/regen_eks_access_policies.py
