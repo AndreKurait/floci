@@ -277,7 +277,17 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     }
 
     static Stream<Kept> others() {
+        String keys = "PaymentCryptographyControlPlane.";
         return Stream.of(
+                kept("AWS::PaymentCryptography::Key", """
+                        'Enabled':true,'Exportable':true,'KeyAttributes':{
+                        'KeyUsage':'TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY',
+                        'KeyClass':'SYMMETRIC_KEY','KeyAlgorithm':'AES_128','KeyModesOfUse':{'Encrypt':true,
+                        'Decrypt':true}}""" + LIST)
+                        .tags("payment-cryptography:TagResource")
+                        .change(json("payment-cryptography", keys + "StopKeyUsage", "{'KeyIdentifier':'{ref}'}"))
+                        .read(json("payment-cryptography", keys + "GetKey", "{'KeyIdentifier':'{ref}'}"),
+                                "\"Enabled\":false"),
                 kept("AWS::ACMPCA::CertificateAuthority", """
                         'Type':'ROOT','KeyAlgorithm':'RSA_2048','SigningAlgorithm':'SHA256WITHRSA',
                         'Subject':{'CommonName':'kept'},

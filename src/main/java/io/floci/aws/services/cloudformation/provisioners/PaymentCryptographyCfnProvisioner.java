@@ -106,14 +106,17 @@ public class PaymentCryptographyCfnProvisioner extends InPlaceCfnLifecycle {
         }
         String region = ctx.region();
         String arn = r.getPhysicalId();
-        String policy = text(values, "Policy");
+        // What the update does not change stays as it is on the key.
+        JsonNode written = ctx.written(KEY, props, values);
+        String policy = text(written, "Policy");
         PaymentCryptographyKey found = key(arn, region);
-        boolean dropsPolicy = policy == null && ctx.previouslyDeclared("Policy") && found.getResourcePolicy() != null;
-        Boolean enabled = flag(values, "Enabled");
+        boolean dropsPolicy = text(values, "Policy") == null && ctx.previouslyDeclared("Policy")
+                && found.getResourcePolicy() != null;
+        Boolean enabled = flag(written, "Enabled");
         boolean starts = Boolean.TRUE.equals(enabled) && !found.isEnabled();
         boolean stops = Boolean.FALSE.equals(enabled) && found.isEnabled();
         List<String> now = List.copyOf(found.getReplicationRegions());
-        List<String> wanted = texts(values, REGIONS);
+        List<String> wanted = texts(written, REGIONS);
         List<String> before = texts(CfnPropertyTypes.readValidated(KEY, ctx.priorProperties(), ctx.priorEngine()),
                 REGIONS);
         // Only what the template said before is taken away: the others are those the account replicates to by default.
