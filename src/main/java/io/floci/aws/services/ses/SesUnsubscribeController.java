@@ -3,6 +3,7 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Html;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestContext;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -31,21 +32,25 @@ import java.nio.charset.StandardCharsets;
  * <p>The link is followed without credentials, so it names the sending account in {@code accountId}. A link
  * without one, as earlier versions built, applies to the request's own account.
  *
- * <p>Unlike AWS's opaque hosted token, this endpoint carries the target in readable query parameters
- * and — like the rest of Floci — is unauthenticated, so a {@code POST} can opt out any contact.
- * That is acceptable only because Floci is a local emulator for a trusted dev/test network; it must
- * not be exposed on an untrusted network.
+ * <p>Unlike AWS's opaque hosted token, the link carries its target in readable query parameters, with a
+ * {@code signature} over them made with a key Floci stores with the contact list. With IAM enforcement on, a link
+ * without the signature that goes with its parameters is refused, so only somebody who holds a message's link can
+ * opt its recipient out, as on AWS. With enforcement off the signature is not looked at, and any contact can be
+ * opted out, as every other operation of Floci is open then.
  */
 @Path("/_aws/ses/unsubscribe")
 public class SesUnsubscribeController {
 
     private final SesContactService contactService;
     private final RequestContext requestContext;
+    private final IamEnforcementFilter iamEnforcement;
 
     @Inject
-    public SesUnsubscribeController(SesContactService contactService, RequestContext requestContext) {
+    public SesUnsubscribeController(SesContactService contactService, RequestContext requestContext,
+                                    IamEnforcementFilter iamEnforcement) {
         this.contactService = contactService;
         this.requestContext = requestContext;
+        this.iamEnforcement = iamEnforcement;
     }
 
     @GET
@@ -54,8 +59,9 @@ public class SesUnsubscribeController {
                                    @QueryParam("region") String region,
                                    @QueryParam("contactList") String contactList,
                                    @QueryParam("topic") String topic,
-                                   @QueryParam("address") String address) {
-        Response invalid = validate(accountId, region, contactList, address);
+                                   @QueryParam("address") String address,
+                                   @QueryParam("signature") String signature) {
+        Response invalid = validate(accountId, region, contactList, topic, address, signature);
         if (invalid != null) {
             return invalid;
         }
@@ -67,7 +73,7 @@ public class SesUnsubscribeController {
                 + "<p>Unsubscribe " + Html.escape(address) + " from " + Html.escape(scopeLabel(topic))
                 + " on contact list &#39;" + Html.escape(contactList) + "&#39;?</p>\n"
                 + "<form method=\"post\" action=\""
-                + Html.escape("?" + linkQuery(accountId, region, contactList, topic, address)) + "\">\n"
+                + Html.escape("?" + linkQuery(accountId, region, contactList, topic, address, signature)) + "\">\n"
                 // RFC 8058 one-click parameter, so the form's POST body matches the advertised
                 // List-Unsubscribe-Post: List-Unsubscribe=One-Click header.
                 + "<input type=\"hidden\" name=\"List-Unsubscribe\" value=\"One-Click\">\n"
@@ -83,13 +89,14 @@ public class SesUnsubscribeController {
                                     @QueryParam("region") String region,
                                     @QueryParam("contactList") String contactList,
                                     @QueryParam("topic") String topic,
-                                    @QueryParam("address") String address) {
-        Response invalid = validate(accountId, region, contactList, address);
+                                    @QueryParam("address") String address,
+                                    @QueryParam("signature") String signature) {
+        Response invalid = validate(accountId, region, contactList, topic, address, signature);
         if (invalid != null) {
             return invalid;
         }
         try {
-            requestContext.asAccount(accountId == null ? requestContext.getAccountId() : accountId, () -> {
+            requestContext.asAccount(accountOf(accountId), () -> {
                 contactService.unsubscribeContact(contactList, address, topic, region);
                 return null;
             });
@@ -100,7 +107,8 @@ public class SesUnsubscribeController {
                 + " on contact list '" + contactList + "'.").build();
     }
 
-    private Response validate(String accountId, String region, String contactList, String address) {
+    private Response validate(String accountId, String region, String contactList, String topic, String address,
+                              String signature) {
         // The injected unsubscribe link always carries the region, so require it rather than
         // defaulting — defaulting could opt a contact out in the wrong region.
         if (region == null || region.isBlank() || contactList == null || contactList.isBlank()
@@ -112,7 +120,15 @@ public class SesUnsubscribeController {
                 && !accountId.equals(requestContext.getAccountId())) {
             return Response.status(400).entity("accountId must be a 12-digit AWS account ID.").build();
         }
+        if (iamEnforcement.enforces() && !requestContext.asAccount(accountOf(accountId), () ->
+                contactService.verifiesUnsubscribeLink(signature, contactList, topic, address, region))) {
+            return Response.status(403).entity("The unsubscribe link is not valid.").build();
+        }
         return null;
+    }
+
+    private String accountOf(String accountId) {
+        return accountId == null ? requestContext.getAccountId() : accountId;
     }
 
     private static String scopeLabel(String topic) {
@@ -120,7 +136,8 @@ public class SesUnsubscribeController {
     }
 
     /** The query of an unsubscribe link, shared by the link in a message and the confirmation form. */
-    static String linkQuery(String accountId, String region, String contactList, String topic, String address) {
+    static String linkQuery(String accountId, String region, String contactList, String topic, String address,
+                            String signature) {
         StringBuilder sb = new StringBuilder("region=").append(enc(region))
                 .append("&contactList=").append(enc(contactList))
                 .append("&address=").append(enc(address));
@@ -129,6 +146,9 @@ public class SesUnsubscribeController {
         }
         if (accountId != null) {
             sb.append("&accountId=").append(enc(accountId));
+        }
+        if (signature != null) {
+            sb.append("&signature=").append(enc(signature));
         }
         return sb.toString();
     }

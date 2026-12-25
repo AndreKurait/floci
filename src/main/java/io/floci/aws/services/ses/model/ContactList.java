@@ -36,6 +36,13 @@ public class ContactList {
     @JsonProperty("LastUpdatedTimestamp")
     private Instant lastUpdatedTimestamp;
 
+    /**
+     * The key, in Base64, that signs the unsubscribe links of the list's messages. Stored with the list, so a link
+     * works after a restart and ends with the list; never part of a response.
+     */
+    @JsonProperty("UnsubscribeLinkKey")
+    private String unsubscribeLinkKey;
+
     public ContactList() {}
 
     public ContactList(String contactListName) {
@@ -64,4 +71,7 @@ public class ContactList {
     public void setLastUpdatedTimestamp(Instant lastUpdatedTimestamp) {
         this.lastUpdatedTimestamp = lastUpdatedTimestamp;
     }
+
+    public String getUnsubscribeLinkKey() { return unsubscribeLinkKey; }
+    public void setUnsubscribeLinkKey(String unsubscribeLinkKey) { this.unsubscribeLinkKey = unsubscribeLinkKey; }
 }

@@ -24,6 +24,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -84,6 +85,51 @@ class SesContactServiceTest {
         assertNull(after.getTopics());
         assertEquals(List.of(new Tag("team", "news")), after.getTags());
         assertEquals(before.getCreatedTimestamp(), after.getCreatedTimestamp());
+    }
+
+    @Test
+    void unsubscribeLinkSignature_holdsForWhatItWasMadeFor() {
+        String signature = service.signUnsubscribeLink(LIST, "Sports", "a@example.com", REGION);
+
+        assertTrue(service.verifiesUnsubscribeLink(signature, LIST, "Sports", "a@example.com", REGION));
+        assertFalse(service.verifiesUnsubscribeLink(signature, LIST, "Sports", "b@example.com", REGION));
+        assertFalse(service.verifiesUnsubscribeLink(signature, LIST, null, "a@example.com", REGION));
+        assertFalse(service.verifiesUnsubscribeLink(null, LIST, "Sports", "a@example.com", REGION));
+        assertFalse(service.verifiesUnsubscribeLink("", LIST, "Sports", "a@example.com", REGION));
+        // The same list in another Region has a key of its own.
+        service.createContactList(LIST, "desc", List.of(), List.of(), "eu-west-1");
+        assertFalse(service.verifiesUnsubscribeLink(signature, LIST, "Sports", "a@example.com", "eu-west-1"));
+        assertNull(service.signUnsubscribeLink("absent", null, "a@example.com", REGION));
+        assertFalse(service.verifiesUnsubscribeLink(signature, "absent", "Sports", "a@example.com", REGION));
+    }
+
+    @Test
+    void unsubscribeLinkSignature_outlivesAnUpdateOfTheListButNotTheList() {
+        String signature = service.signUnsubscribeLink(LIST, null, "a@example.com", REGION);
+
+        service.updateContactList(LIST, "after", null, REGION);
+        assertTrue(service.verifiesUnsubscribeLink(signature, LIST, null, "a@example.com", REGION));
+
+        service.deleteContactList(LIST, REGION);
+        service.createContactList(LIST, "desc", List.of(), List.of(), REGION);
+        assertFalse(service.verifiesUnsubscribeLink(signature, LIST, null, "a@example.com", REGION));
+    }
+
+    @Test
+    void unsubscribeLinkSignature_ofAListStoredWithoutAKeyIsMadeWithANewStoredOne() {
+        InMemoryStorage<String, ContactList> lists = new InMemoryStorage<>();
+        service = new SesContactService(lists, new InMemoryStorage<>(), mock(SesConfigurationSetService.class),
+                Clock.systemUTC());
+        ContactList stored = service.createContactList(LIST, "desc", List.of(), List.of(), REGION);
+        stored.setUnsubscribeLinkKey(null);
+
+        assertFalse(service.verifiesUnsubscribeLink("", LIST, null, "a@example.com", REGION));
+        String signature = service.signUnsubscribeLink(LIST, null, "a@example.com", REGION);
+
+        SesContactService restarted = new SesContactService(lists, new InMemoryStorage<>(),
+                mock(SesConfigurationSetService.class), Clock.systemUTC());
+        assertTrue(restarted.verifiesUnsubscribeLink(signature, LIST, null, "a@example.com", REGION));
+        assertEquals(signature, restarted.signUnsubscribeLink(LIST, null, "a@example.com", REGION));
     }
 
     @Test

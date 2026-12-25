@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -1950,12 +1949,15 @@ public class SesService {
     /**
      * Builds the functional one-click unsubscribe URL served by Floci's {@code /_aws/ses/unsubscribe}
      * endpoint. Unlike AWS's opaque hosted URL, the list, topic, address, and account are carried as readable
-     * query parameters so the link is directly usable and testable against the local emulator.
+     * query parameters so the link is directly usable and testable against the local emulator, and a signature
+     * over them tells it from one somebody made up.
      */
     private String buildUnsubscribeUrl(String region, ListManagementOptions listManagement, String address) {
         String base = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         return base + "/_aws/ses/unsubscribe?" + SesUnsubscribeController.linkQuery(callerAccountId(), region,
-                listManagement.contactListName(), listManagement.topicName(), address);
+                listManagement.contactListName(), listManagement.topicName(), address,
+                contactService.signUnsubscribeLink(listManagement.contactListName(), listManagement.topicName(),
+                        address, region));
     }
 
     /** Replaces up to the first two {@code {{amazonSESUnsubscribeUrl}}} occurrences, as AWS does. */
