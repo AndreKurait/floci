@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.net;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
@@ -154,7 +155,8 @@ class VpcExternalFrontendPacketIntegrationTest {
         ContainerNetwork publicNetwork = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()
                 .values().stream().filter(network -> address.equals(network.getIpAddress())).findFirst().orElseThrow();
         String caller = docker.createContainerCmd(config.network().securityGroupEnforcement().helperImage())
-                .withHostConfig(HostConfig.newHostConfig().withNetworkMode(publicNetwork.getNetworkID()))
+                .withHostConfig(HostConfig.newHostConfig().withNetworkMode(publicNetwork.getNetworkID())
+                        .withCapAdd(Capability.NET_ADMIN))
                 .withEntrypoint("sleep").withCmd("300").withLabels(Map.of(
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
                         ContainerStorageHelper.SERVICE_LABEL, SERVICE)).exec().getId();
@@ -194,6 +196,40 @@ class VpcExternalFrontendPacketIntegrationTest {
         denied(caller, helper, address, 8080, 3);
         routing.publishFrontendListeners(ACCOUNT, REGION, eni, helper, Set.of(8080));
         allowed(caller, helper, address, 4);
+
+        String publicAddress = routing.publicAddress(ACCOUNT, REGION, eni).orElseThrow();
+        String privateAddress = RequestScopes.callAs(ACCOUNT, REGION, () ->
+                service.describeNetworkInterfaces(REGION, List.of(eni), Map.of()).networkInterfaces().getFirst()
+                        .getPrivateIpAddress());
+        succeeds(caller, "ip", "route", "add", publicAddress + "/32", "via", address);
+        succeeds(helper, "sh", "-c", """
+                nft add table ip packets
+                nft 'add chain ip packets arrived { type filter hook input priority -300; }'
+                nft 'add chain ip packets left { type filter hook postrouting priority 300; }'
+                nft add rule ip packets arrived ip daddr $0 counter
+                nft add rule ip packets left ip daddr $0 counter
+                """, privateAddress);
+        request(caller, publicAddress, 8080);
+        assertNotEquals(0, packets(helper, "arrived"), "The public address leads to the private one");
+        assertEquals(0, packets(helper, "left"));
+
+        // Floci's next start takes the networks of its former run away under the containers that still use them.
+        docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> privateAddress.equals(network.getIpAddress())).toList().forEach(network ->
+                        docker.disconnectFromNetworkCmd().withNetworkId(network.getNetworkID()).withContainerId(helper)
+                                .withForce(true).exec());
+        request(caller, publicAddress, 8080);
+        assertEquals(0, packets(helper, "left"));
+    }
+
+    private int packets(String helper, String chain) {
+        String listed = execute(helper, "nft", "list", "chain", "ip", "packets", chain).stdout();
+        return Integer.parseInt(listed.replaceFirst("(?s).*counter packets (\\d+) .*", "$1"));
+    }
+
+    private void succeeds(String container, String... command) {
+        ContainerExec.Result result = execute(container, command);
+        assertEquals(0, result.exitCode(), result.summary());
     }
 
     private void startListeners(String helper, String address) {
