@@ -310,7 +310,8 @@ part in authorizing calls to the function:
   as its name gives it, as the Service Reference lists the function alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
 - A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
-  access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
+  access control says. Under `AWS_IAM` the request has to be signed for `lambda` in the function's
+  Region, and the caller,
   the one `Credential` the signature names, needs `lambda:InvokeFunctionUrl` and
   `lambda:InvokeFunction` on the function the URL invokes (the alias, for an alias's URL), from its
   identity policy or the function policy within one account, and from both across accounts. An
@@ -326,7 +327,9 @@ part in authorizing calls to the function:
   URL answers itself invokes nothing and is not checked; this was not measured on AWS.
   A request to an `AWS_IAM` URL that is signed for another service gets a 403 with `x-amzn-ErrorType:
   InvalidSignatureException` and `{"message": "Credential should be scoped to correct service:
-  'lambda'. "}`, with IAM enforcement or with `floci.auth.validate-signatures` on.
+  'lambda'. "}`, with IAM enforcement or with `floci.auth.validate-signatures` on. One signed for
+  another Region gets the same with `Credential should be scoped to a valid region. `, the message a
+  REST API's endpoint sends on AWS; that of a function URL was not measured.
   `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
   `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
   the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models

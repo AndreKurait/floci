@@ -44,6 +44,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -166,8 +167,9 @@ public class LambdaUrlInvocationController {
                 && headers.getHeaderString("Access-Control-Request-Method") != null) {
             return withCors(Response.ok().build(), cors, headers);
         }
-        if (urlAuthorizer.isSignedForAnotherService(urlConfig, headers, uriInfo)) {
-            return withCors(signedForAnotherService(), cors, headers);
+        Optional<String> scopeRefusal = urlAuthorizer.scopeRefusal(urlConfig, region, headers, uriInfo);
+        if (scopeRefusal.isPresent()) {
+            return withCors(invalidSignature(scopeRefusal.get()), cors, headers);
         }
         if (!urlAuthorizer.allows(urlConfig, headers, uriInfo)) {
             return withCors(forbidden(), cors, headers);
@@ -414,12 +416,11 @@ public class LambdaUrlInvocationController {
                 .build();
     }
 
-    /** Lambda's answer to a request that is signed for another service, down to the space that ends its message. */
-    private Response signedForAnotherService() {
+    /** Lambda's answer to a request that is signed for something else. */
+    private Response invalidSignature(String message) {
         return Response.status(403).type(MediaType.APPLICATION_JSON)
                 .header("x-amzn-ErrorType", "InvalidSignatureException")
-                .entity(jsonMessage("Credential should be scoped to correct service: '"
-                        + LambdaUrlAuthorizer.SIGNING_NAME + "'. "))
+                .entity(jsonMessage(message))
                 .build();
     }
 

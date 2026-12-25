@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.UrlInvocationAction;
@@ -19,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The check a function URL makes before it invokes its function, as the Lambda developer guide gives it for each auth
@@ -27,7 +29,7 @@ import java.util.Map;
  * signing caller's policies and the function's decide together, both having to allow across accounts; under
  * {@code NONE} "Lambda doesn't use IAM to authenticate requests", and the function's policy alone has to allow each
  * action to anyone. A URL with neither auth type invokes nothing. With IAM enforcement off only the service a request
- * is signed for is checked, where signatures are validated ({@link #isSignedForAnotherService}).
+ * is signed for is checked, where signatures are validated ({@link #scopeRefusal}).
  *
  * <p>Everything the check reads comes from one copy of the URL taken at its start, so an update to the URL while a
  * request is checked never mixes the old auth type with the new.
@@ -43,30 +45,38 @@ public class LambdaUrlAuthorizer {
     private final IamEnforcementFilter iamEnforcement;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public LambdaUrlAuthorizer(IamEnforcementFilter iamEnforcement, ObjectMapper objectMapper, EmulatorConfig config) {
+    public LambdaUrlAuthorizer(IamEnforcementFilter iamEnforcement, ObjectMapper objectMapper, EmulatorConfig config,
+                               RegionResolver regionResolver) {
         this.iamEnforcement = iamEnforcement;
         this.objectMapper = objectMapper;
         this.config = config;
+        this.regionResolver = regionResolver;
     }
 
     /**
-     * Whether a request to a URL of the auth type {@code AWS_IAM} is signed for another service than Lambda, which is
-     * asked wherever its signature or its caller is checked, of the credential both checks read. Under {@code NONE} a
-     * signature is the function's to read, whatever service it names.
+     * Why a request to a URL of the auth type {@code AWS_IAM} is refused for what it is signed for, another service
+     * than Lambda or another Region than {@code region}, the URL's; empty when it is signed for both. It is asked
+     * wherever the request's signature or its caller is checked, of the credential both checks read. Under
+     * {@code NONE} a signature is the function's to read, whatever it names. Each message ends in a space, as AWS's.
      */
-    boolean isSignedForAnotherService(LambdaUrlConfig urlConfig, HttpHeaders headers, UriInfo uriInfo) {
+    Optional<String> scopeRefusal(LambdaUrlConfig urlConfig, String region, HttpHeaders headers, UriInfo uriInfo) {
         if (!config.auth().validateSignatures() && !iamEnforcement.enforces()) {
-            return false;
+            return Optional.empty();
         }
         if (urlConfig == null || !AWS_IAM.equals(urlConfig.getAuthType())) {
-            return false;
+            return Optional.empty();
         }
-        String authorization = IamEnforcementFilter.requestAuthorization(
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
-        return SigV4CredentialScope.serviceName(IamEnforcementFilter.signedCredential(authorization))
-                .filter(name -> !SIGNING_NAME.equals(name)).isPresent();
+        String credential = IamEnforcementFilter.signedCredential(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+        if (SigV4CredentialScope.serviceName(credential).filter(name -> !SIGNING_NAME.equals(name)).isPresent()) {
+            return Optional.of("Credential should be scoped to correct service: '" + SIGNING_NAME + "'. ");
+        }
+        String signedRegion = regionResolver.resolveRegionFromAuthOrNull(credential);
+        return signedRegion == null || signedRegion.equals(region)
+                ? Optional.empty() : Optional.of("Credential should be scoped to a valid region. ");
     }
 
     /**

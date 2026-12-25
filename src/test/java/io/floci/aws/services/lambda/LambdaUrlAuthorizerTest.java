@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.UriInfo;
@@ -30,7 +31,8 @@ class LambdaUrlAuthorizerTest {
         url.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:fn");
         url.setAuthType(authType);
 
-        assertFalse(new LambdaUrlAuthorizer(enforcement, JacksonConfig.jsonMapper(), mock(EmulatorConfig.class))
+        assertFalse(new LambdaUrlAuthorizer(enforcement, JacksonConfig.jsonMapper(), mock(EmulatorConfig.class),
+                mock(RegionResolver.class))
                 .allows(url, mock(HttpHeaders.class), mock(UriInfo.class)));
         verify(enforcement).enforces();
         verifyNoMoreInteractions(enforcement);

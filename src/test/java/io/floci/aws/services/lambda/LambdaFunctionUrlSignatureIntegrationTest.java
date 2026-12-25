@@ -74,6 +74,18 @@ class LambdaFunctionUrlSignatureIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anIamUrlTakesASignatureMadeForItsRegionAlone(boolean presigned) throws Exception {
+        URI url = url("AWS_IAM", LATEST);
+        AwsRequestSigner signer = AwsRequestSigner.signedAs("test", "test", "lambda");
+
+        invoke(url, signer.inRegion("us-east-1"), presigned).statusCode(200).body(equalTo("invoked"));
+        invoke(url, signer.inRegion("eu-west-1"), presigned).statusCode(403)
+                .header("x-amzn-ErrorType", "InvalidSignatureException")
+                .body(equalTo("{\"message\":\"Credential should be scoped to a valid region. \"}"));
+    }
+
     @Test
     void aRequestWhoseHeaderIsNotWellFormedIsRefused() throws Exception {
         URI url = url("AWS_IAM", LATEST);
@@ -107,7 +119,10 @@ class LambdaFunctionUrlSignatureIntegrationTest {
     }
 
     private static ValidatableResponse invoke(URI url, String service, boolean presigned) throws Exception {
-        AwsRequestSigner signer = AwsRequestSigner.signedAs("test", "test", service);
+        return invoke(url, AwsRequestSigner.signedAs("test", "test", service), presigned);
+    }
+
+    private static ValidatableResponse invoke(URI url, AwsRequestSigner signer, boolean presigned) throws Exception {
         return presigned
                 ? given().urlEncodingEnabled(false).get(signer.presignedUri("GET", url, Map.of(), new byte[0])).then()
                 : given().filter(signer).get(url).then();
