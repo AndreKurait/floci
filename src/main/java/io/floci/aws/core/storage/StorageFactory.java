@@ -134,13 +134,20 @@ public class StorageFactory {
                                                                  TypeReference<Map<String, V>> typeReference,
                                                                  WriteProfile profile) {
         io.floci.core.storage.StorageFactory factory = base();
-        String mode = factory.mode(serviceName);
-        if (StorageSettings.MEMORY.equals(mode)) {
+        if (StorageSettings.MEMORY.equals(factory.mode(serviceName))) {
             // The create scoping makes every store an account store.
             return named(fileName, opened((AccountAwareStorageBackend<V>) factory.create(serviceName, fileName, typeReference)));
         }
+        return named(fileName, opened(accountView(openFile(serviceName, fileName, typeReference, profile))));
+    }
+
+    /** Opens the store of a file, in a mode that has one, with its keys as they are. */
+    private <V> StorageBackend<String, V> openFile(String serviceName, String fileName,
+                                                   TypeReference<Map<String, V>> typeReference, WriteProfile profile) {
+        io.floci.core.storage.StorageFactory factory = base();
+        String mode = factory.mode(serviceName);
         Path filePath = factory.file(fileName);
-        StorageBackend<String, V> store = factory.register(filePath, () -> {
+        return factory.register(filePath, () -> {
             if (StorageSettings.PERSISTENT.equals(mode) && profile == WriteProfile.APPEND_HEAVY) {
                 // The persistent file remains the snapshot when its write profile becomes journaled.
                 return new WalStorage<>(filePath, factory.walFile(fileName), typeReference,
@@ -159,7 +166,6 @@ public class StorageFactory {
                 lifecycle.shutdown();
             }
         });
-        return named(fileName, opened(accountView(store)));
     }
 
     private <V> AccountAwareStorageBackend<V> named(String file, AccountAwareStorageBackend<V> store) {
@@ -398,12 +404,11 @@ public class StorageFactory {
     public <V> StorageBackend<String, V> createGlobal(String serviceName, String fileName,
                                                       TypeReference<Map<String, V>> typeReference) {
         io.floci.core.storage.StorageFactory factory = base();
-        String mode = factory.mode(serviceName);
-        Path file = StorageSettings.WAL.equals(mode) ? factory.snapshotFile(fileName) : factory.file(fileName);
-        if (!StorageSettings.MEMORY.equals(mode) && Files.exists(file)) {
-            StoreFile.read(file, typeReference); // The core store would move an unreadable file away and start empty.
+        if (StorageSettings.MEMORY.equals(factory.mode(serviceName))) {
+            return factory.createGlobal(serviceName, fileName, typeReference);
         }
-        return factory.createGlobal(serviceName, fileName, typeReference);
+        // Not the core's stores: they move an unreadable file away, and refuse a journal a power failure left half zero.
+        return openFile(serviceName, fileName, typeReference, WriteProfile.DEFAULT);
     }
 
     /**

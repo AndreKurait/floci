@@ -2,7 +2,10 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageException;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -10,8 +13,10 @@ import tools.jackson.core.type.TypeReference;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -71,6 +76,49 @@ class StorageFactoryLifecycleTest {
         assertEquals(Optional.of("v1"), reloaded.get("persisted"));
         assertEquals(Optional.of("v2"), reloaded.get("written-late"));
         third.shutdownAll();
+    }
+
+    @Test
+    void aStoreWithoutAnAccountLoadsAfterAPowerFailureLeftItsLastRecordPartlyZero() throws IOException {
+        Path journal = tempDir.resolve("svc.wal");
+        StorageFactory writer = newFactory("wal");
+        StorageBackend<String, String> written = writer.createGlobal("svc", "svc.json", TYPE);
+        written.put("first", "1");
+        int first = (int) Files.size(journal);
+        written.put("last", "2");
+        byte[] whole = Files.readAllBytes(journal);
+        writer.shutdownAll();
+
+        for (int zeroFrom = first; zeroFrom < whole.length; zeroFrom++) {
+            Files.delete(tempDir.resolve("svc-snapshot.json"));
+            Files.write(journal, Arrays.copyOf(Arrays.copyOf(whole, zeroFrom), whole.length));
+            StorageFactory factory = newFactory("wal");
+            StorageBackend<String, String> store = factory.createGlobal("svc", "svc.json", TYPE);
+            assertEquals(Optional.of("1"), store.get("first"), "zero from byte " + zeroFrom);
+            store.put("later", "3");
+            factory.shutdownAll();
+            StorageFactory next = newFactory("wal");
+            assertEquals(Optional.of("3"), next.createGlobal("svc", "svc.json", TYPE).get("later"));
+            next.shutdownAll();
+        }
+    }
+
+    @Test
+    void aStoreWithoutAnAccountKeepsWhatTheCoreStoreJournaled() throws IOException {
+        WalStorage<String, String> core = new WalStorage<>(tempDir.resolve("svc-snapshot.json"),
+                tempDir.resolve("svc.wal"), TYPE, 3_600_000, WalDialect.AWS_CBOR);
+        core.load();
+        core.put("compacted", "1");
+        core.checkpoint();
+        core.put("journaled", "2");
+        core.stopWorkers();
+
+        for (int start = 0; start < 2; start++) {
+            StorageFactory factory = newFactory("wal");
+            StorageBackend<String, String> store = factory.createGlobal("svc", "svc.json", TYPE);
+            assertEquals(Set.of("compacted", "journaled"), store.keys());
+            factory.shutdownAll();
+        }
     }
 
     @Test
