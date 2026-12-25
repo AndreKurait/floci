@@ -1,0 +1,4 @@
+POST /applications	{}	Name	BadRequestException	1 validation error detected: Value null at 'name' failed to satisfy constraint: Member must not be null
+POST /deploymentstrategies	{"Name":"n","DeploymentDurationInMinutes":1,"GrowthFactor":10}	Name	BadRequestException	1 validation error detected: Value null at 'name' failed to satisfy constraint: Member must not be null
+POST /deploymentstrategies	{"Name":"n","DeploymentDurationInMinutes":1,"GrowthFactor":10}	DeploymentDurationInMinutes	BadRequestException	1 validation error detected: Value null at 'deploymentDurationInMinutes' failed to satisfy constraint: Member must not be null
+POST /deploymentstrategies	{"Name":"n","DeploymentDurationInMinutes":1,"GrowthFactor":10}	GrowthFactor	BadRequestException	1 validation error detected: Value null at 'growthFactor' failed to satisfy constraint: Member must not be null

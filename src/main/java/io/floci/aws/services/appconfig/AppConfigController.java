@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.appconfig.AppConfigDataService.LegacyConfiguration;
 import io.floci.aws.services.appconfig.model.Application;
@@ -50,6 +51,8 @@ public class AppConfigController {
     private static final int APPLICATION_ID_MAX = 64;
     private static final int ENVIRONMENT_ID_MAX = 64;
     private static final int PROFILE_ID_MAX = 128;
+    private static final RequiredMembers REQUIRED = new RequiredMembers("appconfig", "BadRequestException",
+            SmithyValidationErrors.Violations.QUOTED, false);
 
     private final AppConfigService service;
     private final AppConfigDataService dataService;
@@ -71,6 +74,7 @@ public class AppConfigController {
     @Path("/applications")
     public Response createApplication(String body) throws IOException {
         Map<String, Object> request = JsonNodes.members(objectMapper, body);
+        REQUIRED.check("CreateApplication", member -> request.get(member) != null);
         Application app = service.createApplication(request);
         return Response.status(201).entity(resourceResponse(app)).build();
     }
@@ -321,6 +325,7 @@ public class AppConfigController {
     @Path("/deploymentstrategies")
     public Response createDeploymentStrategy(String body) throws IOException {
         Map<String, Object> request = JsonNodes.members(objectMapper, body);
+        REQUIRED.check("CreateDeploymentStrategy", member -> request.get(member) != null);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
         return Response.status(201).entity(resourceResponse(strategy)).build();
     }

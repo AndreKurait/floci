@@ -293,6 +293,9 @@ and completion events, and event `ActionInvocations` fields remain unimplemented
 S3 configuration responses do not use a hosted `VersionLabel`; their opaque VersionId remains
 the deployment and legacy configuration version.
 
+`CreateApplication` without a `Name`, and `CreateDeploymentStrategy` without a `Name`, a `DeploymentDurationInMinutes`
+or a `GrowthFactor`, are refused with `BadRequestException`, naming each one left out.
+
 ## Data Plane (AppConfigData) {#data-plane}
 
 The data plane is used by applications to retrieve the active configuration for an environment and profile.
