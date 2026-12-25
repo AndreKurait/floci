@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -189,6 +190,40 @@ class PreInitializedEnvironmentsTest {
 
         verify(launcher, timeout(5000)).launch(orders);
         assertSame(own, pool.acquire(orders));
+    }
+
+    // Catches: environments that start in the order in which their functions were deployed, so that the function that
+    // is called first is still cold when its call comes, because many others were deployed before it.
+    @Test
+    void environmentsThatWaitStartInTheOrderOfTheConfiguration() {
+        start("checkout", "orders:live", "invoices", "reports-*=2");
+        pool.initializingAhead = new RankedPlaces(1);
+        List<String> started = new CopyOnWriteArrayList<>();
+        CountDownLatch finish = new CountDownLatch(1);
+        when(launcher.launch(any())).thenAnswer(call -> {
+            String name = call.<LambdaFunction>getArgument(0).getFunctionName();
+            started.add(name);
+            RuntimeApiServer runtime = mock(RuntimeApiServer.class);
+            if (name.equals("checkout")) {
+                doAnswer(initialization -> {
+                    finish.await();
+                    return null;
+                }).when(runtime).awaitInitialization(anyLong());
+            }
+            return new ContainerHandle(name + started.size(), name, runtime, ContainerState.COLD);
+        });
+        pool.deployed(function("checkout"), null);
+        await().until(() -> !started.isEmpty());
+
+        pool.deployed(function("reports-b"), null);
+        pool.deployed(function("reports-a"), null);
+        pool.deployed(function("invoices"), null);
+        pool.deployed(function("orders"), "live");
+        finish.countDown();
+
+        await().until(() -> started.size() == 7);
+        assertEquals(List.of("checkout", "orders", "invoices", "reports-b", "reports-b", "reports-a", "reports-a"),
+                started);
     }
 
     @Test
