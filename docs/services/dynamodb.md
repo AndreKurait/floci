@@ -991,7 +991,7 @@ Deviations from AWS: a restore is done before the response is sent. The response
 
 ## Point-in-time recovery
 
-While point-in-time recovery is enabled, Floci keeps every item change of the table. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
+While point-in-time recovery is enabled, Floci keeps the item changes of the table: each one for ten minutes, and then one per item and second, because the recovery points of AWS have the granularity of a second. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
 
 ```bash
 aws dynamodb update-continuous-backups --table-name Users \

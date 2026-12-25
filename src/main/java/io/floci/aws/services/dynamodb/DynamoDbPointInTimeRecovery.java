@@ -10,13 +10,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,19 +27,29 @@ import java.util.function.Supplier;
 /**
  * The change history behind point-in-time recovery. A change keeps what it replaced, so a table at
  * a time is the live table with every later change undone. Each change is stored on its own, under
- * {@code <storage key>#<sequence>}.
+ * {@code <storage key>#<sequence>}. AWS gives "recovery points at a per second granularity" (DynamoDB
+ * developer guide, "Point-in-time backups for DynamoDB"), so the changes of an item within one second
+ * become one after {@link #KEPT_WHOLE}: an item that a program writes hundreds of times a second for
+ * days, such as a lock, would fill the memory otherwise.
  */
 final class DynamoDbPointInTimeRecovery {
+
+    /** How long each change is kept, for restores on the spot where the latest restorable time does not lag. */
+    private static final Duration KEPT_WHOLE = Duration.ofMinutes(10);
 
     record RestoreWindow(Instant earliest, Instant latest) {}
 
     /** {@code oldItem} or {@code newItem} is null when the item did not exist then. */
     record ItemChange(JsonNode oldItem, JsonNode newItem, Instant lastWrite) {}
 
-    /** The changes of one table, oldest first. */
+    private record ItemSecond(String itemKey, Instant second) {}
+
+    /** The changes of one table by their sequence, oldest first. */
     private static final class Changes {
-        private final ArrayDeque<PointInTimeChange> list = new ArrayDeque<>();
+        private final LinkedHashMap<Long, PointInTimeChange> bySequence = new LinkedHashMap<>();
         private long nextSequence;
+        // The changes before this one are merged by the second already.
+        private long firstWhole;
         private boolean dropped;
         // itemsAt leaves out a change recorded after it read the list, so that change must fall after its time.
         private Instant notBefore = Instant.MIN;
@@ -71,9 +79,10 @@ final class DynamoDbPointInTimeRecovery {
                 .forEach(entry -> changesByTable
                         .computeIfAbsent(entry.getKey().substring(0, entry.getKey().lastIndexOf('#')),
                                 ignored -> new Changes())
-                        .list.add(entry.getValue()));
+                        .bySequence.put(entry.getValue().getSequence(), entry.getValue()));
         for (Changes changes : changesByTable.values()) {
-            changes.nextSequence = changes.list.getLast().getSequence() + 1;
+            changes.nextSequence = changes.bySequence.lastEntry().getKey() + 1;
+            changes.firstWhole = changes.nextSequence;
         }
     }
 
@@ -89,19 +98,19 @@ final class DynamoDbPointInTimeRecovery {
             return;
         }
         synchronized (changes) {
-            if (changes.list.stream().allMatch(change -> change.getItemKeyVersion() != 0)) {
+            if (changes.bySequence.values().stream().allMatch(change -> change.getItemKeyVersion() != 0)) {
                 return;
             }
             Map<String, String> currentKeys = new HashMap<>();
             for (JsonNode item : liveItems) {
                 currentKeys.put(oldKeyOf.apply(item), currentKeyOf.apply(item));
             }
-            for (PointInTimeChange change : changes.list) {
+            for (PointInTimeChange change : changes.bySequence.values()) {
                 if (change.getOldItem() != null) {
                     currentKeys.put(oldKeyOf.apply(change.getOldItem()), currentKeyOf.apply(change.getOldItem()));
                 }
             }
-            for (PointInTimeChange change : changes.list) {
+            for (PointInTimeChange change : changes.bySequence.values()) {
                 String currentKey = change.getItemKeyVersion() == 0 ? currentKeys.get(change.getItemKey()) : null;
                 if (currentKey != null) {
                     change.setItemKey(currentKey);
@@ -119,7 +128,7 @@ final class DynamoDbPointInTimeRecovery {
         }
         synchronized (changes) {
             changes.dropped = true;
-            for (PointInTimeChange change : changes.list) {
+            for (PointInTimeChange change : changes.bySequence.values()) {
                 delete(accountId, storageKey, change);
             }
         }
@@ -138,13 +147,43 @@ final class DynamoDbPointInTimeRecovery {
             Instant now = later(clock.instant().truncatedTo(ChronoUnit.MILLIS), changes.notBefore);
             PointInTimeChange change = new PointInTimeChange(changes.nextSequence++, now, itemKey,
                     oldItem != null ? oldItem.deepCopy() : null);
-            changes.list.add(change);
+            changes.bySequence.put(change.getSequence(), change);
             put(accountId, storageKey, change);
             Instant cutoff = now.minus(recoveryPeriod(table));
-            while (changes.list.getFirst().getTime().isBefore(cutoff)) {
-                delete(accountId, storageKey, changes.list.removeFirst());
+            while (changes.bySequence.firstEntry().getValue().getTime().isBefore(cutoff)) {
+                delete(accountId, storageKey, changes.bySequence.pollFirstEntry().getValue());
+            }
+            mergeBySecond(accountId, storageKey, changes, now.minus(KEPT_WHOLE).truncatedTo(ChronoUnit.SECONDS));
+        }
+    }
+
+    /**
+     * Makes one change of those that an item had within one second, for the seconds before
+     * {@code until}. It has what the first of them replaced and the time of the last. A change on a
+     * full second stays by itself: a restore to that second has it, an export up to it does not.
+     */
+    private void mergeBySecond(String accountId, String storageKey, Changes changes, Instant until) {
+        Map<ItemSecond, PointInTimeChange> firsts = new HashMap<>();
+        Set<PointInTimeChange> merged = new HashSet<>();
+        for (; changes.firstWhole < changes.nextSequence; changes.firstWhole++) {
+            PointInTimeChange change = changes.bySequence.get(changes.firstWhole);
+            if (change == null) {
+                continue; // It has left the recovery period.
+            }
+            if (!change.getTime().isBefore(until)) {
+                break;
+            }
+            Instant second = change.getTime().truncatedTo(ChronoUnit.SECONDS);
+            PointInTimeChange first = second.equals(change.getTime()) ? null
+                    : firsts.putIfAbsent(new ItemSecond(change.getItemKey(), second), change);
+            if (first != null) {
+                first.setTime(change.getTime());
+                merged.add(first);
+                changes.bySequence.remove(change.getSequence());
+                delete(accountId, storageKey, change);
             }
         }
+        merged.forEach(change -> put(accountId, storageKey, change));
     }
 
     /** AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. */
@@ -170,7 +209,7 @@ final class DynamoDbPointInTimeRecovery {
         synchronized (changes) {
             seen = changes.nextSequence;
             changes.notBefore = later(changes.notBefore, time.truncatedTo(ChronoUnit.MILLIS).plusMillis(1));
-            for (PointInTimeChange change : changes.list) {
+            for (PointInTimeChange change : changes.bySequence.values()) {
                 String itemKey = change.getItemKey();
                 if (!change.getTime().isAfter(time)) {
                     written.add(itemKey);
@@ -217,7 +256,7 @@ final class DynamoDbPointInTimeRecovery {
         long seen;
         synchronized (changes) {
             seen = changes.nextSequence;
-            for (PointInTimeChange change : changes.list) {
+            for (PointInTimeChange change : changes.bySequence.values()) {
                 String itemKey = change.getItemKey();
                 if (change.getTime().isBefore(from)) {
                     continue;
@@ -258,9 +297,7 @@ final class DynamoDbPointInTimeRecovery {
         JsonNode of(String itemKey) {
             synchronized (changes) {
                 List<PointInTimeChange> unread = new ArrayList<>();
-                Iterator<PointInTimeChange> newestFirst = changes.list.descendingIterator();
-                while (newestFirst.hasNext()) {
-                    PointInTimeChange change = newestFirst.next();
+                for (PointInTimeChange change : changes.bySequence.reversed().values()) {
                     if (change.getSequence() < read) {
                         break;
                     }

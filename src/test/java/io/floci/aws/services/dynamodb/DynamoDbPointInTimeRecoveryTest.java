@@ -16,13 +16,17 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbPointInTimeRecoveryTest {
 
@@ -48,6 +52,57 @@ class DynamoDbPointInTimeRecoveryTest {
         }
 
         assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), store.keys());
+    }
+
+    /** Two minutes of writes, several to an item in each second, are asked for before and after they are merged. */
+    @Test
+    void aTableIsTheSameAtEachFullSecondWhenTheChangesWithinOneBecomeOne() {
+        table.setPointInTimeRecoveryEnabled(true);
+        Instant start = clock.instant().minusMillis(1);
+        Random random = new Random(7);
+        for (int write = 0; write < 2_000; write++) {
+            String itemKey = "k" + random.nextInt(3);
+            recovery.recordItem(ACCOUNT, TABLE_KEY, table, itemKey, live.get(itemKey));
+            if (random.nextInt(5) == 0) {
+                live.remove(itemKey);
+            } else {
+                live.put(itemKey, item(itemKey + "=" + write));
+            }
+            // MutableClock moves on 1 ms at each read, so one write in ten is on a full second.
+            clock.advance(Duration.ofMillis(random.nextInt(10) == 0 ? 999 - clock.instant().toEpochMilli() % 1_000
+                    : random.nextInt(40)));
+        }
+        Instant end = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        List<Object> whole = atEachFullSecond(start, end);
+        assertEquals(2_000, store.keys().size());
+
+        clock.advance(Duration.ofMinutes(11));
+        recovery.recordItem(ACCOUNT, TABLE_KEY, table, "other", null);
+
+        assertEquals(whole, atEachFullSecond(start, end));
+        DynamoDbPointInTimeRecovery restarted =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), clock);
+        assertEquals(whole, atEachFullSecond(restarted, start, end));
+        long seconds = Duration.between(start, end).toSeconds() + 1;
+        long onFullSeconds = store.keys().stream().map(key -> store.get(key).orElseThrow().getTime())
+                .filter(time -> time.equals(time.truncatedTo(ChronoUnit.SECONDS))).count();
+        assertTrue(onFullSeconds > 50, "writes on full seconds: " + onFullSeconds);
+        assertTrue(store.keys().size() <= 3 * seconds + onFullSeconds + 1,
+                store.keys().size() + " changes of " + seconds + " s");
+    }
+
+    private List<Object> atEachFullSecond(Instant start, Instant end) {
+        return atEachFullSecond(recovery, start, end);
+    }
+
+    private List<Object> atEachFullSecond(DynamoDbPointInTimeRecovery history, Instant start, Instant end) {
+        List<Object> found = new ArrayList<>();
+        for (Instant second = start; !second.isAfter(end); second = second.plusSeconds(1)) {
+            found.add(Set.copyOf(history.itemsAt(ACCOUNT, TABLE_KEY, live, second, (itemKey, read) -> read.get())));
+            found.add(Set.copyOf(history.changesBetween(ACCOUNT, TABLE_KEY, live, second, second.plusSeconds(1),
+                    (itemKey, read) -> read.get())));
+        }
+        return found;
     }
 
     @Test
