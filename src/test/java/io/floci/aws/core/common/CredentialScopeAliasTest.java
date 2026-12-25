@@ -10,9 +10,12 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -112,6 +115,19 @@ class CredentialScopeAliasTest {
                 Map.entry("payment-cryptography-data", "payment-cryptography"),
                 Map.entry("runtime.sagemaker", "sagemaker"),
                 Map.entry("tagging", "tag")), rewritten);
+    }
+
+    @Test
+    void everyServiceHasANameToSignFor() {
+        // With signature validation a service without one would refuse every request. One that shares its name
+        // declares no scope, so the name has to be another descriptor's.
+        for (ServiceDescriptor service : catalog.all()) {
+            assertFalse(catalog.signingNames(service).isEmpty(), service.externalKey());
+            for (String name : catalog.signingNames(service)) {
+                assertTrue(catalog.byCredentialScope(name).isPresent(), service.externalKey() + " signs as " + name);
+            }
+        }
+        assertEquals(Set.of("appconfig"), catalog.signingNames(catalog.byExternalKey("appconfigdata").orElseThrow()));
     }
 
     @Test
