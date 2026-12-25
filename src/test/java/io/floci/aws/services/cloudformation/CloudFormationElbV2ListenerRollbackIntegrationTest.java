@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationElbV2ListenerRollbackIntegrationTest {
 
+    private static final String MAX_AGE = "routing.http.response.access_control_max_age.header_value";
     private static final String REGION = "us-east-1";
     private static final String SECRET = "listener-rollback-secret";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -84,7 +85,8 @@ class CloudFormationElbV2ListenerRollbackIntegrationTest {
                 "Listener");
         Map<String, Object> before = stored(listener);
 
-        stack.update(template(plain(), "b", "5", false), "UPDATE_ROLLBACK_COMPLETE");
+        String refused = template(plain(), "b", "120", false).replace(MAX_AGE, "tcp.idle_timeout.seconds");
+        stack.update(refused, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(before, stored(listener));
     }
@@ -160,9 +162,7 @@ class CloudFormationElbV2ListenerRollbackIntegrationTest {
 
     private String template(String settings, String team, String maxAge, boolean laterFails) {
         String attributes = maxAge == null ? "" : """
-                "ListenerAttributes": [{
-                    "Key": "routing.http.response.access_control_max_age.header_value", "Value": "%s"}],"""
-                .formatted(maxAge);
+                "ListenerAttributes": [{"Key": "%s", "Value": "%s"}],""".formatted(MAX_AGE, maxAge);
         return """
                 {"Resources": {
                   "Alb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
