@@ -142,6 +142,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2CapacityReservationC
 import io.floci.aws.services.cloudformation.provisioners.Ec2ClientVpnCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2DhcpCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2EipAssociationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2FleetCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2FlowLogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2GatewayRouteTableCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2HostCfnProvisioner;
@@ -395,6 +396,7 @@ import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.ec2.Ec2BlockPublicAccessService;
 import io.floci.aws.services.ec2.Ec2ClientVpnService;
 import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
+import io.floci.aws.services.ec2.Ec2FleetService;
 import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
@@ -1223,6 +1225,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupVpcAssociationCfnProvisioner(ec2Service));
+                discovered.add(new Ec2FleetCfnProvisioner(mock(Ec2FleetService.class), ec2Service,
+                        CfnResourceAccesses.unchecked()));
                 discovered.add(new Ec2GatewayRouteTableCfnProvisioner(ec2Service, mock(Ec2VpnGatewayService.class)));
             }
             if (route53Service != null) {

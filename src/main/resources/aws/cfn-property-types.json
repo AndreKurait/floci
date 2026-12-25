@@ -109,6 +109,7 @@
     "AWS::EC2::ClientVpnEndpoint": "AWS::EC2::ClientVpnEndpoint",
     "AWS::EC2::ClientVpnRoute": "AWS::EC2::ClientVpnRoute",
     "AWS::EC2::ClientVpnTargetNetworkAssociation": "AWS::EC2::ClientVpnTargetNetworkAssociation",
+    "AWS::EC2::EC2Fleet": "AWS::EC2::EC2Fleet",
     "AWS::EC2::GatewayRouteTableAssociation": "AWS::EC2::GatewayRouteTableAssociation",
     "AWS::EC2::Host": "AWS::EC2::Host",
     "AWS::EC2::IPAM": "AWS::EC2::IPAM",
@@ -12284,6 +12285,505 @@
       "required": [
         "ClientVpnEndpointId"
       ]
+    },
+    "AWS::EC2::EC2Fleet": {
+      "type": "structure",
+      "members": {
+        "Context": "String",
+        "TargetCapacitySpecification": "AWS::EC2::EC2Fleet/TargetCapacitySpecificationRequest",
+        "OnDemandOptions": "AWS::EC2::EC2Fleet/OnDemandOptionsRequest",
+        "ExcessCapacityTerminationPolicy": "String",
+        "TagSpecifications": "AWS::EC2::EC2Fleet.TagSpecifications",
+        "SpotOptions": "AWS::EC2::EC2Fleet/SpotOptionsRequest",
+        "LaunchTemplateConfigs": "AWS::EC2::EC2Fleet.LaunchTemplateConfigs",
+        "TerminateInstancesWithExpiration": "Boolean",
+        "ValidUntil": "String",
+        "Type": "String",
+        "ReservedCapacityOptions": "AWS::EC2::EC2Fleet/ReservedCapacityOptionsRequest",
+        "FleetId": "String",
+        "ValidFrom": "String",
+        "ReplaceUnhealthyInstances": "Boolean"
+      },
+      "required": [
+        "TargetCapacitySpecification",
+        "LaunchTemplateConfigs"
+      ]
+    },
+    "AWS::EC2::EC2Fleet.LaunchTemplateConfigs": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/FleetLaunchTemplateConfigRequest",
+      "maxItems": 50,
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet.TagSpecifications": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/TagSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/AcceleratorCountRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::EC2::EC2Fleet/AcceleratorTotalMemoryMiBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::EC2::EC2Fleet/BaselineEbsBandwidthMbpsRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::EC2::EC2Fleet/BaselinePerformanceFactorsRequest": {
+      "type": "structure",
+      "members": {
+        "Cpu": "AWS::EC2::EC2Fleet/CpuPerformanceFactorRequest"
+      }
+    },
+    "AWS::EC2::EC2Fleet/BlockDeviceMapping": {
+      "type": "structure",
+      "members": {
+        "Ebs": "AWS::EC2::EC2Fleet/EbsBlockDevice",
+        "NoDevice": "String",
+        "VirtualName": "String",
+        "DeviceName": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/CapacityRebalance": {
+      "type": "structure",
+      "members": {
+        "TerminationDelay": "Integer",
+        "ReplacementStrategy": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/CapacityReservationOptionsRequest": {
+      "type": "structure",
+      "members": {
+        "UsageStrategy": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/CapacityReservationTargetRequest": {
+      "type": "structure",
+      "members": {
+        "CapacityReservationIds": "AWS::EC2::EC2Fleet/CapacityReservationTargetRequest.CapacityReservationIds",
+        "CapacityReservationResourceGroupArns": "AWS::EC2::EC2Fleet/CapacityReservationTargetRequest.CapacityReservationResourceGroupArns"
+      }
+    },
+    "AWS::EC2::EC2Fleet/CapacityReservationTargetRequest.CapacityReservationIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::EC2Fleet/CapacityReservationTargetRequest.CapacityReservationResourceGroupArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::EC2Fleet/CpuPerformanceFactorRequest": {
+      "type": "structure",
+      "members": {
+        "References": "AWS::EC2::EC2Fleet/CpuPerformanceFactorRequest.References"
+      }
+    },
+    "AWS::EC2::EC2Fleet/CpuPerformanceFactorRequest.References": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/PerformanceFactorReferenceRequest",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/EbsBlockDevice": {
+      "type": "structure",
+      "members": {
+        "SnapshotId": "String",
+        "VolumeType": "String",
+        "KmsKeyId": "String",
+        "Encrypted": "Boolean",
+        "MultiAvailabilityZoneConfiguration": "AWS::EC2::EC2Fleet/MultiAvailabilityZoneConfiguration",
+        "Iops": "Integer",
+        "VolumeSize": "Integer",
+        "DeleteOnTermination": "Boolean"
+      }
+    },
+    "AWS::EC2::EC2Fleet/FleetLaunchTemplateConfigRequest": {
+      "type": "structure",
+      "members": {
+        "LaunchTemplateSpecification": "AWS::EC2::EC2Fleet/FleetLaunchTemplateSpecificationRequest",
+        "Overrides": "AWS::EC2::EC2Fleet/FleetLaunchTemplateConfigRequest.Overrides"
+      }
+    },
+    "AWS::EC2::EC2Fleet/FleetLaunchTemplateConfigRequest.Overrides": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/FleetLaunchTemplateOverridesRequest",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/FleetLaunchTemplateOverridesRequest": {
+      "type": "structure",
+      "members": {
+        "MetadataOptions": "AWS::EC2::EC2Fleet/InstanceMetadataOptionsRequest",
+        "Priority": "Double",
+        "AvailabilityZoneId": "String",
+        "BlockDeviceMappings": "AWS::EC2::EC2Fleet/FleetLaunchTemplateOverridesRequest.BlockDeviceMappings",
+        "AvailabilityZone": "String",
+        "IamInstanceProfile": "AWS::EC2::EC2Fleet/IamInstanceProfileSpecification",
+        "SubnetId": "String",
+        "KeyName": "String",
+        "WeightedCapacity": "Double",
+        "Placement": "AWS::EC2::EC2Fleet/Placement",
+        "NetworkInterfaces": "AWS::EC2::EC2Fleet/FleetLaunchTemplateOverridesRequest.NetworkInterfaces",
+        "InstanceRequirements": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest",
+        "InstanceType": "String",
+        "MaxPrice": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/FleetLaunchTemplateOverridesRequest.BlockDeviceMappings": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/BlockDeviceMapping",
+      "uniqueItems": true
+    },
+    "AWS::EC2::EC2Fleet/FleetLaunchTemplateOverridesRequest.NetworkInterfaces": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/FleetLaunchTemplateSpecificationRequest": {
+      "type": "structure",
+      "members": {
+        "LaunchTemplateName": "AWS::EC2::EC2Fleet/FleetLaunchTemplateSpecificationRequest.LaunchTemplateName",
+        "Version": "String",
+        "LaunchTemplateId": "String",
+        "LaunchTemplateSpecificationUserData": "String"
+      },
+      "required": [
+        "Version"
+      ]
+    },
+    "AWS::EC2::EC2Fleet/FleetLaunchTemplateSpecificationRequest.LaunchTemplateName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9\\(\\)\\.\\-/_]+"
+    },
+    "AWS::EC2::EC2Fleet/IamInstanceProfileSpecification": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Name": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/InstanceMetadataOptionsRequest": {
+      "type": "structure",
+      "members": {
+        "HttpPutResponseHopLimit": "Integer",
+        "HttpTokens": "String",
+        "HttpEndpoint": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceGenerations": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.InstanceGenerations",
+        "RequireEncryptionInTransit": "Boolean",
+        "MemoryGiBPerVCpu": "AWS::EC2::EC2Fleet/MemoryGiBPerVCpuRequest",
+        "AcceleratorTypes": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AcceleratorTypes",
+        "VCpuCount": "AWS::EC2::EC2Fleet/VCpuCountRangeRequest",
+        "AcceleratorManufacturers": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AcceleratorManufacturers",
+        "LocalStorage": "String",
+        "CpuManufacturers": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.CpuManufacturers",
+        "BareMetal": "String",
+        "RequireHibernateSupport": "Boolean",
+        "MaxSpotPriceAsPercentageOfOptimalOnDemandPrice": "Integer",
+        "OnDemandMaxPricePercentageOverLowestPrice": "Integer",
+        "MemoryMiB": "AWS::EC2::EC2Fleet/MemoryMiBRequest",
+        "LocalStorageTypes": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.LocalStorageTypes",
+        "NetworkInterfaceCount": "AWS::EC2::EC2Fleet/NetworkInterfaceCountRequest",
+        "ExcludedInstanceTypes": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.ExcludedInstanceTypes",
+        "AllowedInstanceTypes": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AllowedInstanceTypes",
+        "NetworkBandwidthGbps": "AWS::EC2::EC2Fleet/NetworkBandwidthGbpsRequest",
+        "AcceleratorCount": "AWS::EC2::EC2Fleet/AcceleratorCountRequest",
+        "BaselinePerformanceFactors": "AWS::EC2::EC2Fleet/BaselinePerformanceFactorsRequest",
+        "SpotMaxPricePercentageOverLowestPrice": "Integer",
+        "BaselineEbsBandwidthMbps": "AWS::EC2::EC2Fleet/BaselineEbsBandwidthMbpsRequest",
+        "AcceleratorNames": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AcceleratorNames",
+        "AcceleratorTotalMemoryMiB": "AWS::EC2::EC2Fleet/AcceleratorTotalMemoryMiBRequest",
+        "BurstablePerformance": "String",
+        "TotalLocalStorageGB": "AWS::EC2::EC2Fleet/TotalLocalStorageGBRequest"
+      }
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AcceleratorManufacturers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AcceleratorNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AcceleratorTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AllowedInstanceTypes": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AllowedInstanceTypes[]",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.AllowedInstanceTypes[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 30,
+      "pattern": "[a-zA-Z0-9\\.\\*]+"
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.CpuManufacturers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.ExcludedInstanceTypes": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.ExcludedInstanceTypes[]",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.ExcludedInstanceTypes[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 30,
+      "pattern": "[a-zA-Z0-9\\.\\*]+"
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.InstanceGenerations": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/InstanceRequirementsRequest.LocalStorageTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/Ipv6AddressRequest": {
+      "type": "structure",
+      "members": {
+        "Ipv6Address": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/MaintenanceStrategies": {
+      "type": "structure",
+      "members": {
+        "CapacityRebalance": "AWS::EC2::EC2Fleet/CapacityRebalance"
+      }
+    },
+    "AWS::EC2::EC2Fleet/MemoryGiBPerVCpuRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::EC2::EC2Fleet/MemoryMiBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::EC2::EC2Fleet/MultiAvailabilityZoneConfiguration": {
+      "type": "structure",
+      "members": {
+        "ConfigurationType": "String",
+        "StandbyAvailabilityZones": "AWS::EC2::EC2Fleet/MultiAvailabilityZoneConfiguration.StandbyAvailabilityZones"
+      }
+    },
+    "AWS::EC2::EC2Fleet/MultiAvailabilityZoneConfiguration.StandbyAvailabilityZones": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/StandbyAvailabilityZone",
+      "uniqueItems": true
+    },
+    "AWS::EC2::EC2Fleet/NetworkBandwidthGbpsRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::EC2::EC2Fleet/NetworkInterfaceCountRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "PrivateIpAddress": "String",
+        "PrivateIpAddresses": "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest.PrivateIpAddresses",
+        "SecondaryPrivateIpAddressCount": "Integer",
+        "DeviceIndex": "Integer",
+        "Ipv6Addresses": "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest.Ipv6Addresses",
+        "SubnetId": "String",
+        "AssociatePublicIpAddress": "Boolean",
+        "NetworkCardIndex": "Integer",
+        "NetworkInterfaceId": "String",
+        "InterfaceType": "String",
+        "Groups": "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest.Groups",
+        "Ipv6AddressCount": "Integer",
+        "DeleteOnTermination": "Boolean"
+      }
+    },
+    "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest.Groups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest.Ipv6Addresses": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/Ipv6AddressRequest",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/NetworkInterfaceSpecificationRequest.PrivateIpAddresses": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/PrivateIpAddressSpecificationRequest",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/OnDemandOptionsRequest": {
+      "type": "structure",
+      "members": {
+        "SingleAvailabilityZone": "Boolean",
+        "AllocationStrategy": "String",
+        "SingleInstanceType": "Boolean",
+        "MinTargetCapacity": "Integer",
+        "MaxTotalPrice": "String",
+        "CapacityReservationOptions": "AWS::EC2::EC2Fleet/CapacityReservationOptionsRequest"
+      }
+    },
+    "AWS::EC2::EC2Fleet/PerformanceFactorReferenceRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceFamily": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/Placement": {
+      "type": "structure",
+      "members": {
+        "GroupName": "String",
+        "Tenancy": "String",
+        "SpreadDomain": "String",
+        "PartitionNumber": "Integer",
+        "AvailabilityZone": "String",
+        "Affinity": "String",
+        "HostId": "String",
+        "HostResourceGroupArn": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/PrivateIpAddressSpecificationRequest": {
+      "type": "structure",
+      "members": {
+        "PrivateIpAddress": "String",
+        "Primary": "Boolean"
+      }
+    },
+    "AWS::EC2::EC2Fleet/ReservedCapacityFallbackOptionsRequest": {
+      "type": "structure",
+      "members": {
+        "MarketTypes": "AWS::EC2::EC2Fleet/ReservedCapacityFallbackOptionsRequest.MarketTypes"
+      }
+    },
+    "AWS::EC2::EC2Fleet/ReservedCapacityFallbackOptionsRequest.MarketTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::EC2Fleet/ReservedCapacityOptionsRequest": {
+      "type": "structure",
+      "members": {
+        "AllocationStrategy": "String",
+        "ReservedCapacityFallbackOptions": "AWS::EC2::EC2Fleet/ReservedCapacityFallbackOptionsRequest",
+        "ReservationTypes": "AWS::EC2::EC2Fleet/ReservedCapacityOptionsRequest.ReservationTypes",
+        "CapacityReservationTarget": "AWS::EC2::EC2Fleet/CapacityReservationTargetRequest"
+      }
+    },
+    "AWS::EC2::EC2Fleet/ReservedCapacityOptionsRequest.ReservationTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::EC2Fleet/SpotOptionsRequest": {
+      "type": "structure",
+      "members": {
+        "SingleAvailabilityZone": "Boolean",
+        "AllocationStrategy": "String",
+        "SingleInstanceType": "Boolean",
+        "MinTargetCapacity": "Integer",
+        "MaxTotalPrice": "String",
+        "MaintenanceStrategies": "AWS::EC2::EC2Fleet/MaintenanceStrategies",
+        "InstanceInterruptionBehavior": "String",
+        "InstancePoolsToUseCount": "Integer"
+      }
+    },
+    "AWS::EC2::EC2Fleet/StandbyAvailabilityZone": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZoneId": "String",
+        "AvailabilityZone": "String"
+      }
+    },
+    "AWS::EC2::EC2Fleet/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::EC2Fleet/TagSpecification": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "String",
+        "Tags": "AWS::EC2::EC2Fleet/TagSpecification.Tags"
+      }
+    },
+    "AWS::EC2::EC2Fleet/TagSpecification.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::EC2Fleet/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EC2Fleet/TargetCapacitySpecificationRequest": {
+      "type": "structure",
+      "members": {
+        "DefaultTargetCapacityType": "String",
+        "TotalTargetCapacity": "Integer",
+        "OnDemandTargetCapacity": "Integer",
+        "SpotTargetCapacity": "Integer",
+        "TargetCapacityUnitType": "String"
+      },
+      "required": [
+        "TotalTargetCapacity"
+      ]
+    },
+    "AWS::EC2::EC2Fleet/TotalLocalStorageGBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::EC2::EC2Fleet/VCpuCountRangeRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
     },
     "AWS::EC2::GatewayRouteTableAssociation": {
       "type": "structure",

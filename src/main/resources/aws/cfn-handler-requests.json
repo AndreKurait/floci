@@ -11449,6 +11449,52 @@
         ]
       }
     },
+    "AWS::EC2::EC2Fleet": {
+      "identifier": [
+        "FleetId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateFleet",
+            "call": "ec2:CreateFleet",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyFleet",
+            "call": "ec2:ModifyFleet",
+            "members": {
+              "FleetId": "FleetId"
+            },
+            "changed": {
+              "Context": "Context",
+              "ExcessCapacityTerminationPolicy": "ExcessCapacityTerminationPolicy"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteFleets",
+            "call": "ec2:DeleteFleets",
+            "members": {
+              "FleetIds[]": "FleetId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "FleetId"
+            }
+          }
+        ]
+      },
+      "tags": "/properties/TagSpecifications/*/Tags"
+    },
     "AWS::EC2::EIP": {
       "identifier": [
         "PublicIp",

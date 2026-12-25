@@ -163,6 +163,7 @@ RESOURCE_TYPES = [
     'AWS::EC2::ClientVpnEndpoint',
     'AWS::EC2::ClientVpnRoute',
     'AWS::EC2::ClientVpnTargetNetworkAssociation',
+    'AWS::EC2::EC2Fleet',
     'AWS::EC2::GatewayRouteTableAssociation',
     'AWS::EC2::Host',
     'AWS::EC2::IPAM',

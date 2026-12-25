@@ -2251,6 +2251,12 @@
     "a": {"IamRoleArn": "@{RoleAArn}", "ProtectedResourceArns": ["*"], "ValidationWindowHours": 4, "ProtectedResourceConditions": {"StringEquals": [{"Key": "aws:ResourceTag/env", "Value": "one"}], "StringNotEquals": [{"Key": "aws:ResourceTag/keep", "Value": "no"}]}, "RestoreMetadataOverrides": {"availabilityZone": "us-east-1a"}},
     "b": {"IamRoleArn": "@{RoleBArn}", "ProtectedResourceArns": ["*"], "ValidationWindowHours": 8, "ProtectedResourceConditions": {"StringEquals": [{"Key": "aws:ResourceTag/env", "Value": "two"}]}, "RestoreMetadataOverrides": {"availabilityZone": "us-east-1b"}}
   },
+  "Fleet": {
+    "type": "AWS::EC2::EC2Fleet",
+    "fixed": {"LaunchTemplateConfigs": [{"LaunchTemplateSpecification": {"LaunchTemplateId": "@{TemplateA}", "Version": "1"}, "Overrides": [{"InstanceType": "t3.small", "WeightedCapacity": 2}]}], "TagSpecifications": [{"ResourceType": "fleet", "Tags": [{"Key": "kept", "Value": "1"}]}]},
+    "a": {"TargetCapacitySpecification": {"TotalTargetCapacity": 0}},
+    "b": {"TargetCapacitySpecification": {"TotalTargetCapacity": 0, "SpotTargetCapacity": 0}, "ExcessCapacityTerminationPolicy": "no-termination", "Context": "changed"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

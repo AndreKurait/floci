@@ -41,6 +41,10 @@ EventSource	ba	lambda-esm.tumblingWindowInSeconds	the default is written instead
 FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
 Firehose	ba	streams.Destinations	open: UpdateDestination keeps what a call leaves out, but no AWS page says what a stack update sends
 FisExperimentTemplate	both	fis-idempotency	the request a client token was used with, and its answer
+Fleet	both	ec2-fleets.request.excessCapacityTerminationPolicy	the request that made the fleet; its state has the policy now
+Fleet	ba	ec2-fleets.request.context	open: no AWS page says what dropping it does
+Fleet	ba	ec2-fleets.state.excessCapacityTerminationPolicy	open: no AWS page says what dropping it does
+Fleet	both	ec2-fleets.state.events	a fleet keeps an entry for each of its changes
 GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
 GlueClassifier	both	classifiers.JsonClassifier.Version	an update gives a classifier its next version
 GlueCrawler	both	crawlers.Version	an update gives a crawler its next version

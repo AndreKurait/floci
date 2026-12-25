@@ -3020,6 +3020,15 @@ These are accepted and shown, but have no effect: `MaxPrice`, `MaxTotalPrice`, `
 `CapacityReservationOptions` and `ReplaceUnhealthyInstances` (every instance is reported as `healthy`). No events are
 sent to EventBridge.
 
+CloudFormation creates [`AWS::EC2::EC2Fleet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-ec2fleet.html);
+`Ref` and `FleetId` are the fleet's ID. The properties are read as a `CreateFleet` request with them is, so the stack's
+caller needs what that request needs, and an override that request may not have fails the resource. On a `maintain`
+fleet the target capacity, `ExcessCapacityTerminationPolicy` and `Context` change in place, through `ModifyFleet`, and
+one the template drops stays; every other change, `DefaultTargetCapacityType` included, makes a new fleet. A delete
+ends the fleet's instances, which for an `instant` fleet needs `ec2:TerminateInstances` on them, and waits for them.
+`ReservedCapacityOptions`
+is ignored.
+
 ### Site-to-Site VPN
 
 | Action | Description |

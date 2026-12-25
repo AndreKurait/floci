@@ -829,6 +829,20 @@
     "DomainNameServers",
     "Ipv6AddressPreferredLeaseTime"
   ],
+  "AWS::EC2::EC2Fleet": [
+    "LaunchTemplateConfigs",
+    "OnDemandOptions",
+    "ReplaceUnhealthyInstances",
+    "ReservedCapacityOptions",
+    "SpotOptions",
+    "TagSpecifications",
+    "TargetCapacitySpecification/DefaultTargetCapacityType",
+    "TargetCapacitySpecification/TargetCapacityUnitType",
+    "TerminateInstancesWithExpiration",
+    "Type",
+    "ValidFrom",
+    "ValidUntil"
+  ],
   "AWS::EC2::EIP": [
     "NetworkBorderGroup",
     "TransferAddress",

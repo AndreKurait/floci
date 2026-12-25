@@ -202,6 +202,7 @@ AWS::EC2::ClientVpnRoute	Id	ClientVpnEndpointId,Description,DestinationCidrBlock
 AWS::EC2::ClientVpnTargetNetworkAssociation	AssociationId	AvailabilityZone,AvailabilityZoneId,ClientVpnEndpointId,SubnetId
 AWS::EC2::CustomerGateway	CustomerGatewayId	BgpAsn,BgpAsnExtended,CertificateArn,DeviceName,IpAddress,Tags,Type
 AWS::EC2::DHCPOptions	DhcpOptionsId	DomainName,DomainNameServers,Ipv6AddressPreferredLeaseTime,NetbiosNameServers,NetbiosNodeType,NtpServers,Tags
+AWS::EC2::EC2Fleet	FleetId	Context,ExcessCapacityTerminationPolicy,LaunchTemplateConfigs,OnDemandOptions,ReplaceUnhealthyInstances,ReservedCapacityOptions,SpotOptions,TagSpecifications,TargetCapacitySpecification,TerminateInstancesWithExpiration,Type,ValidFrom,ValidUntil	iam:PassRole
 AWS::EC2::EIP	AllocationId,PublicIp	Address,Domain,InstanceId,IpamPoolId,NetworkBorderGroup,PublicIpv4Pool,Tags,TransferAddress
 AWS::EC2::EIPAssociation	Id	AllocationId,EIP,InstanceId,NetworkInterfaceId,PrivateIpAddress
 AWS::EC2::EgressOnlyInternetGateway	Id	Tags,VpcId

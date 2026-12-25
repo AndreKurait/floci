@@ -203,6 +203,7 @@ AWS::EC2::ClientVpnRoute	engine
 AWS::EC2::ClientVpnTargetNetworkAssociation	engine
 AWS::EC2::CustomerGateway	engine
 AWS::EC2::DHCPOptions	provisioner
+AWS::EC2::EC2Fleet	engine
 AWS::EC2::EIP	engine
 AWS::EC2::EIPAssociation	engine
 AWS::EC2::EgressOnlyInternetGateway	engine

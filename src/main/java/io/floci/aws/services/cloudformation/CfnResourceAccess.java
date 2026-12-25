@@ -67,11 +67,23 @@ public class CfnResourceAccess {
      * @throws AwsException {@code AccessDenied} when it may not be made
      */
     public void requireIam(String operation, Map<String, String> form) {
+        if (enforces()) {
+            requireForm(operation, form,
+                    AwsPartitions.find(regionResolver.getPartition()).orElseThrow().implicitGlobalRegion());
+        }
+    }
+
+    /**
+     * As {@link #requireIam}, for the request {@code operation} of another service of the Query protocol, made in
+     * {@code region}.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not be made
+     */
+    public void requireForm(String operation, Map<String, String> form, String region) {
         if (!enforces()) {
             return;
         }
-        String partition = regionResolver.getPartition();
-        String region = AwsPartitions.find(partition).orElseThrow().implicitGlobalRegion();
+        String partition = AwsRegions.partitionFor(region);
         SentRequest request = new SentRequest(null, form);
         refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
                 decision(partition, region, request)));
