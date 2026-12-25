@@ -2667,15 +2667,30 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                             "The specified association does not exist.", 400));
         }
         if (name != null && instanceId != null) {
-            String prefix = regionKey(region, "");
-            return associationStore.scan(k -> k.startsWith(prefix)).stream()
-                    .filter(a -> Objects.equals(a.getName(), name) && Objects.equals(a.getInstanceId(), instanceId))
-                    .findFirst()
+            return associationOf(name, instanceId, region)
                     .orElseThrow(() -> new AwsException("AssociationDoesNotExist",
                             "The specified association does not exist.", 400));
         }
         throw new AwsException("ValidationException",
                 "Either AssociationId or both Name and InstanceId must be specified.", 400);
+    }
+
+    /** The association {@code name} holds on {@code instanceId}, as a request naming both acts on it. */
+    private Optional<SsmAssociation> associationOf(String name, String instanceId, String region) {
+        String prefix = regionKey(region, "");
+        return associationStore.scan(k -> k.startsWith(prefix)).stream()
+                .filter(a -> Objects.equals(a.getName(), name) && Objects.equals(a.getInstanceId(), instanceId))
+                .findFirst();
+    }
+
+    /**
+     * The ARN of the association {@code name} holds on {@code instanceId}, which a request naming both, and no
+     * {@code AssociationId}, acts on, or none when it holds no such association.
+     */
+    Optional<String> associationArnOf(String name, String instanceId, String region) {
+        return associationOf(name, instanceId, region)
+                .map(association -> AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(),
+                        ASSOCIATION_PREFIX + association.getAssociationId()).toString());
     }
 
     public synchronized void deleteAssociation(String associationId, String name, String instanceId, String region) {

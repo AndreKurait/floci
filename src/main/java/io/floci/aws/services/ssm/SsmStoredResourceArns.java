@@ -46,6 +46,27 @@ public class SsmStoredResourceArns implements StoredResourceArns {
         return ssm.find(type, names, region);
     }
 
+    /**
+     * The association {@code Name} holds on {@code InstanceId}, which a request naming both and no
+     * {@code AssociationId} acts on (DeleteAssociation), as Systems Manager holds it; none for a pair it holds no
+     * association for, or for a request that leaves one of them out, which the handler refuses.
+     */
+    @Override
+    public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
+        int name = members.indexOf("Name");
+        int instance = members.indexOf("InstanceId");
+        if (!SsmResourceType.ASSOCIATION.stem().equals(type) || members.size() != 2 || names.size() != 2
+                || name < 0 || instance < 0) {
+            return findByMembers(type, names, region);
+        }
+        String associationName = names.get(name);
+        String instanceId = names.get(instance);
+        if (associationName == null || associationName.isEmpty() || instanceId == null || instanceId.isEmpty()) {
+            return Optional.empty();
+        }
+        return ssm.associationArnOf(associationName, instanceId, region);
+    }
+
     @Override
     public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
         return ssm.resolveNamedForOperation(operation, type, name, region);

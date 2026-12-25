@@ -35164,7 +35164,9 @@
             "action": "ssm:DeleteAssociation",
             "call": "ssm:DeleteAssociation",
             "members": {
-              "AssociationId": "AssociationId"
+              "AssociationId": "AssociationId",
+              "Name": "Name",
+              "InstanceId": "InstanceId"
             }
           }
         ],

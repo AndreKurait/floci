@@ -6923,6 +6923,49 @@ def test_documented_alternate_name_resolves_an_optional_id(operation):
                              cluster_model(operation, docs), [resource]) == [resource]
 
 
+def record_model(operation: str, members: dict[str, str], *, record: str = "Bond",
+                 required: tuple[str, ...] = (), fields: tuple[str, ...] = ("BondId", "Name", "InstanceId")) -> dict:
+    """A JSON model whose operation takes the string `members` (no documentation naming one instead of another) and
+    whose `record` structure, the one that records the type, holds `fields`."""
+    shapes = {"String": {"type": "string"},
+              record: {"type": "structure", "members": {field: {"shape": "String"} for field in fields}},
+              "In": {"type": "structure", "required": list(required),
+                     "members": {member: {"shape": "String", "documentation": doc} for member, doc in members.items()}}}
+    return {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"},
+                    "operations": {operation: {"input": {"shape": "In"}}}, "shapes": shapes}}
+
+
+def test_a_record_found_by_its_name_and_its_instance_is_named_when_its_id_is_left_out():
+    formats = {"bond": "arn:${Partition}:svc:${Region}:${Account}:bond/${BondId}"}
+    members = {"BondId": "<p>The ID of the bond.</p>", "Name": "<p>The name of the bond.</p>",
+               "InstanceId": "<p>The managed node ID.</p>"}
+    resource = {"type": "bond", "fill": {"BondId": "BondId"}}
+    found = {"type": "bond", "fill": {}, "find": ["Name", "InstanceId"], "when": {"BondId": [None]}}
+    models = record_model("DeleteBond", members)
+    assert r.with_documented("svc:DeleteBond", ["bond"], formats, models, [resource]) == [resource, found]
+    # A member of the request that is no name and no id (a version) is no lookup of the record by what it gives.
+    versioned = record_model("DescribeBond", dict(members, BondVersion="<p>The version.</p>"),
+                             fields=("BondId", "Name", "InstanceId", "BondVersion"))
+    assert r.with_documented("svc:DescribeBond", ["bond"], formats, versioned, [resource]) == [resource]
+    # Nor is one of one other member, a required id, a member the record does not hold, nor a record of another type.
+    assert r.with_documented("svc:DeleteBond", ["bond"], formats,
+                             record_model("DeleteBond", {k: v for k, v in members.items() if k != "InstanceId"}),
+                             [resource]) == [resource]
+    assert r.with_documented("svc:DeleteBond", ["bond"], formats,
+                             record_model("DeleteBond", members, required=("BondId",)), [resource]) == [resource]
+    assert r.with_documented("svc:DeleteBond", ["bond"], formats,
+                             record_model("DeleteBond", members, fields=("BondId", "Name")), [resource]) == [resource]
+    assert r.with_documented("svc:DeleteBond", ["bond"], formats,
+                             record_model("DeleteBond", members, record="Other"), [resource]) == [resource]
+
+
+def test_the_vendored_table_names_the_association_a_delete_finds_by_its_name_and_its_instance():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert {"type": "association", "fill": {}, "find": ["Name", "InstanceId"], "when": {"AssociationId": [None]},
+            "apis": ["json/2014-11-06"]} in table["ssm:DeleteAssociation"]["resources"]
+    assert not any("find" in resource for resource in table["ssm:DescribeAssociation"]["resources"])
+
+
 def template_model(operation: str, name_doc: str, *, listed: bool = False,
                    required: tuple[str, ...] = ()) -> dict[str, dict]:
     """A JSON model whose operation names a template in a `Template` structure by its `TemplateId` or its
