@@ -397,7 +397,7 @@ class VpcRoutingArrivalBurstTest {
         retirement.get(15, TimeUnit.SECONDS);
         assertTrue(change.join(Duration.ofSeconds(15)));
 
-        assertEquals(List.of("helper-1", "helper-1", "helper-2", "helper-3"), written(4));
+        assertEquals(List.of("helper-1", "helper-2", "helper-3"), written(4), "the first had it when the pass ended");
     }
 
     // Catches: a namespace that may hold half of its new policy being left open, as the others need no quarantine.
