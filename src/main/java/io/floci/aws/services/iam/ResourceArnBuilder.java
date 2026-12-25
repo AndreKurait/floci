@@ -18,6 +18,7 @@ import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StoredResourceArnsByNamespace;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.account.AccountRegionActions;
 import io.floci.aws.services.account.AccountResourceType;
@@ -153,7 +154,7 @@ public class ResourceArnBuilder {
      * constructed by the enforcement filter, which the services themselves do not depend on, and a direct injection
      * would close that loop.
      */
-    private final Instance<StoredResourceArns> storedResourceArns;
+    private final StoredResourceArnsByNamespace storedResourceArns;
     private final Instance<StepFunctionsService> stepFunctionsService;
     private final Instance<Ec2Service> ec2Service;
     private final Instance<AccountService> accountService;
@@ -188,7 +189,7 @@ public class ResourceArnBuilder {
         this.microvmsService = microvmsService;
         this.eksService = eksService;
         this.kmsService = kmsService;
-        this.storedResourceArns = storedResourceArns;
+        this.storedResourceArns = new StoredResourceArnsByNamespace(storedResourceArns);
         this.stepFunctionsService = stepFunctionsService;
         this.ec2Service = ec2Service;
         this.accountService = accountService;
@@ -862,15 +863,8 @@ public class ResourceArnBuilder {
      * serving none.
      */
     public StoredResourceArns storedResourceArns(String namespace) {
-        if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
-            return null;
-        }
-        for (StoredResourceArns stored : storedResourceArns) {
-            if (namespace != null && namespace.equals(stored.namespace())) {
-                return stored;
-            }
-        }
-        return null;
+        List<StoredResourceArns> finders = storedResourceArns.of(namespace);
+        return finders.isEmpty() ? null : finders.getFirst();
     }
 
     private List<String> buildElbResources(String operation, ContainerRequestContext ctx,
