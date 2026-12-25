@@ -1071,6 +1071,8 @@ An `AWS::EC2::Instance` that declares no `IamInstanceProfile` launches with the 
 
 An `AWS::EC2::Instance` launched from a template gets the template's tags for the instance under its own `Tags`, and its volumes and network interface get those the template has for them, as with `RunInstances`. With `PropagateTagsToVolumeOnCreation` the instance's own `Tags` go over the volume tags. The template's tags are applied at launch only: an update to another template version leaves them as they are.
 
+A stack update changes the secondary private IPv4 addresses and the IPv6 addresses of an [`AWS::EC2::NetworkInterface`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-networkinterface.html) in place: what the template no longer names, or what is above its count, leaves before the new addresses come, and a failed update gives the former ones back. A property the template drops leaves the addresses as they are. Another primary address in `PrivateIpAddresses` fails with `UnsupportedOperation`; another `PrivateIpAddress` replaces the interface.
+
 ## Instance Metadata Service (IMDS)
 
 Floci runs an IMDS-compatible HTTP server on port `9169` of the host. The

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 /** Provisions {@code AWS::EC2::NetworkInterface} and {@code AWS::EC2::NetworkInterfaceAttachment}. */
 @ApplicationScoped
@@ -125,10 +126,12 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
         NetworkInterface held = networkInterface(region, id);
-        requireSamePrivateAddresses(props, held, ctx);
-        List<String> ipv6 = ipv6Addresses(props, ctx);
-        Integer ipv6Count = ctx.resolveOptionalInt(props, "Ipv6AddressCount");
-        Ec2Service.requireIpv6Source(ipv6.isEmpty() ? null : "Ipv6Addresses", ipv6Count);
+        PrivateAddresses named = privateAddresses(props, ctx);
+        requireSamePrimaryAddress(named, held);
+        Wanted ipv4 = new Wanted(named.secondaries(), ctx.resolveOptionalInt(props, "SecondaryPrivateIpAddressCount"));
+        Ec2Service.requireSecondarySource(!ipv4.named().isEmpty(), ipv4.count());
+        Wanted ipv6 = new Wanted(ipv6Addresses(props, ctx), ctx.resolveOptionalInt(props, "Ipv6AddressCount"));
+        Ec2Service.requireIpv6Source(ipv6.named().isEmpty() ? null : "Ipv6Addresses", ipv6.count());
         List<String> groups = ctx.resolveStringList(props, "GroupSet");
         String description = ctx.resolveOptional(props, "Description");
         Boolean declaredCheck = ctx.resolveOptionalBoolean(props, "SourceDestCheck");
@@ -142,29 +145,49 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("id", id)
                 .put("description", held.getDescription()).put("sourceDestCheck", held.isSourceDestCheck());
         groupIds(held).forEach(snapshot.putArray("groups")::add);
+        secondaries(held).forEach(snapshot.putArray("privateIpAddresses")::add);
         held.getIpv6Addresses().forEach(snapshot.putArray("ipv6Addresses")::add);
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
-            settle(region, id, groups, description, check, ipv6, ipv6Count);
+            settle(region, id, groups, description, check, ipv4, ipv6);
             publish(r, networkInterface(region, id));
         });
     }
 
-    /** An update that needs other private addresses says so instead of leaving them. */
-    private static void requireSamePrivateAddresses(JsonNode props, NetworkInterface held, ProvisionContext ctx) {
-        PrivateAddresses named = privateAddresses(props, ctx);
-        Integer count = ctx.resolveOptionalInt(props, "SecondaryPrivateIpAddressCount");
-        List<String> secondaries = secondaries(held);
-        boolean moves = named.primary() != null && !named.primary().equals(held.getPrivateIpAddress())
-                || !named.secondaries().isEmpty()
-                        && !new HashSet<>(named.secondaries()).equals(new HashSet<>(secondaries))
-                || count != null && count != secondaries.size();
-        if (moves) {
-            throw new AwsException("UnsupportedOperation", "Floci cannot change the private IPv4 addresses of an "
-                    + INTERFACE + " (PrivateIpAddresses, SecondaryPrivateIpAddressCount).", 400);
+    /** An interface keeps its primary private address, so an update that names another one says so. */
+    private static void requireSamePrimaryAddress(PrivateAddresses named, NetworkInterface held) {
+        if (named.primary() != null && !named.primary().equals(held.getPrivateIpAddress())) {
+            throw new AwsException("UnsupportedOperation", "Floci cannot change the primary private IPv4 address of an "
+                    + INTERFACE + " in PrivateIpAddresses.", 400);
+        }
+    }
+
+    /** Addresses an interface is to have: the named ones, or a number of any. With neither it keeps what it has. */
+    private record Wanted(List<String> named, Integer count) {
+        static Wanted exactly(List<String> addresses) {
+            return new Wanted(addresses, addresses.isEmpty() ? 0 : null);
+        }
+
+        List<String> leaving(List<String> current) {
+            if (named.isEmpty()) {
+                return count == null || count >= current.size() ? List.of()
+                        : new ArrayList<>(current.subList(count, current.size()));
+            }
+            Set<InetAddress> kept = new HashSet<>();
+            named.forEach(address -> kept.add(literal(address)));
+            return current.stream().filter(address -> !kept.contains(literal(address))).toList();
+        }
+
+        /** Asks for the named addresses, or for as many as are missing. */
+        void join(List<String> current, BiConsumer<List<String>, Integer> assign) {
+            if (!named.isEmpty()) {
+                assign.accept(named, null);
+            } else if (count != null && count > current.size()) {
+                assign.accept(List.of(), count - current.size());
+            }
         }
     }
 
@@ -173,19 +196,18 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
      * groups it has neither before nor after. Null and an empty list leave what the interface has.
      */
     private void settle(String region, String id, List<String> groups, String description, boolean check,
-                        List<String> ipv6, Integer ipv6Count) {
+                        Wanted ipv4, Wanted ipv6) {
         NetworkInterface held = networkInterface(region, id);
-        List<String> current = held.getIpv6Addresses();
-        Set<InetAddress> kept = new HashSet<>();
-        ipv6.forEach(address -> kept.add(literal(address)));
-        List<String> stale = !ipv6.isEmpty()
-                ? current.stream().filter(address -> !kept.contains(literal(address))).toList()
-                : ipv6Count != null && ipv6Count < current.size()
-                        ? new ArrayList<>(current.subList(ipv6Count, current.size())) : List.of();
-        int more = ipv6Count == null ? 0 : ipv6Count - current.size();
+        List<String> heldIpv4 = secondaries(held);
+        List<String> heldIpv6 = held.getIpv6Addresses();
+        List<String> staleIpv4 = ipv4.leaving(heldIpv4);
+        List<String> staleIpv6 = ipv6.leaving(heldIpv6);
 
-        if (!stale.isEmpty()) {
-            ec2.unassignIpv6Addresses(region, id, stale);
+        if (!staleIpv4.isEmpty()) {
+            ec2.unassignPrivateIpAddresses(region, id, staleIpv4);
+        }
+        if (!staleIpv6.isEmpty()) {
+            ec2.unassignIpv6Addresses(region, id, staleIpv6);
         }
         boolean otherGroups = !groups.isEmpty() && !new HashSet<>(groups).equals(new HashSet<>(groupIds(held)));
         boolean otherDescription = description != null && !description.equals(held.getDescription());
@@ -194,18 +216,15 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             modify(region, id, otherGroups ? groups : List.of(), otherDescription ? description : null,
                     otherCheck ? check : null);
         }
-        if (!ipv6.isEmpty()) {
-            ec2.assignIpv6Addresses(region, id, ipv6, null);
-        } else if (more > 0) {
-            ec2.assignIpv6Addresses(region, id, List.of(), more);
-        }
+        ipv4.join(heldIpv4, (named, count) -> ec2.assignPrivateIpAddresses(region, id, named, count, false));
+        ipv6.join(heldIpv6, (named, count) -> ec2.assignIpv6Addresses(region, id, named, count));
     }
 
     private static InetAddress literal(String address) {
         try {
             return InetAddress.ofLiteral(address);
         } catch (IllegalArgumentException e) {
-            throw new AwsException("InvalidParameterValue", "Invalid IPv6 address: " + address, 400);
+            throw new AwsException("InvalidParameterValue", "Invalid IP address: " + address, 400);
         }
     }
 
@@ -224,10 +243,13 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         if (before.has("deleteOnTermination")) {
             deleteOnTermination(region, id, r.getPhysicalId(), before.path("deleteOnTermination").booleanValue());
         } else {
-            List<String> ipv6 = texts(before.path("ipv6Addresses"));
             String description = CfnRollback.snapshotText(before, "description");
             settle(region, id, texts(before.path("groups")), description == null ? "" : description,
-                    before.path("sourceDestCheck").booleanValue(), ipv6, ipv6.isEmpty() ? 0 : null);
+                    before.path("sourceDestCheck").booleanValue(),
+                    // A snapshot of an earlier release has no private addresses: its update left them alone.
+                    before.has("privateIpAddresses") ? Wanted.exactly(texts(before.path("privateIpAddresses")))
+                            : new Wanted(List.of(), null),
+                    Wanted.exactly(texts(before.path("ipv6Addresses"))));
             Ec2Tags.restoreOwned(ec2, region, id, r, TAG_KEYS_ATTR, before);
             publish(r, networkInterface(region, id));
         }

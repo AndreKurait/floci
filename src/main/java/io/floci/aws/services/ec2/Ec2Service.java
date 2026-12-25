@@ -30217,13 +30217,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      List<String> ipv6Addresses, Integer ipv6AddressCount,
                                                      List<String> securityGroupIds, List<Tag> tagList,
                                                      Integer secondaryCount, String allocationToken) {
-        if (secondaryCount != null && secondaryCount < 0) {
-            throw new AwsException("InvalidParameterValue", "SecondaryPrivateIpAddressCount must not be negative", 400);
-        }
-        if (secondaryCount != null && privateIpAddresses != null && !privateIpAddresses.isEmpty()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "SecondaryPrivateIpAddressCount cannot be combined with explicit secondary addresses", 400);
-        }
+        requireSecondarySource(!nullToEmpty(privateIpAddresses).isEmpty(), secondaryCount);
         if (subnetId == null || subnetId.isBlank()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter SubnetId", 400);
@@ -31023,13 +31017,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("MissingParameter", "The request must contain the parameter PrivateIpAddress or"
                     + " SecondaryPrivateIpAddressCount", 400);
         }
-        if (named && count != null) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Specify either PrivateIpAddress or SecondaryPrivateIpAddressCount, not both", 400);
-        }
-        if (count != null && count < 0) {
-            throw new AwsException("InvalidParameterValue", "SecondaryPrivateIpAddressCount must not be negative", 400);
-        }
+        requireSecondarySource(named, count);
         ensureDefaultResources(region);
         refuseClusterNodeInterfaceChange(region, networkInterfaceId);
         synchronized (attachmentTopologyLock(region)) {
@@ -31108,6 +31096,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 new AwsException("InvalidNetworkInterfaceID.NotFound",
                         "The network interface ID '" + networkInterfaceId + "' does not exist", 400));
         return recordOfLaunched(region, host, instanceCopy(host, networkInterfaceId));
+    }
+
+    /** Refuses a negative number of secondary private addresses, and a number next to named ones. */
+    public static void requireSecondarySource(boolean named, Integer count) {
+        if (count != null && count < 0) {
+            throw new AwsException("InvalidParameterValue", "SecondaryPrivateIpAddressCount must not be negative", 400);
+        }
+        if (named && count != null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "SecondaryPrivateIpAddressCount cannot be combined with explicit secondary addresses", 400);
+        }
     }
 
     /** The private IPv4 addresses of an interface in canonical form, or only its secondary ones. */

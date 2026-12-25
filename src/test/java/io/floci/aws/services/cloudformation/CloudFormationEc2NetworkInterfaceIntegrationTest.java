@@ -14,12 +14,14 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
 import software.amazon.awssdk.services.ec2.model.NetworkInterfaceIpv6Address;
+import software.amazon.awssdk.services.ec2.model.NetworkInterfacePrivateIpAddress;
 import software.amazon.awssdk.services.ec2.model.Tag;
 
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -33,14 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationEc2NetworkInterfaceIntegrationTest {
 
-    private static final String ADDRESSES = "\"PrivateIpAddresses\":["
-            + "{\"PrivateIpAddress\":\"10.0.1.20\",\"Primary\":true},"
-            + "{\"PrivateIpAddress\":\"10.0.1.21\",\"Primary\":false}],";
-    private static final String BEFORE = ADDRESSES + "\"Description\":\"before\",\"SourceDestCheck\":false,"
+    private static final String BEFORE = privateAddresses("10.0.1.21", "10.0.1.22") + "\"Description\":\"before\",\"SourceDestCheck\":false,"
             + "\"GroupSet\":[{\"Ref\":\"One\"}],\"Ipv6Addresses\":[" + ipv6("::10") + "," + ipv6("::11")
             + "],\"Tags\":[{\"Key\":\"stage\",\"Value\":\"old\"},"
             + "{\"Key\":\"dropped\",\"Value\":\"x\"}]";
-    private static final String AFTER = ADDRESSES + "\"Description\":\"after\",\"GroupSet\":[{\"Ref\":\"Two\"}],"
+    private static final String AFTER = privateAddresses("10.0.1.22", "10.0.1.23") + "\"Description\":\"after\",\"GroupSet\":[{\"Ref\":\"Two\"}],"
             + "\"Ipv6Addresses\":[" + ipv6("::11") + "," + ipv6("::0:12") + "],"
             + "\"Tags\":[{\"Key\":\"stage\",\"Value\":\"new\"}]";
 
@@ -75,14 +74,16 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
         assertEquals(id, CfnStackWaits.output(stack, "Attribute"));
         assertEquals(networkInterface(id).vpcId(), CfnStackWaits.output(stack, "VpcId"));
         assertEquals("10.0.1.20", CfnStackWaits.output(stack, "Primary"));
-        assertEquals("10.0.1.21", CfnStackWaits.output(stack, "Secondary"));
+        assertEquals("10.0.1.21,10.0.1.22", CfnStackWaits.output(stack, "Secondary"));
 
         CfnStackWaits.updateStack(cfn, stackName, template(AFTER, CfnStackWaits.failingResourceAfter("Port")),
                 "UPDATE_ROLLBACK_COMPLETE");
         assertBefore(stack, networkInterface(id));
 
-        CfnStackWaits.updateStack(cfn, stackName, template(AFTER, ""), "UPDATE_COMPLETE");
+        Stack changed = CfnStackWaits.updateStack(cfn, stackName, template(AFTER, ""), "UPDATE_COMPLETE");
+        assertEquals("10.0.1.22,10.0.1.23", CfnStackWaits.output(changed, "Secondary"));
         NetworkInterface updated = networkInterface(id);
+        assertEquals(List.of("10.0.1.20", "10.0.1.22", "10.0.1.23"), ipv4(updated));
         assertEquals("after", updated.description());
         assertTrue(updated.sourceDestCheck());
         assertEquals(List.of(CfnStackWaits.output(stack, "Two")), groups(updated));
@@ -96,14 +97,26 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
     }
 
     @Test
-    void otherSecondaryAddressesAreRefusedAndAnotherPrimaryReplacesTheInterface() {
-        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template(
-                "\"SecondaryPrivateIpAddressCount\":1", ""), "CREATE_COMPLETE"), "Id");
+    void theNumberOfSecondaryAddressesChangesAndAnotherPrimaryReplacesTheInterface() {
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template(counted(1), ""),
+                "CREATE_COMPLETE"), "Id");
+        List<String> first = ipv4(networkInterface(id));
+        assertEquals(2, first.size());
 
-        CfnStackWaits.updateStack(cfn, stackName, template("\"SecondaryPrivateIpAddressCount\":2", ""),
+        CfnStackWaits.updateStack(cfn, stackName, template(counted(3), CfnStackWaits.failingResourceAfter("Port")),
                 "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("private IPv4 addresses"));
-        assertEquals(2, networkInterface(id).privateIpAddresses().size());
+        assertEquals(first, ipv4(networkInterface(id)));
+        CfnStackWaits.updateStack(cfn, stackName, template(counted(3), ""), "UPDATE_COMPLETE");
+        List<String> more = ipv4(networkInterface(id));
+        assertEquals(4, more.size());
+        assertEquals(first, more.subList(0, 2));
+        CfnStackWaits.updateStack(cfn, stackName, template(counted(2), ""), "UPDATE_COMPLETE");
+        assertEquals(more.subList(0, 3), ipv4(networkInterface(id)));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"PrivateIpAddresses\":["
+                + "{\"PrivateIpAddress\":\"10.0.1.30\",\"Primary\":true}]", ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("primary private IPv4 address"));
+        assertEquals(more.subList(0, 3), ipv4(networkInterface(id)));
 
         String replacement = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName, template(
                 "\"PrivateIpAddress\":\"10.0.1.30\"", ""), "UPDATE_COMPLETE"), "Id");
@@ -143,6 +156,7 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
         assertEquals("before", held.description());
         assertFalse(held.sourceDestCheck());
         assertEquals(List.of(CfnStackWaits.output(stack, "One")), groups(held));
+        assertEquals(List.of("10.0.1.20", "10.0.1.21", "10.0.1.22"), ipv4(held).stream().sorted().toList());
         assertEquals(List.of("::10", "::11"), ipv6(held));
         assertEquals(Map.of("stage", "old", "dropped", "x"), tags(held));
     }
@@ -172,12 +186,26 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
                   "Two": {"Value": {"Fn::GetAtt": ["Two", "GroupId"]}}}}""";
     }
 
+    private static String privateAddresses(String... secondaries) {
+        return "\"PrivateIpAddresses\":[{\"PrivateIpAddress\":\"10.0.1.20\",\"Primary\":true}"
+                + Stream.of(secondaries).map(",{\"PrivateIpAddress\":\"%s\"}"::formatted)
+                        .collect(Collectors.joining()) + "],";
+    }
+
+    private static String counted(int secondaries) {
+        return "\"SecondaryPrivateIpAddressCount\":" + secondaries;
+    }
+
     private NetworkInterface networkInterface(String id) {
         return ec2.describeNetworkInterfaces(request -> request.networkInterfaceIds(id)).networkInterfaces().getFirst();
     }
 
     private static List<String> groups(NetworkInterface held) {
         return held.groups().stream().map(GroupIdentifier::groupId).toList();
+    }
+
+    private static List<String> ipv4(NetworkInterface held) {
+        return held.privateIpAddresses().stream().map(NetworkInterfacePrivateIpAddress::privateIpAddress).toList();
     }
 
     /** The address with this end in the first subnet of the VPC's IPv6 block. */
