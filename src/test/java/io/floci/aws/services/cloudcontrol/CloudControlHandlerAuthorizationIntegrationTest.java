@@ -148,6 +148,33 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         }
     }
 
+    /** The create of a bucket names the Region it is made in, except in us-east-1. */
+    @Test
+    void aConditionOnTheRegionOfABucketReadsThatOfTheRequest() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        String statements = """
+                {"Effect":"Allow","Action":"s3:CreateBucket","Resource":"*",
+                 "Condition":{"StringEquals":{"s3:LocationConstraint":"eu-west-1"}}}""";
+        putPolicy(user, policyOf(CLOUD_CONTROL + "," + statements));
+        String role = role(cloudFormationTrust(), statements);
+
+        for (String as : new String[]{null, role}) {
+            String authorization = as == null ? auth(key, "cloudcontrol") : ROOT;
+            ObjectNode bucket = properties("BucketName", uniqueName("cc-bucket"));
+            JsonNode denied = create("AWS::S3::Bucket", bucket, as, authorization);
+            assertEquals("AccessDenied", denied.path("ErrorCode").asString(), denied::toString);
+            cleanup.register(() -> cloudControl("DeleteResource", request("AWS::S3::Bucket", null)
+                    .put("Identifier", bucket.path("BucketName").asString()), inIreland(ROOT)));
+            JsonNode created = create("AWS::S3::Bucket", bucket, as, inIreland(authorization));
+            assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        }
+    }
+
+    private static String inIreland(String authorization) {
+        return authorization.replace("us-east-1", "eu-west-1");
+    }
+
     @Test
     void aRoleTheCallerMayNotPassIsRefused() {
         String user = uniqueName("cc-user");

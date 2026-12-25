@@ -86,8 +86,9 @@ Cloud Control.
   `DeleteResource` ends `FAILED` with `GeneralServiceException` and deletes nothing, and
   `GetResource` fails with `AccessDeniedException`.
   A create's call carries the resource's tags as `aws:RequestTag` and `aws:TagKeys`, and
-  the other condition keys a property gives by name (`cloudwatch:AlarmActions`). A condition
-  on any other input of the call, such as `s3:locationconstraint`, finds no key. A call made
+  the other condition keys a property gives by name (`cloudwatch:AlarmActions`), and that of
+  a bucket the Region it is made in, except in `us-east-1`, as `s3:locationconstraint`. A
+  condition on any other input of the call, such as `s3:x-amz-acl`, finds no key. A call made
   for the caller has `aws:ViaAWSService` true, and an `Allow` on `aws:CalledVia` does not
   hold, since no AWS page says what it names there.
   A handler is checked so only where AWS says which single call it makes: the resource types

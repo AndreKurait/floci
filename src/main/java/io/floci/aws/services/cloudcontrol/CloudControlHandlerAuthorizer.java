@@ -192,6 +192,7 @@ class CloudControlHandlerAuthorizer {
                 property -> given.get(property) == null ? null
                         : JsonNodeFactory.instance.stringNode(given.get(property)),
                 CfnPropertyValues.given(desiredState, UnaryOperator.identity()));
+        CfnHandlerRequests.addBucketRegion(body, request.call(), region);
         SentRequest sent = SentRequest.json(body);
         Map<String, String> tags = desiredState == null
                 || IamConditionContextResolver.taggingActions(request.call()).isEmpty() ? Map.of()

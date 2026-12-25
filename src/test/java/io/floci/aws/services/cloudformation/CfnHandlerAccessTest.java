@@ -1248,6 +1248,32 @@ class CfnHandlerAccessTest {
                 "{\"AccessControl\": \"PublicRead\"}"));
     }
 
+    /** S3 needs a create to name the Region of its endpoint, and one in us-east-1 to name none. */
+    @Test
+    void aBucketIsMadeOnlyInTheRegionItsCreatorMayMakeOneIn() {
+        String allow = """
+                {"Effect":"Allow","Action":"s3:CreateBucket","Resource":"*",
+                 "Condition":{"StringLike":{"s3:LocationConstraint":"sa-east-1"}}}""";
+        String deny = statement("Allow", "s3:*") + """
+                ,{"Effect":"Deny","Action":"s3:CreateBucket","Resource":"*",
+                 "Condition":{"StringNotLike":{"s3:LocationConstraint":"sa-east-1"}}}""";
+        String ofUsEast1 = statement("Allow", "s3:*") + """
+                ,{"Effect":"Deny","Action":"s3:CreateBucket","Resource":"*",
+                 "Condition":{"Null":{"s3:LocationConstraint":"false"}}}""";
+        for (String policy : List.of(allow, deny)) {
+            assertDoesNotThrow(() -> createBucket(policy, "sa-east-1"));
+            assertRefused(() -> createBucket(policy, "eu-west-1"));
+            assertRefused(() -> createBucket(policy, REGION));
+        }
+        assertDoesNotThrow(() -> createBucket(ofUsEast1, REGION));
+        assertRefused(() -> createBucket(ofUsEast1, "eu-west-1"));
+    }
+
+    private static void createBucket(String statements, String region) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements))).requireCreate("AWS::S3::Bucket",
+                JacksonConfig.jsonMapper().readTree("{\"BucketName\": \"b\"}"), UnaryOperator.identity(), null, region);
+    }
+
     /** A cluster's policy is its namespace's, whose ID nobody knows before the cluster is there. */
     @Test
     void aPolicyKeptOnAnotherResourceThanTheOneMadeIsAskedForOnAny() {

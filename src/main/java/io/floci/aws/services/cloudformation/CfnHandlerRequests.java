@@ -52,6 +52,11 @@ public final class CfnHandlerRequests {
     /** The step of a schema's tag property that is an entry of a list: each, or the first for them all. */
     private static final Pattern LIST_ENTRY = Pattern.compile("/(?:\\*|\\d+)(?=/|$)");
     private static final Pattern LOWER_THEN_UPPER = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
+    private static final String CREATE_BUCKET = "s3:CreateBucket";
+    /** The one Region whose endpoint makes a bucket for a request that names none, and takes none that names it. */
+    private static final String US_EAST_1 = "us-east-1"; // partition-literal: S3's own global-endpoint rule
+    /** The condition key of the Region that a CreateBucket names. */
+    static final String BUCKET_REGION = "s3:locationconstraint";
 
     /**
      * What a handler does with a resource. A change of its tags alone takes other actions than any other update:
@@ -434,6 +439,20 @@ public final class CfnHandlerRequests {
         ObjectNode body = body(members, value);
         addConditions(body, conditions, given);
         return body;
+    }
+
+    /**
+     * Adds the {@code LocationConstraint} to {@code body} where it is that of a bucket's create, which no property
+     * gives: S3 needs it to be the Region of the endpoint the request goes to, except in us-east-1, which takes none.
+     */
+    public static void addBucketRegion(ObjectNode body, String call, String region) {
+        if (makesBucket(call) && !US_EAST_1.equals(region)) {
+            body.put("LocationConstraint", region);
+        }
+    }
+
+    static boolean makesBucket(String call) {
+        return CREATE_BUCKET.equals(call);
     }
 
     /** Adds each of {@code conditions}, the members condition keys read, that {@code given} gives its property. */

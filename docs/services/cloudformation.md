@@ -791,6 +791,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   [`AssociateVPCWithHostedZone`](https://docs.aws.amazon.com/Route53/latest/APIReference/API_AssociateVPCWithHostedZone.html)
   it takes, so `route53:VPCs` holds for each. So is one that an update adds, and one it takes away as
   `DisassociateVPCFromHostedZone`.
+- A bucket is checked with the stack's Region as `s3:locationconstraint`, which S3 needs its create to name in every
+  Region but `us-east-1`, where it [names none](s3.md#bucket-regions) and a condition on the key finds none.
 - The lock of a backup vault is checked with its days, as `backup:MinRetentionDays`, `backup:MaxRetentionDays` and
   `backup:ChangeableForDays`, on a create and on an update that changes it.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function

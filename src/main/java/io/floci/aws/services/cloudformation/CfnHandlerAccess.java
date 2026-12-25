@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -117,7 +118,7 @@ public final class CfnHandlerAccess {
                 : Stream.concat(Stream.of(TAG_KEYS, REQUEST_TAG + "aws:*"),
                         stackTagKeys.stream().map(key -> REQUEST_TAG + key)).toList();
         refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(), known,
-                need.requestTags() ? open : ANY_TAGS), bodies(need, given), region)));
+                mayHave(need, open)), bodies(need, given, region), region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
         for (String property : CfnHandlerRequests.granting(resourceType)) {
@@ -145,6 +146,15 @@ public final class CfnHandlerAccess {
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(), known,
                         open), bodies(create, given), region)));
+    }
+
+    /** The keys the request of {@code need} may have beside those it is known to, {@code tags} among them. */
+    private static List<String> mayHave(Need need, List<String> tags) {
+        List<String> open = need.requestTags() ? tags : ANY_TAGS;
+        // The Region a bucket's create names is known from the stack's, and so is that it names none.
+        return !CfnHandlerRequests.makesBucket(need.call()) ? open
+                : Stream.concat(open.stream(), Stream.of(IamPolicyEvaluator.NOT_OPEN
+                        + CfnHandlerRequests.BUCKET_REGION)).toList();
     }
 
     /** Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. */
@@ -425,6 +435,12 @@ public final class CfnHandlerAccess {
      * The requests of {@code need} as far as {@code properties} give them: one, or one for each value of a property
      * that lists what a request names one of, as the queues of a policy.
      */
+    private static List<ObjectNode> bodies(Need need, Function<String, JsonNode> properties, String region) {
+        List<ObjectNode> bodies = bodies(need, properties);
+        bodies.forEach(body -> CfnHandlerRequests.addBucketRegion(body, need.call(), region));
+        return bodies;
+    }
+
     private static List<ObjectNode> bodies(Need need, Function<String, JsonNode> properties) {
         Optional<String> listed = need.members().values().stream().filter(property -> lists(properties.apply(property)))
                 .findFirst();
