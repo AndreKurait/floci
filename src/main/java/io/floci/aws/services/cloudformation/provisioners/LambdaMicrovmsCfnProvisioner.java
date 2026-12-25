@@ -152,8 +152,8 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         String description = ctx.resolveOptional(props, "Description");
         // provision is also the update path. With the name stable, the second UpdateStack reaches
         // the service with an image that exists; the registry schema's update handler is
-        // UpdateMicrovmImage, so reconcile through updateImage rather than mint a version through
-        // createImage. A replacing update derives a different name and still creates.
+        // UpdateMicrovmImage, so reconcile through updateImage: createImage refuses a name that is
+        // taken. A replacing update derives a different name and still creates.
         boolean reused = ctx.isUpdate() && name.equals(priorName);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         if (!reused) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambdamicrovms;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import org.junit.jupiter.api.Test;
@@ -9,12 +10,13 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 class LambdaMicrovmImageRebuildSettingsTest {
 
     @Test
-    void aRebuildRetainsTheOriginalRequestAsAWhole() {
+    void aSecondCreateUnderTheNameIsRefusedAndLeavesTheImageAsItWas() {
         LambdaMicrovmsService service = new LambdaMicrovmsService(
                 mock(RegionResolver.class), mock(StorageFactory.class));
         LambdaMicrovmsService.RuntimeSettings original = new LambdaMicrovmsService.RuntimeSettings(
@@ -27,21 +29,24 @@ class LambdaMicrovmImageRebuildSettingsTest {
                 "original-base", "original-role", "s3://bucket/original.zip", "original description",
                 "9", original, Map.of("owner", "original"));
 
-        LambdaMicrovmsService.MicrovmImage rebuilt = service.createImage(
+        AwsException refused = assertThrows(AwsException.class, () -> service.createImage(
                 "us-east-1", "000000000000", "rebuild-settings",
                 "replacement-base", "replacement-role", "s3://bucket/replacement.zip", "replacement description",
-                "10", replacement, Map.of("owner", "replacement", "new", "tag"));
+                "10", replacement, Map.of("owner", "replacement", "new", "tag")));
 
+        LambdaMicrovmsService.MicrovmImage kept = service.getImage("us-east-1", "rebuild-settings");
         assertAll(
-                () -> assertEquals(2, rebuilt.versions.size()),
-                () -> assertEquals("original-base", rebuilt.baseImageArn),
-                () -> assertEquals("original-role", rebuilt.buildRoleArn),
-                () -> assertEquals("s3://bucket/original.zip", rebuilt.codeArtifactUri),
-                () -> assertEquals("original description", rebuilt.description),
-                () -> assertEquals("9", rebuilt.baseImageVersion),
-                () -> assertEquals(original, rebuilt.runtimeSettings),
-                () -> assertEquals(original, rebuilt.versions.get(0).runtimeSettings),
-                () -> assertEquals(original, rebuilt.versions.get(1).runtimeSettings),
-                () -> assertEquals(Map.of("owner", "original"), rebuilt.tags));
+                () -> assertEquals("ValidationException", refused.getErrorCode()),
+                () -> assertEquals("A MicroVM image with the name 'rebuild-settings' already exists in this account",
+                        refused.getMessage()),
+                () -> assertEquals(1, kept.versions.size()),
+                () -> assertEquals("original-base", kept.baseImageArn),
+                () -> assertEquals("original-role", kept.buildRoleArn),
+                () -> assertEquals("s3://bucket/original.zip", kept.codeArtifactUri),
+                () -> assertEquals("original description", kept.description),
+                () -> assertEquals("9", kept.baseImageVersion),
+                () -> assertEquals(original, kept.runtimeSettings),
+                () -> assertEquals(original, kept.versions.getFirst().runtimeSettings),
+                () -> assertEquals(Map.of("owner", "original"), kept.tags));
     }
 }

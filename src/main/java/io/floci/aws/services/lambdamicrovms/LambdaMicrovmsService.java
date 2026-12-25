@@ -208,13 +208,10 @@ public class LambdaMicrovmsService implements ResourceProvider {
             throw new AwsException("ValidationException",
                     "baseImageArn, buildRoleArn and codeArtifact.uri are required", 400);
         }
-        MicrovmImage existing = images.get(key(region, name));
-        if (existing != null && existing.versions.stream()
-                .anyMatch(v -> "SUCCESSFUL".equals(v.state))) {
-            // A rebuild of an existing image mints a new version.
-            addVersion(existing);
-            persist(images, region, name, existing);
-            return existing;
+        if (images.containsKey(key(region, name))) {
+            // Recorded: not the ConflictException the model has. UpdateMicrovmImage makes the next version.
+            throw new AwsException("ValidationException",
+                    "A MicroVM image with the name '" + name + "' already exists in this account", 400);
         }
         MicrovmImage image = new MicrovmImage();
         image.name = name;

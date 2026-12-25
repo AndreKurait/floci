@@ -18,7 +18,7 @@ inputs cannot be reconstructed.
 
 | Action | Description |
 | --- | --- |
-| `CreateMicrovmImage` | Create an image from an S3 code artifact; mints version 1.0 and its builds |
+| `CreateMicrovmImage` | Create an image from an S3 code artifact; mints version 1.0 and its builds. A name that is taken is refused with `ValidationException` |
 | `GetMicrovmImage` | Image summary |
 | `ListMicrovmImages` | List images |
 | `UpdateMicrovmImage` | Full replace; mints a new version and walks the image to `UPDATED` |
