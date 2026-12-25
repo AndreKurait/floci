@@ -856,6 +856,7 @@ class CfnHandlerAccessTest {
             AWS::Events::Rule | events:PutRule | events:source | {"Name": "r", "EventPattern": "{\\"source\\": [\\"%s\\"]}"}
             AWS::Events::Rule | events:PutTargets | events:TargetArn | {"Name": "r", "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000:other"}, {"Id": "b", "Arn": "arn:aws:sqs:us-east-1:000000000000:%s"}]}
             AWS::Lambda::NetworkConnector | lambda:CreateNetworkConnector | lambda:SecurityGroupIds | {"Name": "n", "Configuration": {"VpcEgressConfiguration": {"SecurityGroupIds": ["%s"]}}}
+            AWS::S3::Bucket | s3:PutInventoryConfiguration | s3:InventoryAccessibleOptionalFields | {"BucketName": "b", "InventoryConfigurations": [{"Id": "i", "OptionalFields": ["Size", "%s"]}]}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:KMSKeyArn | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "%s"}}
             AWS::S3Vectors::Index | s3vectors:CreateIndex | s3vectors:kmsKeyArn | {"VectorBucketName": "b", "IndexName": "i", "EncryptionConfiguration": {"SseType": "aws:kms", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}

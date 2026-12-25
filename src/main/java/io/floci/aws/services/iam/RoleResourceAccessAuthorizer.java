@@ -167,7 +167,10 @@ public class RoleResourceAccessAuthorizer {
             String resource = anyResource ? check.resource() : settled(operation, check.resource(), needed.held());
             List<Map<String, List<String>>> carried = needed.further() != null
                     ? checkContexts(needed.further(), request, region, accountId,
-                            new RequestChecks.Check(action, resource, Map.of()))
+                            new RequestChecks.Check(action, resource, IamConditionContextResolver
+                                    .requestConditionsOfBody(needed.further(), request.body(),
+                                            requestConditionSpellingFor(needed.further()), partition, region,
+                                            accountId)))
                     : operation == null || needed.tags() != null ? List.of(Map.of())
                     : checkContexts(operation, request, region, accountId, check);
             for (Map<String, List<String>> keys : carried) {

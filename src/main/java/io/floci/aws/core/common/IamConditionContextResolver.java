@@ -1843,9 +1843,10 @@ public class IamConditionContextResolver {
      * ARN of a resource the input gives by its ID or its name ({@link RequestConditionKeys#placedResource}) holds the
      * one of that resource in {@code region} of {@code accountId}, those of the request.
      */
-    static Map<String, List<String>> requestConditionsOfBody(String operation, JsonNode body,
-                                                             RequestConditionSpelling spelling, String partition,
-                                                             String region, String accountId) {
+    public static Map<String, List<String>> requestConditionsOfBody(String operation, JsonNode body,
+                                                                    RequestConditionSpelling spelling,
+                                                                    String partition, String region,
+                                                                    String accountId) {
         return requestConditionsOfBody(operation, body, spelling, new ValueArns(FINDING_NOTHING.found(),
                 idArns(partition, region, accountId)));
     }

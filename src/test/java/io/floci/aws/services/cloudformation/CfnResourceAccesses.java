@@ -5,7 +5,6 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.cloudformation.provisioners.CfnIam;
 import io.floci.aws.services.cloudformation.provisioners.CfnLambdaFunctions;
@@ -24,8 +23,6 @@ import jakarta.enterprise.inject.Instance;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -84,9 +81,6 @@ public final class CfnResourceAccesses {
         when(regions.getPartition()).thenReturn("aws");
         IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
         when(conditions.withResourceContext(any(), anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
-        when(conditions.requestContexts(anyString(), any(), any(), any(), any())).thenAnswer(call -> List.of(
-                Objects.requireNonNullElse(IamConditionContextResolver.requestConditionsOfBody(call.getArgument(0),
-                        call.<SentRequest>getArgument(1).body(), null), Map.of())));
         when(conditions.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(call -> call.getArgument(4));
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
