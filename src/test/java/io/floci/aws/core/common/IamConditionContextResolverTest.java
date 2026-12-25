@@ -4963,6 +4963,9 @@ class IamConditionContextResolverTest {
                 "autoscaling:CreateAutoScalingGroup", "LaunchConfigurationName", List.of("x,y"), true));
         assertEquals(List.of("subnet-a,subnet-b"), IamConditionContextResolver.separated(
                 "autoscaling:CreateAutoScalingGroup", "VPCZoneIdentifier", List.of("subnet-a,subnet-b"), false));
+        assertEquals(List.of("subnet-b", "subnet-c"), IamConditionContextResolver.separated(
+                "autoscaling:CreateAutoScalingGroup", "VPCZoneIdentifier", List.of("\u0001subnet-b, subnet-c\u0002"),
+                true));
     }
 
     /**

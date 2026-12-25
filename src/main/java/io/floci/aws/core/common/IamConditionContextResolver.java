@@ -2530,9 +2530,9 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The values a request gives a member, split on the separator the table gives that member where the request holds it
-     * as one string ({@code text}): {@code a, b} and {@code a,b} both give {@code a} and {@code b}, each part stripped of
-     * the spaces about it, an empty part dropped.
+     * The values a request gives a member, split on the separator the table gives that member where the request holds
+     * it as one string ({@code text}): {@code a, b} and {@code a,b} both give {@code a} and {@code b}, each part
+     * trimmed of the spaces and control characters about it, as the service trims it, an empty part dropped.
      */
     static List<String> separated(String entry, String member, List<String> values, boolean text) {
         String separator = text ? RequestConditionKeys.memberSeparator(entry, member) : null;
@@ -2540,7 +2540,7 @@ public class IamConditionContextResolver {
             return values;
         }
         return values.stream().flatMap(value -> Arrays.stream(value.split(Pattern.quote(separator), -1)))
-                .map(String::strip).filter(part -> !part.isEmpty()).toList();
+                .map(String::trim).filter(part -> !part.isEmpty()).toList();
     }
 
     /** The node a JSON body holds at {@code member}, a dotted path into it; a missing node where it holds none. */

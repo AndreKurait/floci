@@ -5,9 +5,9 @@ into tools/aws/sources/autoscaling-traffic-condition-keys.json, a source of the 
 The Service Authorization Reference's table of actions and condition keys names AttachTrafficSources,
 DetachTrafficSources and CreateAutoScalingGroup among the actions the key is checked on, but not the request member.
 The API reference's pages of those operations give the member `TrafficSources`, a list of TrafficSourceIdentifier
-structures, and the
-TrafficSourceIdentifier page gives its `Identifier` member as the traffic source's identifier. The key holds each
-structure's `Identifier`, so the request member is `TrafficSources.*.Identifier` (every structure of the list).
+structures, and the TrafficSourceIdentifier page gives its `Identifier` member as the traffic source's identifier.
+The key holds each structure's `Identifier`, so the request member is `TrafficSources.*.Identifier` (every structure
+of the list).
 
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_autoscaling.html
     https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_TrafficSourceIdentifier.html
