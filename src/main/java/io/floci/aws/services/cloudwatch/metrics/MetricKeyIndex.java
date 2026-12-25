@@ -138,17 +138,23 @@ final class MetricKeyIndex {
         return Long.parseLong(ending.substring(0, ending.indexOf("::"))) / HOUR_SECONDS;
     }
 
-    /** Removes the keys of every {@code namespace} series, in every account, stamped before {@code cutoffSeconds}. */
-    void removeBefore(String namespace, long cutoffSeconds) {
+    /**
+     * Removes the keys of every {@code namespace} series, in every account, stamped before {@code cutoffSeconds}.
+     * Returns them by account.
+     */
+    Map<String, Set<String>> removeBefore(String namespace, long cutoffSeconds) {
         String namespaceSegment = "::" + namespace + "::";
         String cutoff = timestampSegment(cutoffSeconds);
-        for (Map<String, NavigableSet<String>> endingsBySeries : endingsBySeriesByAccount.values()) {
-            endingsBySeries.forEach((series, endings) -> {
-                if (isInNamespace(series, namespaceSegment)) {
-                    endings.headSet(cutoff).clear();
+        Map<String, Set<String>> removedByAccount = new HashMap<>();
+        endingsBySeriesByAccount.forEach((account, endingsBySeries) -> endingsBySeries.forEach((series, endings) -> {
+            if (isInNamespace(series, namespaceSegment)) {
+                for (String ending : List.copyOf(endings.headSet(cutoff))) {
+                    endings.remove(ending);
+                    removedByAccount.computeIfAbsent(account, ignored -> new HashSet<>()).add(series + ending);
                 }
-            });
-        }
+            }
+        }));
+        return removedByAccount;
     }
 
     /**
