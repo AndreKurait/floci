@@ -105,8 +105,12 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
             ecsService.createCapacityProvider(name, clusterName, asgProvider, managedInstancesProvider, tags,
                     ctx.region());
         } else {
-            ecsService.updateCapacityProvider(name, asgProvider, managedInstancesProvider, ctx.region());
-            applyTags(existing, tags);
+            if (!ctx.changesTagsAlone(r)) {
+                ecsService.updateCapacityProvider(name, asgProvider, managedInstancesProvider, ctx.region());
+            }
+            if (!ctx.leavesTags(r)) {
+                applyTags(existing, tags);
+            }
         }
         // Ref returns the capacity provider name; AWS exposes no Fn::GetAtt attributes here.
         r.setPhysicalId(name);

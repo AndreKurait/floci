@@ -310,6 +310,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     }
 
     static Stream<Kept> deployments() {
+        String containers = "AmazonEC2ContainerServiceV20141113.";
         String deploy = "CodeDeploy_20141006.";
         return Stream.of(
                 kept("AWS::StepFunctions::StateMachine", """
@@ -322,6 +323,25 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 \\"States\\":{\\"Done\\":{\\"Type\\":\\"Succeed\\"}}}'}""".replace("\n", "")))
                         .read(json("states", "AWSStepFunctions.DescribeStateMachine", "{'stateMachineArn':'{ref}'}"),
                                 "outside"),
+                kept("AWS::ECS::Cluster", """
+                        'ClusterName':'{name}','CapacityProviders':['FARGATE'],
+                        'ClusterSettings':[{'Name':'containerInsights','Value':'enabled'}]""" + LIST)
+                        .tags("ecs:TagResource")
+                        .change(json("ecs", containers + "UpdateClusterSettings",
+                                "{'cluster':'{name}','settings':[{'name':'containerInsights','value':'disabled'}]}"))
+                        .read(json("ecs", containers + "DescribeClusters",
+                                "{'clusters':['{name}'],'include':['SETTINGS']}"), "\"disabled\"")
+                        .then("['FARGATE']", "['FARGATE','FARGATE_SPOT']", "ecs:PutClusterCapacityProviders"),
+                kept("AWS::ECS::CapacityProvider", """
+                        'Name':'{name}','AutoScalingGroupProvider':{'AutoScalingGroupArn':
+                        'arn:aws:autoscaling:us-east-1:{account}:autoScalingGroup:x:autoScalingGroupName/asg-x',
+                        'ManagedScaling':{'Status':'ENABLED','TargetCapacity':80}}""" + LIST)
+                        .tags("ecs:TagResource")
+                        .change(json("ecs", containers + "UpdateCapacityProvider", """
+                                {'name':'{name}','autoScalingGroupProvider':
+                                {'managedScaling':{'targetCapacity':55}}}"""))
+                        .read(json("ecs", containers + "DescribeCapacityProviders",
+                                "{'capacityProviders':['{name}']}"), "\"targetCapacity\":55"),
                 kept("AWS::CodeDeploy::DeploymentGroup", """
                         'ApplicationName':'{name}','DeploymentGroupName':'group','ServiceRoleArn':'{role}',
                         'DeploymentConfigName':'CodeDeployDefault.AllAtOnce'""" + LIST)

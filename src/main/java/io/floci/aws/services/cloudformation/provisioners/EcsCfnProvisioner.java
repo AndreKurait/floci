@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -221,7 +222,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         // stack, stay.
         boolean dropsSettings = inPlace && settings.isEmpty() && ctx.previouslyDeclared("ClusterSettings")
                 && cluster.getSettings() != null && !cluster.getSettings().isEmpty();
-        if (dropsSettings || !settings.isEmpty() && !settings.equals(cluster.getSettings())) {
+        boolean leavesSettings = inPlace && ctx.leaves(CLUSTER, props, "ClusterSettings");
+        if (dropsSettings || !leavesSettings && !settings.isEmpty() && !settings.equals(cluster.getSettings())) {
             List<ClusterSetting> prior = cluster.getSettings() == null ? null : List.copyOf(cluster.getSettings());
             if (inPlace) {
                 ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
@@ -255,11 +257,16 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private void applyClusterMembers(EcsCluster cluster, Map<String, String> tags, boolean inPlace,
                                      JsonNode props, ProvisionContext ctx) {
         String clusterName = cluster.getClusterName();
-        applyTags(cluster.getClusterArn(), cluster.getTags(), tags, inPlace);
+        // Each action takes settings of its own, so what the update does not change stays as the cluster has it.
+        Predicate<String> left = property -> inPlace && ctx.leaves(CLUSTER, props, property);
+        if (!left.test("Tags")) {
+            applyTags(cluster.getClusterArn(), cluster.getTags(), tags, inPlace);
+        }
         Map<String, Object> configuration = objectMember(props, "Configuration", ctx);
         Map<String, Object> serviceConnectDefaults = objectMember(props, "ServiceConnectDefaults", ctx);
-        boolean configurationChanged = configuration != null && !configuration.equals(cluster.getConfiguration());
-        boolean defaultsChanged = serviceConnectDefaults != null
+        boolean configurationChanged = configuration != null && !left.test("Configuration")
+                && !configuration.equals(cluster.getConfiguration());
+        boolean defaultsChanged = serviceConnectDefaults != null && !left.test("ServiceConnectDefaults")
                 && !serviceConnectDefaults.equals(cluster.getServiceConnectDefaults());
         if (configurationChanged || defaultsChanged) {
             ecsService.updateCluster(clusterName, null, configurationChanged ? configuration : null,
@@ -274,7 +281,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 : providersDropped && cluster.getCapacityProviders() != null;
         boolean strategyChanged = strategy != null ? !strategy.equals(cluster.getDefaultCapacityProviderStrategy())
                 : strategyDropped && cluster.getDefaultCapacityProviderStrategy() != null;
-        if (providersChanged || strategyChanged) {
+        boolean leavesProviders = left.test("CapacityProviders") && left.test("DefaultCapacityProviderStrategy");
+        if (!leavesProviders && (providersChanged || strategyChanged)) {
             ecsService.putClusterCapacityProviders(clusterName,
                     providersChanged ? providers : cluster.getCapacityProviders(),
                     strategyChanged ? strategy : cluster.getDefaultCapacityProviderStrategy(), ctx.region());
