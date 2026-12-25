@@ -324,6 +324,35 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    @Test
+    void anInstanceIsNamedOtherwiseAndNamedBackOnlyByWhoMayChangeAndRestartIt() {
+        String template = resource("AWS::EC2::Instance",
+                "\"ImageId\":\"ami-12345678\",\"PrivateDnsNameOptions\":{\"HostnameType\":\"%s\"}");
+        String byId = template.formatted("resource-name");
+        deploy("CreateStack", root, template.formatted("ip-name"), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String on = arn("instance/" + id);
+        List<String> actions = List.of("ec2:ModifyPrivateDnsNameOptions", "ec2:StopInstances", "ec2:StartInstances");
+        String[] onIt = actions.stream().map(action -> statement("Allow", action, on)).toArray(String[]::new);
+
+        for (String asked : actions) {
+            assertUpdateRefused(byId, asked, allow(actions.toArray(String[]::new)), statement("Deny", asked, on));
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("on resource: " + on));
+            assertEquals("ip-name", hostnameType(id));
+        }
+        deploy("UpdateStack", deployer(onIt), failingAfter("Resource", byId), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("ip-name", hostnameType(id));
+        deploy("UpdateStack", deployer(onIt), byId, "UPDATE_COMPLETE");
+        assertEquals("resource-name", hostnameType(id));
+        deleteStack(root);
+    }
+
+    private String hostnameType(String instanceId) {
+        return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
+                .getFirst().privateDnsNameOptions().hostnameTypeAsString();
+    }
+
     private String userData(String instanceId) {
         return ec2.describeInstanceAttribute(request -> request.instanceId(instanceId)
                 .attribute(InstanceAttributeName.USER_DATA)).userData().value();

@@ -11890,9 +11890,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The instance '" + instanceId + "' is a cluster node, which its cluster knows by its host name, so"
                             + " that cannot be modified through EC2", 400);
         }
-        LaunchTemplateData.PrivateDnsNameOptions before = Ec2HostNames.of(inst);
-        LaunchTemplateData.PrivateDnsNameOptions after = Ec2HostNames.over(before, request);
-        if (!after.getHostnameType().equals(before.getHostnameType())) {
+        LaunchTemplateData.PrivateDnsNameOptions after = Ec2HostNames.over(Ec2HostNames.of(inst), request);
+        if (Ec2HostNames.changesType(inst, request)) {
             requireStopped(inst);
         }
         if (dryRun) {

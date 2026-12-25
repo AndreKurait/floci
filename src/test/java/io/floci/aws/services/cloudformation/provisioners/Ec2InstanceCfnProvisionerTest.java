@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2HostNames;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.LaunchAddresses;
@@ -52,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -631,6 +633,89 @@ class Ec2InstanceCfnProvisionerTest {
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
         verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void onlyAnotherHostnameTypeRestartsTheInstance() throws Exception {
+        Instance i1 = withHostNames();
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"EnableResourceNameDnsARecord": true}}
+                """), ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
+        assertTrue(i1.getPrivateDnsNameOptions().getEnableResourceNameDnsARecord());
+        verify(ec2, never()).stopInstances(anyString(), anyList());
+
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"HostnameType": "resource-name"}}
+                """), ctx("i-1", props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"EnableResourceNameDnsARecord": true}}
+                """)));
+        assertEquals("resource-name", i1.getPrivateDnsNameOptions().getHostnameType());
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("ip-name", i1.getPrivateDnsNameOptions().getHostnameType());
+        assertTrue(i1.getPrivateDnsNameOptions().getEnableResourceNameDnsARecord());
+        InOrder order = inOrder(ec2);
+        for (int change = 0; change < 2; change++) {
+            order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
+            order.verify(ec2).modifyPrivateDnsNameOptions(eq("us-east-1"), eq("i-1"), any(), eq(false));
+            order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
+            order.verify(ec2).awaitContainerLaunch(i1);
+        }
+    }
+
+    @Test
+    void anUpdateThatFailsLateLeavesTheHostNamesAsTheyWere() throws Exception {
+        Instance i1 = withHostNames();
+        doThrow(new AwsException("InternalError", "options failed", 500)).doReturn(null)
+                .when(ec2).modifyInstanceMetadataOptions(any(), any(), any());
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        JsonNode before = props("{\"ImageId\": \"ami-1\"}");
+        JsonNode after = props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"HostnameType": "resource-name"},
+                 "MetadataOptions": {"HttpTokens": "required"}}
+                """);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, after, ctx("i-1", before)));
+        assertEquals("options failed", failure.getMessage());
+        assertEquals("ip-name", i1.getPrivateDnsNameOptions().getHostnameType());
+    }
+
+    /** Then the stack is told, instead of taking the instance for what it was before the update. */
+    @Test
+    void anUpdateThatFailsAndCannotBeUndoneSaysSo() throws Exception {
+        withHostNames();
+        doThrow(new AwsException("InternalError", "protection failed", 500))
+                .when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        doThrow(new AwsException("InternalError", "undo failed", 500))
+                .when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "false");
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1")));
+        assertEquals("protection failed", failure.getMessage());
+        assertEquals("Could not undo the failed update of i-1: undo failed",
+                r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    /** A running instance that takes the host name options it is given. */
+    private Instance withHostNames() {
+        Instance instance = reusable("i-1");
+        instance.setState(InstanceState.running());
+        doAnswer(call -> {
+            LaunchTemplateData.PrivateDnsNameOptions given = call.getArgument(2);
+            LaunchTemplateData.PrivateDnsNameOptions now = Ec2HostNames.of(instance);
+            now.setHostnameType(given.getHostnameType() != null ? given.getHostnameType() : now.getHostnameType());
+            if (given.getEnableResourceNameDnsARecord() != null) {
+                now.setEnableResourceNameDnsARecord(given.getEnableResourceNameDnsARecord());
+            }
+            instance.setPrivateDnsNameOptions(now);
+            return null;
+        }).when(ec2).modifyPrivateDnsNameOptions(any(), any(), any(), anyBoolean());
+        return instance;
     }
 
     @Test

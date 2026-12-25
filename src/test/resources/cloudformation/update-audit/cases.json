@@ -492,8 +492,8 @@
   "Instance": {
     "type": "AWS::EC2::Instance",
     "fixed": {"ImageId": "ami-0abcdef1234567890", "SubnetId": "@{SubnetA}"},
-    "a": {"InstanceType": "t3.micro", "SecurityGroupIds": ["@{SgAId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "IamInstanceProfile": "@{ProfileA}"},
-    "b": {"InstanceType": "t3.small", "SecurityGroupIds": ["@{SgBId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "IamInstanceProfile": "@{ProfileB}", "UserData": "Y2hhbmdlZA==", "MetadataOptions": {"HttpTokens": "required"}, "DisableApiTermination": true, "Monitoring": true, "SourceDestCheck": false}
+    "a": {"InstanceType": "t3.micro", "SecurityGroupIds": ["@{SgAId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "IamInstanceProfile": "@{ProfileA}", "PrivateDnsNameOptions": {"HostnameType": "ip-name", "EnableResourceNameDnsARecord": false}},
+    "b": {"InstanceType": "t3.small", "SecurityGroupIds": ["@{SgBId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "IamInstanceProfile": "@{ProfileB}", "PrivateDnsNameOptions": {"HostnameType": "resource-name", "EnableResourceNameDnsARecord": true}, "UserData": "Y2hhbmdlZA==", "MetadataOptions": {"HttpTokens": "required"}, "DisableApiTermination": true, "Monitoring": true, "SourceDestCheck": false}
   },
   "TargetGroup": {
     "type": "AWS::ElasticLoadBalancingV2::TargetGroup",

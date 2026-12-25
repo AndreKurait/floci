@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.EbsKeyUser;
+import io.floci.aws.services.ec2.Ec2HostNames;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2QueryHandler;
@@ -86,8 +87,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // The __FlociDeclared records as they stood before a replacing update, for rollbackUpdate to put
     // back with the instance it restores; ReplacementCleanup leaves __Floci attributes alone.
     private static final String PRIOR_DECLARATIONS_ATTR = "__FlociPriorDeclarations";
-    // What an update that kept the instance changed it from: its region, its MetadataOptions and its
-    // instance profile if the update changed them, its __FlociDeclared records, and whether the
+    // What an update that kept the instance changed it from: its region, its MetadataOptions, its
+    // PrivateDnsNameOptions, its termination protection and its instance profile if the update
+    // changed them, its __FlociDeclared records, and whether the
     // update also changed something with no rollback here (type, groups, user data, tags), for
     // rollbackUpdate to put back.
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
@@ -175,6 +177,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 ltData != null ? ltData.getMetadataOptions() : null,
                 props != null ? Ec2CfnMetadataOptions.read("MetadataOptions", props.get("MetadataOptions"),
                         Ec2CfnMetadataOptions.INSTANCE_SHAPE, engine) : null);
+        LaunchTemplateData.PrivateDnsNameOptions hostNames = hostNames(props, ctx);
         // Checked before anything changes: a reused instance gets its options last, after its
         // type, groups, user data, profile and tags, so a bad value found there would leave it half
         // updated.
@@ -274,8 +277,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             boolean rewritesUserData = (ownUserData || userDataChange == PropertyChanges.Kind.DROPPED
                     || userDataChange == PropertyChanges.Kind.CHANGED)
                     && userDataDiffers(prior, userData, encodedUserData);
-            if (rewritesUserData) {
-                requireRestart(r, prior, ctx);
+            boolean hostNamesChange = hostNames != null
+                    && ctx.changes(INSTANCE, props).written().contains("PrivateDnsNameOptions")
+                    && Ec2HostNames.changes(prior, hostNames);
+            boolean hostnameTypeChange = hostNamesChange && Ec2HostNames.changesType(prior, hostNames);
+            if (rewritesUserData || hostnameTypeChange) {
+                requireRestart(r, prior, hostnameTypeChange, ctx);
             }
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
@@ -290,17 +297,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     shutdownBehavior, dropped);
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
-            // The profile and the options are the changes a rollback can undo, so they come after
-            // everything else: when an earlier step fails, the engine restores the resource without
-            // the record saved below, so neither may have changed yet. The options, checked up front,
-            // cannot fail once the profile has changed.
             String profileBefore = prior.getIamInstanceProfileArn();
-            boolean profileChange = reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
-                    attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
-            if (profileChange && profileBefore == null) {
-                // Asked for only once there is an association, which is what names the instance.
-                ctx.undoneBy(r, "ec2:DisassociateIamInstanceProfile", associationRequest(prior));
-            }
+            boolean profileChange = profileChange(prior, iamInstanceProfileArn,
+                    attributesBefore.get(DECLARED_IAM_PROFILE_ATTR)) != ProfileChange.NONE;
             Boolean wantedTermination = disableApiTermination != null ? disableApiTermination
                     : dropped.contains("DisableApiTermination") ? Boolean.FALSE : null;
             Boolean terminationBefore = wantedTermination != null
@@ -309,16 +308,30 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    otherChange || tagsChanged, terminationBefore));
-            if (metadataOptionsChange) {
-                // The last change the step makes: when an earlier one fails, the engine restores the
-                // resource as it was, without the record saved above, so the options must not have
-                // changed yet.
-                ec2Service.modifyInstanceMetadataOptions(region, prior.getInstanceId(), metadataOptionsToApply);
-            }
-            if (terminationBefore != null) {
-                ec2Service.modifyInstanceAttribute(region, prior.getInstanceId(), "disableApiTermination",
-                        wantedTermination.toString());
+                    otherChange || tagsChanged, terminationBefore,
+                    hostNamesChange ? Ec2HostNames.of(prior) : null));
+            // The changes a rollback can undo come after everything else. When one of them fails, those
+            // before it are undone here: the engine then takes the resource as it was before the update.
+            try {
+                if (hostNamesChange) {
+                    changeHostNames(region, prior, hostNames);
+                }
+                reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
+                        attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
+                if (profileChange && profileBefore == null) {
+                    // Asked for only once there is an association, which is what names the instance.
+                    ctx.undoneBy(r, "ec2:DisassociateIamInstanceProfile", associationRequest(prior));
+                }
+                if (metadataOptionsChange) {
+                    ec2Service.modifyInstanceMetadataOptions(region, prior.getInstanceId(), metadataOptionsToApply);
+                }
+                if (terminationBefore != null) {
+                    ec2Service.modifyInstanceAttribute(region, prior.getInstanceId(), "disableApiTermination",
+                            wantedTermination.toString());
+                }
+            } catch (RuntimeException failure) {
+                undoFailedInPlaceUpdate(r, failure);
+                throw failure;
             }
             Instance reconciled = findInstance(region, prior.getInstanceId());
             Instance current = reconciled != null ? reconciled : prior;
@@ -719,13 +732,20 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return instance.getState() != null && "stopped".equals(instance.getState().getName());
     }
 
-    /** Requires the requests that stop the instance for a change and start it again, before anything changes. */
-    private static void requireRestart(StackResource r, Instance prior, ProvisionContext ctx) {
+    /**
+     * Requires the requests that stop the instance for a change and start it again, before anything changes, and
+     * has the rollback ask for them where it undoes the change ({@code undone}).
+     */
+    private static void requireRestart(StackResource r, Instance prior, boolean undone, ProvisionContext ctx) {
         if (!isStopped(prior)) {
             ObjectNode request = MAPPER.createObjectNode();
             request.putArray("InstanceIds").add(prior.getInstanceId());
-            ctx.requireUpdateCall(r, "ec2:StopInstances", request);
-            ctx.requireUpdateCall(r, "ec2:StartInstances", request);
+            for (String operation : List.of("ec2:StopInstances", "ec2:StartInstances")) {
+                ctx.requireUpdateCall(r, operation, request);
+                if (undone) {
+                    ctx.undoneBy(r, operation, request);
+                }
+            }
         }
     }
 
@@ -735,16 +755,34 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * instance that was already stopped is left stopped.
      */
     private void rewriteUserData(String region, Instance prior, String userData, String encodedUserData) {
-        String instanceId = prior.getInstanceId();
-        boolean wasStopped = isStopped(prior);
-        if (!wasStopped) {
-            ec2Service.stopInstances(region, List.of(instanceId));
+        whileStopped(region, prior, () -> ec2Service.modifyInstanceUserData(region, prior.getInstanceId(), userData,
+                encodedUserData));
+    }
+
+    /** Another hostname type is taken by a stopped instance only, the other options by a running one too. */
+    private void changeHostNames(String region, Instance instance, LaunchTemplateData.PrivateDnsNameOptions options) {
+        Runnable change = () -> ec2Service.modifyPrivateDnsNameOptions(region, instance.getInstanceId(), options,
+                false);
+        if (Ec2HostNames.changesType(instance, options)) {
+            whileStopped(region, instance, change);
+        } else {
+            change.run();
         }
-        ec2Service.modifyInstanceUserData(region, instanceId, userData, encodedUserData);
-        if (!wasStopped) {
+    }
+
+    private void whileStopped(String region, Instance instance, Runnable change) {
+        if (isStopped(instance)) {
+            change.run();
+            return;
+        }
+        String instanceId = instance.getInstanceId();
+        ec2Service.stopInstances(region, List.of(instanceId));
+        try {
+            change.run();
+        } finally {
             ec2Service.startInstances(region, List.of(instanceId));
             Instance started = findInstance(region, instanceId);
-            ec2Service.awaitContainerLaunch(started != null ? started : prior);
+            ec2Service.awaitContainerLaunch(started != null ? started : instance);
         }
     }
 
@@ -786,18 +824,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Makes the {@link #profileChange} there is. Returns whether it changed the profile. */
-    private boolean reconcileIamInstanceProfile(String region, Instance prior, String desiredArn,
-                                                String priorDeclaredArn) {
+    /** Makes the {@link #profileChange} there is. */
+    private void reconcileIamInstanceProfile(String region, Instance prior, String desiredArn,
+                                             String priorDeclaredArn) {
         String associationId = Ec2Service.iamInstanceProfileAssociationId(prior.getInstanceId());
-        ProfileChange change = profileChange(prior, desiredArn, priorDeclaredArn);
-        switch (change) {
+        switch (profileChange(prior, desiredArn, priorDeclaredArn)) {
             case ASSOCIATE -> ec2Service.associateIamInstanceProfile(region, prior.getInstanceId(), desiredArn);
             case REPLACE -> ec2Service.replaceIamInstanceProfileAssociation(region, associationId, desiredArn);
             case DISASSOCIATE -> ec2Service.disassociateIamInstanceProfile(region, associationId);
             case NONE -> { }
         }
-        return change != ProfileChange.NONE;
     }
 
     private static ObjectNode associationRequest(Instance instance) {
@@ -909,6 +945,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             enclave.setEnabled(enabled);
         }
         return new Ec2InstanceLaunchSettings(placementGroup, cpu, hibernation, enclave);
+    }
+
+    private static LaunchTemplateData.PrivateDnsNameOptions hostNames(JsonNode props, ProvisionContext ctx) {
+        JsonNode options = declaredObject(props, "PrivateDnsNameOptions", ctx.engine());
+        return options == null ? null : Ec2HostNames.declared("PrivateDnsNameOptions",
+                declaredText(ctx.resolveOptional(options, "HostnameType")),
+                ctx.resolveOptionalBoolean(options, "EnableResourceNameDnsARecord"),
+                ctx.resolveOptionalBoolean(options, "EnableResourceNameDnsAAAARecord"));
     }
 
     private static JsonNode declaredObject(JsonNode props, String name, CloudFormationTemplateEngine engine) {
@@ -1082,9 +1126,21 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return replaced || restoreInPlaceUpdate(resource);
     }
 
+    private void undoFailedInPlaceUpdate(StackResource resource, RuntimeException failure) {
+        try {
+            restoreInPlaceUpdate(resource);
+        } catch (RuntimeException restoreFailure) {
+            failure.addSuppressed(restoreFailure);
+            resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
+                    "Could not undo the failed update of " + resource.getPhysicalId() + ": "
+                            + restoreFailure.getMessage());
+        }
+    }
+
     /**
-     * Undoes an update that kept the instance: puts back the MetadataOptions and the instance profile
-     * it changed, if it changed them, and the instance's {@code __FlociDeclared} records, so a stack
+     * Undoes an update that kept the instance: puts back the MetadataOptions, the PrivateDnsNameOptions, the
+     * termination protection and the instance profile, if it changed them, and the instance's
+     * {@code __FlociDeclared} records, so a stack
      * rollback leaves neither settings nor declarations the stack no longer has. The rollback counts
      * as done only when nothing else changed in that update: the instance type, groups, user data and
      * tags have no rollback here, and the stack says so for them. An update that changed no EC2
@@ -1101,9 +1157,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the saved in-place update of " + resource.getLogicalId(), e);
         }
+        String region = JsonNodes.asText(prior.path("region"));
+        JsonNode hostNames = prior.path("hostNames");
+        if (hostNames.isObject()) {
+            restoreHostNames(region, resource.getPhysicalId(),
+                    MAPPER.treeToValue(hostNames, LaunchTemplateData.PrivateDnsNameOptions.class));
+        }
         JsonNode profile = prior.path("profile");
         if (profile.isObject()) {
-            restoreIamInstanceProfile(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
+            restoreIamInstanceProfile(region, resource.getPhysicalId(),
                     profile.path("arn").isString() ? JsonNodes.asText(profile.path("arn")) : null);
         }
         JsonNode options = prior.path("options");
@@ -1116,12 +1178,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             if (options.path("HttpPutResponseHopLimit").isInt()) {
                 restored.setHttpPutResponseHopLimit(JsonNodes.intValue(options.path("HttpPutResponseHopLimit")));
             }
-            ec2Service.modifyInstanceMetadataOptions(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(), restored);
+            ec2Service.modifyInstanceMetadataOptions(region, resource.getPhysicalId(), restored);
         }
         JsonNode termination = prior.path("disableApiTermination");
         if (termination.isBoolean()) {
-            ec2Service.modifyInstanceAttribute(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
-                    "disableApiTermination", String.valueOf(JsonNodes.asBoolean(termination, false)));
+            ec2Service.modifyInstanceAttribute(region, resource.getPhysicalId(), "disableApiTermination",
+                    String.valueOf(JsonNodes.asBoolean(termination, false)));
         }
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
         prior.path("declarations").properties().iterator()
@@ -1135,26 +1197,39 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * since the update fails the rollback rather than reporting a profile it could not put back.
      */
     private void restoreIamInstanceProfile(String region, String instanceId, String arnBefore) {
+        Instance current = requireInstance(region, instanceId);
+        // The current profile counts as declared, so it is disassociated when there was none before.
+        reconcileIamInstanceProfile(region, current, arnBefore, current.getIamInstanceProfileArn());
+    }
+
+    private void restoreHostNames(String region, String instanceId, LaunchTemplateData.PrivateDnsNameOptions before) {
+        Instance current = requireInstance(region, instanceId);
+        if (Ec2HostNames.changes(current, before)) {
+            changeHostNames(region, current, before);
+        }
+    }
+
+    private Instance requireInstance(String region, String instanceId) {
         Instance current = findInstance(region, instanceId);
         if (current == null) {
             throw new AwsException("InvalidInstanceID.NotFound", "The instance ID '" + instanceId + "' does not exist",
                     400);
         }
-        // The current profile counts as declared, so it is disassociated when there was none before.
-        reconcileIamInstanceProfile(region, current, arnBefore, current.getIamInstanceProfileArn());
+        return current;
     }
 
     /**
      * What {@link #restoreInPlaceUpdate} needs, as a JSON object: {@code options} is the instance's
      * MetadataOptions before the update, or null when the update left them as they were, and
      * {@code profile} holds the instance profile ARN before the update, null for none, only when the
-     * update changed it, and {@code disableApiTermination} the attribute before the update, only when
-     * the update changed it.
+     * update changed it, and {@code disableApiTermination} the attribute and {@code hostNames} the
+     * PrivateDnsNameOptions before the update, only when the update changed them.
      */
     private static String priorInPlaceUpdate(String region, LaunchTemplateData.MetadataOptions options,
                                              boolean profileChanged, String profileBefore,
                                              Map<String, String> attributesBefore, boolean otherChanges,
-                                             Boolean terminationBefore) {
+                                             Boolean terminationBefore,
+                                             LaunchTemplateData.PrivateDnsNameOptions hostNamesBefore) {
         ObjectNode saved = MAPPER.createObjectNode();
         saved.put("region", region);
         if (options != null) {
@@ -1170,6 +1245,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         if (terminationBefore != null) {
             saved.put("disableApiTermination", terminationBefore);
+        }
+        if (hostNamesBefore != null) {
+            saved.set("hostNames", MAPPER.valueToTree(hostNamesBefore));
         }
         ObjectNode declared = saved.putObject("declarations");
         attributesBefore.forEach((key, value) -> {

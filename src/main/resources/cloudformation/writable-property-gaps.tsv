@@ -78,7 +78,6 @@ AWS::EC2::Instance	HostId	accepted and ignored
 AWS::EC2::Instance	HostResourceGroupArn	accepted and ignored
 AWS::EC2::Instance	KernelId	accepted and ignored
 AWS::EC2::Instance	LicenseSpecifications	accepted and ignored
-AWS::EC2::Instance	PrivateDnsNameOptions	accepted and ignored
 AWS::EC2::Instance	RamdiskId	accepted and ignored
 AWS::EC2::Instance	SsmAssociations	accepted and ignored
 AWS::EC2::Instance	Volumes	accepted and ignored

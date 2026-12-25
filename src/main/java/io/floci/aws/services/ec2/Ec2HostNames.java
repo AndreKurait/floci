@@ -13,12 +13,19 @@ import jakarta.ws.rs.core.MultivaluedMap;
  * to that address, and its resource name, after its ID, which resolves to what its options say. The hostname type picks
  * the one that is its private DNS name (AWS's page "Hostname types").
  */
-final class Ec2HostNames {
+public final class Ec2HostNames {
 
     static final String IP_NAME = "ip-name";
     static final String RESOURCE_NAME = "resource-name";
 
     private Ec2HostNames() {
+    }
+
+    /** The options {@code parameter} of a resource gives, null for each it leaves out; the hostname type is checked. */
+    public static PrivateDnsNameOptions declared(String parameter, String hostnameType, Boolean aRecord,
+                                                 Boolean aaaaRecord) {
+        requireType(hostnameType, parameter + ".HostnameType");
+        return options(hostnameType, aRecord, aaaaRecord);
     }
 
     /** The options a request gives under {@code prefix}, or null where it gives none. */
@@ -62,11 +69,29 @@ final class Ec2HostNames {
     }
 
     /** The options {@code instance} has; one stored before they were kept has the defaults. */
-    static PrivateDnsNameOptions of(Instance instance) {
+    public static PrivateDnsNameOptions of(Instance instance) {
         return over(options(IP_NAME, false, false), instance.getPrivateDnsNameOptions());
     }
 
-    private static PrivateDnsNameOptions options(String hostnameType, boolean aRecord, boolean aaaaRecord) {
+    /** Whether {@code request} gives {@code instance} an option it does not have. */
+    public static boolean changes(Instance instance, PrivateDnsNameOptions request) {
+        PrivateDnsNameOptions now = of(instance);
+        return changesType(instance, request)
+                || differs(request.getEnableResourceNameDnsARecord(), now.getEnableResourceNameDnsARecord())
+                || differs(request.getEnableResourceNameDnsAAAARecord(), now.getEnableResourceNameDnsAAAARecord());
+    }
+
+    /** Whether it gives it another hostname type, which only a stopped instance takes. */
+    public static boolean changesType(Instance instance, PrivateDnsNameOptions request) {
+        String requested = request.getHostnameType();
+        return Ec2QueryProtocol.isSet(requested) && !requested.equals(of(instance).getHostnameType());
+    }
+
+    private static boolean differs(Boolean requested, Boolean now) {
+        return requested != null && !requested.equals(now);
+    }
+
+    private static PrivateDnsNameOptions options(String hostnameType, Boolean aRecord, Boolean aaaaRecord) {
         PrivateDnsNameOptions options = new PrivateDnsNameOptions();
         options.setHostnameType(hostnameType);
         options.setEnableResourceNameDnsARecord(aRecord);

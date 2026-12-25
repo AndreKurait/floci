@@ -1451,6 +1451,10 @@ picks the one that is its `privateDnsName` and the `hostname` and `local-hostnam
 `ip-name` and `false`; fleets, Auto Scaling groups and stacks launch the same way. A network interface stays named after
 its address.
 
+A stack changes the `PrivateDnsNameOptions` of an `AWS::EC2::Instance` in place. For another `HostnameType` it stops a
+running instance and starts it again, as only a stopped one takes it. An option that a template no longer gives stays as
+it is.
+
 The IP name always resolves to its address. The resource name resolves only for clients in the instance's VPC, to its
 private IPv4 address with `EnableResourceNameDnsARecord` and to the first IPv6 address of its primary interface with
 `EnableResourceNameDnsAAAARecord`; without them it has no address. A Route 53 Resolver rule for a broader domain doesn't

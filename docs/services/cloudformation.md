@@ -782,8 +782,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   [`ec2:ModifyInstanceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html),
   and one of the first two of an `AWS::EC2::NetworkInterface`
   [`ec2:ModifyNetworkInterfaceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html).
-  A create that turns the check off needs the same action. User data changes on a stopped instance only, so an update
-  of it on a running one also needs `ec2:StopInstances` and `ec2:StartInstances`.
+  A create that turns the check off needs the same action. An update of its
+  `PrivateDnsNameOptions` needs
+  [`ec2:ModifyPrivateDnsNameOptions`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyPrivateDnsNameOptions.html).
+  User data and the `HostnameType` change on a stopped instance only, so an update of them on a running one also needs
+  `ec2:StopInstances` and `ec2:StartInstances`.
   `MapPublicIpOnLaunch` of an `AWS::EC2::Subnet` needs
   [`ec2:ModifySubnetAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html),
   also on a create that turns it on. So does each of `AssignIpv6AddressOnCreation`, `EnableDns64`,

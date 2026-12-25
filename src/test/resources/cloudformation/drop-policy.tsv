@@ -196,6 +196,7 @@ AWS::EC2::Instance	MetadataOptions	default:launch defaults, member by member	a m
 AWS::EC2::Instance	Monitoring	default:false
 AWS::EC2::Instance	NetworkInterfaces	keep:read only when an instance launches
 AWS::EC2::Instance	PlacementGroupName	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	PrivateDnsNameOptions	keep:no AWS page gives a default, and a launch takes what is not given from the subnet
 AWS::EC2::Instance	PrivateIpAddress	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	PropagateTagsToVolumeOnCreation	keep:read only when an instance launches
 AWS::EC2::Instance	SecurityGroupIds	keep:only a declared set is applied
