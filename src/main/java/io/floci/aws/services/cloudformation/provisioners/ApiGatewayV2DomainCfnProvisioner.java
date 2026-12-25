@@ -171,8 +171,11 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
             // changes nothing.
             r.getAttributes().put(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR,
                     domainSnapshot(existing, ctx.region()));
-            provisioned = apiGatewayService.replaceV2DomainConfiguration(ctx.region(), domainName, request);
-            reconcileTags(provisioned, tags, ctx.region());
+            provisioned = ctx.changesTagsAlone(r) ? existing
+                    : apiGatewayService.replaceV2DomainConfiguration(ctx.region(), domainName, request);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(provisioned, tags, ctx.region());
+            }
         } else {
             r.getAttributes().remove(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
             provisioned = apiGatewayService.createV2DomainName(ctx.region(), request);

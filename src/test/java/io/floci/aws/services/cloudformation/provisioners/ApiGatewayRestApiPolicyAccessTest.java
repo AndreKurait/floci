@@ -270,21 +270,17 @@ class ApiGatewayRestApiPolicyAccessTest {
     }
 
     @Test
-    void anUpdatePutsBackAPolicyChangedOnTheApiOnlyWithThePermission() throws Exception {
+    void anUpdateLeavesAPolicyChangedOnTheApiWithoutThePermission() throws Exception {
         StackResource r = created(DECLARED);
         gateway.updateRestApi(REGION, r.getPhysicalId(), List.of(Map.of("op", "replace", "path", "/policy",
                 "value", mapper.readTree(OTHER_POLICY).toString())));
         String changed = gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).orElseThrow();
         String update = "{\"Name\": \"shop\", \"Description\": \"v2\", \"Policy\": " + POLICY + "}";
 
-        AwsException refused = assertThrows(AwsException.class, () -> enforcing(DENY_POLICY_UPDATES).provision(r,
-                props(update), context(r.getPhysicalId(), props(DECLARED))));
+        enforcing(DENY_POLICY_UPDATES).provision(r, props(update), context(r.getPhysicalId(), props(DECLARED)));
 
-        assertRefused(refused);
+        assertEquals("v2", gateway.getRestApi(REGION, r.getPhysicalId()).getDescription());
         assertEquals(changed, gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).orElseThrow());
-        enforcing(ALLOW_ALL).provision(r, props(update), context(r.getPhysicalId(), props(DECLARED)));
-        assertEquals(mapper.readTree(POLICY), mapper.readTree(
-                gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).orElseThrow()));
     }
 
     @Test

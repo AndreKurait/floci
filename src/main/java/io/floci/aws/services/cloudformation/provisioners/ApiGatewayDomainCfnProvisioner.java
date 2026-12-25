@@ -103,7 +103,7 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         CustomDomain existing = ctx.isUpdate() ? findDomain(ctx.priorPhysicalId(), ctx.region()) : null;
         CustomDomain provisioned;
         if (existing != null && ctx.reusesPriorEntity(domainName)) {
-            provisioned = updateDomainInPlace(existing, desired, ctx.region());
+            provisioned = updateDomainInPlace(r, existing, desired, ctx);
         } else {
             ctx.requireCreate(r, props);
             provisioned = apiGatewayService.createDomainName(ctx.region(), createDomainRequest(domainName, desired));
@@ -191,7 +191,9 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         return request;
     }
 
-    private CustomDomain updateDomainInPlace(CustomDomain existing, DomainSpec desired, String region) {
+    private CustomDomain updateDomainInPlace(StackResource r, CustomDomain existing, DomainSpec desired,
+                                             ProvisionContext ctx) {
+        String region = ctx.region();
         List<Map<String, String>> operations = new ArrayList<>();
         addReplace(operations, "/certificateArn", existing.getCertificateArn(), desired.certificateArn());
         addReplace(operations, "/regionalCertificateArn",
@@ -218,10 +220,12 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         }
         // The patch carries the validation, so it goes first: a rejected update leaves the tags as
         // they were instead of half-applying the template.
-        CustomDomain updated = operations.isEmpty()
+        CustomDomain updated = operations.isEmpty() || ctx.changesTagsAlone(r)
                 ? existing
                 : apiGatewayService.updateDomainName(region, existing.getDomainName(), operations);
-        reconcileTags(updated, desired.tags(), region);
+        if (!ctx.leavesTags(r)) {
+            reconcileTags(updated, desired.tags(), region);
+        }
         return updated;
     }
 

@@ -468,6 +468,73 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     static Stream<Kept> gateways() {
         String domain = "'arn:aws:acm:us-east-1:{account}:certificate/test'";
         return Stream.of(
+                kept("AWS::ApiGateway::ApiKey", "'Name':'{name}','Enabled':true" + LIST)
+                        .tags("apigateway:PUT")
+                        .change(rest("apigateway", "PATCH", "/apikeys/{ref}", patch("/enabled", "false")))
+                        .read(rest("apigateway", "GET", "/apikeys/{ref}", null), "\"enabled\":false"),
+                kept("AWS::ApiGateway::UsagePlan", """
+                        'UsagePlanName':'{name}','Throttle':{'RateLimit':5,'BurstLimit':5}""" + LIST)
+                        .tags("apigateway:PUT")
+                        .change(rest("apigateway", "PATCH", "/usageplans/{ref}", patch("/throttle/burstLimit", "77")))
+                        .read(rest("apigateway", "GET", "/usageplans/{ref}", null), "\"burstLimit\":77"),
+                kept("AWS::ApiGateway::DomainName",
+                        "'DomainName':'{name}.example.com','RegionalCertificateArn':" + domain
+                        + ",'EndpointConfiguration':{'Types':['REGIONAL']},'SecurityPolicy':'TLS_1_2'" + LIST)
+                        .tags("apigateway:PUT")
+                        .change(rest("apigateway", "PATCH", "/domainnames/{ref}", patch("/securityPolicy", "TLS_1_0")))
+                        .read(rest("apigateway", "GET", "/domainnames/{ref}", null), "TLS_1_0"),
+                kept("AWS::ApiGateway::RestApi", """
+                        'Name':'{name}','Description':'first',
+                        'Body':{'swagger':'2.0','info':{'title':'t','version':'1'},
+                        'paths':{}}""" + LIST)
+                        .tags("apigateway:PUT")
+                        .change(rest("apigateway", "PUT", "/restapis/{ref}?mode=merge", """
+                                {'swagger':'2.0','info':{'title':'t','version':'1'},'paths':{'/outside':{'get':{
+                                'responses':{'200':{'description':'ok'}}}}}}"""))
+                        .read(rest("apigateway", "GET", "/restapis/{ref}/resources", null), "/outside")
+                        .then("'first'", "'second'", "apigateway:PATCH"),
+                kept("AWS::ApiGateway::Stage", """
+                        'RestApiId':{'Ref':'Api'},'DeploymentId':{'Ref':'Deployment'},'StageName':'live',
+                        'Variables':{'mode':'template'}""" + LIST)
+                        .with("""
+                                'Api':{'Type':'AWS::ApiGateway::RestApi','Properties':{'Name':'{name}'}},
+                                'Method':{'Type':'AWS::ApiGateway::Method','Properties':{'RestApiId':{'Ref':'Api'},
+                                'ResourceId':{'Fn::GetAtt':['Api','RootResourceId']},'HttpMethod':'GET',
+                                'AuthorizationType':'NONE','Integration':{'Type':'MOCK'}}},
+                                'Deployment':{'Type':'AWS::ApiGateway::Deployment','DependsOn':'Method',
+                                'Properties':{'RestApiId':{'Ref':'Api'}}}""", "${Api}/stages/${Resource}")
+                        .tags("apigateway:PUT")
+                        .change(rest("apigateway", "PATCH", "/restapis/{ref}", patch("/variables/mode", "outside")))
+                        .read(rest("apigateway", "GET", "/restapis/{ref}", null), "outside"),
+                kept("AWS::ApiGatewayV2::Stage", """
+                        'ApiId':{'Ref':'Api'},'StageName':'live','StageVariables':{'mode':'template'}""" + MAP)
+                        .with("""
+                                'Api':{'Type':'AWS::ApiGatewayV2::Api','Properties':{'Name':'{name}',
+                                'ProtocolType':'HTTP'}}""", "${Api}/stages/${Resource}")
+                        .tags("apigateway:POST")
+                        .change(rest("apigateway", "PATCH", "/v2/apis/{ref}", "{'stageVariables':{'mode':'outside'}}"))
+                        .read(rest("apigateway", "GET", "/v2/apis/{ref}", null), "outside"),
+                kept("AWS::ApiGatewayV2::Api", "'Name':'{name}','ProtocolType':'HTTP','DisableExecuteApiEndpoint':true"
+                        + MAP)
+                        .tags("apigateway:P*")
+                        .change(rest("apigateway", "PATCH", "/v2/apis/{ref}", "{'disableExecuteApiEndpoint':false}"))
+                        .read(rest("apigateway", "GET", "/v2/apis/{ref}", null), "\"disableExecuteApiEndpoint\":false"),
+                kept("AWS::ApiGatewayV2::Api", """
+                        'Body':{'openapi':'3.0.1','info':{'title':'{name}','version':'1'},'paths':{}}""" + MAP)
+                        .tags("apigateway:P*")
+                        .change(rest("apigateway", "PATCH", "/v2/apis/{ref}", "{'name':'outside'}"))
+                        .read(rest("apigateway", "GET", "/v2/apis/{ref}", null), "outside"),
+                kept("AWS::ApiGatewayV2::VpcLink", "'Name':'{name}','SubnetIds':['subnet-1']" + MAP)
+                        .tags("apigateway:P*")
+                        .change(rest("apigateway", "PATCH", "/v2/vpclinks/{ref}", "{'name':'outside'}"))
+                        .read(rest("apigateway", "GET", "/v2/vpclinks/{ref}", null), "outside"),
+                kept("AWS::ApiGatewayV2::DomainName", "'DomainName':'{name}.example.com','DomainNameConfigurations':["
+                        + "{'EndpointType':'REGIONAL','IpAddressType':'ipv4','CertificateArn':" + domain + "}]" + MAP)
+                        .tags("apigateway:P*")
+                        .change(rest("apigateway", "PATCH", "/v2/domainnames/{ref}", "{'domainNameConfigurations':["
+                                + "{'endpointType':'REGIONAL','ipAddressType':'ipv4','certificateArn':"
+                                + domain.replace("test", "outside") + "}]}"))
+                        .read(rest("apigateway", "GET", "/v2/domainnames/{ref}", null), "certificate/outside"),
                 kept("AWS::AppSync::GraphQLApi", """
                         'Name':'{name}','AuthenticationType':'API_KEY','XrayEnabled':true""" + LIST)
                         .tags("appsync:TagResource")
@@ -559,6 +626,10 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     private static Call stream(String name) {
         return json("kinesis", "Kinesis_20131202.CreateStream", "{'StreamName':'" + name + "','ShardCount':1}");
+    }
+
+    private static String patch(String path, String value) {
+        return "{'patchOperations':[{'op':'replace','path':'" + path + "','value':'" + value + "'}]}";
     }
 
     /** The answer to {@code call} by the account itself. */

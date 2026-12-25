@@ -205,6 +205,11 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
             String apiId = createWithDocumentAndPolicy(stack);
 
             stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY, FAILING_RESOURCE));
+            outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertPolicyNames(apiId, "111122223333");
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    DOCUMENT_WITH_POLICY.replace("\"version\":\"1\"", "\"version\":\"2\""), FAILING_RESOURCE));
             outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_FAILED");
             assertPolicyNames(apiId, "111122223333");
         } finally {

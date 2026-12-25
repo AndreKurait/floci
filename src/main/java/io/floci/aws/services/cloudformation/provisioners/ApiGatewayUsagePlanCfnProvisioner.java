@@ -123,11 +123,16 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         }
         // ApiStages, Throttle and Quota belong to the template outright, so what it no longer lists comes
         // off the plan. They are replaced together, and only when one of them changed.
-        boolean limitsChanged = !desiredLimits.equals(existing.limits());
+        boolean tagsAlone = ctx.changesTagsAlone(r);
+        if (tagsAlone) {
+            patches.clear();
+        }
+        boolean limitsChanged = !tagsAlone && !desiredLimits.equals(existing.limits());
         // The stored tags never include the reserved id-override keys (createUsagePlan strips them),
         // so the comparison ignores them too; the service strips them again on the way in.
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
-        boolean tagsChanged = !ReservedTags.stripApiGatewayReservedTags(desiredTags).equals(existing.getTags());
+        boolean tagsChanged = !ctx.leavesTags(r)
+                && !ReservedTags.stripApiGatewayReservedTags(desiredTags).equals(existing.getTags());
         if (!patches.isEmpty() || limitsChanged || tagsChanged) {
             r.getAttributes().put(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR, apiGatewayService.readUsagePlan(
                     ctx.region(), existing.getId(), plan -> snapshot(plan, ctx.region())));

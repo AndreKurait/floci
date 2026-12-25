@@ -56,6 +56,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(ApiGatewayRestApiCfnProvisioner.class);
 
     private static final String REST_API = "AWS::ApiGateway::RestApi";
+    /** The properties that PutRestApi writes. */
+    private static final String[] DOCUMENT_PROPERTIES =
+            {"Body", "BodyS3Location", "FailOnWarnings", "Mode", "Parameters"};
     private static final String RESOURCE = "AWS::ApiGateway::Resource";
     private static final String METHOD = "AWS::ApiGateway::Method";
     private static final String DEPLOYMENT = "AWS::ApiGateway::Deployment";
@@ -578,14 +581,26 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // policy decides who may call it, so the old one must not keep letting its callers in. A policy
         // nobody declared, set on the API outside the stack, stays.
         boolean dropsPolicy = existing != null && policy == null && ctx.previouslyDeclared("Policy");
-        requirePolicyAccess(existing, ctx, props, name, policy, dropsPolicy, openApiDocument);
         // Mode and FailOnWarnings only govern how the Body is imported; overwrite is what a stack has always done.
         String mode = Objects.requireNonNullElse(ctx.resolveOptionalWritten(props, "Mode"), "overwrite");
         Boolean failOnWarnings = ctx.resolveOptionalBoolean(props, "FailOnWarnings");
         ObjectNode definition = openApiDocument instanceof ObjectNode document
                 ? document.deepCopy().put("mode", mode).without("restApiId") : null;
-        ctx.requireImport(r, existing == null ? List.of(IMPORT, REIMPORT) : List.of(REIMPORT), definition,
-                existing == null ? Map.of() : Map.of("restApiId", existing.getId()));
+        boolean anotherDocument = ctx.requireImport(r, existing == null ? List.of(IMPORT, REIMPORT) : List.of(REIMPORT),
+                definition, existing == null ? Map.of() : Map.of("restApiId", existing.getId()));
+        // What the update leaves as it was is not written, as it may have been changed outside the stack since. The
+        // object of a BodyS3Location can be another one at the same place.
+        boolean writesDocument = openApiDocument != null
+                && (existing == null || anotherDocument || !ctx.leaves(REST_API, props, DOCUMENT_PROPERTIES));
+        boolean writesPolicy = policy != null
+                && (existing == null || writesDocument || !ctx.leaves(REST_API, props, "Policy"));
+        // A document that stays as it is gives the API its policy once the template declares no other.
+        String policyAfterDrop = writesDocument ? "" : Objects.requireNonNullElse(documentPolicy(openApiDocument), "");
+        if (access.enforces()) {
+            String written = dropsPolicy ? policyAfterDrop : writesPolicy ? policy : null;
+            requirePolicyAccess(existing, ctx, props, name, written, policy != null,
+                    writesDocument ? openApiDocument : null);
+        }
         // The declared Name and Description; null clears an undeclared Description.
         List<Map<String, String>> nameAndDescription = List.of(
                 replacePatchOp("/name", name), replacePatchOp("/description", description));
@@ -625,6 +640,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             settings.add(replacePatchOp("/endpointAccessMode", endpointAccessMode));
         }
 
+        boolean tagsAlone = existing != null && ctx.changesTagsAlone(r);
         RestApi api;
         Map<String, String> currentTags = existing == null ? Map.of() : new HashMap<>(existing.getTags());
         if (existing != null) {
@@ -639,7 +655,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                         endpointTypes.isEmpty() ? null : endpointTypes.getFirst(),
                         vpcEndpointIds));
             }
-            api = apiGatewayService.updateRestApi(region, existing.getId(), operations);
+            api = tagsAlone ? existing : apiGatewayService.updateRestApi(region, existing.getId(), operations);
         } else {
             Map<String, Object> req = new HashMap<>();
             req.put("name", name);
@@ -700,15 +716,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     // Not the first of getResources, which is the root only on a freshly created API.
                     r.getAttributes().put("RootResourceId",
                             apiGatewayService.findRootResourceId(region, api.getId()).orElseThrow());
-                    if (!created) {
+                    if (!created && !ctx.leavesTags(r)) {
                         reconcileTags(region, api.getId(), currentTags, tags);
                     }
                     if (dropsPolicy) {
                         // Before the document, so a policy the document carries is the one that stays.
-                        apiGatewayService.updateRestApi(region, api.getId(), List.of(replacePatchOp("/policy", "")));
+                        apiGatewayService.updateRestApi(region, api.getId(),
+                                List.of(replacePatchOp("/policy", policyAfterDrop)));
                         markPolicyApplied(r);
                     }
-                    if (openApiDocument != null) {
+                    if (writesDocument) {
                         apiGatewayService.putRestApi(region, api.getId(), mode,
                                 openApiDocument.toString(), Boolean.TRUE.equals(failOnWarnings));
                         markDocumentApplied(r);
@@ -727,7 +744,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                         }
                         apiGatewayService.updateRestApi(region, api.getId(), declared);
                     }
-                    if (policy != null) {
+                    if (writesPolicy) {
                         apiGatewayService.updateRestApi(region, api.getId(), List.of(replacePatchOp("/policy", policy)));
                         markPolicyApplied(r);
                     }
@@ -742,41 +759,38 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * {@code /policy}, and an ImportRestApi or PutRestApi whose OpenAPI document holds
      * {@code x-amazon-apigateway-policy}. It is decided for the stack's service role or the caller of the operation
      * ({@link CfnResourceAccess}), before anything changes. An update asks for it when it adds, changes or drops the
-     * Policy or changes the Body or BodyS3Location, and also when the policy it ends with is not the one the API has:
-     * the update writes the declared Policy and applies the OpenAPI document again whatever changed, so a Ref that
-     * resolves to another value, a document in S3 with new content, or a policy changed on the API since all give it
-     * another policy. The policy it ends with is the declared Policy, else the one of the document. A document that
-     * changed is asked for even when a Policy is declared, as its policy is on the API until that one is written. The
-     * writes that undo a failed update put back the policy the API had, which the update changed only after this check.
+     * Policy or changes the Body or BodyS3Location, and also when what it writes gives the API another policy than it
+     * has: a Ref that resolves to another value, or a document in S3 with new content. The policy it ends with is the
+     * declared Policy, else the one of the document. A document that changed is asked for even when a Policy is
+     * declared, as its policy is on the API until that one is written. The writes that undo a failed update put back
+     * the policy the API had, which the update changed only after this check.
      *
+     * @param policy          the policy that is written by itself, empty for none, or null where that is not written
+     * @param openApiDocument the document that is imported, or null where none is
      * @throws AwsException {@code AccessDenied} when the policy may not be given
      */
     private void requirePolicyAccess(RestApi existing, ProvisionContext ctx, JsonNode props, String name,
-                                     String policy, boolean dropsPolicy, JsonNode openApiDocument) {
-        if (!access.enforces()) {
-            return;
-        }
+                                     String policy, boolean declared, JsonNode openApiDocument) {
         PropertyChanges changes = ctx.changes(REST_API, props);
         boolean created = existing == null;
         String region = ctx.region();
         String stored = created ? null : existing.getPolicy();
-        if (policy != null ? created || changed(changes, "Policy") || !samePolicy(stored, policy) : dropsPolicy) {
+        if (policy != null && (created || !declared || changed(changes, "Policy") || !samePolicy(stored, policy))) {
             if (created) {
                 access.requireAction(UPDATE_POLICY_ACTION, "apigateway:CreateRestApi",
                         objectMapper.createObjectNode().put("name", name).put("policy", policy), region);
             } else {
                 ObjectNode request = objectMapper.createObjectNode().put("restApiId", existing.getId());
                 request.putArray("patchOperations").addObject().put("op", "replace").put("path", "/policy")
-                        .put("value", policy == null ? "" : policy);
+                        .put("value", policy);
                 access.requireAction(UPDATE_POLICY_ACTION, "apigateway:UpdateRestApi", request, region);
             }
         }
         // The policy of a document is on the API until a declared Policy is written after it, so a document that
         // changed is asked for whatever is declared; one that did not is asked for only when it is what the API ends with.
-        String documentPolicy = openApiDocument == null || !openApiDocument.hasNonNull(POLICY_EXTENSION) ? null
-                : policyText(openApiDocument.get(POLICY_EXTENSION));
+        String documentPolicy = documentPolicy(openApiDocument);
         if (documentPolicy == null || !(created || changed(changes, "Body") || changed(changes, "BodyS3Location")
-                || policy == null && !samePolicy(stored, documentPolicy))) {
+                || !declared && !samePolicy(stored, documentPolicy))) {
             return;
         }
         ObjectNode imported = objectMapper.createObjectNode();
@@ -786,6 +800,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         imported.set(POLICY_EXTENSION, openApiDocument.get(POLICY_EXTENSION));
         access.requireAction(UPDATE_POLICY_ACTION, created ? "apigateway:ImportRestApi" : "apigateway:PutRestApi",
                 imported, region);
+    }
+
+    private static String documentPolicy(JsonNode openApiDocument) {
+        return openApiDocument == null || !openApiDocument.hasNonNull(POLICY_EXTENSION) ? null
+                : policyText(openApiDocument.get(POLICY_EXTENSION));
     }
 
     /** The text of a policy a document holds, as an object or as its string form. */
@@ -1854,9 +1873,13 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // fields a setting names.
         methodSettingEntries(ctx.priorProperties(), ctx.priorEngine()).keySet()
                 .forEach(key -> methods.putIfAbsent(key, null));
-        apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
+        if (!ctx.changesTagsAlone(r)) {
+            apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
+        }
         r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
-        reconcileStageTags(ctx.region(), apiId, stageName, currentTags, tags);
+        if (!ctx.leavesTags(r)) {
+            reconcileStageTags(ctx.region(), apiId, stageName, currentTags, tags);
+        }
     }
 
     private static <V> void putIfPresent(Map<String, ? super V> target, String key, V value) {

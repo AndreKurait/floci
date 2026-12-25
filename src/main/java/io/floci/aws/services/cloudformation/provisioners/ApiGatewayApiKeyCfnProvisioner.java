@@ -141,8 +141,11 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
         if (stageKeys != null) {
             patches.addAll(stagePatchesTo(existing.getStageKeys(), stageNames(stageKeys)));
         }
+        if (ctx.changesTagsAlone(r)) {
+            patches.clear();
+        }
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
-        boolean tagsChanged = !desiredTags.equals(existing.getTags());
+        boolean tagsChanged = !ctx.leavesTags(r) && !desiredTags.equals(existing.getTags());
         if (!patches.isEmpty() || tagsChanged) {
             snapshotBeforeUpdate(r, existing, ctx.region());
         }

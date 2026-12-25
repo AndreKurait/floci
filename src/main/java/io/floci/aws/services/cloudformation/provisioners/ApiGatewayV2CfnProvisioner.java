@@ -59,6 +59,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2CfnProvisioner.class);
 
     private static final String API = "AWS::ApiGatewayV2::Api";
+    /** The properties that ReimportApi writes. */
+    private static final String[] DOCUMENT_PROPERTIES = {"BasePath", "Body", "BodyS3Location", "FailOnWarnings"};
     private static final String AUTHORIZER = "AWS::ApiGatewayV2::Authorizer";
     private static final String ROUTE = "AWS::ApiGatewayV2::Route";
     /** What a route is made with whose template has no AuthorizationType. */
@@ -427,11 +429,21 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         // every child it still has, or left marked for the stack's rollback when that delete fails.
         if (ctx.isUpdate()) {
             String apiId = ctx.priorPhysicalId();
-            requireImport(r, body, req, apiId, ctx);
+            boolean anotherDocument = requireImport(r, body, req, apiId, ctx);
             rememberApi(r, region, apiId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackApiUpdate(r), () -> {
+                // What the update leaves as it was is not written: it may have been changed outside the stack since.
+                if (ctx.changesTagsAlone(r)) {
+                    req.keySet().retainAll(Set.of("tags"));
+                }
+                if (ctx.leavesTags(r)) {
+                    req.remove("tags");
+                }
                 setApiAttributes(r, apiGatewayV2Service.updateApi(region, apiId, req), ctx);
-                rememberBody(r, reconcileBodyRoutes(r, region, apiId, body, routePrefix));
+                // The object of a BodyS3Location can be another one at the same place.
+                if (body != null && anotherDocument || !ctx.leaves(API, props, DOCUMENT_PROPERTIES)) {
+                    rememberBody(r, reconcileBodyRoutes(r, region, apiId, body, routePrefix));
+                }
             });
             return;
         }
@@ -450,8 +462,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * null, needs by what it makes. A template that disables the default endpoint beside a definition that says nothing
      * of it is taken to have it do so: AWS does not say what the stack's request holds then. The rollback of an update
      * that imports another definition is asked for with what it puts back.
+     *
+     * @return as {@link ProvisionContext#requireImport}
      */
-    private void requireImport(StackResource resource, JsonNode body, Map<String, Object> request, String apiId,
+    private boolean requireImport(StackResource resource, JsonNode body, Map<String, Object> request, String apiId,
                                ProvisionContext ctx) {
         ObjectNode imported = null;
         if (body instanceof ObjectNode document) {
@@ -471,6 +485,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             ctx.undoneBy(resource, CfnHandlerAccess.request(REIMPORT.action(), REIMPORT.operation(), former),
                     objectMapper.createObjectNode().put("ApiId", apiId));
         }
+        return another;
     }
 
     /**
@@ -1785,11 +1800,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             boolean reconcilesTags = !tags.isEmpty() || ctx.changes(STAGE, props).dropped().contains("Tags");
             rememberStage(r, region, apiId, stage);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackStageUpdate(r), () -> {
-                if (reconcilesTags) {
+                if (reconcilesTags && !ctx.leavesTags(r)) {
                     reconcileTags(ApiGatewayResourceType.API.resource(apiId)
                             + ApiGatewayResourceType.STAGE.resource(stage), region, tags);
                 }
-                apiGatewayV2Service.updateStage(region, apiId, stage, req);
+                if (!ctx.changesTagsAlone(r)) {
+                    apiGatewayV2Service.updateStage(region, apiId, stage, req);
+                }
             });
         }
         r.getAttributes().put("ApiId", apiId);
@@ -1984,8 +2001,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             // Tags go first: the service refuses a reserved tag key, and refusing it before the
             // rename leaves the name as the stack last committed it.
             try {
-                reconcileTags(ApiGatewayResourceType.VPC_LINK.resource(vpcLinkId), region, tags);
-                apiGatewayV2Service.updateVpcLink(region, vpcLinkId, Map.of("name", name));
+                if (!ctx.leavesTags(r)) {
+                    reconcileTags(ApiGatewayResourceType.VPC_LINK.resource(vpcLinkId), region, tags);
+                }
+                if (!ctx.changesTagsAlone(r)) {
+                    apiGatewayV2Service.updateVpcLink(region, vpcLinkId, Map.of("name", name));
+                }
             } catch (RuntimeException failure) {
                 // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
                 try {
