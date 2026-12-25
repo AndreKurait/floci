@@ -275,6 +275,32 @@ public record DbInstanceSettings(Boolean storageEncrypted,
         return storageType == null && iops != null && iops != 0 ? withStorageType("io1") : this;
     }
 
+    /**
+     * The same settings with the storage of a restore or a read replica: what its request asks for, and its source's for
+     * the rest. As the API reference has it, Iops without a type is io1's, a restore given an Iops of 0 has no provisioned
+     * IOPS, and one given none takes its source's, here where the type carries them as the source's does.
+     */
+    public DbInstanceSettings withCopiedStorage(RequestedStorage asked, String sourceType, Integer sourceIops,
+                                                Integer sourceThroughput) {
+        boolean noIops = asked.iops() != null && asked.iops() == 0;
+        String type = asked.storageType();
+        if (type == null) {
+            type = asked.iops() != null && !noIops ? "io1"
+                    : noIops && "io".equals(iopsFamily(sourceType)) ? "gp3" : sourceType;
+        }
+        boolean alike = Objects.equals(iopsFamily(type), iopsFamily(sourceType));
+        Integer copiedIops = noIops ? null : asked.iops() != null ? asked.iops() : alike ? sourceIops : null;
+        Integer copiedThroughput = asked.storageThroughput() != null ? asked.storageThroughput()
+                : alike ? sourceThroughput : null;
+        return new DbInstanceSettings(storageEncrypted, kmsKeyId, backupRetentionPeriod,
+                preferredBackupWindow, preferredMaintenanceWindow, copyTagsToSnapshot,
+                monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
+                performanceInsightsRetentionPeriod, engineLifecycleSupport,
+                enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, type,
+                caCertificateIdentifier, licenseModel, copiedIops, copiedThroughput, performanceInsightsKmsKeyId,
+                databaseInsightsMode);
+    }
+
     public void validateStorageType() {
         if (storageType != null && !Set.of("gp2", "gp3", "io1", "io2").contains(storageType)) {
             throw new AwsException("StorageTypeNotSupported",

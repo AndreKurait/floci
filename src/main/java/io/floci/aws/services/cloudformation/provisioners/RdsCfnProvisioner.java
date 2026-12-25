@@ -27,6 +27,7 @@ import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.LogExportChanges;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
+import io.floci.aws.services.rds.model.RequestedStorage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -1280,18 +1281,25 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Integer port = parseOptionalIntProp(props, "Port", engine);
         Boolean iamAuthentication = parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
         List<String> groups = vpcSecurityGroups.isEmpty() ? null : vpcSecurityGroups;
+        Integer allocatedStorage = parseOptionalIntProp(props, "AllocatedStorage", engine);
+        Boolean publiclyAccessible = parseOptionalStrictBoolProp(props, "PubliclyAccessible", engine);
+        // A copy may be smaller than its source, where a change of it may not.
+        RequestedStorage storage = new RequestedStorage(allocatedStorage, settings.storageType(), settings.iops(),
+                settings.storageThroughput());
 
         boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
                 || sourceResourceId != null;
         if (pointInTime) {
             rdsService.restoreDbInstanceToPointInTime(new PointInTimeRestoreRequest(id, source, sourceResourceId,
                     sourceBackups, restoreTime, latestTime, instanceClass, port, availabilityZone, multiAz, null,
-                    blankToNull(resolveOptional(props, "DBName", engine)), null, null, null, subnetGroup, groups, null,
-                    iamAuthentication, null, null, null, tags), region);
+                    blankToNull(resolveOptional(props, "DBName", engine)), null, null, publiclyAccessible, subnetGroup,
+                    groups, null, iamAuthentication, null, null, null, tags, storage.storageType(), null,
+                    allocatedStorage, storage.iops(), storage.storageThroughput()), region);
         } else if (source != null) {
             rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
-                    multiAz, null, null, null, null, subnetGroup, groups, null, iamAuthentication, null,
-                    resolveOptional(props, "ReplicaMode", engine), tags, null, null, port), region);
+                    multiAz, null, null, null, publiclyAccessible, subnetGroup, groups, null, iamAuthentication,
+                    allocatedStorage, resolveOptional(props, "ReplicaMode", engine), tags, storage.storageType(), null,
+                    port, storage.iops(), storage.storageThroughput()), region);
         } else {
             String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
             String clusterSnapshot = blankToNull(resolveOptional(props, "DBClusterSnapshotIdentifier", engine));
@@ -1301,11 +1309,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (clusterSnapshot != null) {
                 rdsService.restoreDbInstanceFromDbClusterSnapshot(id, clusterSnapshot, instanceClass, availabilityZone,
                         Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
-                        iamAuthentication, null, null);
+                        iamAuthentication, storage, null, publiclyAccessible);
             } else {
                 rdsService.restoreDbInstanceFromDbSnapshot(id, snapshot, instanceClass, availabilityZone,
                         Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
-                        iamAuthentication, null, null);
+                        iamAuthentication, storage, null, publiclyAccessible);
             }
         }
         // A replica has the windows of its source. A restored instance has the default ones, so where the template gives
@@ -1323,8 +1331,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             region, true),
                     null, null, null, blankToNull(resolveOptional(props, "OptionGroupName", engine)), region,
                     parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine), settings,
-                    parseOptionalStrictBoolProp(props, "PubliclyAccessible", engine),
-                    new DbInstanceScalingChanges(null, parseOptionalIntProp(props, "AllocatedStorage", engine),
+                    publiclyAccessible,
+                    new DbInstanceScalingChanges(null, allocatedStorage,
                             blankToNull(resolveOptional(props, "EngineVersion", engine)),
                             parseOptionalStrictBoolProp(props, "AllowMajorVersionUpgrade", engine)),
                     parseOptionalStrictBoolProp(props, "DeletionProtection", engine),

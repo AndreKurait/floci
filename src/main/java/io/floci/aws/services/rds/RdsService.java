@@ -70,6 +70,7 @@ import io.floci.aws.services.rds.model.OptionGroupOption;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.RdsEvent;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
+import io.floci.aws.services.rds.model.RequestedStorage;
 import io.floci.aws.services.rds.proxy.RdsAuthProxy;
 import io.floci.aws.services.rds.proxy.RdsProxyBinding;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
@@ -1786,6 +1787,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 instance.getCreatedAt(), instance.getEndpoint() != null ? instance.getEndpoint().port() : instance.getProxyPort(),
                 instance.isIamDatabaseAuthenticationEnabled(), instance.getDbiResourceId(), instance.getDbInstanceClass());
         snapshot.setStorageType(instance.getStorageType());
+        snapshot.setIops(instance.getIops());
+        snapshot.setStorageThroughput(instance.getStorageThroughput());
         snapshot.setDbName(instance.getDbName());
         snapshot.setSnapshotType("manual");
         snapshot.setOptionGroupName(instance.getOptionGroupName());
@@ -1939,6 +1942,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         copy.setEngineVersion(source.getEngineVersion());
         copy.setAllocatedStorage(source.getAllocatedStorage());
         copy.setStorageType(source.getStorageType());
+        copy.setIops(source.getIops());
+        copy.setStorageThroughput(source.getStorageThroughput());
         copy.setStatus(source.getStatus());
         copy.setMasterUsername(source.getMasterUsername());
         copy.setMasterPassword(source.getMasterPassword());
@@ -2062,15 +2067,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                        Integer requestedPort, Boolean iamEnabled, String storageType) {
         return restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass, availabilityZone,
                 multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region, requestedPort, iamEnabled,
-                storageType, null);
+                RequestedStorage.ofType(storageType), null, null);
     }
 
     public DbInstance restoreDbInstanceFromDbSnapshot(String instanceId, String snapshotId, String dbInstanceClass,
                                                        String availabilityZone, boolean multiAz, String dbSubnetGroupName,
                                                        List<String> vpcSecurityGroupIds,
                                                        Map<String, String> tags, String region,
-                                                       Integer requestedPort, Boolean iamEnabled, String storageType,
-                                                       String caCertificateIdentifier) {
+                                                       Integer requestedPort, Boolean iamEnabled,
+                                                       RequestedStorage storage, String caCertificateIdentifier,
+                                                       Boolean publiclyAccessible) {
         String effectiveRegion = effectiveRegion(region);
         DbSnapshot snapshot = Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, snapshotId))
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot " + snapshotId + " not found.", 404));
@@ -2078,8 +2084,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String sqlDump = snapshotData.get(dbResourceKey(effectiveRegion, snapshotId))
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot data for " + snapshotId + " not found.", 404));
         return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
-                dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storageType,
-                caCertificateIdentifier);
+                dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storage,
+                caCertificateIdentifier, publiclyAccessible);
     }
 
     /**
@@ -2092,7 +2098,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                               List<String> vpcSecurityGroupIds,
                                                               Map<String, String> tags, String region,
                                                               Integer requestedPort, Boolean iamEnabled,
-                                                              String storageType, String caCertificateIdentifier) {
+                                                              RequestedStorage storage,
+                                                              String caCertificateIdentifier,
+                                                              Boolean publiclyAccessible) {
         String effectiveRegion = effectiveRegion(region);
         DbClusterSnapshot source = requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion);
         String snapshotId = source.getDbClusterSnapshotIdentifier();
@@ -2113,8 +2121,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setKmsKeyId(source.getKmsKeyId());
         snapshot.setPort(source.getPort());
         return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
-                dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storageType,
-                caCertificateIdentifier);
+                dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storage,
+                caCertificateIdentifier, publiclyAccessible);
     }
 
     /**
@@ -2190,7 +2198,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                           String dbInstanceClass, String availabilityZone, boolean multiAz,
                                           String dbSubnetGroupName, List<String> vpcSecurityGroupIds,
                                           Map<String, String> tags, String effectiveRegion, Integer requestedPort,
-                                          Boolean iamEnabled, String storageType, String caCertificateIdentifier) {
+                                          Boolean iamEnabled, RequestedStorage storage,
+                                          String caCertificateIdentifier, Boolean publiclyAccessible) {
         String targetClass = (dbInstanceClass != null && !dbInstanceClass.isBlank()) ? dbInstanceClass : snapshot.getDbInstanceClass();
         if (targetClass == null || targetClass.isBlank()) {
             targetClass = "db.t3.micro";
@@ -2198,13 +2207,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Use the parameters from the snapshot
         DbInstanceSettings restoreSettings = new DbInstanceSettings(
                 snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), null, null, null, null)
-                .withStorageType(storageType != null ? storageType : snapshot.getStorageType())
+                .withCopiedStorage(storage, snapshot.getStorageType(), snapshot.getIops(), snapshot.getStorageThroughput())
                 .withCaCertificateIdentifier(caCertificateIdentifier);
         DbInstance instance = createDbInstance(instanceId, snapshot.getEngine().name().toLowerCase(), snapshot.getEngineVersion(),
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
-                snapshot.getDbName(), targetClass, snapshot.getAllocatedStorage(), Boolean.TRUE.equals(iamEnabled),
+                snapshot.getDbName(), targetClass, storage.allocatedStorageOr(snapshot.getAllocatedStorage()),
+                Boolean.TRUE.equals(iamEnabled),
                 null, dbSubnetGroupName, null, availabilityZone, multiAz, false, null, tags, vpcSecurityGroupIds,
-                null, effectiveRegion, true, restoreSettings, null, portFromSource(requestedPort, snapshot.getPort()));
+                null, effectiveRegion, true, restoreSettings, publiclyAccessible,
+                portFromSource(requestedPort, snapshot.getPort()));
 
         if (!config.services().rds().mock()) {
             try {
@@ -2306,13 +2317,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 source.isStorageEncrypted() ? Boolean.TRUE : null,
                 source.isStorageEncrypted() ? source.getKmsKeyId() : null,
                 request.backupRetentionPeriod(), request.preferredBackupWindow(), null,
-                request.copyTagsToSnapshot()).withStorageType(
-                        request.storageType() != null ? request.storageType() : source.getStorageType())
+                request.copyTagsToSnapshot())
+                .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
+                        source.getStorageThroughput())
                 .withCaCertificateIdentifier(request.caCertificateIdentifier());
         DbInstance instance = createDbInstance(targetId, engineParam, source.getEngineVersion(),
                 source.getMasterUsername(), source.getMasterPassword(), dbName,
                 firstNonBlank(request.dbInstanceClass(), source.getDbInstanceClass()),
-                source.getAllocatedStorage(),
+                request.storage().allocatedStorageOr(source.getAllocatedStorage()),
                 Boolean.TRUE.equals(request.iamDatabaseAuthenticationEnabled()),
                 request.dbParameterGroupName(), request.dbSubnetGroupName(), null,
                 request.availabilityZone(), Boolean.TRUE.equals(request.multiAz()), false, null,
@@ -2964,8 +2976,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String engineParam = source.getEngineIdentifier() != null
                 ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase();
         String dbInstanceClass = firstNonBlank(request.dbInstanceClass(), source.getDbInstanceClass());
-        int allocatedStorage = request.allocatedStorage() != null
-                ? request.allocatedStorage() : source.getAllocatedStorage();
+        int allocatedStorage = request.storage().allocatedStorageOr(source.getAllocatedStorage());
         boolean iamEnabled = Boolean.TRUE.equals(request.iamDatabaseAuthenticationEnabled());
         boolean copyTagsToSnapshot = Boolean.TRUE.equals(request.copyTagsToSnapshot());
         String parameterGroupName = firstNonBlank(
@@ -2989,8 +3000,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 source.isStorageEncrypted() ? Boolean.TRUE : null,
                 source.isStorageEncrypted() && sameRegion ? source.getKmsKeyId() : null,
                 0, source.getPreferredBackupWindow(), source.getPreferredMaintenanceWindow(),
-                copyTagsToSnapshot).withStorageType(
-                        request.storageType() != null ? request.storageType() : source.getStorageType())
+                copyTagsToSnapshot)
+                .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
+                        source.getStorageThroughput())
                 .withCaCertificateIdentifier(request.caCertificateIdentifier());
         Map<String, String> tags = request.tags() != null ? request.tags() : Map.of();
 

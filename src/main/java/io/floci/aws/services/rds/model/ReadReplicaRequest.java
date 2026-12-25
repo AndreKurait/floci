@@ -29,7 +29,39 @@ public record ReadReplicaRequest(String dbInstanceIdentifier,
                                  Map<String, String> tags,
                                  String storageType,
                                  String caCertificateIdentifier,
-                                 Integer port) {
+                                 Integer port,
+                                 Integer iops,
+                                 Integer storageThroughput) {
+
+    /** The storage the request asks for. */
+    public RequestedStorage storage() {
+        return new RequestedStorage(allocatedStorage, storageType, iops, storageThroughput);
+    }
+
+    public ReadReplicaRequest(String dbInstanceIdentifier,
+            String sourceDbInstanceIdentifier,
+            String dbInstanceClass,
+            String availabilityZone,
+            Boolean multiAz,
+            Boolean autoMinorVersionUpgrade,
+            String optionGroupName,
+            String dbParameterGroupName,
+            Boolean publiclyAccessible,
+            String dbSubnetGroupName,
+            List<String> vpcSecurityGroupIds,
+            Boolean copyTagsToSnapshot,
+            Boolean iamDatabaseAuthenticationEnabled,
+            Integer allocatedStorage,
+            String replicaMode,
+            Map<String, String> tags,
+            String storageType,
+            String caCertificateIdentifier,
+            Integer port) {
+        this(dbInstanceIdentifier, sourceDbInstanceIdentifier, dbInstanceClass, availabilityZone, multiAz,
+                autoMinorVersionUpgrade, optionGroupName, dbParameterGroupName, publiclyAccessible,
+                dbSubnetGroupName, vpcSecurityGroupIds, copyTagsToSnapshot, iamDatabaseAuthenticationEnabled,
+                allocatedStorage, replicaMode, tags, storageType, caCertificateIdentifier, port, null, null);
+    }
 
     public ReadReplicaRequest(String dbInstanceIdentifier,
             String sourceDbInstanceIdentifier,

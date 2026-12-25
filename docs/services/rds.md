@@ -878,10 +878,19 @@ that omits the member leaves it unchanged; a request naming another type is
 refused with `StorageTypeNotSupported` before the instance is created or changed. Describe and
 modification responses report the stored value, and valid-modification discovery lists these four
 supported types. Aurora and cluster-member instance overrides remain ignored because their
-storage belongs to the cluster. Explicit type overrides also work on snapshot restores, point-in-time copies
-and read replicas. Snapshots and their copies retain the type; Floci carries it into snapshot
-restores, point-in-time copies and read replicas. It also survives persistent, hybrid and WAL storage
+storage belongs to the cluster. Snapshots and their copies retain the type, with the `Iops` and the
+`StorageThroughput` of their instance. It also survives persistent, hybrid and WAL storage
 reloads. Legacy records without the member retain the existing `gp2` fallback.
+
+`RestoreDBInstanceFromDBSnapshot`, `RestoreDBInstanceToPointInTime` and `CreateDBInstanceReadReplica` make an
+instance with the `AllocatedStorage`, `StorageType`, `Iops` and `StorageThroughput` they are given, and so does a stack's
+DB instance that names such a source. A member left out is the source's, its `Iops` and throughput where the resulting
+type carries them as the source's does. As the
+[API reference](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBInstanceFromDBSnapshot.html)
+has it, `Iops` without a type makes io1, and an `Iops` of 0 storage without provisioned IOPS. AWS says to allocate enough
+storage for the restore to succeed and not how it answers a request that does not; Floci makes the instance with
+the size asked for, a smaller one than the source's included. The snapshot of a cluster has no storage type or IOPS to
+give. The `DBName` of a `RestoreDBInstanceFromDBSnapshot` is not used: AWS takes it for Oracle and SQL Server only.
 
 Storage type changes apply immediately to control-plane metadata; the backing container volume's
 performance is unchanged. `Iops` and `StorageThroughput` are stored from Create and
@@ -892,7 +901,7 @@ every other type reports `StorageThroughput` as `0`; a gp3 instance that named n
 refused with `InvalidParameterCombination`; a create that names `Iops` and no type defaults to io1.
 Omitted create requests retain Floci's existing `gp2` default, which differs from the current
 [AWS create default](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_CreateDBInstance.html).
-Floci's snapshot and point-in-time copies inherit the source type when the request omits it, rather
+Floci's snapshot and point-in-time copies inherit the source type when the request omits it and `Iops`, rather
 than applying the [AWS restore default](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBInstanceFromDBSnapshot.html).
 Floci does not enforce every engine-specific storage allocation, IOPS range or ratio, or regional
 storage-type availability. Magnetic `standard` storage is refused.
@@ -1358,8 +1367,8 @@ An instance source is named by `SourceDBInstanceIdentifier`, `SourceDbiResourceI
 `SourceDBInstanceAutomatedBackupsArn`, a cluster source by `SourceDBClusterIdentifier` (identifier
 or ARN) or `SourceDbClusterResourceId`. A resource ID or backups ARN can also name a deleted source
 through the automated backup it kept; see [Automated backups](#automated-backups). A restored instance takes the source's engine, version,
-credentials, database name, storage and encryption, and its instance class unless the request names
-one; everything else is the request's or the default a new instance gets. A restored cluster takes
+credentials and encryption, and its database name, [storage](#modifying-a-db-instance) and instance class unless the
+request names them; everything else is the request's or the default a new instance gets. A restored cluster takes
 the source's engine, version, credentials, database name and encryption, and has no instances until
 they are added with `CreateDBInstance`, as on AWS.
 

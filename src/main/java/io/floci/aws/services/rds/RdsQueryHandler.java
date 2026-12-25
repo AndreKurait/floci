@@ -54,6 +54,7 @@ import io.floci.aws.services.rds.model.OptionGroupOption;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.RdsEvent;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
+import io.floci.aws.services.rds.model.RequestedStorage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -1423,7 +1424,8 @@ public class RdsQueryHandler {
                     optionalInt(params.getFirst("AllocatedStorage")),
                     params.getFirst("ReplicaMode"),
                     parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
-                    parseIntegerParam(params, "Port"));
+                    parseIntegerParam(params, "Port"), parseIntegerParam(params, "Iops"),
+                    parseIntegerParam(params, "StorageThroughput"));
             DbInstance replica = service.createDbInstanceReadReplica(request, region);
             return Response.ok(AwsQueryResponse.envelope(
                     "CreateDBInstanceReadReplica", AwsNamespaces.RDS, dbInstanceXml(replica))).build();
@@ -2380,16 +2382,19 @@ public class RdsQueryHandler {
             RdsService.requireOneSnapshot(snapshotId, clusterSnapshotId);
             Integer requestedPort = parseIntegerParam(params, "Port");
             Boolean iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
-            String storageType = params.getFirst("StorageType");
+            RequestedStorage storage = new RequestedStorage(parseIntegerParam(params, "AllocatedStorage"),
+                    params.getFirst("StorageType"), parseIntegerParam(params, "Iops"),
+                    parseIntegerParam(params, "StorageThroughput"));
+            Boolean publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
             String caCertificate = params.getFirst("CACertificateIdentifier");
             service.requireSnapshotEngine(params.getFirst("Engine"), snapshotId, clusterSnapshotId, region);
             DbInstance instance = ofCluster
                     ? service.restoreDbInstanceFromDbClusterSnapshot(instanceId, clusterSnapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storageType, caCertificate)
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible)
                     : service.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storageType, caCertificate);
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible);
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBInstanceFromDBSnapshot", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -3304,7 +3309,9 @@ public class RdsQueryHandler {
                     parseIntegerParam(params, "BackupRetentionPeriod"),
                     params.getFirst("PreferredBackupWindow"),
                     parseOptionalBoolean(params, "DeletionProtection"),
-                    parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"));
+                    parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
+                    parseIntegerParam(params, "AllocatedStorage"), parseIntegerParam(params, "Iops"),
+                    parseIntegerParam(params, "StorageThroughput"));
             DbInstance instance = service.restoreDbInstanceToPointInTime(request, region);
             return Response.ok(AwsQueryResponse.envelope(
                     "RestoreDBInstanceToPointInTime", AwsNamespaces.RDS, dbInstanceXml(instance))).build();
@@ -3585,6 +3592,11 @@ public class RdsQueryHandler {
                 .elem("MasterUsername", s.getMasterUsername())
                 .elem("SnapshotType", s.getSnapshotType() != null
                         && !s.getSnapshotType().isBlank() ? s.getSnapshotType() : "manual");
+        xml.elem("Iops", iops(s.getStorageType(), s.getIops(), engineStr, s.getAllocatedStorage()));
+        if ("gp3".equals(s.getStorageType())) {
+            xml.elem("StorageThroughput", storageThroughput(s.getStorageType(), s.getStorageThroughput(), engineStr,
+                    s.getAllocatedStorage()));
+        }
         if (s.getSourceDbSnapshotIdentifier() != null
                 && !s.getSourceDbSnapshotIdentifier().isBlank()) {
             xml.elem("SourceDBSnapshotIdentifier", s.getSourceDbSnapshotIdentifier());
@@ -3705,7 +3717,8 @@ public class RdsQueryHandler {
            .elem("AutoMinorVersionUpgrade", i.isAutoMinorVersionUpgrade())
            .elem("StorageType", i.getStorageType())
            .elem("Iops", iops(i))
-           .elem("StorageThroughput", storageThroughput(i))
+           .elem("StorageThroughput", storageThroughput(i.getStorageType(), i.getStorageThroughput(),
+                   instanceEngine(i), i.getAllocatedStorage()))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
            .elem("NetworkType", i.getNetworkType())
            .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : defaultZoneOf(i.getDbInstanceArn()));
@@ -3812,26 +3825,30 @@ public class RdsQueryHandler {
 
     /** Iops as Describe reports it: on io1, io2 and gp3, the stored value, else the gp3 baseline. */
     static String iops(DbInstance i) {
-        String type = i.getStorageType();
+        return iops(i.getStorageType(), i.getIops(), instanceEngine(i), i.getAllocatedStorage());
+    }
+
+    /** As {@link #iops(DbInstance)}, of an instance or of its snapshot. */
+    static String iops(String type, Integer stored, String engine, int allocatedStorage) {
         boolean gp3 = "gp3".equals(type);
         if (!gp3 && !"io1".equals(type) && !"io2".equals(type)) {
             return null;
         }
-        if (i.getIops() != null) {
-            return i.getIops().toString();
+        if (stored != null) {
+            return stored.toString();
         }
-        return gp3 ? (gp3BaselineSteppedUp(i) ? "12000" : "3000") : null;
+        return gp3 ? (gp3BaselineSteppedUp(engine, allocatedStorage) ? "12000" : "3000") : null;
     }
 
     /** StorageThroughput as Describe reports it: on gp3 the stored value, else the baseline; 0 on any other type. */
-    private static String storageThroughput(DbInstance i) {
-        if (!"gp3".equals(i.getStorageType())) {
+    private static String storageThroughput(String type, Integer stored, String engine, int allocatedStorage) {
+        if (!"gp3".equals(type)) {
             return "0";
         }
-        if (i.getStorageThroughput() != null) {
-            return i.getStorageThroughput().toString();
+        if (stored != null) {
+            return stored.toString();
         }
-        return gp3BaselineSteppedUp(i) ? "500" : "125";
+        return gp3BaselineSteppedUp(engine, allocatedStorage) ? "500" : "125";
     }
 
     /**
@@ -3839,10 +3856,9 @@ public class RdsQueryHandler {
      * (Db2, MariaDB, MySQL, PostgreSQL) or 200 GiB (Oracle), never on SQL Server.
      * https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html#gp3-storage
      */
-    private static boolean gp3BaselineSteppedUp(DbInstance i) {
-        String engine = instanceEngine(i);
+    private static boolean gp3BaselineSteppedUp(String engine, int allocatedStorage) {
         int threshold = engine.startsWith("sqlserver") ? Integer.MAX_VALUE : engine.startsWith("oracle") ? 200 : 400;
-        return i.getAllocatedStorage() >= threshold;
+        return allocatedStorage >= threshold;
     }
 
     private String vpcSecurityGroupsXml(DbInstance i) {

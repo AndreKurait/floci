@@ -21,6 +21,8 @@ public class DbSnapshot {
     private String engineVersion;
     private int allocatedStorage;
     private String storageType;
+    private Integer iops;
+    private Integer storageThroughput;
     private String status;
     private String masterUsername;
     private String masterPassword;
@@ -91,6 +93,13 @@ public class DbSnapshot {
 
     public String getStorageType() { return storageType != null ? storageType : DbInstance.DEFAULT_STORAGE_TYPE; }
     public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    /** Null where the instance the snapshot is of had none of its own. */
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
+
+    public Integer getStorageThroughput() { return storageThroughput; }
+    public void setStorageThroughput(Integer storageThroughput) { this.storageThroughput = storageThroughput; }
 
     public int getAllocatedStorage() { return allocatedStorage; }
     public void setAllocatedStorage(int allocatedStorage) { this.allocatedStorage = allocatedStorage; }

@@ -33,6 +33,7 @@ import io.floci.aws.services.rds.model.OptionGroupOption;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.RdsEvent;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
+import io.floci.aws.services.rds.model.RequestedStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -59,6 +60,9 @@ import static org.mockito.Mockito.*;
  * Verifies the XML format and Filters parsing in RdsQueryHandler.
  */
 class RdsQueryHandlerTest {
+
+    /** The storage of a restore that names none. */
+    private static final RequestedStorage AS_THE_SOURCES = new RequestedStorage(null, null, null, null);
 
     private RdsService service;
     private RdsExportTaskService exportTaskService;
@@ -368,7 +372,7 @@ class RdsQueryHandlerTest {
                 modified.capture(), any(), any(DbInstanceScalingChanges.class), any(), any()))
                 .thenReturn(makeInstance("mydb"));
         when(service.restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(), any(), any(), any(),
-                any(), any(), any(), any(), eq("rds-ca-ecc384-g1"))).thenReturn(makeInstance("restored"));
+                any(), any(), any(), any(), eq("rds-ca-ecc384-g1"), isNull())).thenReturn(makeInstance("restored"));
         ArgumentCaptor<ReadReplicaRequest> replica = ArgumentCaptor.forClass(ReadReplicaRequest.class);
         when(service.createDbInstanceReadReplica(replica.capture(), any())).thenReturn(makeInstance("replica"));
         ArgumentCaptor<PointInTimeRestoreRequest> pitr = ArgumentCaptor.forClass(PointInTimeRestoreRequest.class);
@@ -3133,7 +3137,7 @@ class RdsQueryHandlerTest {
     })
     void restoreBooleanFlagsRejectMalformedValuesBeforeServiceCalls(String action, String parameter) {
         when(service.restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(),
-                any(), any(), any(), any(), any(), any(), isNull(), isNull())).thenReturn(makeInstance("restored"));
+                any(), any(), any(), any(), any(), any(), any(), isNull(), isNull())).thenReturn(makeInstance("restored"));
         when(service.restoreDbClusterFromSnapshot(any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(makeCluster("restored"));
         when(service.restoreDbClusterToPointInTime(any(), any(), any(), any(), any(), any(),
@@ -3164,10 +3168,12 @@ class RdsQueryHandlerTest {
     void restoreInstanceSnapshotPreservesMultiAzValuesAndDefault(String value) {
         boolean enabled = Boolean.parseBoolean(value);
         when(service.restoreDbInstanceFromDbSnapshot(eq("restored"), eq("source"), isNull(), isNull(),
-                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), isNull(), isNull(), isNull(), isNull()))
+                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), isNull(), isNull(), eq(AS_THE_SOURCES),
+                isNull(), isNull()))
                 .thenReturn(makeInstance("restored"));
         when(service.restoreDbInstanceFromDbSnapshot(eq("restored"), eq("source"), isNull(), isNull(),
-                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), eq(5433), isNull(), isNull(), isNull()))
+                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), eq(5433), isNull(), eq(AS_THE_SOURCES),
+                isNull(), isNull()))
                 .thenReturn(makeInstance("restored"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "restored");
@@ -3178,11 +3184,11 @@ class RdsQueryHandlerTest {
 
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                enabled, null, List.of(), Map.of(), null, null, null, null, null);
+                enabled, null, List.of(), Map.of(), null, null, null, AS_THE_SOURCES, null, null);
         p.putSingle("Port", "5433");
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                enabled, null, List.of(), Map.of(), null, 5433, null, null, null);
+                enabled, null, List.of(), Map.of(), null, 5433, null, AS_THE_SOURCES, null, null);
     }
 
     @ParameterizedTest
@@ -3191,7 +3197,8 @@ class RdsQueryHandlerTest {
     void restoreInstanceSnapshotForwardsIamFlagWithAndWithoutPort(String value) {
         Boolean enabled = value == null ? null : Boolean.parseBoolean(value);
         when(service.restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(),
-                any(), any(), any(), any(), any(), eq(enabled), isNull(), isNull())).thenReturn(makeInstance("restored"));
+                any(), any(), any(), any(), any(), eq(enabled), eq(AS_THE_SOURCES), isNull(), isNull()))
+                .thenReturn(makeInstance("restored"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "restored");
         p.putSingle("DBSnapshotIdentifier", "source");
@@ -3200,11 +3207,11 @@ class RdsQueryHandlerTest {
         }
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                false, null, List.of(), Map.of(), null, null, enabled, null, null);
+                false, null, List.of(), Map.of(), null, null, enabled, AS_THE_SOURCES, null, null);
         p.putSingle("Port", "5433");
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                false, null, List.of(), Map.of(), null, 5433, enabled, null, null);
+                false, null, List.of(), Map.of(), null, 5433, enabled, AS_THE_SOURCES, null, null);
     }
 
     @ParameterizedTest
@@ -3239,7 +3246,7 @@ class RdsQueryHandlerTest {
     @Test
     void restoreDbInstanceFromDbSnapshot_success() {
         DbInstance instance = makeInstance("mydb");
-        when(service.restoreDbInstanceFromDbSnapshot(eq("mydb"), eq("mysnap"), eq("db.t3.large"), eq("us-east-1a"), eq(true), eq("my-subnets"), eq(List.of("sg-123")), eq(Map.of("Env", "Prod")), isNull(), isNull(), isNull(), isNull(), isNull()))
+        when(service.restoreDbInstanceFromDbSnapshot(eq("mydb"), eq("mysnap"), eq("db.t3.large"), eq("us-east-1a"), eq(true), eq("my-subnets"), eq(List.of("sg-123")), eq(Map.of("Env", "Prod")), isNull(), isNull(), isNull(), eq(AS_THE_SOURCES), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -3264,7 +3271,8 @@ class RdsQueryHandlerTest {
     @Test
     void anInstanceIsRestoredFromAClusterSnapshotOrAnInstanceSnapshotAndNotFromBoth() {
         when(service.restoreDbInstanceFromDbClusterSnapshot("mydb", "cluster-snap", "db.t3.large", null, false, null,
-                List.of(), Map.of(), null, 5433, true, "gp3", null)).thenReturn(makeInstance("mydb"));
+                List.of(), Map.of(), null, 5433, true, new RequestedStorage(50, "gp3", 12000, 500), null, true))
+                .thenReturn(makeInstance("mydb"));
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
         p.add("DBClusterSnapshotIdentifier", "cluster-snap");
@@ -3272,6 +3280,10 @@ class RdsQueryHandlerTest {
         p.add("Port", "5433");
         p.add("EnableIAMDatabaseAuthentication", "true");
         p.add("StorageType", "gp3");
+        p.add("AllocatedStorage", "50");
+        p.add("Iops", "12000");
+        p.add("StorageThroughput", "500");
+        p.add("PubliclyAccessible", "true");
 
         Response restored = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
         p.add("DBSnapshotIdentifier", "mysnap");
