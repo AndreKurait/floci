@@ -540,7 +540,8 @@ class HttpApiRequestAuthorizerTest {
      * Measured on AWS (eu-west-1, 2026-10-18): once the API has a CORS configuration, a Lambda
      * authorizer's refusals, 401 without the identity source and 403 when it denies, carry
      * {@code Access-Control-Allow-Origin} and {@code Access-Control-Expose-Headers} for an allowed
-     * origin, and no CORS header for another.
+     * origin, and no CORS header for another. The 401 is here;
+     * {@link HttpApiAuthorizerIdentitySourceIntegrationTest} has the 403, which needs no function there.
      */
     @Test
     @Order(62)
@@ -561,24 +562,10 @@ class HttpApiRequestAuthorizerTest {
                     .then().statusCode(401)
                     .header("Access-Control-Allow-Origin", equalTo("https://app.example.com"))
                     .header("Access-Control-Expose-Headers", equalTo("x-probe"));
-
-            given()
-                    .contentType(ContentType.JSON)
-                    .body("""
-                            {"authorizationType":"CUSTOM","authorizerId":"%s"}
-                            """.formatted(simpleDenyAuthorizerId))
-                    .when().patch("/v2/apis/" + httpApiId + "/routes/" + routeId)
-                    .then().statusCode(200);
-            given()
-                    .header("Origin", "https://app.example.com")
-                    .when().get("/execute-api/" + httpApiId + "/test/hello")
-                    .then().statusCode(403)
-                    .header("Access-Control-Allow-Origin", equalTo("https://app.example.com"))
-                    .header("Access-Control-Expose-Headers", equalTo("x-probe"));
             given()
                     .header("Origin", "https://evil.example")
                     .when().get("/execute-api/" + httpApiId + "/test/hello")
-                    .then().statusCode(403)
+                    .then().statusCode(401)
                     .header("Access-Control-Allow-Origin", nullValue());
         } finally {
             given().when().delete("/v2/apis/" + httpApiId + "/cors").then().statusCode(204);

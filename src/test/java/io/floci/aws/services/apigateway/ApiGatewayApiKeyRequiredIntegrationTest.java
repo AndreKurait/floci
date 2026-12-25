@@ -15,6 +15,9 @@ import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.testing.ApiGatewayRequests.createRestApi;
+import static io.floci.aws.testing.ApiGatewayRequests.deploy;
+import static io.floci.aws.testing.ApiGatewayRequests.rootResourceId;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -291,6 +294,85 @@ class ApiGatewayApiKeyRequiredIntegrationTest {
                     .header("x-amzn-ErrorType", equalTo("ForbiddenException"))
                     .body("message", equalTo("Forbidden"));
         }
+    }
+
+    /**
+     * A key the method accepted is refused from the request on that follows its disabling or its removal. The method
+     * has a {@code MOCK} integration, so that the requests the key lets through need no function.
+     */
+    @Test @Order(12)
+    void protectedMethodRejectsAKeyItAcceptedOnceItIsDisabledOrDeleted() {
+        String mockApiId = createRestApi("apikeyrequired-mock");
+        String method = "/restapis/" + mockApiId + "/resources/" + rootResourceId(mockApiId) + "/methods/GET";
+        put(method, "{\"authorizationType\":\"NONE\",\"apiKeyRequired\":true}");
+        put(method + "/responses/200", "{}");
+        put(method + "/integration", """
+                {"type":"MOCK","requestTemplates":{"application/json":"{\\"statusCode\\": 200}"}}
+                """);
+        put(method + "/integration/responses/200", "{}");
+        deploy(mockApiId, "prod");
+        String keyId = post("/apikeys", "{\"name\":\"apikeyrequired-revoked\",\"enabled\":true}");
+        String value = given()
+                .when().get("/apikeys/" + keyId + "?includeValue=true")
+                .then().statusCode(200)
+                .extract().path("value");
+        String mockPlanId = post("/usageplans", """
+                {"name":"apikeyrequired-mock-plan","apiStages":[{"apiId":"%s","stage":"prod"}]}
+                """.formatted(mockApiId));
+        post("/usageplans/" + mockPlanId + "/keys", "{\"keyId\":\"%s\",\"keyType\":\"API_KEY\"}".formatted(keyId));
+
+        assertAccepted(mockApiId, value);
+        setEnabled(keyId, false);
+        assertForbidden(mockApiId, value);
+        setEnabled(keyId, true);
+        assertAccepted(mockApiId, value);
+        given()
+                .when().delete("/apikeys/" + keyId)
+                .then().statusCode(202);
+        assertForbidden(mockApiId, value);
+    }
+
+    private static void put(String path, String body) {
+        given()
+                .contentType(ContentType.JSON)
+                .body(body)
+                .when().put(path)
+                .then().statusCode(201);
+    }
+
+    private static String post(String path, String body) {
+        return given()
+                .contentType(ContentType.JSON)
+                .body(body)
+                .when().post(path)
+                .then().statusCode(201)
+                .extract().path("id");
+    }
+
+    private static void setEnabled(String keyId, boolean enabled) {
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/enabled\",\"value\":\"%s\"}]}"
+                        .formatted(enabled))
+                .when().patch("/apikeys/" + keyId)
+                .then().statusCode(200)
+                .body("enabled", Matchers.is(enabled));
+    }
+
+    private static void assertAccepted(String restApiId, String key) {
+        given()
+                .header("x-api-key", key)
+                .when().get("/execute-api/" + restApiId + "/prod/")
+                .then().statusCode(200);
+    }
+
+    private static void assertForbidden(String restApiId, String key) {
+        given()
+                .header("x-api-key", key)
+                .when().get("/execute-api/" + restApiId + "/prod/")
+                .then().statusCode(403)
+                .header("x-amzn-ErrorType", equalTo("ForbiddenException"))
+                .body("message", equalTo("Forbidden"));
     }
 
     private static byte[] zipEntries(Map<String, String> entries) throws Exception {

@@ -1,7 +1,10 @@
 package io.floci.aws.services.apigatewayv2;
 
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvocationType;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.http.ContentType;
 import org.hamcrest.Matcher;
 import org.hamcrest.Matchers;
@@ -20,9 +23,15 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.apigatewayv2.LambdaAuthorizerApiFixtures.REGION;
+import static io.floci.aws.services.apigatewayv2.LambdaAuthorizerApiFixtures.result;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 
 /**
  * Integration tests for WebSocket connection lifecycle.
@@ -33,6 +42,9 @@ class WebSocketConnectionLifecycleTest {
 
     @TestHTTPResource("/")
     URI baseUri;
+
+    @InjectSpy
+    LambdaService lambdaService;
 
     private static String wsApiId;
     private static String httpApiId;
@@ -280,6 +292,17 @@ class WebSocketConnectionLifecycleTest {
                 .statusCode(200);
 
         // Connection should fail with 403 because Lambda returns non-2xx
+        assertWebSocketConnectionFails(wsApiId, "test", 403);
+    }
+
+    @Test
+    @Order(31)
+    void connectIsRefusedWithTheStatusTheConnectRouteAnswers() throws Exception {
+        // The deny function's answer given here, so that the refusal does not depend on the function running.
+        // The route still points to it from the previous test.
+        doReturn(result("{\"statusCode\":403,\"body\":\"denied\"}")).when(lambdaService).invokeTarget(eq(REGION),
+                contains(denyFunctionName), any(byte[].class), eq(InvocationType.RequestResponse));
+
         assertWebSocketConnectionFails(wsApiId, "test", 403);
     }
 

@@ -4,8 +4,11 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvocationType;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -29,10 +32,15 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.apigatewayv2.LambdaAuthorizerApiFixtures.AUTHORIZER;
+import static io.floci.aws.services.apigatewayv2.LambdaAuthorizerApiFixtures.result;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * The address a WebSocket connection was made from, as its {@code $connect} event, its {@code @connections} identity
@@ -57,6 +65,9 @@ class WebSocketRequestSourceAddressIntegrationTest {
 
     @Inject
     ProxyPeerAddresses peers;
+
+    @InjectSpy
+    LambdaService lambdaService;
 
     private final BlockingQueue<String> received = new LinkedBlockingQueue<>();
     private final List<Socket> sockets = new ArrayList<>();
@@ -137,11 +148,8 @@ class WebSocketRequestSourceAddressIntegrationTest {
                                 """.formatted(CLIENT)))))
                 .when().post("/2015-03-31/functions")
                 .then().statusCode(201);
-        String authorizerId = WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis/" + apiId + "/authorizers",
-                Map.of("name", "source-address", "authorizerType", "REQUEST", "authorizerUri",
-                        "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:" + functionName + "/invocations"),
-                "authorizerId");
-        connectRoute(authorizerId);
+        connectRoute(requestAuthorizer(
+                "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:" + functionName + "/invocations"));
 
         assertEquals("HTTP/1.1 101 Switching Protocols", upgradeAs(CLIENT));
         JsonNode event = connectEvent();
@@ -151,6 +159,38 @@ class WebSocketRequestSourceAddressIntegrationTest {
         assertEquals("HTTP/1.1 403 Forbidden", upgradeAs(OTHER_CLIENT));
         assertEquals("HTTP/1.1 403 Forbidden", upgradeAs(null));
         assertNull(received.poll(), "a refused connection reached the $connect integration");
+    }
+
+    /**
+     * The same policy with the authorizer's answer given here, so that who is refused does not depend on a function
+     * that has to run first.
+     */
+    @Test
+    void theAuthorizerPolicyRefusesEveryClientButTheOneItAllows() throws Exception {
+        doAnswer(invocation -> {
+            JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
+            return result("""
+                    {"principalId":"user","policyDocument":{"Version":"2012-10-17","Statement":[
+                        {"Action":"execute-api:Invoke","Effect":"Allow","Resource":"%s",
+                         "Condition":{"IpAddress":{"aws:SourceIp":"%s/32"}}}]}}
+                    """.formatted(event.path("methodArn").asString(), CLIENT));
+        }).when(lambdaService).invokeTarget(eq(REGION), eq(AUTHORIZER), any(byte[].class),
+                eq(InvocationType.RequestResponse));
+        connectRoute(requestAuthorizer(AUTHORIZER));
+
+        assertEquals("HTTP/1.1 101 Switching Protocols", upgradeAs(CLIENT));
+        assertEquals(CLIENT, connectEvent().path("sourceIp").asString());
+
+        assertEquals("HTTP/1.1 403 Forbidden", upgradeAs(OTHER_CLIENT));
+        assertEquals("HTTP/1.1 403 Forbidden", upgradeAs(null));
+        assertNull(received.poll(), "a refused connection reached the $connect integration");
+    }
+
+    /** Creates a {@code REQUEST} authorizer calling the function {@code authorizerUri} names and returns its id. */
+    private String requestAuthorizer(String authorizerUri) {
+        return WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis/" + apiId + "/authorizers",
+                Map.of("name", "source-address", "authorizerType", "REQUEST", "authorizerUri", authorizerUri),
+                "authorizerId");
     }
 
     /**

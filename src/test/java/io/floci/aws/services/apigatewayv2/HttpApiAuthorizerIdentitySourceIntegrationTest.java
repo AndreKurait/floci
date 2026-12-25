@@ -5,6 +5,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,8 @@ import static io.floci.aws.services.apigatewayv2.LambdaAuthorizerApiFixtures.AUT
 import static io.floci.aws.services.apigatewayv2.LambdaAuthorizerApiFixtures.BACKEND;
 import static io.floci.aws.services.apigatewayv2.LambdaAuthorizerApiFixtures.result;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -208,6 +211,33 @@ class HttpApiAuthorizerIdentitySourceIntegrationTest {
         given().header("Authorization", "Bearer denied-token").get(path()).then().statusCode(403);
         assertIdentities(List.of("Bearer denied-token"));
         verify(lambdaService, never()).invokeTarget(eq("us-east-1"), eq(BACKEND), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    /**
+     * Measured on AWS (eu-west-1, 2026-10-18): once the API has a CORS configuration, a Lambda
+     * authorizer's 403 carries {@code Access-Control-Allow-Origin} and
+     * {@code Access-Control-Expose-Headers} for an allowed origin, and no CORS header for another.
+     */
+    @Test
+    void aDenyResponseCarriesTheCorsHeadersOfTheApi() {
+        allowed = false;
+        configureApi(List.of("$request.header.Authorization"));
+        given().contentType(ContentType.JSON)
+                .body("""
+                        {"corsConfiguration":{"allowOrigins":["https://app.example.com"],"allowMethods":["GET"],
+                         "allowHeaders":["authorization"],"exposeHeaders":["x-probe"],"maxAge":300}}
+                        """)
+                .patch("/v2/apis/" + apiId).then().statusCode(200);
+
+        given().header("Authorization", "Bearer denied-token").header("Origin", "https://app.example.com")
+                .get(path()).then().statusCode(403)
+                .header("Access-Control-Allow-Origin", equalTo("https://app.example.com"))
+                .header("Access-Control-Expose-Headers", equalTo("x-probe"));
+        given().header("Authorization", "Bearer denied-token").header("Origin", "https://evil.example")
+                .get(path()).then().statusCode(403)
+                .header("Access-Control-Allow-Origin", nullValue());
+        verify(lambdaService, never()).invokeTarget(eq("us-east-1"), eq(BACKEND), any(byte[].class),
+                eq(InvocationType.RequestResponse));
     }
 
     private void assertIdentities(List<String> expected) {
