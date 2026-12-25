@@ -3,6 +3,7 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -61,17 +62,22 @@ class ApsCloudFormationIntegrationTest {
 
     @BeforeEach
     void answerEveryQueryButTheBrokenOne() {
-        when(cortexAdmin.require()).thenReturn(new CortexSidecarManager.Ready("http://cortex.test:9009", 1));
-        when(cortexAdmin.writeRuntimeConfig(anyString())).thenReturn(true);
-        when(cortex.forward(any(), anyString(), eq("GET"), eq("api/v1/query_range"), any(), any(), any()))
-                .thenAnswer(query -> reply(200, "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\","
-                        + "\"result\":[]}}"));
-        when(cortex.forward(any(), anyString(), eq("GET"), eq("api/v1/query_range"),
-                argThat(query -> String.valueOf(query).contains("broken")), any(), any()))
-                .thenAnswer(query -> reply(422, "{\"status\":\"error\",\"error\":\"no such metric\"}"));
-        when(cortex.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(), any()))
-                .thenAnswer(write -> reply(200, ""));
-        when(forest.detect(anyList(), any())).thenReturn(List.of());
+        cortexAdmin = StubbedMocks.install(CortexAdminClient.class, mock -> {
+            when(mock.require()).thenReturn(new CortexSidecarManager.Ready("http://cortex.test:9009", 1));
+            when(mock.writeRuntimeConfig(anyString())).thenReturn(true);
+        });
+        cortex = StubbedMocks.install(CortexSidecarClient.class, mock -> {
+            when(mock.forward(any(), anyString(), eq("GET"), eq("api/v1/query_range"), any(), any(), any()))
+                    .thenAnswer(query -> reply(200, "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\","
+                            + "\"result\":[]}}"));
+            when(mock.forward(any(), anyString(), eq("GET"), eq("api/v1/query_range"),
+                    argThat(query -> String.valueOf(query).contains("broken")), any(), any()))
+                    .thenAnswer(query -> reply(422, "{\"status\":\"error\",\"error\":\"no such metric\"}"));
+            when(mock.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(), any()))
+                    .thenAnswer(write -> reply(200, ""));
+        });
+        forest = StubbedMocks.install(RcfSidecarClient.class,
+                mock -> when(mock.detect(anyList(), any())).thenReturn(List.of()));
     }
 
     @Test

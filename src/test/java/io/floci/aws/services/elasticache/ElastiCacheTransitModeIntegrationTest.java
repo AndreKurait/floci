@@ -4,6 +4,7 @@ import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -44,10 +45,12 @@ class ElastiCacheTransitModeIntegrationTest {
 
     @BeforeEach
     void stubDataPlaneProvisioning() {
-        when(containers.tryStart(anyString(), anyString(), anyString())).thenAnswer(call ->
-                new ElastiCacheContainerHandle("stub", call.getArgument(0), "127.0.0.1", 16379));
-        when(containers.start(anyString(), anyString(), anyList(), anyString())).thenAnswer(call ->
-                new ElastiCacheContainerHandle("stub", call.getArgument(0), "127.0.0.1", 16379));
+        containers = StubbedMocks.install(ElastiCacheContainerManager.class, mock -> {
+            when(mock.tryStart(anyString(), anyString(), anyString())).thenAnswer(call ->
+                    new ElastiCacheContainerHandle("stub", call.getArgument(0), "127.0.0.1", 16379));
+            when(mock.start(anyString(), anyString(), anyList(), anyString())).thenAnswer(call ->
+                    new ElastiCacheContainerHandle("stub", call.getArgument(0), "127.0.0.1", 16379));
+        });
     }
 
     @ParameterizedTest

@@ -2,6 +2,7 @@ package io.floci.aws.services.aps;
 
 import io.floci.aws.services.aps.RcfSidecarClient.Expected;
 import io.floci.aws.services.aps.RcfSidecarClient.ScoredPoint;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -62,15 +63,20 @@ class ApsAnomalyDetectorIntegrationTest {
     @BeforeEach
     void setUp() {
         workspaceId = ApsSignedRequests.createWorkspace(APS, "{}");
-        when(cortexAdmin.require()).thenReturn(new CortexSidecarManager.Ready("http://cortex.test:9009", 1));
-        when(cortexAdmin.writeRuntimeConfig(anyString())).thenReturn(true);
-        when(cortex.forward(any(), anyString(), eq("GET"), eq("api/v1/query_range"), any(), any(), any()))
-                .thenAnswer(invocation -> reply(200, MATRIX));
-        when(cortex.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(), any()))
-                .thenAnswer(invocation -> reply(200, ""));
-        when(rcf.detect(anyList(), any())).thenReturn(List.of(List.of(
-                new ScoredPoint(1735689660000L, 2.0, 0.0, new Expected(2.0, 2.0, 2.0)),
-                new ScoredPoint(1735689720000L, 3.0, 0.5, new Expected(2.5, 2.0, 3.5)))));
+        cortexAdmin = StubbedMocks.install(CortexAdminClient.class, mock -> {
+            when(mock.require()).thenReturn(new CortexSidecarManager.Ready("http://cortex.test:9009", 1));
+            when(mock.writeRuntimeConfig(anyString())).thenReturn(true);
+        });
+        cortex = StubbedMocks.install(CortexSidecarClient.class, mock -> {
+            when(mock.forward(any(), anyString(), eq("GET"), eq("api/v1/query_range"), any(), any(), any()))
+                    .thenAnswer(invocation -> reply(200, MATRIX));
+            when(mock.forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(), any()))
+                    .thenAnswer(invocation -> reply(200, ""));
+        });
+        rcf = StubbedMocks.install(RcfSidecarClient.class,
+                mock -> when(mock.detect(anyList(), any())).thenReturn(List.of(List.of(
+                        new ScoredPoint(1735689660000L, 2.0, 0.0, new Expected(2.0, 2.0, 2.0)),
+                        new ScoredPoint(1735689720000L, 3.0, 0.5, new Expected(2.5, 2.0, 3.5))))));
     }
 
     @Test

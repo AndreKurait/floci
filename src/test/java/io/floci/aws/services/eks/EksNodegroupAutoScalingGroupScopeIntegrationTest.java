@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -54,12 +55,14 @@ class EksNodegroupAutoScalingGroupScopeIntegrationTest {
         String account = TestAccounts.randomId();
         String clusterName = "ng-asg-scope-" + UUID.randomUUID().toString().substring(0, 8);
         List<Call> calls = new CopyOnWriteArrayList<>();
-        doAnswer(invocation -> record(calls, "create", invocation.getArgument(1)))
-                .when(autoScaling).createEksManagedGroup(any(), any(), anyInt(), anyInt(), anyInt(), any(), any());
-        doAnswer(invocation -> record(calls, "add", invocation.getArgument(1)))
-                .when(autoScaling).addEksManagedInstance(any(), any(), any());
-        doAnswer(invocation -> record(calls, "delete", invocation.getArgument(1)))
-                .when(autoScaling).deleteEksManagedGroup(any(), any());
+        autoScaling = StubbedMocks.install(AutoScalingService.class, mock -> {
+            doAnswer(invocation -> record(calls, "create", invocation.getArgument(1)))
+                    .when(mock).createEksManagedGroup(any(), any(), anyInt(), anyInt(), anyInt(), any(), any());
+            doAnswer(invocation -> record(calls, "add", invocation.getArgument(1)))
+                    .when(mock).addEksManagedInstance(any(), any(), any());
+            doAnswer(invocation -> record(calls, "delete", invocation.getArgument(1)))
+                    .when(mock).deleteEksManagedGroup(any(), any());
+        });
         Cluster cluster = null;
         try {
             eks(account, REGION).body(Map.of("name", clusterName, "roleArn", "arn:aws:iam::" + account + ":role/cluster"))

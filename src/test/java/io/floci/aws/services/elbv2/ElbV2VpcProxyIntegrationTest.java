@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.BackendProxy;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -27,7 +28,8 @@ class ElbV2VpcProxyIntegrationTest extends ElbV2BackendConnectionTestSupport {
 
     @BeforeEach
     void directBackendByDefault() {
-        when(networks.proxy(anyString())).thenReturn(BackendProxy.DIRECT);
+        networks = StubbedMocks.install(ElbV2VpcNetworkManager.class,
+                mock -> when(mock.proxy(anyString())).thenReturn(BackendProxy.DIRECT));
     }
 
     @ParameterizedTest

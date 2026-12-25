@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -54,13 +55,16 @@ class EcsTaskMetadataIntegrationTest {
     @BeforeEach
     void resolveOneMetadataId() {
         task = task();
-        when(ecsService.findByMetadataId(anyString())).thenAnswer(invocation ->
-                METADATA_ID.equals(invocation.getArgument(0))
-                        ? Optional.of(new EcsService.MetadataTarget(task,
-                                task.getContainers().getFirst(), taskDefinition()))
-                        : Optional.empty());
-        when(containerManager.sampleContainerStats(anyString())).thenReturn(Optional.empty());
-        when(containerManager.sampleContainerStats(anyList())).thenReturn(Map.of());
+        ecsService = StubbedMocks.install(EcsService.class,
+                mock -> when(mock.findByMetadataId(anyString())).thenAnswer(invocation ->
+                        METADATA_ID.equals(invocation.getArgument(0))
+                                ? Optional.of(new EcsService.MetadataTarget(task,
+                                        task.getContainers().getFirst(), taskDefinition()))
+                                : Optional.empty()));
+        containerManager = StubbedMocks.install(EcsContainerManager.class, mock -> {
+            when(mock.sampleContainerStats(anyString())).thenReturn(Optional.empty());
+            when(mock.sampleContainerStats(anyList())).thenReturn(Map.of());
+        });
     }
 
     @Test

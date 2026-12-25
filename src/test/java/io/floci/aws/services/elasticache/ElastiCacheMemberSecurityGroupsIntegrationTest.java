@@ -4,6 +4,7 @@ import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -46,10 +47,12 @@ class ElastiCacheMemberSecurityGroupsIntegrationTest {
 
     @BeforeEach
     void stubOnlyBackendProvisioning() {
-        when(containerManager.tryStart(anyString(), anyString(), anyString()))
-                .thenAnswer(invocation -> containerHandle(invocation.getArgument(0)));
-        when(containerManager.start(anyString(), anyString(), anyList(), anyString()))
-                .thenAnswer(invocation -> containerHandle(invocation.getArgument(0)));
+        containerManager = StubbedMocks.install(ElastiCacheContainerManager.class, mock -> {
+            when(mock.tryStart(anyString(), anyString(), anyString()))
+                    .thenAnswer(invocation -> containerHandle(invocation.getArgument(0)));
+            when(mock.start(anyString(), anyString(), anyList(), anyString()))
+                    .thenAnswer(invocation -> containerHandle(invocation.getArgument(0)));
+        });
     }
 
     @ParameterizedTest

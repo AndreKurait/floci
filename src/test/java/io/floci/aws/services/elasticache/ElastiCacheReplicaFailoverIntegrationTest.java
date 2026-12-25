@@ -3,6 +3,7 @@ package io.floci.aws.services.elasticache;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -36,9 +37,10 @@ class ElastiCacheReplicaFailoverIntegrationTest {
 
     @BeforeEach
     void stubOnlyBackendProvisioning() {
-        when(containerManager.tryStart(anyString(), anyString(), anyString()))
-                .thenAnswer(invocation -> new ElastiCacheContainerHandle("stub-" + invocation.getArgument(0),
-                        invocation.getArgument(0), "127.0.0.1", 16379));
+        containerManager = StubbedMocks.install(ElastiCacheContainerManager.class,
+                mock -> when(mock.tryStart(anyString(), anyString(), anyString()))
+                        .thenAnswer(invocation -> new ElastiCacheContainerHandle("stub-" + invocation.getArgument(0),
+                                invocation.getArgument(0), "127.0.0.1", 16379)));
     }
 
     @Test

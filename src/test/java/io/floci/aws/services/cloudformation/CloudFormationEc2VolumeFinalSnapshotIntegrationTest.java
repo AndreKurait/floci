@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -59,12 +60,14 @@ class CloudFormationEc2VolumeFinalSnapshotIntegrationTest {
 
     @BeforeEach
     void blockDevicesOn() {
-        when(blockDevices.isAvailable()).thenReturn(true);
-        when(blockDevices.copiesSnapshotData()).thenReturn(true);
-        when(blockDevices.pinForSnapshot(anyString(), any(), anyString())).thenReturn(true);
-        when(blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(true);
-        when(blockDevices.deleteSnapshotData(anyString())).thenReturn(true);
-        when(blockDevices.deleteVolume(anyString())).thenReturn(true);
+        blockDevices = StubbedMocks.install(Ec2VolumeBlockDeviceManager.class, mock -> {
+            when(mock.isAvailable()).thenReturn(true);
+            when(mock.copiesSnapshotData()).thenReturn(true);
+            when(mock.pinForSnapshot(anyString(), any(), anyString())).thenReturn(true);
+            when(mock.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(true);
+            when(mock.deleteSnapshotData(anyString())).thenReturn(true);
+            when(mock.deleteVolume(anyString())).thenReturn(true);
+        });
         cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
         ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
     }

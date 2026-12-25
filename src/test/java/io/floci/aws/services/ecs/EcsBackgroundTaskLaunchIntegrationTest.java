@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -51,11 +52,13 @@ class EcsBackgroundTaskLaunchIntegrationTest {
     @Test
     void aTaskLaunchedInTheBackgroundLandsInItsOwnAccount() throws Exception {
         AtomicReference<String> startedAs = new AtomicReference<>();
-        when(containerManager.getExitCodeIfStopped(anyString())).thenReturn(null);
-        when(containerManager.startTask(any(), any(), any(), anyString())).thenAnswer(invocation -> {
-            startedAs.set(regionResolver.getAccountId());
-            EcsTask task = invocation.getArgument(0);
-            return new EcsTaskHandle(task.getTaskArn(), Map.of("app", "docker-app"), Map.of());
+        containerManager = StubbedMocks.install(EcsContainerManager.class, mock -> {
+            when(mock.getExitCodeIfStopped(anyString())).thenReturn(null);
+            when(mock.startTask(any(), any(), any(), anyString())).thenAnswer(invocation -> {
+                startedAs.set(regionResolver.getAccountId());
+                EcsTask task = invocation.getArgument(0);
+                return new EcsTaskHandle(task.getTaskArn(), Map.of("app", "docker-app"), Map.of());
+            });
         });
         // What the real manager does to a handle it stops: every container is removed and reports an exit code.
         when(containerManager.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {

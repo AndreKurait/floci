@@ -5,6 +5,7 @@ import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.testing.OlderBuildRecords;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -85,9 +86,10 @@ class NamesStoredInLowerCaseIntegrationTest {
 
     @BeforeEach
     void startContainers() {
-        when(containers.tryStart(anyString(), anyString(), any())).thenAnswer(invocation ->
-                new ElastiCacheContainerHandle("container-" + invocation.getArgument(0), invocation.getArgument(0),
-                        "localhost", 6379));
+        containers = StubbedMocks.install(ElastiCacheContainerManager.class,
+                mock -> when(mock.tryStart(anyString(), anyString(), any())).thenAnswer(invocation ->
+                        new ElastiCacheContainerHandle("container-" + invocation.getArgument(0),
+                                invocation.getArgument(0), "localhost", 6379)));
     }
 
     @AfterEach

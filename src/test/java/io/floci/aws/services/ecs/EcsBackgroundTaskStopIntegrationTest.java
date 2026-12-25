@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -51,20 +52,22 @@ class EcsBackgroundTaskStopIntegrationTest {
     @Test
     void aServiceTaskStoppedInTheBackgroundLandsInItsOwnAccount() {
         Map<String, String> stoppedOn = new ConcurrentHashMap<>();
-        when(containerManager.getExitCodeIfStopped(anyString())).thenReturn(null);
-        when(containerManager.startTask(any(), any(), any(), anyString())).thenAnswer(invocation -> {
-            EcsTask task = invocation.getArgument(0);
-            Container container = new Container();
-            container.setName("app");
-            container.setRuntimeId("docker-" + Integer.toHexString(task.getTaskArn().hashCode()));
-            task.setContainers(List.of(container));
-            return new EcsTaskHandle(task.getTaskArn(), Map.of("app", container.getRuntimeId()), Map.of());
-        });
-        when(containerManager.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {
-            EcsTaskHandle handle = invocation.getArgument(0);
-            stoppedOn.putIfAbsent(handle.getTaskArn(), Thread.currentThread().getName());
-            handle.getContainerIds().keySet().forEach(handle::recordContainerRemoved);
-            return Map.of("app", 137);
+        containerManager = StubbedMocks.install(EcsContainerManager.class, mock -> {
+            when(mock.getExitCodeIfStopped(anyString())).thenReturn(null);
+            when(mock.startTask(any(), any(), any(), anyString())).thenAnswer(invocation -> {
+                EcsTask task = invocation.getArgument(0);
+                Container container = new Container();
+                container.setName("app");
+                container.setRuntimeId("docker-" + Integer.toHexString(task.getTaskArn().hashCode()));
+                task.setContainers(List.of(container));
+                return new EcsTaskHandle(task.getTaskArn(), Map.of("app", container.getRuntimeId()), Map.of());
+            });
+            when(mock.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {
+                EcsTaskHandle handle = invocation.getArgument(0);
+                stoppedOn.putIfAbsent(handle.getTaskArn(), Thread.currentThread().getName());
+                handle.getContainerIds().keySet().forEach(handle::recordContainerRemoved);
+                return Map.of("app", 137);
+            });
         });
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String cluster = "stopper-" + suffix;
