@@ -114,9 +114,9 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
             PrometheusWorkspace made = workspaces.createWorkspace(region, text(values, "Alias"), tags, key, null,
                     workspaceArn -> keys.create(key, workspaceArn, operationCaller.caller(region)));
             r.setPhysicalId(made.getArn());
-            write(made.getWorkspaceId(), wanted, region);
+            write(made.getWorkspaceId(), wanted, false, region);
         } else {
-            change(r, r.getPhysicalId(), tags, ctx, () -> write(id(r.getPhysicalId()), wanted, region));
+            change(r, r.getPhysicalId(), tags, ctx, () -> write(id(r.getPhysicalId()), wanted, false, region));
         }
         PrometheusWorkspace workspace = workspaces.describeWorkspace(region, id(r.getPhysicalId()));
         r.getAttributes().put("Arn", workspace.getArn());
@@ -172,8 +172,11 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
         return contents;
     }
 
-    /** Gives the workspace what {@code wanted} has. It loses what is not there, but for its configuration. */
-    private void write(String id, JsonNode wanted, String region) {
+    /**
+     * Gives the workspace what {@code wanted} has, which it had before when {@code restores}. It loses what is not
+     * there, but for its configuration.
+     */
+    private void write(String id, JsonNode wanted, boolean restores, String region) {
         ObjectNode now = contents(id, region);
         if (!Objects.equals(now.get("Alias"), wanted.get("Alias"))) {
             workspaces.updateWorkspaceAlias(region, id, text(wanted, "Alias"));
@@ -182,6 +185,8 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
         if (!Objects.equals(text(now, "Definition"), definition)) {
             if (definition == null) {
                 workspaces.deleteAlertManagerDefinition(region, id);
+            } else if (restores) {
+                workspaces.restoreAlertManagerDefinition(region, id, definition);
             } else if (now.has("Definition")) {
                 workspaces.putAlertManagerDefinition(region, id, definition);
             } else {
@@ -447,10 +452,10 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         switch (resourceType) {
-            case WORKSPACE -> write(id(physicalId), held, region);
+            case WORKSPACE -> write(id(physicalId), held, true, region);
             case RULES -> {
                 String[] parts = parts(physicalId);
-                workspaces.putRuleGroupsNamespace(region, parts[0], parts[1], text(held, "data"));
+                workspaces.restoreRuleGroupsNamespace(region, parts[0], parts[1], text(held, "data"));
             }
             case DETECTOR -> configure(physicalId, (ObjectNode) held, region);
             default -> workspaces.putResourcePolicy(region, id(physicalId), text(held, "document"), null, null);

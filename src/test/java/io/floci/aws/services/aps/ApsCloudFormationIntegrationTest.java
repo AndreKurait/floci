@@ -5,6 +5,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -41,6 +42,8 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class ApsCloudFormationIntegrationTest {
 
+    private static final String REGION = "us-east-1";
+
     @InjectMock
     CortexSidecarClient cortex;
 
@@ -49,6 +52,9 @@ class ApsCloudFormationIntegrationTest {
 
     @InjectMock
     RcfSidecarClient forest;
+
+    @Inject
+    ApsService workspaces;
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-aps");
@@ -113,6 +119,32 @@ class ApsCloudFormationIntegrationTest {
         assertThat(policy(id), containsString("aps:RemoteWrite"));
     }
 
+    // Catches: a rollback refused, or leaving the update's contents, because what it puts back was stored before AMP's
+    // quotas were applied: a rule group evaluated every 15 seconds, a definition of 101 inhibition rules.
+    @Test
+    void aRollbackPutsBackWhatWasStoredBeforeTheQuotas() {
+        String definition = "\"AlertManagerDefinition\": \"alertmanager_config: |\\n  route:\\n    receiver: %s\\n"
+                + "  receivers:\\n    - name: %1$s\\n\"";
+        String id = output(stack.create(workspace(definition.formatted("one"), "one", "QueryMetrics", "")),
+                "WorkspaceId");
+        String inhibitions = "alertmanager_config: |\n  route:\n    receiver: old\n  receivers:\n    - name: old\n"
+                + "  inhibit_rules:\n" + "    - source_matchers: ['a=\"b\"']\n      target_matchers: ['c=\"d\"']\n"
+                .repeat(101);
+        workspaces.restoreAlertManagerDefinition(REGION, id, encoded(inhibitions));
+        String fast = "groups:\n- name: g\n  interval: 15s\n  rules:\n  - record: old\n    expr: sum(up)\n";
+        workspaces.restoreRuleGroupsNamespace(REGION, id, "rules", encoded(fast));
+
+        String failing = CfnStackWaits.failingResourceAfter("Policy");
+        stack.update(workspace(definition.formatted("two"), "two", "QueryMetrics", failing),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(inhibitions, definition(id));
+        assertEquals(fast, rules(id));
+
+        stack.update(workspace("", "two", "QueryMetrics", failing), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(inhibitions, definition(id));
+        assertEquals(fast, rules(id));
+    }
+
     @Test
     void aWorkspaceWhoseLogGroupIsMissingFailsTheStackAndIsRemoved() {
         String name = stack.name();
@@ -163,8 +195,7 @@ class ApsCloudFormationIntegrationTest {
     private void assertFirst(String id) {
         assertEquals("one", describe(id).alias());
         assertEquals("one", describe(id).tags().get("env"));
-        assertThat(amp().describeAlertManagerDefinition(request -> request.workspaceId(id)).alertManagerDefinition()
-                .data().asUtf8String(), containsString("receiver: one"));
+        assertThat(definition(id), containsString("receiver: one"));
         assertEquals("ACTIVE", amp().describeLoggingConfiguration(request -> request.workspaceId(id))
                 .loggingConfiguration().status().statusCodeAsString());
         assertThrows(ResourceNotFoundException.class,
@@ -212,6 +243,11 @@ class ApsCloudFormationIntegrationTest {
         return amp().describeWorkspaceConfiguration(request -> request.workspaceId(id)).workspaceConfiguration();
     }
 
+    private String definition(String id) {
+        return amp().describeAlertManagerDefinition(request -> request.workspaceId(id)).alertManagerDefinition()
+                .data().asUtf8String();
+    }
+
     private String rules(String id) {
         return amp().describeRuleGroupsNamespace(request -> request.workspaceId(id).name("rules"))
                 .ruleGroupsNamespace().data().asUtf8String();
@@ -228,6 +264,10 @@ class ApsCloudFormationIntegrationTest {
 
     private ScraperDescription scraper(String id) {
         return amp().describeScraper(request -> request.scraperId(id)).scraper();
+    }
+
+    private static String encoded(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
     }
 
     private static CortexSidecarClient.Reply reply(int status, String body) {
@@ -296,6 +336,6 @@ class ApsCloudFormationIntegrationTest {
                   "ScraperId": {"Value": {"Fn::GetAtt": ["Scraper", "ScraperId"]}},
                   "Role": {"Value": {"Fn::GetAtt": ["Scraper", "RoleArn"]}}}}"""
                 .formatted(stack.name(), alias,
-                        Base64.getEncoder().encodeToString(configuration.getBytes(StandardCharsets.UTF_8)), more);
+                        encoded(configuration), more);
     }
 }

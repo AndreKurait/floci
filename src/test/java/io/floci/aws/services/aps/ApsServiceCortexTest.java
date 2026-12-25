@@ -384,6 +384,27 @@ class ApsServiceCortexTest {
         assertEquals("L-E3E60B3E", put.getExtendedData().get("quotaCode"));
     }
 
+    // Catches: contents a workspace had held to the quotas of a request when they are put back, or put back without the
+    // check of what Cortex is handed, whose receivers publish to nothing but Amazon SNS.
+    @Test
+    void contentsPutBackAreNotHeldToTheQuotasOfARequest() {
+        service.createRuleGroupsNamespace(REGION, workspaceId, "steady", evaluatedEvery("steady", "30s"), null);
+        service.restoreRuleGroupsNamespace(REGION, workspaceId, "steady", evaluatedEvery("steady", "15s"));
+        service.restoreAlertManagerDefinition(REGION, workspaceId, definition(101, 1));
+        service.restoreAlertManagerDefinition(REGION, workspaceId, definition(0, 101));
+
+        assertEquals(evaluatedEvery("steady", "15s"),
+                service.describeRuleGroupsNamespace(REGION, workspaceId, "steady").getEncodedData());
+        assertEquals(definition(0, 101),
+                service.describeAlertManagerDefinition(REGION, workspaceId).getEncodedData());
+        String elsewhere = encoded("alertmanager_config: |\n  route:\n    receiver: hook\n  receivers:\n"
+                + "    - name: hook\n      webhook_configs:\n        - url: http://example.com\n");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.restoreAlertManagerDefinition(REGION, workspaceId, elsewhere)).getErrorCode());
+        assertThrows(AwsException.class,
+                () -> service.restoreRuleGroupsNamespace(REGION, workspaceId, "missing", TWO_GROUPS));
+    }
+
     @Test
     void anAlertManagerDefinitionPublishesToFlociAndDescribesAsSent() {
         AlertManagerDefinition created = service.createAlertManagerDefinition(REGION, workspaceId, DEFINITION);

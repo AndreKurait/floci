@@ -588,11 +588,27 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
 
     public synchronized RuleGroupsNamespace putRuleGroupsNamespace(String region, String workspaceId, String name,
                                                                    String encodedData) {
+        return putRuleGroupsNamespace(region, workspaceId, name, encodedData, true);
+    }
+
+    /**
+     * As {@link #putRuleGroupsNamespace}, of data the namespace had: a rule group stored before AMP's minimum rule
+     * evaluation interval was applied is put back as it was.
+     */
+    public synchronized void restoreRuleGroupsNamespace(String region, String workspaceId, String name,
+                                                        String encodedData) {
+        putRuleGroupsNamespace(region, workspaceId, name, encodedData, false);
+    }
+
+    private RuleGroupsNamespace putRuleGroupsNamespace(String region, String workspaceId, String name,
+                                                       String encodedData, boolean requested) {
         requireNamespaceData(encodedData);
         RuleGroupsNamespace namespace = describeRuleGroupsNamespace(region, workspaceId, name);
         ApsRulesFile file = rulesFile(encodedData);
         requireRuleCapacity(region, workspaceId, name, file);
-        requireEvaluationIntervals(file, workspaceId);
+        if (requested) {
+            requireEvaluationIntervals(file, workspaceId);
+        }
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         connected().ifPresent(url -> requireAccepted(pushNamespace(url, tenant(workspace), name, file,
                 storedRules(namespace))));
@@ -630,9 +646,14 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
 
     public synchronized AlertManagerDefinition createAlertManagerDefinition(String region, String workspaceId,
                                                                             String encodedData) {
+        return createAlertManagerDefinition(region, workspaceId, encodedData, true);
+    }
+
+    private AlertManagerDefinition createAlertManagerDefinition(String region, String workspaceId, String encodedData,
+                                                                boolean requested) {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         // Refused here when it is to be, Cortex started or not; handed to Cortex below.
-        definitionForCortex(workspace, encodedData);
+        definitionForCortex(workspace, encodedData, requested);
         if (definitionStorage.get(key(region, workspaceId)).isPresent()) {
             throw new AwsException("ConflictException",
                     "An alert manager definition already exists in workspace " + workspaceId, 409);
@@ -659,10 +680,27 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
 
     public synchronized AlertManagerDefinition putAlertManagerDefinition(String region, String workspaceId,
                                                                          String encodedData) {
+        return putAlertManagerDefinition(region, workspaceId, encodedData, true);
+    }
+
+    /**
+     * Gives the workspace a definition it had, whether it has one now or not: one stored before AMP's quotas for a
+     * definition were applied is put back as it was. It must still be one Floci hands to Cortex.
+     */
+    public synchronized void restoreAlertManagerDefinition(String region, String workspaceId, String encodedData) {
+        if (definitionStorage.get(key(region, workspaceId)).isPresent()) {
+            putAlertManagerDefinition(region, workspaceId, encodedData, false);
+        } else {
+            createAlertManagerDefinition(region, workspaceId, encodedData, false);
+        }
+    }
+
+    private AlertManagerDefinition putAlertManagerDefinition(String region, String workspaceId, String encodedData,
+                                                             boolean requested) {
         AlertManagerDefinition definition = describeAlertManagerDefinition(region, workspaceId);
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         // Refused here when it is to be, Cortex started or not; handed to Cortex below.
-        definitionForCortex(workspace, encodedData);
+        definitionForCortex(workspace, encodedData, requested);
         handToCortex(workspace, encodedData);
         definition.setEncodedData(encodedData);
         definition.setStatus(ACTIVE);
@@ -1462,15 +1500,18 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
     }
 
     /**
-     * Checks the definition as it is to be handed to Cortex, with no key minted for it, and then against AMP's quotas
-     * for one, which a stored definition is not held to.
+     * Checks the definition as it is to be handed to Cortex, with no key minted for it, and then, when a request gives
+     * it, against AMP's quotas for one, which a stored definition is not held to.
      */
-    private void definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
+    private void definitionForCortex(PrometheusWorkspace workspace, String encodedData, boolean requested) {
         if (encodedData == null || encodedData.isEmpty()) {
             throw invalid("data must not be empty.");
         }
         byte[] file = decode(encodedData);
         forCortex(file, UNSENT_KEY);
+        if (!requested) {
+            return;
+        }
         ApsAlertManagerDefinitionFile.Size size = ApsAlertManagerDefinitionFile.size(file,
                 ApsQuotas.table().value(CortexLimits.ROUTE_NODES));
         requireWithinQuota(CortexLimits.INHIBITION_RULES, size.inhibitionRules(), workspace.getWorkspaceId());

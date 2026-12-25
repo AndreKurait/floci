@@ -244,10 +244,11 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   0 is the default one), and a definition holds at most 100 inhibition rules (`L-46D5E194`) and
   100 routing tree nodes, the top route among them (`L-E3E60B3E`). A setting a YAML merge key
   (`<<`) gives a rule group is counted as Cortex reads it; a definition with one is refused. A
-  definition or a rule group stored before these quotas is kept, and is handed to Cortex, as it
-  is. A namespace's file is at most 1,000,000 bytes. AMP counts its query limits per 24 hours of a range query, Cortex per query, so
-  a range query is held to the limit of one instant query. The API rates and the out-of-order
-  ingestion rate are not applied.
+  definition or a rule group stored before these quotas is kept, is handed to Cortex as it is, and
+  is put back as it was by a stack update that rolls back. A namespace's file is at most 1,000,000
+  bytes. AMP counts its query limits per 24 hours of a range query, Cortex per query, so a range
+  query is held to the limit of one instant query. The API rates and the out-of-order ingestion
+  rate are not applied.
 - **Without Docker, contents are kept.** If no Cortex can be started, a namespace or definition
   is stored without being checked, as Floci did before Cortex ran them, and reported `ACTIVE`.
   Whenever a Cortex starts, its first use hands it every account's namespaces, definitions and
