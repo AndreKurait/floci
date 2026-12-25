@@ -456,7 +456,7 @@ public class GlueCatalogService {
     /** Applies a {@code CatalogInput}, after checking all of it, so a refused one changes nothing. */
     private void apply(GlueCatalog catalog, JsonNode input, String region) {
         String allowFullTableExternalDataAccess = null;
-        if (input.has("AllowFullTableExternalDataAccess")) {
+        if (input.hasNonNull("AllowFullTableExternalDataAccess")) {
             allowFullTableExternalDataAccess = JsonNodes.asText(input.get("AllowFullTableExternalDataAccess"));
             if (!allowFullTableExternalDataAccess.equals("True") && !allowFullTableExternalDataAccess.equals("False")) {
                 throw GlueErrors.invalidInput("AllowFullTableExternalDataAccess must be True or False: "

@@ -854,7 +854,7 @@ public class CloudFormationTemplateEngine {
             if (node.has("Fn::GetAtt")) {
                 JsonNode attribute = resolveGetAttNode(node.get("Fn::GetAtt"));
                 if (attribute.isArray()) {
-                    attribute.forEach(member -> out.add(JsonNodes.asText(member)));
+                    attribute.forEach(member -> out.add(JsonNodes.documentText(member)));
                     return out;
                 }
             }
@@ -1165,7 +1165,7 @@ public class CloudFormationTemplateEngine {
     }
 
     private String resolveGetAtt(JsonNode getAtt) {
-        return JsonNodes.asText(resolveGetAttNode(getAtt));
+        return JsonNodes.documentText(resolveGetAttNode(getAtt));
     }
 
     private JsonNode resolveGetAttNode(JsonNode getAtt) {

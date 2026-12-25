@@ -398,7 +398,7 @@ public class SchedulerController {
             return null;
         }
         FlexibleTimeWindow ftw = new FlexibleTimeWindow();
-        if (node.has("Mode")) {
+        if (node.hasNonNull("Mode")) {
             ftw.setMode(JsonNodes.asText(node.get("Mode")));
         }
         if (node.has("MaximumWindowInMinutes") && !node.get("MaximumWindowInMinutes").isNull()) {
@@ -412,10 +412,10 @@ public class SchedulerController {
             return null;
         }
         Target target = new Target();
-        if (node.has("Arn")) {
+        if (node.hasNonNull("Arn")) {
             target.setArn(JsonNodes.asText(node.get("Arn")));
         }
-        if (node.has("RoleArn")) {
+        if (node.hasNonNull("RoleArn")) {
             target.setRoleArn(JsonNodes.asText(node.get("RoleArn")));
         }
         if (node.has("Input") && !node.get("Input").isNull()) {

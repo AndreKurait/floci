@@ -363,7 +363,7 @@ public class SsmJsonHandler {
         String value = JsonNodes.asText(request.path("Value"));
         // Null when the request has no Type, so an overwrite keeps the stored one.
         String type = optionalText(request, "Type");
-        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        String description = request.hasNonNull("Description") ? JsonNodes.asText(request.path("Description")) : null;
         boolean overwrite = JsonBooleanCoercion.checked(request.path("Overwrite"));
 
         Map<String, String> tags = null;
@@ -827,7 +827,7 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetDefaultPatchBaseline(JsonNode request, String region) {
-        String operatingSystem = request.has("OperatingSystem") ? JsonNodes.asText(request.path("OperatingSystem")) : null;
+        String operatingSystem = request.hasNonNull("OperatingSystem") ? JsonNodes.asText(request.path("OperatingSystem")) : null;
         String baselineId = ssmService.getDefaultPatchBaseline(operatingSystem);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -1089,7 +1089,7 @@ public class SsmJsonHandler {
                 List<String> values = new ArrayList<>();
                 if (f.has("Values") && f.path("Values").isArray()) {
                     f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
-                } else if (f.has("Value")) {
+                } else if (f.hasNonNull("Value")) {
                     values.add(JsonNodes.asText(f.path("Value")));
                 }
                 if (!key.isEmpty() && !values.isEmpty()) {
@@ -1103,9 +1103,9 @@ public class SsmJsonHandler {
                 List<String> values = new ArrayList<>();
                 if (f.has("Values") && f.path("Values").isArray()) {
                     f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
-                } else if (f.has("value")) {
+                } else if (f.hasNonNull("value")) {
                     values.add(JsonNodes.asText(f.path("value")));
-                } else if (f.has("Value")) {
+                } else if (f.hasNonNull("Value")) {
                     values.add(JsonNodes.asText(f.path("Value")));
                 }
                 if (!key.isEmpty() && !values.isEmpty()) {
@@ -1253,9 +1253,9 @@ public class SsmJsonHandler {
             for (JsonNode f : request.path("AssociationFilterList")) {
                 String key = f.has("key") ? JsonNodes.asText(f.path("key"), "") : JsonNodes.asText(f.path("Key"), "");
                 List<String> values = new ArrayList<>();
-                if (f.has("value")) {
+                if (f.hasNonNull("value")) {
                     values.add(JsonNodes.asText(f.path("value")));
-                } else if (f.has("Value")) {
+                } else if (f.hasNonNull("Value")) {
                     values.add(JsonNodes.asText(f.path("Value")));
                 } else if (f.has("Values") && f.path("Values").isArray()) {
                     f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
@@ -2179,8 +2179,8 @@ public class SsmJsonHandler {
     }
 
     private Response handleListCommands(JsonNode request, String region) {
-        String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
-        String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
+        String commandId = request.hasNonNull("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
+        String instanceId = request.hasNonNull("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
         List<Command> commands = commandService.listCommands(commandId, instanceId,
                 SsmCommandFilters.parse(request, true), region);
 
@@ -2194,8 +2194,8 @@ public class SsmJsonHandler {
     }
 
     private Response handleListCommandInvocations(JsonNode request, String region) {
-        String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
-        String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
+        String commandId = request.hasNonNull("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
+        String instanceId = request.hasNonNull("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
         List<CommandInvocation> invocations = commandService.listCommandInvocations(commandId, instanceId,
                 SsmCommandFilters.parse(request, false), region);
 

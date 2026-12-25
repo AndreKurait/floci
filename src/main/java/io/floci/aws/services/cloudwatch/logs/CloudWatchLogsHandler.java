@@ -705,7 +705,7 @@ public class CloudWatchLogsHandler {
 
         List<String> logGroupNames = new ArrayList<>();
         request.path("logGroupNames").forEach(n -> logGroupNames.add(extractLogGroupNameFromArn(JsonNodes.asText(n))));
-        if (request.has("logGroupName")) {
+        if (request.hasNonNull("logGroupName")) {
             logGroupNames.add(extractLogGroupNameFromArn(JsonNodes.asText(request.path("logGroupName"))));
         }
         request.path("logGroupIdentifiers").forEach(n -> logGroupNames.add(resolveQueryLogGroupName(JsonNodes.asText(n))));
@@ -745,7 +745,7 @@ public class CloudWatchLogsHandler {
      */
     private int presentSelectorCount(JsonNode request) {
         int count = 0;
-        if (request.has("logGroupName")) {
+        if (request.hasNonNull("logGroupName")) {
             count++;
         }
         if (request.has("logGroupNames")) {

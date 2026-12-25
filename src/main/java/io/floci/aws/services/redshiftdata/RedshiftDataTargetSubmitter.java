@@ -109,7 +109,7 @@ public class RedshiftDataTargetSubmitter {
                            RoleCheck roleCheck) {
         // A cluster runs by name in the owning account, whatever account the target ARN names, so that is the
         // cluster the role has to be allowed on.
-        String statementTarget = request.has("ClusterIdentifier")
+        String statementTarget = request.hasNonNull("ClusterIdentifier")
                 ? AwsArnUtils.Arn.of("redshift", region, account,
                         RedshiftResourceType.CLUSTER.prefix() + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
                 : targetArn;

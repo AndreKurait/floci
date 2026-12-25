@@ -105,7 +105,7 @@ class RedshiftDataSessions implements AutoCloseable {
 
     Reservation reserve(Scope owner, JsonNode request, RedshiftDataResourceResolver.DatabaseTarget target) {
         Integer seconds = keepAlive(request);
-        String id = request.has("SessionId") ? JsonNodes.asText(request.get("SessionId")) : null;
+        String id = request.hasNonNull("SessionId") ? JsonNodes.asText(request.get("SessionId")) : null;
         if (id == null && (seconds == null || seconds == 0)) {
             return null;
         }

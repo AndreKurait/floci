@@ -7,14 +7,15 @@ import tools.jackson.databind.JsonNode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The defaulted accessors against what Jackson 2.22.4 (the version main used) returned for the same JSON. A JSON
- * null and a missing value both read as the supplied default, so the defaults here are non-zero and {@code true}.
+ * The defaulted accessors and {@code documentText} against what Jackson 2.22.4 (the version main used) returned for the
+ * same JSON. A JSON null and a missing value both read as the supplied default, so the defaults here are non-zero and
+ * {@code true}. {@code asText} differs from Jackson 2 in one value: a null member of a request is one left out.
  */
 class JsonNodesTest {
 
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
-        // json | asInt(7) | asLong(7) | asDouble(7.5) | asBoolean(true) | asText("d") | asText()
+        // json | asInt(7) | asLong(7) | asDouble(7.5) | asBoolean(true) | asText("d") | documentText()
         "null         | 7           | 7          | 7.5    | true  | d       | null",
         "`\"abc\"`    | 7           | 7          | 7.5    | true  | abc     | abc",
         "`\"12\"`     | 12          | 12         | 12.0   | true  | 12      | 12",
@@ -28,14 +29,15 @@ class JsonNodesTest {
         "[1]          | 7           | 7          | 7.5    | true  | ``      | ``",
     })
     void defaultedAccessorsMatchJackson2(String json, int asInt, long asLong, double asDouble, boolean asBoolean,
-            String asTextDefault, String asText) {
+            String asTextDefault, String documentText) {
         JsonNode node = JacksonConfig.jsonMapper().readTree("{\"v\":" + json + "}").get("v");
         assertEquals(asInt, JsonNodes.asInt(node, 7));
         assertEquals(asLong, JsonNodes.asLong(node, 7L));
         assertEquals(asDouble, JsonNodes.asDouble(node, 7.5));
         assertEquals(asBoolean, JsonNodes.asBoolean(node, true));
         assertEquals(asTextDefault, JsonNodes.asText(node, "d"));
-        assertEquals(asText, JsonNodes.asText(node));
+        assertEquals(documentText, JsonNodes.documentText(node));
+        assertEquals(node.isNull() ? "" : documentText, JsonNodes.asText(node));
     }
 
     @ParameterizedTest(name = "missing value")
@@ -49,5 +51,6 @@ class JsonNodesTest {
         assertEquals(asBoolean, JsonNodes.asBoolean(missing, true));
         assertEquals(asTextDefault, JsonNodes.asText(missing, "d"));
         assertEquals("", JsonNodes.asText(missing));
+        assertEquals("", JsonNodes.documentText(missing));
     }
 }

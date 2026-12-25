@@ -134,7 +134,7 @@ final class Literal {
             }
             return compare(op, JsonNodes.decimalValue(node).compareTo(number));
         }
-        return test(op, JsonNodes.asText(node));
+        return test(op, JsonNodes.documentText(node));
     }
 
     /** Whether the value from the event satisfies {@code op} against this literal. */

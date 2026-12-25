@@ -312,7 +312,7 @@ public class WebSocketIntegrationInvoker {
                     statusCode = JsonNodes.asInt(responseNode.get("statusCode"), 200);
                 }
                 if (responseNode.has("body")) {
-                    body = JsonNodes.asText(responseNode.get("body"));
+                    body = JsonNodes.documentText(responseNode.get("body"));
                 }
                 // Extract response headers (used by $connect to propagate to upgrade response)
                 if (responseNode.has("headers") && responseNode.get("headers").isObject()) {
@@ -321,7 +321,7 @@ public class WebSocketIntegrationInvoker {
                     Iterator<Map.Entry<String, JsonNode>> fields = headersNode.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> field = fields.next();
-                        responseHeaders.put(field.getKey(), List.of(JsonNodes.asText(field.getValue())));
+                        responseHeaders.put(field.getKey(), List.of(JsonNodes.documentText(field.getValue())));
                     }
                 }
             } catch (Exception e) {

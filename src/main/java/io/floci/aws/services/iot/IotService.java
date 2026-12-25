@@ -2584,7 +2584,7 @@ public class IotService {
         JsonNode timestamp = element.path("timestamp");
         JsonNode message = element.path("message");
         String text = message.isMissingNode() ? element.toString()
-                : message.isValueNode() ? JsonNodes.asText(message) : message.toString();
+                : message.isValueNode() ? JsonNodes.documentText(message) : message.toString();
         return Map.of("timestamp", timestamp.isNumber() ? JsonNodes.asLong(timestamp, 0L) : now, "message", text);
     }
 

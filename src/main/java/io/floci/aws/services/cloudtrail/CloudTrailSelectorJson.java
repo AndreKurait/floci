@@ -26,7 +26,7 @@ public final class CloudTrailSelectorJson {
             return result;
         }
         for (JsonNode sel : selectorsNode) {
-            String readWriteType = sel.has("ReadWriteType") ? JsonNodes.asText(sel.path("ReadWriteType")) : "All";
+            String readWriteType = sel.hasNonNull("ReadWriteType") ? JsonNodes.asText(sel.path("ReadWriteType")) : "All";
             Boolean includeManagement = sel.has("IncludeManagementEvents")
                     ? JsonNodes.asBoolean(sel.path("IncludeManagementEvents"), false) : null;
             List<String> excludeManagement = extractStringList(sel, "ExcludeManagementEventSources");

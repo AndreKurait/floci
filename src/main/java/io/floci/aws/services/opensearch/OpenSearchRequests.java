@@ -51,7 +51,7 @@ public final class OpenSearchRequests {
         }
         // Omitted fields stay null so the service only applies what the request supplied.
         ClusterConfig cc = new ClusterConfig();
-        cc.setInstanceType(node.has("InstanceType") ? JsonNodes.asText(node.get("InstanceType")) : null);
+        cc.setInstanceType(node.hasNonNull("InstanceType") ? JsonNodes.asText(node.get("InstanceType")) : null);
         cc.setInstanceCount(node.has("InstanceCount") ? JsonNodes.asInt(node.get("InstanceCount"), 0) : null);
         cc.setDedicatedMasterEnabled(node.has("DedicatedMasterEnabled")
                 ? JsonNodes.asBoolean(node.get("DedicatedMasterEnabled"), false) : null);
@@ -59,7 +59,7 @@ public final class OpenSearchRequests {
                 ? JsonNodes.asBoolean(node.get("ZoneAwarenessEnabled"), false) : null);
         JsonNode azCount = node.path("ZoneAwarenessConfig").path("AvailabilityZoneCount");
         cc.setAvailabilityZoneCount(azCount.isNumber() ? JsonNodes.asInt(azCount, 0) : null);
-        cc.setDedicatedMasterType(node.has("DedicatedMasterType") ? JsonNodes.asText(node.get("DedicatedMasterType")) : null);
+        cc.setDedicatedMasterType(node.hasNonNull("DedicatedMasterType") ? JsonNodes.asText(node.get("DedicatedMasterType")) : null);
         cc.setDedicatedMasterCount(node.has("DedicatedMasterCount") ? JsonNodes.asInt(node.get("DedicatedMasterCount"), 0) : null);
         return cc;
     }
@@ -71,7 +71,7 @@ public final class OpenSearchRequests {
         // Omitted fields stay null so the service only applies what the request supplied.
         EbsOptions ebs = new EbsOptions();
         ebs.setEbsEnabled(node.has("EBSEnabled") ? JsonNodes.asBoolean(node.get("EBSEnabled"), false) : null);
-        ebs.setVolumeType(node.has("VolumeType") ? JsonNodes.asText(node.get("VolumeType")) : null);
+        ebs.setVolumeType(node.hasNonNull("VolumeType") ? JsonNodes.asText(node.get("VolumeType")) : null);
         ebs.setVolumeSize(node.has("VolumeSize") ? JsonNodes.asInt(node.get("VolumeSize"), 0) : null);
         ebs.setIops(node.has("Iops") ? JsonNodes.asInt(node.get("Iops"), 0) : null);
         ebs.setThroughput(node.has("Throughput") ? JsonNodes.asInt(node.get("Throughput"), 0) : null);
@@ -124,7 +124,7 @@ public final class OpenSearchRequests {
         List<String> azs = new ArrayList<>();
         node.path("AvailabilityZones").forEach(n -> azs.add(JsonNodes.asText(n)));
         opts.setAvailabilityZones(azs);
-        if (node.has("VPCId")) {
+        if (node.hasNonNull("VPCId")) {
             opts.setVpcId(JsonNodes.asText(node.get("VPCId")));
         }
         return opts;
@@ -144,19 +144,19 @@ public final class OpenSearchRequests {
         if (node.has("AnonymousAuthEnabled")) {
             opts.setAnonymousAuthEnabled(JsonNodes.asBoolean(node.get("AnonymousAuthEnabled"), false));
         }
-        if (node.has("AnonymousAuthDisableDate")) {
+        if (node.hasNonNull("AnonymousAuthDisableDate")) {
             opts.setAnonymousAuthDisableDate(JsonNodes.asText(node.get("AnonymousAuthDisableDate")));
         }
         JsonNode mu = node.path("MasterUserOptions");
         if (!mu.isMissingNode() && !mu.isNull()) {
             AdvancedSecurityOptions.MasterUserOptions m = new AdvancedSecurityOptions.MasterUserOptions();
-            if (mu.has("MasterUserName")) {
+            if (mu.hasNonNull("MasterUserName")) {
                 m.setMasterUserName(JsonNodes.asText(mu.get("MasterUserName")));
             }
-            if (mu.has("MasterUserARN")) {
+            if (mu.hasNonNull("MasterUserARN")) {
                 m.setMasterUserArn(JsonNodes.asText(mu.get("MasterUserARN")));
             }
-            if (mu.has("MasterUserPassword")) {
+            if (mu.hasNonNull("MasterUserPassword")) {
                 // Held only until the service hashes it; it is never stored or answered.
                 m.setMasterUserPassword(JsonNodes.asText(mu.get("MasterUserPassword")));
             }
@@ -173,7 +173,7 @@ public final class OpenSearchRequests {
         if (node.has("Enabled")) {
             opts.setEnabled(JsonNodes.asBoolean(node.get("Enabled"), false));
         }
-        if (node.has("KmsKeyId")) {
+        if (node.hasNonNull("KmsKeyId")) {
             opts.setKmsKeyId(JsonNodes.asText(node.get("KmsKeyId")));
         }
         return opts;
@@ -198,16 +198,16 @@ public final class OpenSearchRequests {
         if (node.has("EnforceHTTPS")) {
             opts.setEnforceHttps(JsonNodes.asBoolean(node.get("EnforceHTTPS"), false));
         }
-        if (node.has("TLSSecurityPolicy")) {
+        if (node.hasNonNull("TLSSecurityPolicy")) {
             opts.setTlsSecurityPolicy(JsonNodes.asText(node.get("TLSSecurityPolicy")));
         }
         if (node.has("CustomEndpointEnabled")) {
             opts.setCustomEndpointEnabled(JsonNodes.asBoolean(node.get("CustomEndpointEnabled"), false));
         }
-        if (node.has("CustomEndpoint")) {
+        if (node.hasNonNull("CustomEndpoint")) {
             opts.setCustomEndpoint(JsonNodes.asText(node.get("CustomEndpoint")));
         }
-        if (node.has("CustomEndpointCertificateArn")) {
+        if (node.hasNonNull("CustomEndpointCertificateArn")) {
             opts.setCustomEndpointCertificateArn(JsonNodes.asText(node.get("CustomEndpointCertificateArn")));
         }
         return opts;

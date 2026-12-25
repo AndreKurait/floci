@@ -191,7 +191,7 @@ public class VerifiedPermissionsTokenService {
         try {
             if (existing == null || existing.isNull()) {
                 root = objectMapper.createObjectNode();
-            } else if (existing.has("cedarJson")) {
+            } else if (existing.hasNonNull("cedarJson")) {
                 JsonNode parsed = objectMapper.readTree(JsonNodes.asText(existing.path("cedarJson")));
                 if (!parsed.isObject()) {
                     throw VerifiedPermissionsService.validation("context.cedarJson must encode an object.");

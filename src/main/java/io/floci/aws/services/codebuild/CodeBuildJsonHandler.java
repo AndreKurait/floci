@@ -118,17 +118,17 @@ public class CodeBuildJsonHandler {
 
     private Response createProject(JsonNode req, String region, String account) throws Exception {
         String name = JsonNodes.asText(req.path("name"), null);
-        String description = req.has("description") ? JsonNodes.asText(req.path("description")) : null;
+        String description = req.hasNonNull("description") ? JsonNodes.asText(req.path("description")) : null;
         ProjectSource source = req.has("source") ? mapper.treeToValue(req.get("source"), ProjectSource.class) : null;
         List<ProjectSource> secondarySources = parseList(req, "secondarySources", ProjectSource.class);
-        String sourceVersion = req.has("sourceVersion") ? JsonNodes.asText(req.path("sourceVersion")) : null;
+        String sourceVersion = req.hasNonNull("sourceVersion") ? JsonNodes.asText(req.path("sourceVersion")) : null;
         ProjectArtifacts artifacts = req.has("artifacts") ? mapper.treeToValue(req.get("artifacts"), ProjectArtifacts.class) : null;
         List<ProjectArtifacts> secondaryArtifacts = parseList(req, "secondaryArtifacts", ProjectArtifacts.class);
         ProjectEnvironment environment = req.has("environment") ? mapper.treeToValue(req.get("environment"), ProjectEnvironment.class) : null;
-        String serviceRole = req.has("serviceRole") ? JsonNodes.asText(req.path("serviceRole")) : null;
+        String serviceRole = req.hasNonNull("serviceRole") ? JsonNodes.asText(req.path("serviceRole")) : null;
         Integer timeout = req.has("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
         Integer queuedTimeout = req.has("queuedTimeoutInMinutes") ? JsonNodes.asInt(req.path("queuedTimeoutInMinutes"), 0) : null;
-        String encryptionKey = req.has("encryptionKey") ? JsonNodes.asText(req.path("encryptionKey")) : null;
+        String encryptionKey = req.hasNonNull("encryptionKey") ? JsonNodes.asText(req.path("encryptionKey")) : null;
         List<Map<String, String>> tags = parseTags(req);
         Map<String, Object> logsConfig = req.has("logsConfig") ? mapper.treeToValue(req.get("logsConfig"), Map.class) : null;
         Map<String, Object> vpcConfig = req.has("vpcConfig") ? mapper.treeToValue(req.get("vpcConfig"), Map.class) : null;
@@ -145,17 +145,17 @@ public class CodeBuildJsonHandler {
 
     private Response updateProject(JsonNode req, String region) throws Exception {
         String name = JsonNodes.asText(req.path("name"), null);
-        String description = req.has("description") ? JsonNodes.asText(req.path("description")) : null;
+        String description = req.hasNonNull("description") ? JsonNodes.asText(req.path("description")) : null;
         ProjectSource source = req.has("source") ? mapper.treeToValue(req.get("source"), ProjectSource.class) : null;
         List<ProjectSource> secondarySources = parseList(req, "secondarySources", ProjectSource.class);
-        String sourceVersion = req.has("sourceVersion") ? JsonNodes.asText(req.path("sourceVersion")) : null;
+        String sourceVersion = req.hasNonNull("sourceVersion") ? JsonNodes.asText(req.path("sourceVersion")) : null;
         ProjectArtifacts artifacts = req.has("artifacts") ? mapper.treeToValue(req.get("artifacts"), ProjectArtifacts.class) : null;
         List<ProjectArtifacts> secondaryArtifacts = parseList(req, "secondaryArtifacts", ProjectArtifacts.class);
         ProjectEnvironment environment = req.has("environment") ? mapper.treeToValue(req.get("environment"), ProjectEnvironment.class) : null;
-        String serviceRole = req.has("serviceRole") ? JsonNodes.asText(req.path("serviceRole")) : null;
+        String serviceRole = req.hasNonNull("serviceRole") ? JsonNodes.asText(req.path("serviceRole")) : null;
         Integer timeout = req.has("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
         Integer queuedTimeout = req.has("queuedTimeoutInMinutes") ? JsonNodes.asInt(req.path("queuedTimeoutInMinutes"), 0) : null;
-        String encryptionKey = req.has("encryptionKey") ? JsonNodes.asText(req.path("encryptionKey")) : null;
+        String encryptionKey = req.hasNonNull("encryptionKey") ? JsonNodes.asText(req.path("encryptionKey")) : null;
         List<Map<String, String>> tags = parseTags(req);
         Map<String, Object> logsConfig = req.has("logsConfig") ? mapper.treeToValue(req.get("logsConfig"), Map.class) : null;
         Map<String, Object> vpcConfig = req.has("vpcConfig") ? mapper.treeToValue(req.get("vpcConfig"), Map.class) : null;

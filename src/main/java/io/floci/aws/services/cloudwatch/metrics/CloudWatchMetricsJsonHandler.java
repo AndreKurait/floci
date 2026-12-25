@@ -337,8 +337,8 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleListMetrics(JsonNode request, String region) {
-        String namespace = request.has("Namespace") ? JsonNodes.asText(request.path("Namespace")) : null;
-        String metricName = request.has("MetricName") ? JsonNodes.asText(request.path("MetricName")) : null;
+        String namespace = request.hasNonNull("Namespace") ? JsonNodes.asText(request.path("Namespace")) : null;
+        String metricName = request.hasNonNull("MetricName") ? JsonNodes.asText(request.path("MetricName")) : null;
         List<Dimension> dimensions = parseDimensionFiltersJson(request.path("Dimensions"));
 
         JsonNode tokenNode = request.get("NextToken");
@@ -791,7 +791,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
-        String arn = request.has("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
+        String arn = request.hasNonNull("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
         if (arn.isEmpty()) arn = JsonNodes.asText(request.path("resourceArn"));
 
         Map<String, String> tags;
@@ -808,7 +808,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String arn = request.has("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
+        String arn = request.hasNonNull("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
         if (arn.isEmpty()) arn = JsonNodes.asText(request.path("resourceArn"));
 
         Map<String, String> tags = new LinkedHashMap<>();
@@ -827,7 +827,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String arn = request.has("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
+        String arn = request.hasNonNull("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
         if (arn.isEmpty()) arn = JsonNodes.asText(request.path("resourceArn"));
 
         List<String> keys = new ArrayList<>();
@@ -854,8 +854,8 @@ public class CloudWatchMetricsJsonHandler {
         if (queriesNode.isArray()) {
             for (JsonNode qNode : queriesNode) {
                 String id = JsonNodes.asText(qNode.path("Id"));
-                String expression = qNode.has("Expression") ? JsonNodes.asText(qNode.path("Expression")) : null;
-                String label = qNode.has("Label") ? JsonNodes.asText(qNode.path("Label")) : null;
+                String expression = qNode.hasNonNull("Expression") ? JsonNodes.asText(qNode.path("Expression")) : null;
+                String label = qNode.hasNonNull("Label") ? JsonNodes.asText(qNode.path("Label")) : null;
                 boolean returnData = JsonNodes.asBoolean(qNode.path("ReturnData"), true);
 
                 CloudWatchMetricsService.MetricStat metricStat = null;
@@ -937,7 +937,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleListDashboards(JsonNode request, String region) {
-        String prefix = request.has("DashboardNamePrefix")
+        String prefix = request.hasNonNull("DashboardNamePrefix")
                 ? JsonNodes.asText(request.path("DashboardNamePrefix")) : null;
         PaginatedResult<Dashboard> page = dashboardsService.listDashboardsPage(prefix,
                 Pagination.parseNextToken(request, "NextToken", "InvalidParameterValue"), region);

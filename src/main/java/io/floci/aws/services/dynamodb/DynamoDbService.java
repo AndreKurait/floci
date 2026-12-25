@@ -2238,7 +2238,7 @@ public class DynamoDbService {
                     String attrName = entry.getKey();
                     touchedPaths.add(List.of(attrName));
                     JsonNode update = entry.getValue();
-                    String action = update.has("Action") ? JsonNodes.asText(update.get("Action")) : "PUT";
+                    String action = update.hasNonNull("Action") ? JsonNodes.asText(update.get("Action")) : "PUT";
                     JsonNode value = update.get("Value");
 
                     switch (action) {
@@ -3113,7 +3113,7 @@ public class DynamoDbService {
                     String tableName = JsonNodes.asText(upd.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     updateItemInternal(tableName, upd.get("Key"), null,
-                            upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null,
+                            upd.hasNonNull("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null,
                             upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null,
                             upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null,
                             "NONE", null, region, "NONE", false, pendingStreamEvents::add, staged,
@@ -3296,7 +3296,7 @@ public class DynamoDbService {
     private void requireKnownTransactIndexKeyTypes(List<JsonNode> transactItems, String region) {
         for (int i = 0; i < transactItems.size(); i++) {
             JsonNode update = transactItems.get(i).get("Update");
-            if (update == null || !update.has("UpdateExpression")) {
+            if (update == null || !update.hasNonNull("UpdateExpression")) {
                 continue;
             }
             TableDefinition table = requireActiveTable(
@@ -3363,7 +3363,7 @@ public class DynamoDbService {
         buildItemKey(table, key, isPut ? KeySurface.ITEM_BODY : KeySurface.KEY_ARGUMENT);
         if (isPut) {
             validateIndexKeyTypes(table, key, IndexKeyWrite.PUT);
-        } else if (transactItem.has("Update") && target.has("UpdateExpression")) {
+        } else if (transactItem.has("Update") && target.hasNonNull("UpdateExpression")) {
             JsonNode names = target.get("ExpressionAttributeNames");
             DynamoDbItemSize.updateStatementSize(JsonNodes.asText(target.get("UpdateExpression")),
                     path -> parsePath(path, names), target.get("ExpressionAttributeValues"))
@@ -3422,12 +3422,12 @@ public class DynamoDbService {
             return null;
         }
 
-        String conditionExpression = target.has("ConditionExpression")
+        String conditionExpression = target.hasNonNull("ConditionExpression")
                 ? JsonNodes.asText(target.get("ConditionExpression")) : null;
         if (conditionExpression == null) {
             return null;
         }
-        String returnValuesOnConditionCheckFailure = target.has("ReturnValuesOnConditionCheckFailure")
+        String returnValuesOnConditionCheckFailure = target.hasNonNull("ReturnValuesOnConditionCheckFailure")
                 ? JsonNodes.asText(target.get("ReturnValuesOnConditionCheckFailure")) : null;
 
         String tableName = JsonNodes.asText(target.path("TableName"));
@@ -3524,7 +3524,7 @@ public class DynamoDbService {
             JsonNode existing = items != null ? items.get(itemKey) : null;
             ObjectNode item = existing != null ? (ObjectNode) existing.deepCopy() : (ObjectNode) key.deepCopy();
 
-            String updateExpression = upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null;
+            String updateExpression = upd.hasNonNull("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null;
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
             JsonNode exprAttrValues = upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null;
             if (updateExpression != null) {
@@ -6215,7 +6215,7 @@ public class DynamoDbService {
 
     private boolean matchesKeyCondition(JsonNode attrValue, JsonNode condition) {
         if (condition == null) return true;
-        String op = condition.has("ComparisonOperator") ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
+        String op = condition.hasNonNull("ComparisonOperator") ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
         JsonNode avl = condition.get("AttributeValueList");
         JsonNode compareAttr = avl != null && avl.isArray() && !avl.isEmpty() ? avl.get(0) : null;
 
