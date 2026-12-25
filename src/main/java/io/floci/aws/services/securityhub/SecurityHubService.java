@@ -515,7 +515,8 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         return result;
     }
 
-    private SecurityHubState requireSubscribed(String region) {
+    /** Refuses a call, as most of Security Hub's do, while Security Hub is off. */
+    SecurityHubState requireSubscribed(String region) {
         SecurityHubState state = state(region);
         if (!state.isEnabled()) {
             throw invalidAccess("Account " + regionResolver.getAccountId() + " is not subscribed to AWS Security Hub");

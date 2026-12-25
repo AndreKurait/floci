@@ -10,6 +10,8 @@ public enum SecurityHubResourceType implements ArnResourcePrefix {
     HUB("hub/"),
     CONFIGURATION_POLICY("configuration-policy/"),
     RULESET("ruleset/"),
+    INSIGHT("insight/"),
+    CUSTOM_ACTION("action/custom/"),
     STANDARD("standards/");
 
     private final String prefix;

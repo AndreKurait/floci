@@ -300,10 +300,7 @@ public class SecurityHubFindingsService implements Resettable {
         }
         SecurityHubRequestShapes.check("GetFindings", request);
         JsonNode filters = request.path("Filters");
-        if (filters.size() > MAX_FILTERS) {
-            throw invalid("Filters must contain at most " + MAX_FILTERS + " finding attributes.");
-        }
-        Predicate<JsonNode> matching = SecurityHubFindingFilters.matching(filters, clock.instant(), false);
+        Predicate<JsonNode> matching = matching(filters);
         JsonNode criteria = request.path("SortCriteria");
         Comparator<JsonNode> order = SecurityHubFindingFilters.order(criteria)
                 .thenComparing(SecurityHubFindingsService::keyOf);
@@ -313,9 +310,7 @@ public class SecurityHubFindingsService implements Resettable {
             throw invalid("NextToken is invalid.");
         }
         String accountId = regionResolver.getAccountId();
-        List<ObjectNode> matches = visibleAccounts(region).stream()
-                .flatMap(account -> findings.getForAccount(account, region).stream())
-                .flatMap(stored -> stored.values().stream()).filter(matching).sorted(order).toList();
+        List<ObjectNode> matches = visibleFindings(region).filter(matching).sorted(order).toList();
         int pageSize = maxResults == null ? 100 : maxResults;
         String namespace = "securityhub-findings:" + scopeDigest(accountId, region, filters, criteria);
         Function<String, AwsException> badToken = token -> invalid("NextToken is invalid.");
@@ -330,6 +325,31 @@ public class SecurityHubFindingsService implements Resettable {
                 "%08d"::formatted, pageSize, nextToken, namespace, badToken);
         return new PaginatedResult<>(page.items().stream().map(place -> published(matches.get(place))).toList(),
                 page.nextToken());
+    }
+
+    /** What chooses the findings a request's or an insight's filters match, which are refused if no request may give them. */
+    Predicate<JsonNode> matching(JsonNode filters) {
+        if (filters.size() > MAX_FILTERS) {
+            throw invalid("Filters must contain at most " + MAX_FILTERS + " finding attributes.");
+        }
+        return SecurityHubFindingFilters.matching(filters, clock.instant(), false);
+    }
+
+    /**
+     * How many of the findings the caller sees that {@code filters} match have each value of {@code attribute}, a
+     * finding counting once for each of its different values.
+     */
+    synchronized Map<String, Integer> count(String region, JsonNode filters, String attribute) {
+        Map<String, Integer> counts = new TreeMap<>();
+        visibleFindings(region).filter(matching(filters))
+                .flatMap(finding -> SecurityHubFindingFilters.groups(finding, attribute).stream())
+                .forEach(value -> counts.merge(value, 1, Integer::sum));
+        return counts;
+    }
+
+    private Stream<ObjectNode> visibleFindings(String region) {
+        return visibleAccounts(region).stream().flatMap(account -> findings.getForAccount(account, region).stream())
+                .flatMap(stored -> stored.values().stream());
     }
 
     private ImportError validateFinding(JsonNode finding, String region, String accountId) {

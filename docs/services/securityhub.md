@@ -28,6 +28,15 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 | `BatchImportFindings` | Imports up to 100 ASFF findings for the caller's default product, with per-finding failures |
 | `BatchUpdateFindings` | Sets what a customer says of up to 100 findings, with per-finding failures |
 | `GetFindings` | Reads imported findings, filtered by any attribute AWS offers and sorted |
+| `CreateInsight` | Saves filters and the attribute their findings are grouped by |
+| `GetInsights` | Lists the custom insights, all or the named ones; managed insights are not implemented |
+| `GetInsightResults` | Counts the findings the insight matches by the values of its attribute, up to 100, the most frequent first |
+| `UpdateInsight` | Changes what the request gives |
+| `DeleteInsight` | - |
+| `CreateActionTarget` | Makes a custom action under an ID of up to 20 alphanumeric characters |
+| `DescribeActionTargets` | Lists the custom actions, all or the named ones |
+| `UpdateActionTarget` | - |
+| `DeleteActionTarget` | - |
 | `ListFindingAggregators` | - |
 | `CreateFindingAggregator` | - |
 | `GetFindingAggregator` | - |
@@ -68,6 +77,8 @@ Finding aggregators support `ALL_REGIONS`, `ALL_REGIONS_EXCEPT_SPECIFIED`, `SPEC
 [`BatchUpdateFindings`](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-update-batchupdatefindings.html) sets a finding's confidence, criticality, note, related findings, severity, types, user-defined fields, verification state and workflow status, each replacing what the finding had, and leaves its `UpdatedAt`. A severity given by its label alone gets that label's number, and the other way round. The provider's next import no longer changes a confidence, criticality, severity, list of related findings or list of types set this way, only its own values in [`FindingProviderFields`](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-update-batchimportfindings.html). An import that makes an archived finding active, or a passed one fail, turns a [workflow status](https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_Workflow.html) of `NOTIFIED` or `RESOLVED` into `NEW`. Of a finding named twice in one request, the first is updated and the second reported. With IAM enforcement on, `securityhub:ASFFSyntaxPath/<field>` limits the fields and values a caller may set.
 
 The delegated `SecurityHub` administrator [views and updates](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-accounts-allowed-actions.html) the findings of its `Enabled` members in the same Region along with its own, as long as they belong to its organization and have Security Hub on. A member sees its own.
+
+A [custom insight](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-insights-view-take-action.html) counts the findings its account sees, a member's among those of its administrator. A finding with several resources counts for each of them, whichever its filters name, and one without the insight's attribute for none. An account has up to 100 insights and 50 [custom actions](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-cwe-custom-actions.html) in a Region. No API call sends findings to a custom action, only AWS's console does, so none gets an event.
 
 Each finding an import or an update adds or changes goes to the default EventBridge bus of its account, and of its administrator, in its Region as a [`Security Hub Findings - Imported`](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-cwe-event-formats.html) event.
 

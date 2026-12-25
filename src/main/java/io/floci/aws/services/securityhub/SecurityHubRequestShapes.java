@@ -75,6 +75,11 @@ final class SecurityHubRequestShapes {
         CHECK.check(operation, request);
     }
 
+    /** The request with the member its path gives, which the model lists with those of the body. */
+    static JsonNode withPathMember(JsonNode body, String member, String value) {
+        return body instanceof ObjectNode object ? object.deepCopy().put(member, value) : body;
+    }
+
     /** The shape of a finding attribute's filters, {@code StringFilterList} for one, null for no attribute. */
     static String filterKind(String attribute) {
         return JsonNodes.asText(MODEL.path("shapes").path("AwsSecurityFindingFilters").path("members")

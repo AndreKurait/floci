@@ -8,7 +8,9 @@ import request_shapes
 
 MODEL = Path("securityhub/2018-10-26")
 OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/securityhub-request-shapes.json"
-OPERATIONS = ("BatchImportFindings", "BatchUpdateFindings", "GetFindings")
+OPERATIONS = ("BatchImportFindings", "BatchUpdateFindings", "GetFindings",
+              "CreateInsight", "GetInsights", "UpdateInsight", "DeleteInsight", "GetInsightResults",
+              "CreateActionTarget", "DescribeActionTargets", "UpdateActionTarget", "DeleteActionTarget")
 
 # Keep the model fields this service validates. Other ASFF fields have separate checks or are
 # preserved without interpretation; walking the entire model would reject unrelated content.

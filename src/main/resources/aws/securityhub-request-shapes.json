@@ -6,9 +6,22 @@
   "operations": {
     "BatchImportFindings": "BatchImportFindingsRequest",
     "BatchUpdateFindings": "BatchUpdateFindingsRequest",
-    "GetFindings": "GetFindingsRequest"
+    "GetFindings": "GetFindingsRequest",
+    "CreateInsight": "CreateInsightRequest",
+    "GetInsights": "GetInsightsRequest",
+    "UpdateInsight": "UpdateInsightRequest",
+    "DeleteInsight": "DeleteInsightRequest",
+    "GetInsightResults": "GetInsightResultsRequest",
+    "CreateActionTarget": "CreateActionTargetRequest",
+    "DescribeActionTargets": "DescribeActionTargetsRequest",
+    "UpdateActionTarget": "UpdateActionTargetRequest",
+    "DeleteActionTarget": "DeleteActionTargetRequest"
   },
   "shapes": {
+    "ArnList": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
     "AwsSecurityFinding": {
       "type": "structure",
       "required": [
@@ -234,6 +247,32 @@
         "NOT_AVAILABLE"
       ]
     },
+    "CreateActionTargetRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Description",
+        "Id"
+      ],
+      "members": {
+        "Name": "NonEmptyString",
+        "Description": "NonEmptyString",
+        "Id": "NonEmptyString"
+      }
+    },
+    "CreateInsightRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Filters",
+        "GroupByAttribute"
+      ],
+      "members": {
+        "Name": "NonEmptyString",
+        "Filters": "AwsSecurityFindingFilters",
+        "GroupByAttribute": "NonEmptyString"
+      }
+    },
     "DateFilter": {
       "type": "structure",
       "members": {
@@ -267,6 +306,32 @@
         "DAYS"
       ]
     },
+    "DeleteActionTargetRequest": {
+      "type": "structure",
+      "required": [
+        "ActionTargetArn"
+      ],
+      "members": {
+        "ActionTargetArn": "NonEmptyString"
+      }
+    },
+    "DeleteInsightRequest": {
+      "type": "structure",
+      "required": [
+        "InsightArn"
+      ],
+      "members": {
+        "InsightArn": "NonEmptyString"
+      }
+    },
+    "DescribeActionTargetsRequest": {
+      "type": "structure",
+      "members": {
+        "ActionTargetArns": "ArnList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
     "Double": {
       "type": "double"
     },
@@ -296,6 +361,23 @@
       "members": {
         "Filters": "AwsSecurityFindingFilters",
         "SortCriteria": "SortCriteria",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "GetInsightResultsRequest": {
+      "type": "structure",
+      "required": [
+        "InsightArn"
+      ],
+      "members": {
+        "InsightArn": "NonEmptyString"
+      }
+    },
+    "GetInsightsRequest": {
+      "type": "structure",
+      "members": {
+        "InsightArns": "ArnList",
         "NextToken": "NextToken",
         "MaxResults": "MaxResults"
       }
@@ -491,6 +573,29 @@
     "TypeList": {
       "type": "list",
       "member": "NonEmptyString"
+    },
+    "UpdateActionTargetRequest": {
+      "type": "structure",
+      "required": [
+        "ActionTargetArn"
+      ],
+      "members": {
+        "ActionTargetArn": "NonEmptyString",
+        "Name": "NonEmptyString",
+        "Description": "NonEmptyString"
+      }
+    },
+    "UpdateInsightRequest": {
+      "type": "structure",
+      "required": [
+        "InsightArn"
+      ],
+      "members": {
+        "InsightArn": "NonEmptyString",
+        "Name": "NonEmptyString",
+        "Filters": "AwsSecurityFindingFilters",
+        "GroupByAttribute": "NonEmptyString"
+      }
     },
     "VerificationState": {
       "type": "string",

@@ -332,6 +332,8 @@ class SecurityHubMembersIntegrationTest {
 
         assertEquals(Set.of(administrator, member), findingsSeenBy(administrator));
         assertEquals(Set.of(member), findingsSeenBy(member));
+        assertEquals(2, findingsCountedBy(administrator));
+        assertEquals(1, findingsCountedBy(member));
         given().contentType("application/json").header("Authorization", auth(administrator))
                 .body("{\"FindingIdentifiers\":[" + identifier(member) + "," + identifier(other) + "],"
                         + "\"Workflow\":{\"Status\":\"SUPPRESSED\"}}")
@@ -360,6 +362,15 @@ class SecurityHubMembersIntegrationTest {
     private static Set<String> findingsSeenBy(String account) {
         return Set.copyOf(given().contentType("application/json").header("Authorization", auth(account)).body("{}")
                 .post("/findings").then().statusCode(200).extract().<List<String>>path("Findings.AwsAccountId"));
+    }
+
+    /** The findings an insight of the account counts, all of them of the same severity. */
+    private static int findingsCountedBy(String account) {
+        String insight = given().contentType("application/json").header("Authorization", auth(account))
+                .body("{\"Name\":\"All\",\"Filters\":{},\"GroupByAttribute\":\"SeverityLabel\"}")
+                .post("/insights").then().statusCode(200).extract().path("InsightArn");
+        return given().header("Authorization", auth(account)).get("/insights/results/" + insight).then()
+                .statusCode(200).extract().path("InsightResults.ResultValues[0].Count");
     }
 
     private static String identifier(String account) {

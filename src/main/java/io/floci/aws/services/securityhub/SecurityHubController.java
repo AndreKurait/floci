@@ -40,14 +40,20 @@ import java.util.Map;
 public class SecurityHubController {
     private final SecurityHubService securityHubService;
     private final SecurityHubFindingsService findingsService;
+    private final SecurityHubInsightsService insightsService;
+    private final SecurityHubCustomActionsService customActionsService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public SecurityHubController(SecurityHubService securityHubService, SecurityHubFindingsService findingsService,
+                                 SecurityHubInsightsService insightsService,
+                                 SecurityHubCustomActionsService customActionsService,
                                  RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.securityHubService = securityHubService;
         this.findingsService = findingsService;
+        this.insightsService = insightsService;
+        this.customActionsService = customActionsService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -289,14 +295,89 @@ public class SecurityHubController {
     @POST
     @Path("/findings")
     public Response getFindings(@Context HttpHeaders headers, String body) {
-        PaginatedResult<ObjectNode> page = findingsService.getFindings(region(headers), readTree(body));
+        return page("Findings", findingsService.getFindings(region(headers), readTree(body)));
+    }
+
+    @POST
+    @Path("/insights")
+    public Response createInsight(@Context HttpHeaders headers, String body) {
+        return arn(SecurityHubInsightsService.ARN, insightsService.create(region(headers), readTree(body)));
+    }
+
+    @POST
+    @Path("/insights/get")
+    public Response getInsights(@Context HttpHeaders headers, String body) {
+        return page("Insights", insightsService.insights(region(headers), readTree(body)));
+    }
+
+    @GET
+    @Path("/insights/results/{insightArn: .+}")
+    public Response getInsightResults(@Context HttpHeaders headers, @PathParam("insightArn") String insightArn) {
+        ObjectNode insight = insightsService.insight(region(headers), insightArn);
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode items = response.putArray("Findings");
+        ObjectNode results = response.putObject("InsightResults").put(SecurityHubInsightsService.ARN, insightArn)
+                .set("GroupByAttribute", insight.get("GroupByAttribute"));
+        ArrayNode values = results.putArray("ResultValues");
+        insightsService.results(region(headers), insight).forEach(value -> values.addObject()
+                .put("GroupByAttributeValue", value.getKey()).put("Count", value.getValue()));
+        return Response.ok(response).build();
+    }
+
+    @PATCH
+    @Path("/insights/{insightArn: .+}")
+    public Response updateInsight(@Context HttpHeaders headers, @PathParam("insightArn") String insightArn,
+                                  String body) {
+        insightsService.update(region(headers), insightArn, readTree(body));
+        return empty();
+    }
+
+    @DELETE
+    @Path("/insights/{insightArn: .+}")
+    public Response deleteInsight(@Context HttpHeaders headers, @PathParam("insightArn") String insightArn) {
+        insightsService.delete(region(headers), insightArn);
+        return arn(SecurityHubInsightsService.ARN, insightArn);
+    }
+
+    @POST
+    @Path("/actionTargets")
+    public Response createActionTarget(@Context HttpHeaders headers, String body) {
+        return arn(SecurityHubCustomActionsService.ARN, customActionsService.create(region(headers), readTree(body)));
+    }
+
+    @POST
+    @Path("/actionTargets/get")
+    public Response describeActionTargets(@Context HttpHeaders headers, String body) {
+        return page("ActionTargets", customActionsService.actions(region(headers), readTree(body)));
+    }
+
+    @PATCH
+    @Path("/actionTargets/{actionTargetArn: .+}")
+    public Response updateActionTarget(@Context HttpHeaders headers,
+                                       @PathParam("actionTargetArn") String actionTargetArn, String body) {
+        customActionsService.update(region(headers), actionTargetArn, readTree(body));
+        return empty();
+    }
+
+    @DELETE
+    @Path("/actionTargets/{actionTargetArn: .+}")
+    public Response deleteActionTarget(@Context HttpHeaders headers,
+                                       @PathParam("actionTargetArn") String actionTargetArn) {
+        customActionsService.delete(region(headers), actionTargetArn);
+        return arn(SecurityHubCustomActionsService.ARN, actionTargetArn);
+    }
+
+    private Response page(String member, PaginatedResult<ObjectNode> page) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode items = response.putArray(member);
         page.items().forEach(items::add);
         if (page.nextToken() != null) {
             response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
+    }
+
+    private Response arn(String member, String arn) {
+        return Response.ok(objectMapper.createObjectNode().put(member, arn)).build();
     }
 
     private Response subscriptions(Map<String, String> subscriptions, String status) {
