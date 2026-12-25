@@ -113,9 +113,9 @@ the load balancer's health checks still determine whether it can serve traffic.
 creation and update. Attributes omitted by an update retain their current values.
 A failed stack update restores only the attributes changed by that update,
 preserving changes to other attributes.
-An update of `Subnets`, `SubnetMappings` or `SecurityGroups` changes them in place, as
+An update of `IpAddressType`, `Subnets`, `SubnetMappings` or `SecurityGroups` changes them in place, as
 [AWS documents](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-loadbalancer.html),
-and a failed update puts back both. A template that no longer names any leaves the load balancer those it has. A
+and a failed update puts them back. A template that no longer names one leaves the load balancer what it has. A
 Network Load Balancer created without security groups takes none later, so an update that gives it one fails.
 `Fn::GetAtt` `SecurityGroups` gives the list of the groups the load balancer has, which is empty for one without any.
 `EnablePrefixForIpv6SourceNat` is stored with the load balancer and returned by `DescribeLoadBalancers`, and

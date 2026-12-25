@@ -70,6 +70,28 @@ class CloudFormationElbV2SourceNatIntegrationTest {
         assertEquals("off", describe(arn).enablePrefixForIpv6SourceNatAsString());
     }
 
+    /** The setting needs a dualstack load balancer, so the update that gives it both has to change the type first. */
+    @Test
+    void anUpdateChangesTheIpAddressTypeAndAFailedOneChangesItBack() {
+        String arn = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template("ipv4", null, false),
+                "CREATE_COMPLETE"), "Balancer");
+
+        Stack changed = CfnStackWaits.updateStack(cfn, stackName, template("dualstack", "on", false),
+                "UPDATE_COMPLETE");
+        assertEquals(arn, CfnStackWaits.output(changed, "Balancer"));
+        assertHas(arn, "dualstack", "on");
+
+        CfnStackWaits.updateStack(cfn, stackName, template("ipv4", null, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertHas(arn, "dualstack", "on");
+
+        CfnStackWaits.updateStack(cfn, stackName, template("dualstack", null, false)
+                .replace("\"IpAddressType\":\"dualstack\",", ""), "UPDATE_COMPLETE");
+        assertHas(arn, "dualstack", "off");
+
+        CfnStackWaits.updateStack(cfn, stackName, template("ipv4", null, false), "UPDATE_COMPLETE");
+        assertHas(arn, "ipv4", "off");
+    }
+
     @Test
     void aLoadBalancerThatDeclaresNoSettingReportsNone() {
         Stack created = CfnStackWaits.createStack(cfn, stackName, template("ipv4", null, false), "CREATE_COMPLETE");
@@ -81,6 +103,12 @@ class CloudFormationElbV2SourceNatIntegrationTest {
         CfnStackWaits.createStack(cfn, stackName, template("ipv4", "on", false), "ROLLBACK_COMPLETE");
         assertThrows(LoadBalancerNotFoundException.class,
                 () -> elb.describeLoadBalancers(request -> request.names(balancerName)));
+    }
+
+    private void assertHas(String arn, String ipAddressType, String prefix) {
+        LoadBalancer balancer = describe(arn);
+        assertEquals(ipAddressType, balancer.ipAddressTypeAsString());
+        assertEquals(prefix, balancer.enablePrefixForIpv6SourceNatAsString());
     }
 
     private LoadBalancer describe(String arn) {

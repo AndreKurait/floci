@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
-import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.SecurityGroup;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
@@ -88,10 +87,11 @@ class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
 
         CfnStackWaits.updateStack(stacks, stack, "{\"Resources\": {" + group("First") + "}}", "UPDATE_COMPLETE");
 
-        assertEquals(List.of("Balancer", "Second"), stacks.describeStackEvents(request -> request.stackName(stack))
-                .stackEvents().reversed().stream()
-                .filter(event -> "DELETE_COMPLETE".equals(event.resourceStatusAsString()))
-                .map(StackEvent::logicalResourceId).toList());
+        assertEquals(List.of("Balancer DELETE_IN_PROGRESS", "Balancer DELETE_COMPLETE",
+                        "Second DELETE_IN_PROGRESS", "Second DELETE_COMPLETE"),
+                stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().reversed().stream()
+                        .map(event -> event.logicalResourceId() + " " + event.resourceStatusAsString())
+                        .filter(event -> event.contains(" DELETE_")).toList());
         assertEquals(Set.of("First"), stackGroups());
     }
 

@@ -100,6 +100,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> UPDATE_SNAPSHOTS = List.of(
             CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
@@ -268,7 +269,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
-                CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR)) {
+                CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR)) {
             String snapshot = attempted.getAttributes().get(attribute);
             if (snapshot != null) {
                 previous.getAttributes().put(attribute, snapshot);
@@ -285,7 +287,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     /**
      * A replacement is undone through the cleanup record, and a target group's record of its declared
      * targets goes back with it, even when deleting the replacement fails. Without a cleanup record, a
-     * load balancer gets back the subnets and security groups an update took it off, and a target group
+     * load balancer gets back the IP address type, subnets and security groups it had, and a target group
      * the registrations and health settings the update changed. A listener certificate resource gets
      * back the certificates the update changed on its listener. A listener without a record was
      * modified in place, and gets back its settings, attributes and tags, and such a rule its
@@ -333,9 +335,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back what an update changed on a kept load balancer: the attributes, and the subnets and
-     * security groups it was moved off. All are tried, and a failure of one propagates once the others
-     * have run, as for a target group.
+     * Puts back what an update changed on a kept load balancer: the attributes, the IP address type, and
+     * the subnets and security groups it was moved off. All are tried, and a failure of one propagates once
+     * the others have run, as for a target group.
      */
     private boolean restorePriorLoadBalancer(StackResource resource) {
         RuntimeException failure = null;
@@ -446,7 +448,18 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * rollback, and the snapshot stays until a move back succeeds.
      */
     private void restorePriorNetwork(StackResource resource) {
-        restoreEach(() -> restorePriorSubnets(resource), () -> restorePriorSecurityGroups(resource));
+        restoreEach(() -> restorePriorIpAddressType(resource), () -> restorePriorSubnets(resource),
+                () -> restorePriorSecurityGroups(resource));
+    }
+
+    private void restorePriorIpAddressType(StackResource resource) {
+        String prior = resource.getAttributes().get(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR);
+        if (prior == null) {
+            return;
+        }
+        String arn = resource.getPhysicalId();
+        elbV2Service.setIpAddressType(AwsArnUtils.parse(arn).region(), arn, prior);
+        resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR);
     }
 
     private void restorePriorSubnets(StackResource resource) {
@@ -508,7 +521,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).get(0);
             if (ctx.reusesPriorEntity(lb.getLoadBalancerArn())) {
-                moveToTemplateNetwork(r, lb, subnets, securityGroups, ctx);
+                moveToTemplateNetwork(r, lb, ipAddressType, subnets, securityGroups, ctx);
             }
             created = false;
         }
@@ -621,18 +634,21 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * {@code Subnets}, {@code SubnetMappings} and {@code SecurityGroups} are not create-only, so an update
-     * that keeps the balancer moves it onto the template's in place, as SetSubnets and SetSecurityGroups do,
-     * once the caller may make both requests. That also releases the subnets and groups it leaves, which EC2
-     * refuses to delete while a load balancer still uses them, so the update cleanup can delete one the
-     * template dropped or replaced. The prior lists are kept for a rollback, from before each request, as one can
-     * fail after it moved the balancer. A template that names none leaves the balancer where it is.
+     * {@code Subnets}, {@code SubnetMappings}, {@code SecurityGroups} and {@code IpAddressType} are not
+     * create-only, so an update that keeps the balancer moves it onto the template's in place, as SetSubnets,
+     * SetSecurityGroups and SetIpAddressType do, once the caller may make the requests. That also releases the
+     * subnets and groups it leaves, which EC2 refuses to delete while a load balancer still uses them, so the
+     * update cleanup can delete one the template dropped or replaced. The prior values are kept for a rollback,
+     * from before each request, as one can fail after it moved the balancer. A template that names none leaves
+     * the balancer where it is.
      */
-    private void moveToTemplateNetwork(StackResource r, LoadBalancer lb, List<String> subnets,
+    private void moveToTemplateNetwork(StackResource r, LoadBalancer lb, String ipAddressType, List<String> subnets,
                                        List<String> securityGroups, ProvisionContext ctx) {
         String arn = lb.getLoadBalancerArn();
         List<String> onSubnets = subnetIds(lb);
         List<String> inGroups = securityGroupIds(lb);
+        String hadType = lb.getIpAddressType();
+        boolean retypes = ipAddressType != null && !ipAddressType.equals(hadType);
         boolean moves = changes(onSubnets, subnets);
         boolean regroups = changes(inGroups, securityGroups);
         if (moves) {
@@ -643,6 +659,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(arn);
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorNetwork(r), () -> {
+            // The engine has checked this one: the caller needs SetSubnets or SetIpAddressType for it.
+            if (retypes) {
+                r.getAttributes().put(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR, hadType);
+                elbV2Service.setIpAddressType(ctx.region(), arn, ipAddressType);
+            }
             if (moves) {
                 ctx.undoneBy(r, SET_SUBNETS, networkRequest(arn, "Subnets", onSubnets));
                 r.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,

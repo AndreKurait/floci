@@ -81,6 +81,9 @@ public final class CfnRollback {
      * retained across a failed move back.
      */
     public static final String LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSubnetsUpdateSnapshot";
+    /** The IP address type it had before that update, kept and spent in the same way. */
+    public static final String LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLoadBalancerIpAddressTypeUpdateSnapshot";
     /** The security groups it had before that update, kept and spent in the same way. */
     public static final String LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR =
             "__FlociLoadBalancerSecurityGroupsUpdateSnapshot";
