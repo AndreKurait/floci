@@ -3352,6 +3352,11 @@ changes. The call is signed as a request to EC2 is, and finds the instances of t
 An unknown or terminated instance is answered with 404, `seconds` that are no whole number above 0 with 400, a call
 without a signature with 403, and each call with 404 while the setting is off.
 
+No IAM policy decides on this call, with IAM enforcement on either, as AWS has no action for it. Its signature is
+verified only with [`FLOCI_AUTH_VALIDATE_SIGNATURES=true`](../configuration/multi-account.md#signature-validation);
+otherwise the access key alone names the account. Leave the setting off where the launch times of an account's
+instances have to be right.
+
 ## Configuration
 
 | Environment variable | Default | Description |
