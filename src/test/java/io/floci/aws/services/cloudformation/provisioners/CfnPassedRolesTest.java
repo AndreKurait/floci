@@ -9,12 +9,14 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -119,6 +121,26 @@ class CfnPassedRolesTest {
 
         verify(access, never()).passedRoles(any(), any(), any());
         assertEquals(Map.of(), resource.getAttributes());
+    }
+
+    /** Its provisioner reads the attributes from before the update once the update's own roles are remembered. */
+    @Test
+    void aReplacedResourceThatIsBackRemembersTheRolesItHad() {
+        resource.setLogicalId("Rule");
+        resource.setResourceType("AWS::Events::Rule");
+        resource.setPhysicalId("former");
+        resource.getAttributes().put(CfnPassedRoles.PASSED_ROLES_ATTR, "a{}");
+        ProvisionContext ctx = new ProvisionContext(null, REGION, "000000000000", "stack", "former", event -> { },
+                null, null, null, null, null, null, updating, null);
+
+        ctx.passRoles(resource, null, request("b"));
+        Map<String, String> read = new HashMap<>(resource.getAttributes());
+        resource.setPhysicalId("replacement");
+        ReplacementCleanup.record(resource, ctx, read);
+        assertEquals("b{}", resource.getAttributes().get(CfnPassedRoles.PASSED_ROLES_ATTR));
+
+        assertTrue(ReplacementCleanup.rollback(resource, (type, id, region) -> { }));
+        assertEquals("a{}", resource.getAttributes().get(CfnPassedRoles.PASSED_ROLES_ATTR));
     }
 
     private static List<RoleRequest> request(String role) {

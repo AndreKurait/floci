@@ -137,6 +137,9 @@ public final class ReplacementCleanup {
                     priorAttributes.put(key, value);
                 }
             });
+            if (ctx.passedRoles() != null) {
+                ctx.passedRoles().putFormer(priorAttributes);
+            }
             if (!priorIsStub && !prior.equals(r.getPhysicalId())) {
                 addDisplaced(cleanup, prior, r.getResourceType(), ctx.region(), true, attributesBeforeProvision);
             }

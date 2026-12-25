@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestChecks.Check;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +26,8 @@ public final class CfnPassedRoles {
 
     private final CfnResourceAccess access;
     private final boolean restores;
+    private boolean remembers;
+    private String former;
 
     /**
      * @param restores whether the resource is put back on its previous properties by a rollback, which needs no
@@ -63,6 +66,25 @@ public final class CfnPassedRoles {
             passed.forEach((request, checks) ->
                     access.requirePassedRoles(request.operation(), request.body(), region, checks));
         }
-        resource.getAttributes().put(PASSED_ROLES_ATTR, allowed);
+        String before = resource.getAttributes().put(PASSED_ROLES_ATTR, allowed);
+        if (!remembers) {
+            former = before;
+            remembers = true;
+        }
+    }
+
+    /**
+     * Puts the roles the resource had when the update began into {@code attributes}, which its provisioner read after
+     * the update's own were remembered.
+     */
+    void putFormer(ObjectNode attributes) {
+        if (!remembers) {
+            return;
+        }
+        if (former == null) {
+            attributes.remove(PASSED_ROLES_ATTR);
+        } else {
+            attributes.put(PASSED_ROLES_ATTR, former);
+        }
     }
 }
