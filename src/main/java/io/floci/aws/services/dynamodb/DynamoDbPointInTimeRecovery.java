@@ -183,15 +183,24 @@ final class DynamoDbPointInTimeRecovery {
         };
     }
 
-    /** AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. */
+    /**
+     * AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. Where the limit leaves less than
+     * the lag of that time, the latest time is the current one: the earliest moves on with each write, so a caller who
+     * has asked for the window could not restore it any more.
+     */
     RestoreWindow window(String accountId, String storageKey, TableDefinition table) {
         Instant now = clock.instant();
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
+        Instant completeFrom = Instant.MIN;
         Changes changes = changesByTable.get(key(accountId, storageKey));
         if (changes != null) {
             synchronized (changes) {
-                earliest = later(earliest, changes.completeFrom);
+                completeFrom = changes.completeFrom;
             }
+        }
+        if (completeFrom.isAfter(earliest)) {
+            boolean shorterThanLag = completeFrom.isAfter(now.minus(latestLag));
+            return new RestoreWindow(completeFrom, shorterThanLag ? later(completeFrom, now) : now.minus(latestLag));
         }
         return new RestoreWindow(earliest, later(earliest, now.minus(latestLag)));
     }

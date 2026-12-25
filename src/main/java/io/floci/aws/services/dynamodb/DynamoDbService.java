@@ -4832,8 +4832,12 @@ public class DynamoDbService {
         String accountId = regionResolver.getAccountId();
         try (DynamoDbPointInTimeRecovery.Reading ignored = pointInTimeRecovery.reading(accountId, storageKey)) {
             DynamoDbPointInTimeRecovery.RestoreWindow window = restoreWindow(storageKey, table);
-            Instant time = useLatestRestorableTime ? window.latest() : restoreDateTime;
-            if (time.isBefore(window.earliest()) || clock.instant().isBefore(time)) {
+            Instant now = clock.instant();
+            Instant time = restoreDateTime;
+            if (useLatestRestorableTime) {
+                // The window of a table begins with the next second when all of its changes are of this one.
+                time = now.isBefore(window.latest()) ? now : window.latest();
+            } else if (time.isBefore(window.earliest()) || now.isBefore(time)) {
                 throw new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
                         + "' must be within EarliestRestorableDateTime '" + window.earliest()
                         + "' and LatestRestorableDateTime '" + window.latest() + "' for table '"

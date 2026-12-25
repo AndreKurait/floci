@@ -5917,6 +5917,28 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void theLatestTimeIsRestoredAlsoWhenTheChangesThatAreKeptAreAllOfThisSecond() {
+        String region = "us-east-1";
+        DynamoDbService pitr = pointInTimeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), 300);
+        pitr.keepPointInTimeChanges(2);
+        pitr.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
+        pitr.updateContinuousBackups("Users", true, null, region);
+        for (String userId : List.of("u1", "u2", "u3", "u4")) {
+            pitr.putItem("Users", item("userId", userId), null, null, null, region, null);
+        }
+
+        assertEquals(List.of("u1", "u2", "u3", "u4"),
+                userIds(pitr.pointInTimeState("Users", region, region, true, null)));
+        clock.advance(Duration.ofSeconds(1));
+        Instant latest = pitr.describeContinuousBackups("Users", region).window().latest();
+        assertEquals(0, Duration.between(latest, clock.instant()).toSeconds());
+        assertEquals(List.of("u1", "u2", "u3", "u4"),
+                userIds(pitr.pointInTimeState("Users", region, region, false, latest)));
+    }
+
+    @Test
     void aTableEnabledBeforeTheHistoryExistedKeepsItsEarliestTimeAcrossARestart(@TempDir Path dir) {
         String region = "us-east-1";
         Path tableFile = dir.resolve("dynamodb-tables.json");
