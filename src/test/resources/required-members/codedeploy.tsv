@@ -1,0 +1,4 @@
+1.1 CodeDeploy_20141006.CreateDeploymentConfig	{"computePlatform":"Lambda"}	deploymentConfigName	DeploymentConfigNameRequiredException	Deployment Config name is missing
+1.1 CodeDeploy_20141006.UpdateApplication	{"newApplicationName":"n"}	applicationName	ApplicationNameRequiredException	Application name is missing
+1.1 CodeDeploy_20141006.PutLifecycleEventHookExecutionStatus	{"lifecycleEventHookExecutionId":"e"}	deploymentId	DeploymentIdRequiredException	DeploymentId is required
+1.1 CodeDeploy_20141006.PutLifecycleEventHookExecutionStatus	{"deploymentId":"d-1"}	lifecycleEventHookExecutionId	InvalidLifecycleEventHookExecutionIdException	A lifecycle event hook is invalid. Review the hooks section in your AppSpec file to ensure the lifecycle events and hooks functions are valid.

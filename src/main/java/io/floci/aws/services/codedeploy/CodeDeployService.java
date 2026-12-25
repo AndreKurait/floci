@@ -771,6 +771,9 @@ public class CodeDeployService {
     }
 
     public void updateApplication(String region, String currentName, String newName) {
+        if (currentName == null || currentName.isEmpty()) {
+            throw new AwsException("ApplicationNameRequiredException", "Application name is missing", 400);
+        }
         Map<String, Application> store = applicationsFor(region);
         Application app = store.get(currentName);
         if (app == null) {
@@ -1190,6 +1193,9 @@ public class CodeDeployService {
                                                                 String computePlatform,
                                                                 Map<String, Object> trafficRoutingConfig,
                                                                 Map<String, Object> zonalConfig) {
+        if (name == null || name.isEmpty()) {
+            throw new AwsException("DeploymentConfigNameRequiredException", "Deployment Config name is missing", 400);
+        }
         Map<String, DeploymentConfig> store = deploymentConfigsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("DeploymentConfigAlreadyExistsException",
@@ -1552,6 +1558,14 @@ public class CodeDeployService {
     }
 
     public String putLifecycleEventHookExecutionStatus(String deploymentId, String executionId, String status) {
+        if (deploymentId == null || deploymentId.isEmpty()) {
+            throw new AwsException("DeploymentIdRequiredException", "DeploymentId is required", 400);
+        }
+        if (executionId == null || executionId.isEmpty()) {
+            throw new AwsException("InvalidLifecycleEventHookExecutionIdException",
+                    "A lifecycle event hook is invalid. Review the hooks section in your AppSpec file to ensure the "
+                            + "lifecycle events and hooks functions are valid.", 400);
+        }
         CompletableFuture<String> future = hookFutures.get(executionId);
         if (future != null && !future.isDone()) {
             future.complete(status);

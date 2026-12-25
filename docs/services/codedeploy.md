@@ -182,6 +182,11 @@ later shifts unexecuted, and mark the interrupted `AllowTraffic` event `Skipped`
 | `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an unregistered name raises `InstanceNotRegisteredException` |
 | `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an unregistered name raises `InstanceNotRegisteredException` |
 
+`UpdateApplication` without an `applicationName` is refused with `ApplicationNameRequiredException`,
+`CreateDeploymentConfig` without a `deploymentConfigName` with `DeploymentConfigNameRequiredException`, and
+`PutLifecycleEventHookExecutionStatus` without a `deploymentId` with `DeploymentIdRequiredException` or without a
+`lifecycleEventHookExecutionId` with `InvalidLifecycleEventHookExecutionIdException`.
+
 ## EC2 S3 deployments
 
 For `Server` applications, an S3 revision is downloaded and installed by the AWS
