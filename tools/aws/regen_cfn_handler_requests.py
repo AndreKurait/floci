@@ -277,7 +277,8 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the properties it
 # gives with no action of their own. `own`: the actions of a property that says who may use the resource, where the two
 # are named apart, and `unless` the value of one that a create gives without it. `with`: the properties of which a
-# create has one when it makes this request, and `without` those of which it has none then. `elsewhere`: the
+# create has one when it makes this request, and `without` those of which it has none then; for an update, those of
+# which the resource has one before. `elsewhere`: the
 # properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
 # actions of an update of which any one writes a property where no request says so, none where a part of it decides.
 # `reads`: the property giving a member of the request that a condition key reads, where the two are named apart, for
@@ -465,7 +466,9 @@ WEBHOOK = {"buildType": "Triggers/BuildType"} | {
 # "create webhook", "update the webhook", "delete webhook". Triggers that turn Webhook off count as giving one.
 PROJECT = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",), Triggers=(
     "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:DeleteWebhook")) | {
-        "reads": VISIBILITY["reads"] | WEBHOOK}
+        "reads": VISIBILITY["reads"] | WEBHOOK,
+        # "Updates the webhook associated with an AWS CodeBuild build project.", which has none before its first.
+        "with": {"codebuild:UpdateWebhook": ("Triggers/Webhook",)}}
 # "associate an additional Amazon VPC with a private hosted zone", "disassociate an Amazon Virtual Private Cloud from
 # a Route 53 private hosted zone", "create a configuration for DNS query logging", "delete [one]", "update the comment
 # for a specified hosted zone". CreateHostedZone takes the first VPC.

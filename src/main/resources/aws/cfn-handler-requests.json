@@ -7812,7 +7812,10 @@
             },
             "changed": {
               "buildType": "Triggers/BuildType"
-            }
+            },
+            "with": [
+              "Triggers/Webhook"
+            ]
           },
           {
             "action": "codebuild:DeleteWebhook",
@@ -7937,7 +7940,10 @@
               },
               "changed": {
                 "buildType": "Triggers/BuildType"
-              }
+              },
+              "with": [
+                "Triggers/Webhook"
+              ]
             }
           ],
           "take": [

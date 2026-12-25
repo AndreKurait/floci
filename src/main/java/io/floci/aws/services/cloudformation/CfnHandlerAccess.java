@@ -308,8 +308,9 @@ public final class CfnHandlerAccess {
             if (grant == Grant.TAKE) {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
-            refuse(refusal(resourceType, needs, physicalId, attributes,
-                    CfnPropertyValues.given(properties, resolve), updated.of(property), region));
+            CfnUpdatedValues changed = updated.of(property);
+            refuse(refusal(resourceType, needs, physicalId, attributes, CfnPropertyValues.given(properties, resolve),
+                    needs.removeIf(changed::givesFirst) ? changed.ofFirst() : changed, region));
         }));
     }
 

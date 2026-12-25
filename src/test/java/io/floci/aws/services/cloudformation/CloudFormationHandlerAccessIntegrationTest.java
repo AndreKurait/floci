@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
@@ -460,6 +461,37 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertReason("CREATE_FAILED", action);
         CfnStackWaits.deleteStack(root, stack);
         CfnStackWaits.createStack(deployer, stack, template.replace("VALUE", allowed), "CREATE_COMPLETE");
+    }
+
+    /** The scope is what CreateWebhook is given, also where the template named it before it turned the webhook on. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "GITHUB_GLOBAL"})
+    void aProjectIsGivenItsFirstWebhookOnlyWithAScopeItsCallerMayGiveIt(String before) {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "codebuild:*", "Resource": "*",
+                  "Condition": {"StringEquals": {"codebuild:scopeConfiguration.scope": "GITHUB_GLOBAL"}}}""");
+        CfnStackWaits.createStack(root, stack, project(before.isEmpty() ? "" : triggers(false, before)),
+                "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, project(triggers(true, "GITHUB_GLOBAL")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "codebuild:CreateWebhook");
+        CfnStackWaits.updateStack(deployer, stack, project(triggers(true, "GITHUB_ORGANIZATION")), "UPDATE_COMPLETE");
+    }
+
+    private String project(String triggers) {
+        return """
+                {"Resources": {"Set": {"Type": "AWS::CodeBuild::Project", "Properties": {"Name": "%s",
+                 "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"},
+                 "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"},
+                 "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL",
+                  "Image": "busybox"}%s}}}}""".formatted(stack, triggers);
+    }
+
+    private static String triggers(boolean webhook, String scope) {
+        return """
+                , "Triggers": {"Webhook": %s, "ScopeConfiguration": {"Name": "a", "Scope": "%s"}}"""
+                .formatted(webhook, scope);
     }
 
     /** A policy on the canned ACL of a PutBucketAcl holds for the AccessControl a stack gives a bucket. */

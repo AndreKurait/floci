@@ -54,6 +54,11 @@ public final class CfnUpdatedValues {
         return new CfnUpdatedValues(before, after, again, property);
     }
 
+    /** The same for a request that makes what the resource did not have, which is given all its values. */
+    CfnUpdatedValues ofFirst() {
+        return new CfnUpdatedValues(name -> null, after, again, asked);
+    }
+
     /** What the rollback of an update gives, of which {@link #undo} kept {@code kept}, or null for nothing. */
     public static CfnUpdatedValues undoing(String kept) {
         if (kept == null) {
@@ -104,6 +109,19 @@ public final class CfnUpdatedValues {
                 .filter(read -> same(read(before, read.getKey(), CfnHandlerRequests.whole(read.getValue())),
                         read(after, read.getKey(), CfnHandlerRequests.whole(read.getValue()))))
                 .map(Map.Entry::getKey).toList());
+    }
+
+    /**
+     * Whether the update gives the resource the first of what the request of {@code need} changes, so that another
+     * request makes it, as the webhook of a project that has none.
+     */
+    boolean givesFirst(Need need) {
+        return !again && need.with().stream().map(before).noneMatch(CfnUpdatedValues::isOn)
+                && need.with().stream().map(after).anyMatch(CfnUpdatedValues::isOn);
+    }
+
+    private static boolean isOn(JsonNode value) {
+        return isValue(value) && !CfnPropertyValues.isOff(value);
     }
 
     /** Whether a request gives {@code property}, or the part of one, a value that a condition key reads or it names. */

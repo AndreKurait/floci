@@ -114,7 +114,8 @@ public final class CfnHandlerRequests {
      * @param unless       the value of the property it is for that a create gives without it, or null
      * @param apart        whether it is needed on another resource than the one of the type, or than the one the
      *                     create it follows is checked on
-     * @param with         the properties of which a create has one when it makes this request and no other, or none
+     * @param with         the properties of which a create has one when it makes this request and no other, or none; for
+     *                     an update, those of which the resource has one before
      * @param without      the properties of which a create has none when it makes this request
      * @param fixed        the value of each request member that says what kind of resource the type is, which no property
      *                     gives

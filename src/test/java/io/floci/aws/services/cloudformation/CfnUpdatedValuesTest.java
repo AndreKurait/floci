@@ -387,6 +387,35 @@ class CfnUpdatedValuesTest {
                 Map.of(), undone, REGION));
     }
 
+    /** UpdateWebhook changes the webhook a project has, so the first is made with the keys of CreateWebhook. */
+    @Test
+    void theFirstWebhookOfAProjectIsMadeOnlyByWhoMayCreateOne() {
+        String type = "AWS::CodeBuild::Project";
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "codebuild:*", "Resource": "*",
+                 "Condition": {"StringEquals": {"codebuild:scopeConfiguration.scope": "GITHUB_GLOBAL"}}}""";
+        String mayUpdate = "{\"Effect\": \"Allow\", \"Action\": \"codebuild:UpdateWebhook\", \"Resource\": \"*\"}";
+        Function<String, JsonNode> none = name -> null;
+        Function<String, JsonNode> off = triggers("false", "BUILD");
+        Function<String, JsonNode> on = triggers("true", "BUILD");
+        Function<String, JsonNode> batch = triggers("true", "BUILD_BATCH");
+
+        for (Function<String, JsonNode> before : List.of(none, off)) {
+            assertThrows(AwsException.class, () -> update(deny, type, "Triggers", Grant.GIVE, before, on));
+            assertThrows(AwsException.class, () -> update(mayUpdate, type, "Triggers", Grant.GIVE, before, on));
+            assertDoesNotThrow(() -> update(allowed(), type, "Triggers", Grant.GIVE, before, on));
+        }
+        assertDoesNotThrow(() -> update(mayUpdate, type, "Triggers", Grant.GIVE, on, batch));
+        assertDoesNotThrow(() -> update(mayUpdate, type, "Triggers", Grant.TAKE, off, none));
+    }
+
+    private static Function<String, JsonNode> triggers(String webhook, String buildType) {
+        JsonNode triggers = tree("""
+                {"Webhook": %s, "BuildType": "%s",
+                 "ScopeConfiguration": {"Name": "a", "Scope": "GITHUB_GLOBAL"}}""".formatted(webhook, buildType));
+        return name -> CfnPropertyValues.part(name, triggers).get("");
+    }
+
     @Test
     void aSecretIsCheckedAndNotKept() {
         String type = "AWS::CodeBuild::SourceCredential";
