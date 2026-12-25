@@ -899,6 +899,7 @@ public class SecurityGroupFirewallManager
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of("exec sleep 2147483647"))
                 .withNetworkSysctl(CallerRelay.ACCEPT_MARK, "1")
+                .withNetworkSysctl(CallerRelay.REFLECT_MARK, "1")
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(service, resourceId, accountId, region))
                 .withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true",
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
