@@ -11,6 +11,8 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.redshift.RedshiftService;
+import io.floci.aws.services.redshift.RedshiftStoredResourceArns;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.WafV2StoredResourceArns;
 import org.junit.jupiter.api.Test;
@@ -101,6 +103,9 @@ class CfnHandlerAccessTest {
             | arn:aws:glue:us-east-1:000000000000:database/sales
             Glue::Database | glue:CreateDatabase | {"DatabaseName": "sales", "DatabaseInput": {}} \
             | arn:aws:glue:us-east-1:000000000000:database/sales
+            ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:CreateLoadBalancer \
+            | {"Name": "edge", "Type": "network"} \
+            | arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/net/edge/*
             FIS::ExperimentTemplate | fis:CreateExperimentTemplate | {"Actions": {\
             "wait": {"ActionId": "aws:fis:wait"}, "stop": {"ActionId": "aws:ec2:stop-instances"}}} \
             | arn:aws:fis:us-east-1:000000000000:action/aws:ec2:stop-instances
@@ -113,6 +118,26 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(all + on("Deny", action, named + "-other"), "AWS::" + type, template));
         assertTrue(assertRefused(() -> create(all + on("Deny", action, named), "AWS::" + type, template)).getMessage()
                 .contains(named));
+    }
+
+    /** An account the template names beside a name owns what is checked; that account's catalog takes a policy of it. */
+    @Test
+    void aCreateIsCheckedInTheAccountTheTemplateNames() {
+        String others = ":us-east-1:111122223333:";
+        String snapshot = "arn:aws:redshift" + others + "snapshot:prod/nightly";
+        String restore = "redshift:RestoreFromClusterSnapshot";
+        Consumer<String> restored = statements -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements),
+                new RedshiftStoredResourceArns(mock(RedshiftService.class)))).requireCreate("AWS::Redshift::Cluster",
+                JacksonConfig.jsonMapper().readTree("""
+                        {"SnapshotIdentifier": "nightly", "SnapshotClusterIdentifier": "prod",
+                        "OwnerAccount": "111122223333"}"""), UnaryOperator.identity(), null, REGION);
+
+        assertDoesNotThrow(() -> restored.accept(statement("Allow", restore)));
+        assertTrue(assertRefused(() -> restored.accept(statement("Allow", restore) + "," + on("Deny", restore,
+                snapshot))).getMessage().contains(snapshot));
+        assertTrue(assertRefused(() -> create(statement("Allow", "glue:CreateDatabase"), "AWS::Glue::Database",
+                "{\"CatalogId\": \"111122223333\", \"DatabaseInput\": {\"Name\": \"sales\"}}")).getMessage()
+                .contains("arn:aws:glue" + others));
     }
 
     @Test

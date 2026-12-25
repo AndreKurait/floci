@@ -138,7 +138,9 @@ inside a structure is before all of these given where the property's schema has 
 `modelSource.copyFrom`, by `ModelSource/CopyFrom`, one of each structure of a list
 (`computeEnvironmentOrder[].computeEnvironment`, by `ComputeEnvironmentOrder[]/ComputeEnvironment`) or of a map
 (`actions{}.actionId`, by `Actions{}/ActionId`) for every entry the template has. Of two properties that a page says
-give one member, in `DatabaseInput/Name|DatabaseName`, the first that has a value does.
+give one member, in `DatabaseInput/Name|DatabaseName`, the first that has a value does. What says beside a name which
+resource it is of is given by the property of its own name too: the `Type` of a load balancer, whose ARN has it, the
+`OwnerAccount` of a snapshot and the `CatalogId` of a table.
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
@@ -1206,6 +1208,15 @@ def named_by(resource: dict) -> dict[str, str]:
     return members
 
 
+def read_beside(resource: dict) -> set[str]:
+    """The request members that say, beside those naming it, which resource a request is for: of what kind it is (`when`,
+    `unless`: the `Type` of a load balancer), whose (`account`: the `OwnerAccount` of a snapshot) and in which catalog
+    (`catalog`)."""
+    return {*resource.get("when", ()), *resource.get("unless", ()),
+            *({resource["account"]} if "account" in resource else ()),
+            *({resource["catalog"]["member"]} if "catalog" in resource else ())}
+
+
 def giving(members: dict[str, str], properties: list[str], single: bool) -> dict[str, str]:
     """The property giving each member one gives."""
     by_name = {name.lower(): name for name in properties}
@@ -1840,6 +1851,15 @@ class Needs:
                         and (operation == CREATE or members.get(member) not in identifier
                              or singular(re.split(r"\W+", member)[-2]) not in nouns(resource_type))}
         members |= {member: name for member, name in page.get("members", {}).items() if member in asked}
+        if operation in VERBS and alone is None:
+            # Said by the property of its own name, or at its own place.
+            by_name = {name.lower(): name for name in properties}
+            beside = {member for resource in resources
+                      if not {*named_by(resource), resource.get("through")} & {*page.get("open", ())}
+                      for member in read_beside(resource)} - members.keys()
+            members |= {member: given for member in sorted(beside)
+                        if (given := by_name.get(member.lower()) or operation != DELETE and self.part(
+                            resource_type, member))}
         listed = self.requests[call].get("targets", {}).get("member")
         given = page.get("members", {}).get(listed) or next(
             (name for name in identifier if len(identifier) == 1 and name.endswith("Id")), None)

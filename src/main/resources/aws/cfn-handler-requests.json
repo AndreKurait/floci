@@ -7405,21 +7405,26 @@
             "action": "codeartifact:UpdatePackageGroup",
             "call": "codeartifact:UpdatePackageGroup",
             "members": {
-              "domain": "DomainName"
+              "domain": "DomainName",
+              "domainOwner": "DomainOwner"
             }
           },
           {
             "action": "codeartifact:UpdatePackageGroupOriginConfiguration",
             "call": "codeartifact:UpdatePackageGroupOriginConfiguration",
             "members": {
-              "domain": "DomainName"
+              "domain": "DomainName",
+              "domainOwner": "DomainOwner"
             }
           }
         ],
         "delete": [
           {
             "action": "codeartifact:DeletePackageGroup",
-            "call": "codeartifact:DeletePackageGroup"
+            "call": "codeartifact:DeletePackageGroup",
+            "members": {
+              "domainOwner": "DomainOwner"
+            }
           }
         ],
         "untag": [
@@ -7459,7 +7464,8 @@
               "action": "codeartifact:UpdatePackageGroupOriginConfiguration",
               "call": "codeartifact:UpdatePackageGroupOriginConfiguration",
               "members": {
-                "domain": "DomainName"
+                "domain": "DomainName",
+                "domainOwner": "DomainOwner"
               }
             }
           ]
@@ -19007,7 +19013,8 @@
             "action": "elasticloadbalancing:CreateLoadBalancer",
             "call": "elasticloadbalancing:CreateLoadBalancer",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "Type": "Type"
             },
             "conditions": {
               "Scheme": "Scheme",
@@ -20111,7 +20118,8 @@
             "members": {
               "ConnectionInput.AuthenticationConfiguration.KmsKeyArn": "ConnectionInput/AuthenticationConfiguration/KmsKeyArn",
               "ConnectionInput.AuthenticationConfiguration.SecretArn": "ConnectionInput/AuthenticationConfiguration/SecretArn",
-              "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType"
+              "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType",
+              "CatalogId": "CatalogId"
             },
             "requestTags": true
           }
@@ -20124,7 +20132,8 @@
               "Name": "Name",
               "ConnectionInput.AuthenticationConfiguration.KmsKeyArn": "ConnectionInput/AuthenticationConfiguration/KmsKeyArn",
               "ConnectionInput.AuthenticationConfiguration.SecretArn": "ConnectionInput/AuthenticationConfiguration/SecretArn",
-              "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType"
+              "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType",
+              "CatalogId": "CatalogId"
             }
           }
         ],
@@ -20133,7 +20142,8 @@
             "action": "glue:DeleteConnection",
             "call": "glue:DeleteConnection",
             "members": {
-              "ConnectionName": "Name"
+              "ConnectionName": "Name",
+              "CatalogId": "CatalogId"
             }
           }
         ],
@@ -20249,19 +20259,28 @@
         "create": [
           {
             "action": "glue:PutDataCatalogEncryptionSettings",
-            "call": "glue:PutDataCatalogEncryptionSettings"
+            "call": "glue:PutDataCatalogEncryptionSettings",
+            "members": {
+              "CatalogId": "CatalogId"
+            }
           }
         ],
         "update": [
           {
             "action": "glue:PutDataCatalogEncryptionSettings",
-            "call": "glue:PutDataCatalogEncryptionSettings"
+            "call": "glue:PutDataCatalogEncryptionSettings",
+            "members": {
+              "CatalogId": "CatalogId"
+            }
           }
         ],
         "delete": [
           {
             "action": "glue:PutDataCatalogEncryptionSettings",
-            "call": "glue:PutDataCatalogEncryptionSettings"
+            "call": "glue:PutDataCatalogEncryptionSettings",
+            "members": {
+              "CatalogId": "CatalogId"
+            }
           }
         ]
       }
@@ -20326,7 +20345,8 @@
             "action": "glue:CreateDatabase",
             "call": "glue:CreateDatabase",
             "members": {
-              "DatabaseInput.Name": "DatabaseInput/Name|DatabaseName"
+              "DatabaseInput.Name": "DatabaseInput/Name|DatabaseName",
+              "CatalogId": "CatalogId"
             },
             "requestTags": true
           }
@@ -20336,12 +20356,16 @@
             "action": "glue:UpdateDatabase",
             "call": "glue:UpdateDatabase",
             "members": {
-              "Name": "DatabaseName"
+              "Name": "DatabaseName",
+              "CatalogId": "CatalogId"
             }
           },
           {
             "action": "glue:UpdateConnection",
-            "call": "glue:UpdateConnection"
+            "call": "glue:UpdateConnection",
+            "members": {
+              "CatalogId": "CatalogId"
+            }
           }
         ],
         "delete": [
@@ -20349,7 +20373,8 @@
             "action": "glue:DeleteDatabase",
             "call": "glue:DeleteDatabase",
             "members": {
-              "Name": "DatabaseName"
+              "Name": "DatabaseName",
+              "CatalogId": "CatalogId"
             }
           }
         ]
@@ -20428,7 +20453,8 @@
             "call": "glue:CreatePartition",
             "members": {
               "DatabaseName": "DatabaseName",
-              "TableName": "TableName"
+              "TableName": "TableName",
+              "CatalogId": "CatalogId"
             }
           }
         ],
@@ -20438,7 +20464,8 @@
             "call": "glue:UpdatePartition",
             "members": {
               "DatabaseName": "DatabaseName",
-              "TableName": "TableName"
+              "TableName": "TableName",
+              "CatalogId": "CatalogId"
             }
           }
         ],
@@ -20448,7 +20475,8 @@
             "call": "glue:DeletePartition",
             "members": {
               "DatabaseName": "DatabaseName",
-              "TableName": "TableName"
+              "TableName": "TableName",
+              "CatalogId": "CatalogId"
             }
           }
         ]
@@ -20627,7 +20655,8 @@
             "members": {
               "DatabaseName": "DatabaseName",
               "Name": "Name",
-              "TableInput.Name": "TableInput/Name"
+              "TableInput.Name": "TableInput/Name",
+              "CatalogId": "CatalogId"
             }
           }
         ],
@@ -20636,7 +20665,8 @@
             "action": "glue:UpdateDatabase",
             "call": "glue:UpdateDatabase",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "CatalogId": "CatalogId"
             }
           },
           {
@@ -20645,7 +20675,8 @@
             "members": {
               "DatabaseName": "DatabaseName",
               "Name": "Name",
-              "TableInput.Name": "TableInput/Name"
+              "TableInput.Name": "TableInput/Name",
+              "CatalogId": "CatalogId"
             }
           },
           {
@@ -20654,7 +20685,8 @@
             "members": {
               "DatabaseName": "DatabaseName",
               "Name": "Name",
-              "TableInput.Name": "TableInput/Name"
+              "TableInput.Name": "TableInput/Name",
+              "CatalogId": "CatalogId"
             }
           }
         ],
@@ -20664,7 +20696,8 @@
             "call": "glue:DeleteTable",
             "members": {
               "DatabaseName": "DatabaseName",
-              "Name": "Name"
+              "Name": "Name",
+              "CatalogId": "CatalogId"
             }
           }
         ]
@@ -30070,7 +30103,8 @@
             "members": {
               "ClusterIdentifier": "ClusterIdentifier",
               "SnapshotClusterIdentifier": "SnapshotClusterIdentifier",
-              "SnapshotIdentifier": "SnapshotIdentifier"
+              "SnapshotIdentifier": "SnapshotIdentifier",
+              "OwnerAccount": "OwnerAccount"
             },
             "with": [
               "SnapshotIdentifier"

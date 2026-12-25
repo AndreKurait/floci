@@ -818,6 +818,25 @@ def test_a_request_names_a_resource_in_each_structure_of_a_list_or_a_map_as_the_
         "parts[].thingArn": "Parts[]/ThingArn", "source.thingArns[]": "Source/ThingArns"}
 
 
+def test_what_says_which_resource_of_a_name_a_request_is_for_is_given_by_the_property_of_its_name(monkeypatch):
+    named = [fill("ThingName", "ThingName", when={"Type": ["big"]}, unless={"Kind": [None]}, account="OwnerAccount"),
+             fill("GroupName", "GroupName", catalog={"member": "Settings.CatalogId"}, when={"Unknown": ["one"]})]
+    shapes = {THING: {"type": "structure", "members": {"Settings": "Settings"}}, "Text": {"type": "string"},
+              "Settings": {"type": "structure", "members": {"CatalogId": "Text"}}}
+    calls = {operation: [f"test:{operation.title()}Thing"] for operation in ("create", "update", "delete")}
+
+    def members():
+        needed, _ = needs(calls, operations={calls[operation][0]: named for operation in calls}, shapes=shapes,
+                          identifier=("ThingName",), properties=("ThingName", "type", "Kind", "OwnerAccount", "Settings"))
+        return [needed[operation][0]["members"] for operation in calls]
+
+    said = {"ThingName": "ThingName", "Kind": "Kind", "OwnerAccount": "OwnerAccount", "Type": "type"}
+    # Nobody gives a delete its properties, but the stack may hold one of that name.
+    assert members() == [said | {"Settings.CatalogId": "Settings/CatalogId"}] * 2 + [said]
+    monkeypatch.setitem(r.PAGES, (THING, r.CREATE), {"page": "", "open": ("ThingName",)})
+    assert members()[0] == {"Settings.CatalogId": "Settings/CatalogId"}
+
+
 def test_a_page_leaves_a_member_open_that_a_part_of_a_property_would_give(monkeypatch):
     monkeypatch.setitem(r.PAGES, (THING, r.CREATE), {"page": "", "open": ("parts[].thingArn",)})
     shapes = {THING: {"type": "structure", "members": {"Parts": "Parts"}}, "Parts": {"type": "list", "member": "Part"},
