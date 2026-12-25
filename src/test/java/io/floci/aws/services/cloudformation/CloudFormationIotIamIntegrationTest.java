@@ -172,7 +172,15 @@ class CloudFormationIotIamIntegrationTest extends CloudFormationEnforcementFixtu
         deploy("UpdateStack", dynamicOnly, second, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: iot:UpdateThingGroup"));
-        deploy("UpdateStack", caller(STACKS_ONLY, allow("iot:UpdateThingGroup")), second, "UPDATE_COMPLETE");
+        String tag = "iot:TagResource";
+        String tagged = first.replace("\"ThingGroupName\"",
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}], \"ThingGroupName\"");
+        deploy("UpdateStack", root, tagged, "UPDATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, allow("iot:UpdateThingGroup", "iot:UntagResource")), second, tag);
+        continueRollback(caller(STACKS_ONLY, allow(tag, "iot:UpdateDynamicThingGroup")), "UPDATE_ROLLBACK_FAILED");
+        continueRollback(caller(STACKS_ONLY, allow(tag, "iot:UpdateThingGroup")), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("iot:UpdateThingGroup", "iot:UntagResource")), second,
+                "UPDATE_COMPLETE");
         assertDeleteRefused(dynamicOnly, "iot:DeleteThingGroup");
         deleteStack(caller(STACKS_ONLY, allow("iot:DeleteThingGroup")));
     }

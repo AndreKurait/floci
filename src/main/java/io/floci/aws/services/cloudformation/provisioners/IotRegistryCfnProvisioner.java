@@ -115,7 +115,7 @@ public class IotRegistryCfnProvisioner extends InPlaceCfnLifecycle {
             String name = r.getPhysicalId();
             Kind properties = ctx.changes(THING_GROUP, props).kindOf("ThingGroupProperties");
             if (properties != null && properties != Kind.UNCHANGED) {
-                ctx.requireUpdateCall(r, query == null ? "iot:UpdateThingGroup" : "iot:UpdateDynamicThingGroup",
+                ctx.requireCall(r, query == null ? "iot:UpdateThingGroup" : "iot:UpdateDynamicThingGroup",
                         named("thingGroupName", name));
             }
             // Refused for a group of the other kind: AWS turns none into the other.
