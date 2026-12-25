@@ -407,6 +407,10 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     public void clear() {
         compactionLock.writeLock().lock();
         try {
+            if (store.isEmpty() && !dirty && walFailure == null) {
+                // The files hold nothing either. A reset clears every store, and few of them were used.
+                return;
+            }
             store.clear();
             if (released) {
                 unloggedRemovals.clear();

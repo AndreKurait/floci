@@ -13,8 +13,13 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -70,6 +75,51 @@ class HybridStorageTest {
             loadedStorage.shutdown();
         }
         assertEquals(unreadableContents, Files.readString(filePath));
+    }
+
+    @Test
+    void aClearEmptiesTheFileOfAStoreWhoseEntriesWereDeletedSinceTheLastFlush() throws Exception {
+        Path file = tempDir.resolve("deleted.json");
+        HybridStorage<String, String> store = new HybridStorage<>(file, new TypeReference<>() {}, 60_000);
+        try {
+            store.put("key", "value");
+            store.flush();
+            store.delete("key");
+            store.clear();
+            assertEquals("{ }", Files.readString(file).strip());
+        } finally {
+            store.shutdown();
+        }
+    }
+
+    @Test
+    void aShutdownWritesOnlyAStoreThatChanged() throws Exception {
+        Path file = tempDir.resolve("values-changed-in-place.json");
+        FileTime longAgo = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+        // Each start: what it does to the store, and whether the file has to be written.
+        Map<Consumer<HybridStorage<String, List<String>>>, Boolean> starts = new LinkedHashMap<>();
+        starts.put(HybridStorage::clear, false);
+        starts.put(store -> store.put("key", new ArrayList<>(List.of("one"))), true);
+        starts.put(store -> assertEquals(List.of("one"), store.get("key").orElseThrow()), false);
+        starts.put(store -> store.get("key").orElseThrow().add("two"), true);
+        starts.put(store -> store.get("key").orElseThrow().removeLast(), true);
+        starts.put(store -> assertEquals(List.of("one"), store.get("key").orElseThrow()), false);
+        starts.put(HybridStorage::clear, true);
+        starts.put(store -> store.clear(), false);
+        for (Map.Entry<Consumer<HybridStorage<String, List<String>>>, Boolean> start : starts.entrySet()) {
+            boolean existed = Files.exists(file);
+            HybridStorage<String, List<String>> store = new HybridStorage<>(file, new TypeReference<>() {}, 60_000);
+            store.load();
+            start.getKey().accept(store);
+            store.shutdown();
+            if (start.getValue()) {
+                assertNotEquals(longAgo, Files.getLastModifiedTime(file));
+                Files.setLastModifiedTime(file, longAgo);
+            } else {
+                assertEquals(existed, Files.exists(file));
+                assertTrue(!existed || Files.getLastModifiedTime(file).equals(longAgo), "the file was not touched");
+            }
+        }
     }
 
     @Test

@@ -10,11 +10,15 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -154,7 +158,14 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
 
     @Override
     public void flush() {
-        persistToDisk();
+        // A reset and a shutdown flush every store, also the ones nothing changed. The lock is taken first: a
+        // background flush clears the mark before it writes, and callers count on the file when this returns.
+        synchronized (flushLock) {
+            // A value may have changed in place, without a mark.
+            if (dirty.getAndSet(false) || !savedAsIs()) {
+                persistToDisk();
+            }
+        }
     }
 
     @Override
@@ -179,7 +190,11 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
 
     @Override
     public synchronized void clear() {
+        if (store.isEmpty() && !dirty.get() && savedAsIs()) {
+            return;
+        }
         store.clear();
+        dirty.set(false);
         persistToDisk();
     }
 
@@ -255,6 +270,32 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
                 LOG.errorv(e, "Failed to persist data to {0}", filePath);
                 dirty.set(true);
             }
+        }
+    }
+
+    /** Whether the file holds just what a write would put there. An empty store needs none. */
+    private boolean savedAsIs() {
+        if (!Files.exists(filePath)) {
+            return store.isEmpty();
+        }
+        try (InputStream saved = new BufferedInputStream(Files.newInputStream(filePath))) {
+            objectMapper.writeValue(new OutputStream() {
+                @Override
+                public void write(int b) throws IOException {
+                    write(new byte[] {(byte) b}, 0, 1);
+                }
+
+                @Override
+                public void write(byte[] bytes, int offset, int length) throws IOException {
+                    byte[] next = saved.readNBytes(length);
+                    if (!Arrays.equals(next, 0, next.length, bytes, offset, offset + length)) {
+                        throw new IOException("differs");
+                    }
+                }
+            }, store);
+            return saved.read() < 0;
+        } catch (IOException | JacksonException differs) {
+            return false;
         }
     }
 }

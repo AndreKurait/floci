@@ -134,6 +134,11 @@ account and Region. Inspect the original record before assigning ownership: mapp
 storage identities and preserve values, including any stored ARN or Region fields. They are
 not a cross-Region resource-copy API.
 
+A mapping whose `file` is not in the data directory is an error and is not skipped, because it may be a
+mistyped name: the services with versioned regional datasets answer with an error until it is corrected, and
+the log names the file. A store that was never used has no file, so leave out mappings for it. Earlier
+versions wrote an empty file for every `hybrid` store at a shutdown; a mapping that names such a file is accepted.
+
 Mappings apply when the dataset opens after a restart. Missing sources, duplicate sources or
 targets, and occupied targets stop the migration before a new generation becomes active.
 Mappings added later are applied to the current generation, preserving newer writes, rather
