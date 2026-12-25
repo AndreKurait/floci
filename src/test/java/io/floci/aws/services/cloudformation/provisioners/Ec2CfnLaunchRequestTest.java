@@ -27,10 +27,10 @@ class Ec2CfnLaunchRequestTest {
             stream -> MAPPER.readTree(stream).path("services").path("ec2").path("shapes"));
     /** What a request gives apart: under a name that says how the instance names it, or resolved. */
     private static final Set<String> APART = Set.of("AvailabilityZone", "AvailabilityZoneId", "BlockDeviceMappings",
-            "IamInstanceProfile", "LaunchTemplate", "NetworkInterfaces", "Tags");
+            "IamInstanceProfile", "LaunchTemplate", "NetworkInterfaces", "PropagateTagsToVolumeOnCreation", "Tags");
     /** What the request has no member for, or one nothing asks for. */
-    private static final Set<String> NOT_GIVEN = Set.of("CreditSpecification", "PropagateTagsToVolumeOnCreation",
-            "SourceDestCheck", "SsmAssociations", "UserData", "Volumes");
+    private static final Set<String> NOT_GIVEN = Set.of("CreditSpecification", "SourceDestCheck", "SsmAssociations",
+            "UserData", "Volumes");
     private static final Set<String> READ_ONLY = Set.of("InstanceId", "PrivateDnsName", "PrivateIp", "PublicDnsName",
             "PublicIp", "State", "VpcId");
 
@@ -81,6 +81,8 @@ class Ec2CfnLaunchRequestTest {
         assertEquals("profile", request.get("IamInstanceProfile.Name"));
         assertEquals("instance", request.get("TagSpecification.1.ResourceType"));
         assertEquals("red", request.get("TagSpecification.1.Tag.1.Value"));
+        assertEquals("volume", request.get("TagSpecification.2.ResourceType"));
+        assertEquals("red", request.get("TagSpecification.2.Tag.1.Value"));
         assertEquals("us-east-1b", request.get("Placement.AvailabilityZone"));
         assertEquals("lt-1", request.get("LaunchTemplate.LaunchTemplateId"));
         assertEquals("7", request.get("LaunchTemplate.Version"));
@@ -102,7 +104,7 @@ class Ec2CfnLaunchRequestTest {
         template.setDefaultVersionNumber("1");
         template.setLatestVersionNumber("7");
         return new TreeMap<>(SentRequest.form(Ec2CfnLaunchRequest.of(MAPPER.readTree(properties)::get, template,
-                "us-east-1b", tags)).form());
+                "us-east-1b", tags, true)).form());
     }
 
     /** Whether {@code name} is a path through the members of RunInstances, each as EC2's model spells it on the wire. */

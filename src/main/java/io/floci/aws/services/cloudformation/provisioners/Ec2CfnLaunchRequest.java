@@ -63,13 +63,14 @@ final class Ec2CfnLaunchRequest {
      * The request for what {@code given} says of each property, a value that is not resolved left out. Its user data
      * and its credit option are not in it, as nothing that reads the request asks for them.
      *
-     * @param template the launch template with the version the launch takes as its latest one, or null for none: the
-     *                 request names that version by its number, whatever {@code $Default} or {@code $Latest} becomes
-     * @param zone     the Availability Zone the properties name, by its name or its ID, or null for none
-     * @param tags     the tags the properties give the instance
+     * @param template  the launch template with the version the launch takes as its latest one, or null for none: the
+     *                  request names that version by its number, whatever {@code $Default} or {@code $Latest} becomes
+     * @param zone      the Availability Zone the properties name, by its name or its ID, or null for none
+     * @param tags      the tags the properties give the instance
+     * @param onVolumes whether the volumes the launch makes get them too
      */
     static MultivaluedMap<String, String> of(Function<String, JsonNode> given, LaunchTemplate template, String zone,
-                                             List<Tag> tags) {
+                                             List<Tag> tags, boolean onVolumes) {
         MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
         request.putSingle("MinCount", "1");
         request.putSingle("MaxCount", "1");
@@ -100,6 +101,9 @@ final class Ec2CfnLaunchRequest {
             request.putSingle("Placement.AvailabilityZone", zone);
         }
         Ec2QueryForm.tag(request, 1, "instance", tags);
+        if (onVolumes) {
+            Ec2QueryForm.tag(request, 2, "volume", tags);
+        }
         return request;
     }
 

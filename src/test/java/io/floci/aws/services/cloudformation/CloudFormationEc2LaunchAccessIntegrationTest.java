@@ -190,6 +190,21 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         deploy("CreateStack", met, launched, "CREATE_COMPLETE");
     }
 
+    /** With PropagateTagsToVolumeOnCreation the volumes a launch makes get the instance's tags, with their checks. */
+    @Test
+    void aLaunchThatTagsItsVolumesIsCheckedOnThem() {
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String tagged = ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]";
+        String onVolumes = launch(named, "1", tagged + ",\"PropagateTagsToVolumeOnCreation\":true");
+        Map<String, String> instances = launcher(statement("Allow", "ec2:CreateTags", arn("instance/*")));
+        assertCreateRefused(instances, onVolumes, "ec2:CreateTags", arn("volume/*"));
+        deleteStack(root);
+        deploy("CreateStack", instances, launch(named, "1", tagged), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        deploy("CreateStack", taggedOn("volume/*"), onVolumes, "CREATE_COMPLETE");
+    }
+
     /** An update that replaces the instance launches another one, from the version the template names by then. */
     @Test
     void aReplacementIsCheckedAsALaunch() {
