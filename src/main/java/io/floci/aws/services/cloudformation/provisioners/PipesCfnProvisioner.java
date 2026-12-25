@@ -68,7 +68,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         JsonNode enrichmentParameters = resolvedObject(props, "EnrichmentParameters", ctx);
         PipeSettings settings = settings(props, ctx);
 
-        Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         // provision is also the update path. createPipe throws ConflictException on an existing
         // name, and stablePhysicalName keeps that name steady across updates, so a second
@@ -523,23 +523,5 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         if (!desired.isEmpty()) {
             pipesService.tagResource(region, pipe.getArn(), desired);
         }
-    }
-
-    /** See {@code KmsCfnProvisioner#parseCfnTags} for why this is copied rather than shared. */
-    private Map<String, String> parseCfnTags(JsonNode tagsNode, ProvisionContext ctx) {
-        tagsNode = ctx.engine().resolveNode(tagsNode);
-        Map<String, String> out = new HashMap<>();
-        if (tagsNode == null || tagsNode.isNull() || !tagsNode.isArray()) {
-            return out;
-        }
-        for (JsonNode entry : tagsNode) {
-            JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = JsonNodes.asText(resolved.path("Key"), null);
-            String value = JsonNodes.asText(resolved.path("Value"), "");
-            if (key != null) {
-                out.put(key, value);
-            }
-        }
-        return out;
     }
 }
