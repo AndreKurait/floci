@@ -806,15 +806,7 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     /** The service, who pays for it and who may connect to it are each changed by a request of their own. */
     @Test
     void anEndpointServiceIsOpenedOnlyByWhoMayOpenIt() {
-        String vpc = ec2.createVpc(request -> request.cidrBlock("10.9.0.0/16")).vpc().vpcId();
-        String balancer;
-        try (ElasticLoadBalancingV2Client elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), account,
-                Region.US_EAST_1, baseUri)) {
-            balancer = elb.createLoadBalancer(request -> request.name("svc-" + suffix)
-                    .type(LoadBalancerTypeEnum.NETWORK).scheme(LoadBalancerSchemeEnum.INTERNAL)
-                    .subnets(subnet(vpc, "10.9.1.0/24", "us-east-1a")))
-                    .loadBalancers().getFirst().loadBalancerArn();
-        }
+        String balancer = networkLoadBalancer();
         String template = """
                 {"Resources": {
                   "Service": {"Type": "AWS::EC2::VPCEndpointService", "Properties": {
@@ -852,6 +844,37 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
 
         assertDeleteRefused(delete, allow(open));
         deleteStack(caller(STACKS_ONLY, statement("Allow", delete, service)));
+    }
+
+    @Test
+    void theSettingsOfAnEndpointServiceAreTakenAwayAndPutBackOnlyByWhoMay() {
+        String properties = "\"NetworkLoadBalancerArns\": [\"" + networkLoadBalancer() + "\"]";
+        String type = "AWS::EC2::VPCEndpointService";
+        String plain = resource(type, properties);
+        String asks = resource(type, properties + ", \"AcceptanceRequired\": true");
+        String named = resource(type, properties + ", \"PrivateDnsName\": \"a.example.com\"");
+        String modify = "ec2:ModifyVpcEndpointServiceConfiguration";
+        String all = statement("Allow", "*", "*");
+        deploy("CreateStack", root, asks, "CREATE_COMPLETE");
+        assertUpdateRefused(plain, modify, all, tagged("Deny", modify, "ec2:Attribute/AcceptanceRequired", "false"));
+        deploy("UpdateStack", root, plain, "UPDATE_COMPLETE");
+
+        assertUndoRefused(caller(all, statement("Deny", "sns:CreateTopic", "*"),
+                tagged("Deny", modify, "ec2:Attribute/RemovePrivateDnsName", "true")), named, modify);
+        continueRollback(caller(all, tagged("Deny", modify, "ec2:Attribute/PrivateDnsName", "a.example.com")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String networkLoadBalancer() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.9.0.0/16")).vpc().vpcId();
+        try (ElasticLoadBalancingV2Client elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), account,
+                Region.US_EAST_1, baseUri)) {
+            return elb.createLoadBalancer(request -> request.name("svc-" + suffix)
+                    .type(LoadBalancerTypeEnum.NETWORK).scheme(LoadBalancerSchemeEnum.INTERNAL)
+                    .subnets(subnet(vpc, "10.9.1.0/24", "us-east-1a")))
+                    .loadBalancers().getFirst().loadBalancerArn();
+        }
     }
 
     private void assertUpdateRefused(String template, String action, String... statements) {

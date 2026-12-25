@@ -27,6 +27,7 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
     private static final String SERVICE = "AWS::EC2::VPCEndpointService";
     private static final String PERMISSIONS = "AWS::EC2::VPCEndpointServicePermissions";
     private static final String NOT_FOUND = "InvalidVpcEndpointServiceId.NotFound";
+    private static final String MODIFY = "ec2:ModifyVpcEndpointServiceConfiguration";
     private static final String DECLARED_TAG_KEYS_ATTR = "__FlociDeclaredTagKeys";
 
     private final Ec2PrivateLinkService privateLink;
@@ -111,19 +112,35 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
             requirePayer(r, ctx.priorPhysicalId(), payerResponsibility, ctx);
         }
         if (!written.isEmpty()) {
-            ObjectNode request = JsonNodeFactory.instance.objectNode().put("ServiceId", ctx.priorPhysicalId());
-            if (written.contains("AcceptanceRequired") && spec.acceptanceRequired() != null) {
-                request.put("AcceptanceRequired", spec.acceptanceRequired());
-            }
-            if (written.contains("PrivateDnsName")) {
-                if (spec.privateDnsName() == null) {
-                    request.put("RemovePrivateDnsName", true);
-                } else {
-                    request.put("PrivateDnsName", spec.privateDnsName());
-                }
-            }
-            ctx.requireCall(r, "ec2:ModifyVpcEndpointServiceConfiguration", request);
+            ctx.requireUpdateCall(r, MODIFY, modify(ctx.priorPhysicalId(), written, spec.acceptanceRequired(),
+                    spec.privateDnsName()));
+            ctx.undoneBy(r, MODIFY, modify(ctx.priorPhysicalId(), written,
+                    Boolean.parseBoolean(prior("AcceptanceRequired", ctx)), prior("PrivateDnsName", ctx)));
         }
+    }
+
+    /** The value the former template gives, or null for none, as while a rollback puts that one back. */
+    private static String prior(String property, ProvisionContext ctx) {
+        JsonNode value = ctx.priorProperties() == null ? null : ctx.priorProperties().get(property);
+        return value == null || value.isNull() ? null : blankToNull(ctx.priorEngine().resolve(value));
+    }
+
+    /** The request giving the service those of its properties that are {@code written}. */
+    private static ObjectNode modify(String serviceId, Set<String> written, Boolean acceptanceRequired,
+                                     String privateDnsName) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("ServiceId", serviceId);
+        if (written.contains("AcceptanceRequired")) {
+            // An update to a template without the property turns it off.
+            request.put("AcceptanceRequired", Boolean.TRUE.equals(acceptanceRequired));
+        }
+        if (written.contains("PrivateDnsName")) {
+            if (privateDnsName == null) {
+                request.put("RemovePrivateDnsName", true);
+            } else {
+                request.put("PrivateDnsName", privateDnsName);
+            }
+        }
+        return request;
     }
 
     private static void requirePayer(StackResource r, String serviceId, String payerResponsibility,
