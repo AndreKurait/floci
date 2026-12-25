@@ -8759,6 +8759,15 @@ def test_a_create_named_after_a_resource_aws_owns_makes_the_callers_own_type_of_
         {"type": "browser-custom", "fill": {}}]
 
 
+def test_an_operation_enabling_one_type_makes_the_enabled_one():
+    # Control Tower's EnableBaseline makes an `EnabledBaseline` of a `Baseline` of AWS's.
+    arn = "arn:${Partition}:svc:${Region}:"
+    formats = {"Baseline": arn + ":baseline/${BaselineId}",
+               "EnabledBaseline": arn + "${Account}:enabledbaseline/${EnabledBaselineId}"}
+    assert r.made_kinds("EnableBaseline", formats) == ["EnabledBaseline"]
+    assert r.made_kinds("CreateBaseline", formats) == ["Baseline"]
+
+
 def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
     # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
     # on a bulk-operation, and answers the ARN of the one it starts.

@@ -6022,9 +6022,13 @@ def in_its_account(kinds: list[str], formats: dict[str, str]) -> list[str]:
 def made_kinds(name: str, formats: dict[str, str]) -> list[str]:
     """The types of its namespace a create's name names past its verb: the one named so, or else those related. Of
     several named so, a type and the collection of them (API Gateway's `Stage` and `Stages`), the one whose name is the
-    create's past its verb is the one it makes one of."""
+    create's past its verb is the one it makes one of. Before those, the one named as the operation is with its verb in
+    the past: Control Tower's `EnableBaseline` makes an `EnabledBaseline`, of a `Baseline` of AWS's."""
     noun = CREATING_RE.sub("", name)
     created = stem(noun)
+    done = kinds_named(CREATING_RE.match(name).group() + "d" + noun, formats)
+    if len(done) == 1:
+        return list(done)
     kinds = in_its_account([kind for kind in formats if stem(kind) == created], formats) \
         or [kind for kind in formats if related(created, stem(kind))]
     exact = [kind for kind in kinds if kind == noun]

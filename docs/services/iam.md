@@ -4467,6 +4467,7 @@ A copy's tags are checked on the copy its request names as the target of a sourc
 on `pg:<TargetDBParameterGroupIdentifier>`.
 A create named after resources AWS itself owns makes the caller's own type of them: Bedrock AgentCore's
 `CreateBrowser` has its tags checked on `browser-custom/*`, not on `aws:browser/*`.
+Control Tower's `EnableBaseline` makes an enabled baseline, `enabledbaseline/*`.
 Where an AWS managed policy grants the tagging
 action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
 Prometheus's `CreateWorkspace` on `/workspaces`, as the policy

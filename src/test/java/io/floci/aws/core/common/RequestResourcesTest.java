@@ -1252,6 +1252,7 @@ class RequestResourcesTest {
             'TargetDBClusterSnapshotIdentifier':'b'} | cluster-snapshot:b
             bedrock-agentcore:CreateBrowser | TagResource | {'name':'b'} | browser-custom/*
             bedrock-agentcore:CreateCodeInterpreter | TagResource | {'name':'c'} | code-interpreter-custom/*
+            controltower:EnableBaseline | TagResource | {'baselineVersion':'4.0'} | enabledbaseline/*
             """)
     void aCreateIsTaggedOnWhatItMakes(String operation, String tagging, String body, String made) throws Exception {
         String namespace = operation.substring(0, operation.indexOf(':') + 1);

@@ -503,7 +503,7 @@
     "connect:UntagContact": {"tagging": [], "requestTags": true, "tagKeys": [{"member": "TagKeys[]", "location": "querystring"}]},
     "connect:UntagResource": {"tagging": [], "requestTags": true, "tagKeys": [{"member": "tagKeys[]", "location": "querystring"}]},
     "controltower:CreateLandingZone": {"tagging": ["controltower:TagResource"], "requestTags": true, "made": {"tagged": ["LandingZone"]}, "tags": [{"member": "tags{}"}]},
-    "controltower:EnableBaseline": {"tagging": ["controltower:TagResource"], "requestTags": true, "tags": [{"member": "tags{}"}]},
+    "controltower:EnableBaseline": {"tagging": ["controltower:TagResource"], "requestTags": true, "made": {"tagged": ["EnabledBaseline"], "mayExist": true}, "tags": [{"member": "tags{}"}]},
     "controltower:EnableControl": {"tagging": ["controltower:TagResource"], "requestTags": true, "made": {"own": ["EnabledControl"], "tagged": ["EnabledControl"], "mayExist": true}, "tags": [{"member": "tags{}"}]},
     "controltower:TagResource": {"tagging": [], "requestTags": true, "tags": [{"member": "tags{}"}]},
     "controltower:UntagResource": {"tagging": [], "requestTags": true, "tagKeys": [{"member": "tagKeys[]", "location": "querystring"}]},
