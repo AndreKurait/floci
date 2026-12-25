@@ -562,7 +562,7 @@ public class RamService implements StoredResourceArns {
         ResourceShare stored = putForOwner(share.withName(name).withAllowExternalPrincipals(allowExternalPrincipals)
                 .withPrincipalsAndResources(List.copyOf(principals), List.copyOf(resourceArns)));
         inviteAccountPrincipals(stored, withoutAll(principals, share.getPrincipals()).stream()
-                .filter(principal -> allowExternalPrincipals || isInOrganizationOf(callerAccountId, principal)).toList());
+                .filter(principal -> isAllowed(principal, allowExternalPrincipals, callerAccountId)).toList());
         return stored;
     }
 
@@ -572,7 +572,7 @@ public class RamService implements StoredResourceArns {
      */
     private void requireAllowed(List<String> principals, boolean allowExternalPrincipals, String ownerAccountId) {
         for (String principal : principals) {
-            if (!allowExternalPrincipals && !isInOrganizationOf(ownerAccountId, principal)) {
+            if (!isAllowed(principal, allowExternalPrincipals, ownerAccountId)) {
                 throw new AwsException("InvalidParameterException", "Principal " + principal + " is not in your AWS "
                         + "organization. You do not have permission to add external AWS accounts to a resource share.", 400);
             }
@@ -580,9 +580,18 @@ public class RamService implements StoredResourceArns {
     }
 
     /**
+     * Whether a share may have the principal. Not allowing external ones "only has meaning if your account is a member
+     * of an AWS Organization" (CreateResourceShare).
+     */
+    private boolean isAllowed(String principal, boolean allowExternalPrincipals, String ownerAccountId) {
+        return allowExternalPrincipals || findOrganizationForCaller(ownerAccountId) == null
+                || isInOrganizationOf(ownerAccountId, principal);
+    }
+
+    /**
      * Whether a principal is the owner's account or in its organization: an account, an IAM user or role by its
-     * account, the organization or one of its OUs. An owner in no organization has only its own account. A service
-     * principal takes a share that allows sharing with anyone, so it isn't, like a principal that can't be read.
+     * account, the organization or one of its OUs. A service principal takes a share that allows sharing with anyone,
+     * so it isn't, like a principal that can't be read.
      */
     private boolean isInOrganizationOf(String ownerAccountId, String principal) {
         String accountId = AwsArnUtils.isArnFor(principal, "iam") ? AwsArnUtils.parse(principal).accountId() : principal;
@@ -947,7 +956,7 @@ public class RamService implements StoredResourceArns {
      * can leave the organization after it became a principal.
      */
     private boolean isOpenTo(ResourceShare share, String callerAccountId) {
-        return share.isAllowExternalPrincipals()
+        return share.isAllowExternalPrincipals() || findOrganizationForCaller(share.getOwningAccountId()) == null
                 || isMemberOfSameOrganization(share.getOwningAccountId(), callerAccountId);
     }
 

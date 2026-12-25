@@ -281,16 +281,18 @@ class RamServiceTest {
         assertEquals(inside, held(share).getPrincipals());
     }
 
-    /** The API reference: such a share takes only accounts in the same organization as the owner's. */
+    /** CreateResourceShare: false "only has meaning if your account is a member of an AWS Organization". */
     @Test
-    void anOwnerInNoOrganizationSharesWithNobodyElseWithoutExternalPrincipals() {
+    void anOwnerInNoOrganizationSharesWithOtherAccountsWhateverTheSetting() {
         elsewhere.putAll(Map.of(OWNER, "", ACCEPTER, ""));
 
-        for (String outside : List.of(ACCEPTER, OU_ARN)) {
-            assertNotInOrganization(outside, () -> service.createResourceShare("internal", List.of(outside),
-                    List.of(TGW_ARN), false, "us-east-1", OWNER));
-        }
-        service.createResourceShare("internal", List.of(OWNER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        service.createResourceShare("internal", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        service.acceptResourceShareInvitation(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(),
+                "us-east-1").getFirst().resourceShareInvitationArn(), ACCEPTER, "us-east-1");
+
+        assertUse(true);
+        elsewhere.remove(OWNER);
+        assertUse(false);
     }
 
     // Catches: an account that left the organization and still uses, or sees, what a share for it holds.

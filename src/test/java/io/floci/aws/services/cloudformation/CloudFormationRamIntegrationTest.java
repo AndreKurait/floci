@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationRamIntegrationTest {
 
     private static final String SUBNET = "arn:aws:ec2:us-east-1:000000000000:subnet/subnet-";
-    /** Principals that are not outside the organization of the stack's account, which has none: its own roles. */
     private static final String ROLE = "arn:aws:iam::000000000000:role/";
     private static final String KEPT = """
             {"Resources": {"Kept": {"Type": "AWS::SQS::Queue"}}}""";
@@ -77,15 +77,6 @@ class CloudFormationRamIntegrationTest {
         stack.update(template("new", "", ROLE + "new", ""), "UPDATE_COMPLETE");
         assertShare(share, "new", false, Set.of(ROLE + "new"), Set.of("own"));
 
-        // The share allows no external principals now, for its own principals and for an association.
-        for (String template : List.of(template("new", listed("222222222222", "two"), ROLE + "new", ""),
-                template("new", "", "222222222222", ""))) {
-            stack.update(template, "UPDATE_ROLLBACK_COMPLETE");
-            assertThat(CfnStackWaits.failedResourceReason(stack.name()),
-                    containsString("Principal 222222222222 is not in your AWS organization"));
-            assertShare(share, "new", false, Set.of(ROLE + "new"), Set.of("own"));
-        }
-
         stack.update(KEPT, "UPDATE_COMPLETE");
         assertEquals("DELETED", held(share).statusAsString());
     }
@@ -104,9 +95,10 @@ class CloudFormationRamIntegrationTest {
         ram.deleteResourceShare(r -> r.resourceShareArn(share));
     }
 
-    // Catches: a stack stuck, or left with the setting it failed to change to, by an account that left the organization.
+    // Catches: a share or an association that takes a principal outside the organization though the share allows none,
+    // and a stack stuck, or left with the setting it failed to change to, by an account that left the organization.
     @Test
-    void aShareWithAnAccountThatLeftTheOrganizationIsPutBack() {
+    void aShareTakesNoPrincipalOutsideTheOrganizationAndOneWithAnAccountThatLeftItIsPutBack() {
         String owner = "481516234201";
         try (OrganizationsClient organizations =
                         AwsTestClients.create(OrganizationsClient.builder(), owner, Region.US_EAST_1);
@@ -120,6 +112,16 @@ class CloudFormationRamIntegrationTest {
                     {"Resources": {"Share": {"Type": "AWS::RAM::ResourceShare", "Properties": {"Name": "%s",
                       "AllowExternalPrincipals": false, "Principals": ["%s"]}}}}""".formatted(stack.name(), member);
             CfnStackWaits.createStack(stacks, stack.name(), template, "CREATE_COMPLETE");
+
+            for (String outside : List.of(template.replace("[\"" + member, "[\"222222222222\", \"" + member),
+                    template.replace("}}}}", """
+                            }}, "Principal": {"Type": "AWS::RAM::PrincipalAssociation", "Properties": {
+                              "ResourceShareArn": {"Ref": "Share"}, "Principal": "222222222222"}}}}"""))) {
+                CfnStackWaits.updateStack(stacks, stack.name(), outside, "UPDATE_ROLLBACK_COMPLETE");
+                assertThat(CfnStackWaits.failedResourceReason(stack.name(), auth(owner, "cloudformation")),
+                        containsString("Principal 222222222222 is not in your AWS organization"));
+                assertOrganizationShare(shares, member);
+            }
             organizations.removeAccountFromOrganization(r -> r.accountId(member));
 
             String fails = CfnStackWaits.failingResourceAfter("Share");
@@ -127,16 +129,20 @@ class CloudFormationRamIntegrationTest {
                     template.replace("false, \"Principals\": [\"" + member + "\"]", "true"))) {
                 CfnStackWaits.updateStack(stacks, stack.name(), changed.replace("}}}}", "}}" + fails + "}}"),
                         "UPDATE_ROLLBACK_COMPLETE");
-                ResourceShare share = shares.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF)
-                        .name(stack.name())).resourceShares().getFirst();
-                assertFalse(share.allowExternalPrincipals());
-                assertEquals(List.of(member), shares.listPrincipals(r -> r.resourceOwner(ResourceOwner.SELF)
-                        .resourceShareArns(share.resourceShareArn())).principals().stream().map(Principal::id).toList());
+                assertOrganizationShare(shares, member);
             }
             CfnStackWaits.updateStack(stacks, stack.name(), template.replace("\"Name\": \"", "\"Name\": \"new-"),
                     "UPDATE_COMPLETE");
             CfnStackWaits.deleteStack(stacks, stack.name());
         }
+    }
+
+    private void assertOrganizationShare(RamClient shares, String principal) {
+        ResourceShare share = shares.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF).name(stack.name()))
+                .resourceShares().getFirst();
+        assertFalse(share.allowExternalPrincipals());
+        assertEquals(List.of(principal), shares.listPrincipals(r -> r.resourceOwner(ResourceOwner.SELF)
+                .resourceShareArns(share.resourceShareArn())).principals().stream().map(Principal::id).toList());
     }
 
     /** Floci has no permissions of an account, so a share that needs one would allow more than its template says. */

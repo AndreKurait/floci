@@ -110,13 +110,15 @@ A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFo
 - With `allowExternalPrincipals` false, `CreateResourceShare` and `AssociateResourceShare` refuse a principal outside the
   owner's organization, and `UpdateResourceShare` refuses to turn it off while the share has one, with
   [`InvalidParameterException`](https://docs.aws.amazon.com/ram/latest/userguide/tshoot-sharing-outside-org.html).
-  Inside are the organization's accounts, their IAM users and roles, the organization and its OUs; an owner in no
-  organization has only its own account. Such a share takes no service principal, as AWS has you
+  Inside are the organization's accounts, their IAM users and roles, the organization and its OUs. Such a share takes no
+  service principal, as AWS has you
   [allow sharing with anyone](https://docs.aws.amazon.com/ram/latest/userguide/getting-started-terms-and-concepts.html)
-  for one. An account outside the organization neither sees the share nor uses its resources, also when it left the
-  organization later or the share was stored by a Floci version that didn't check its principals; turn
-  `allowExternalPrincipals` on to share with it. A share that still lists such an account can be changed otherwise, and
-  a stack puts it back as it was when an update fails.
+  for one. For an owner in no organization the setting
+  [has no meaning](https://docs.aws.amazon.com/ram/latest/APIReference/API_CreateResourceShare.html). An account outside
+  the organization neither sees the share nor uses its resources, also when it left the organization later or the share
+  was stored by a Floci version that didn't check its principals; turn `allowExternalPrincipals` on to share with it. A
+  share that still lists such an account can be changed otherwise, and a stack puts it back as it was when an update
+  fails.
 - Mutations are owner-only: a caller that is not the share's owning account gets
   `UnknownResourceException`, the same error an unknown ARN gets, since AWS resolves a share
   ARN within the caller's own account. Visibility above is unaffected.
