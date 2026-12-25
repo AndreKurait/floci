@@ -36,7 +36,8 @@ class SdkActionCallerTest {
 
     private static final String ACCOUNT = "111111111111";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/path/Scheduler";
-    private static final SdkActionCaller.Caller CALLER = new SdkActionCaller.Caller(ROLE, "session");
+    private static final SdkActionCaller.Caller CALLER = new SdkActionCaller.Caller(ROLE, "session",
+            "222222222222");
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IamService iam = mock(IamService.class);
@@ -86,6 +87,7 @@ class SdkActionCallerTest {
         InOrder session = inOrder(iam);
         session.verify(iam).registerSession(anyString(), anyString(), anyString(), eq(ROLE), any(), isNull(),
                 eq(ACCOUNT), eq("session"), eq("Scheduler:session"));
+        session.verify(iam).registerServiceCallSession(anyString(), eq("222222222222"));
         session.verify(iam).unregisterSession(eq(ACCOUNT), anyString());
     }
 

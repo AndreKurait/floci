@@ -498,8 +498,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private final StorageBackend<String, SessionCredential> sessions;
     /** The sessions {@link #registerPreAuthorizedSession} registered, kept in this process alone. */
     private final Set<String> preAuthorizedSessions = ConcurrentHashMap.newKeySet();
-    /** The sessions {@link #registerServiceCallSession} marked, kept in this process alone. */
-    private final Set<String> serviceCallSessions = ConcurrentHashMap.newKeySet();
+    /**
+     * The sessions {@link #registerServiceCallSession} marked, with the account of the resource each is for, kept in
+     * this process alone.
+     */
+    private final Map<String, String> serviceCallSessions = new ConcurrentHashMap<>();
     /** The service-call keys Floci minted ({@link #registerServiceCallKey}); never stored. */
     private final ServiceCallKeys serviceCallKeys = new ServiceCallKeys();
     /**
@@ -7912,10 +7915,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Marks the session {@code accessKeyId} names as one Floci opened to make a single call of a service's own with,
-     * and hands to nobody. It is marked until it is unregistered ({@link #unregisterSession}).
+     * and hands to nobody. The call runs in {@code sourceAccount}, the account of the resource the service calls for,
+     * whichever account the session's role is of ({@link #resolveAccountId}). It is marked until it is unregistered
+     * ({@link #unregisterSession}).
      */
-    public void registerServiceCallSession(String accessKeyId) {
-        serviceCallSessions.add(accessKeyId);
+    public void registerServiceCallSession(String accessKeyId, String sourceAccount) {
+        serviceCallSessions.put(accessKeyId, sourceAccount);
     }
 
     /**
@@ -7924,7 +7929,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Floci holds the token, so it is asked for whether or not signatures are validated.
      */
     public boolean isServiceCallSession(String accessKeyId, String sessionToken) {
-        return accessKeyId != null && serviceCallSessions.contains(accessKeyId)
+        return accessKeyId != null && serviceCallSessions.containsKey(accessKeyId)
                 && currentSession(accessKeyId).filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .isPresent();
     }
@@ -8369,7 +8374,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Resolves the account an IAM or temporary access key belongs to. Long-term IAM access keys
      * resolve from their owning account namespace. Temporary credentials resolve from the account
      * encoded in the session's role (or federated-user) ARN when present, otherwise the caller
-     * account captured at mint time. Returns empty for unknown, inactive, or expired credentials.
+     * account captured at mint time. A session a service calls with ({@link #registerServiceCallSession}) resolves to
+     * the account it calls for. Returns empty for unknown, inactive, or expired credentials.
      */
     @Override
     public Optional<String> resolveAccountId(String accessKeyId) {
@@ -8394,7 +8400,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (isExpired(session, clock.instant())) {
             return Optional.empty();
         }
-        String account = sessionAccountId(session);
+        String account = serviceCallSessions.getOrDefault(accessKeyId, sessionAccountId(session));
         return account == null || account.isBlank() ? Optional.empty() : Optional.of(account);
     }
 

@@ -29,8 +29,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class SdkActionCaller {
 
-    /** A role session a call is made as. */
-    public record Caller(String roleArn, String sessionName) {
+    /** A role session a call is made as, for a resource of {@code sourceAccount}, the account the call runs in. */
+    public record Caller(String roleArn, String sessionName, String sourceAccount) {
     }
 
     private final IamService iam;
@@ -91,7 +91,7 @@ public class SdkActionCaller {
         return RequestScopes.callAs(AwsArnUtils.parse(caller.roleArn()).accountId(), region, () -> {
             try {
                 return LocalAwsSigningSession.postServiceCallAsRole(http, iam, caller.roleArn(),
-                        caller.sessionName(), uri, payload, region, signingName, headers);
+                        caller.sessionName(), caller.sourceAccount(), uri, payload, region, signingName, headers);
             } catch (IOException e) {
                 throw new AwsException("ServiceUnavailable", "The call did not complete: " + e.getMessage(), 503);
             } catch (InterruptedException e) {

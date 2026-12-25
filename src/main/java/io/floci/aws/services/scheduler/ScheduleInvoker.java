@@ -884,8 +884,10 @@ public class ScheduleInvoker {
             throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
+        // The account comes from the ARN, as a schedule stored by an older version has no account of its own.
         sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
-                schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
+                schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", ""),
+                AwsArnUtils.parse(schedule.getArn()).accountId()));
         LOG.debugv("Scheduler called {0} (universal target)", serviceAction);
     }
 

@@ -1,15 +1,24 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -63,6 +72,64 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
         ddb("GetItem", "{\"TableName\":\"" + table + "\",\"Key\":{\"id\":{\"S\":\"a\"}}}")
                 .statusCode(200).body("Item.n.N", equalTo("1"));
+    }
+
+    /** AWS lets no role of another account be passed to a schedule; Floci refuses one only with IAM enforcement on. */
+    @Test
+    void theCallRunsInTheSchedulesAccountWhicheverAccountTheRoleIsOf() {
+        String roleAccount = "111122223333";
+        String table = uniqueName("usdk");
+        try (DynamoDbClient own = dynamoDb("000000000000"); DynamoDbClient others = dynamoDb(roleAccount)) {
+            createTable(own, table);
+            createTable(others, table);
+            try {
+                harness.fireOnce("arn:aws:scheduler:::aws-sdk:dynamodb:putItem",
+                        "arn:aws:iam::" + roleAccount + ":role/scheduler",
+                        "{\"TableName\":\"" + table + "\",\"Item\":{\"id\":{\"S\":\"a\"}}}", null);
+
+                assertEquals(1, own.scan(r -> r.tableName(table)).count());
+                assertEquals(0, others.scan(r -> r.tableName(table)).count());
+            } finally {
+                own.deleteTable(r -> r.tableName(table));
+                others.deleteTable(r -> r.tableName(table));
+            }
+        }
+    }
+
+    /** A schedule stored before schedules had an account says only by its ARN which account it is of. */
+    @Test
+    void theCallOfAScheduleStoredWithoutAnAccountRunsInItsArnsAccount() {
+        String account = "111122223333";
+        String table = uniqueName("usdk");
+        Target target = new Target();
+        target.setArn("arn:aws:scheduler:::aws-sdk:dynamodb:putItem");
+        target.setRoleArn("arn:aws:iam::000000000000:role/scheduler");
+        target.setInput("{\"TableName\":\"" + table + "\",\"Item\":{\"id\":{\"S\":\"a\"}}}");
+        Schedule schedule = new Schedule();
+        schedule.setName(table);
+        schedule.setGroupName("default");
+        schedule.setArn("arn:aws:scheduler:" + REGION + ":" + account + ":schedule/default/" + table);
+        schedule.setTarget(target);
+        try (DynamoDbClient own = dynamoDb(account)) {
+            createTable(own, table);
+            try {
+                scheduleInvoker.invoke(schedule, Instant.parse("2026-01-01T00:00:00Z"));
+
+                assertEquals(1, own.scan(r -> r.tableName(table)).count());
+            } finally {
+                own.deleteTable(r -> r.tableName(table));
+            }
+        }
+    }
+
+    private static DynamoDbClient dynamoDb(String account) {
+        return AwsTestClients.create(DynamoDbClient.builder(), account, Region.of(REGION));
+    }
+
+    private static void createTable(DynamoDbClient client, String table) {
+        client.createTable(r -> r.tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                .attributeDefinitions(a -> a.attributeName("id").attributeType(ScalarAttributeType.S))
+                .keySchema(k -> k.attributeName("id").keyType(KeyType.HASH)));
     }
 
     @Test

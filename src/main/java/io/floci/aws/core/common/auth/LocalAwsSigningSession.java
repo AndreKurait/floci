@@ -58,16 +58,17 @@ public final class LocalAwsSigningSession implements AutoCloseable {
 
     /**
      * As {@link #postAsRole}, for a call a service makes itself to the API of another, which AWS sends over TLS: it is
-     * checked as sent so ({@link IamService#registerServiceCallSession}). Only for a request Floci answers itself:
+     * checked as sent so, and runs in {@code sourceAccount}, the account of the resource it is made for
+     * ({@link IamService#registerServiceCallSession}). Only for a request Floci answers itself:
      * whatever is passed its headers, as an API's integration is, holds the token that tells the call.
      */
     public static HttpResponse<byte[]> postServiceCallAsRole(HttpClient http, IamService iam, String roleArn,
-                                                             String sessionName, URI uri, byte[] payload,
-                                                             String region, String service,
+                                                             String sessionName, String sourceAccount, URI uri,
+                                                             byte[] payload, String region, String service,
                                                              Map<String, List<String>> headers) throws Exception {
         LocalAwsSigningSession session = assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
                 assumedRoleId(iam, roleArn, sessionName));
-        iam.registerServiceCallSession(session.accessKey);
+        iam.registerServiceCallSession(session.accessKey, sourceAccount);
         return post(http, session, uri, payload, region, service, headers);
     }
 

@@ -55,7 +55,7 @@ class ServiceCallSessionIntegrationTest {
     void onlyTheTokenOfAMarkedSessionTellsAServicesOwnCall() {
         EnforcementFixtures.Session marked = session();
         EnforcementFixtures.Session other = session();
-        iam.registerServiceCallSession(marked.accessKeyId());
+        iam.registerServiceCallSession(marked.accessKeyId(), ACCOUNT);
 
         assertEquals(200, listTables(marked.accessKeyId(), marked.sessionToken()));
         assertEquals(400, listTables(marked.accessKeyId(), null));
@@ -67,7 +67,7 @@ class ServiceCallSessionIntegrationTest {
     @Test
     void aSessionThatEndedIsNoServicesCallAnyMore() {
         EnforcementFixtures.Session marked = session();
-        iam.registerServiceCallSession(marked.accessKeyId());
+        iam.registerServiceCallSession(marked.accessKeyId(), ACCOUNT);
         assertEquals(true, iam.isServiceCallSession(marked.accessKeyId(), marked.sessionToken()));
 
         iam.unregisterSession(ACCOUNT, marked.accessKeyId());
