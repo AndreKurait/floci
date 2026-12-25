@@ -31,7 +31,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 
 /**
  * What one provision of a resource needs of its handler ({@link CfnHandlerAccess}), asked for before the provisioner
