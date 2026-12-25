@@ -12210,7 +12210,8 @@
               "Kernel.Value": "KernelId",
               "Ramdisk.Value": "RamdiskId",
               "SourceDestCheck.Value": "SourceDestCheck"
-            }
+            },
+            "oneOf": "ec2:Attribute/"
           },
           {
             "action": "ec2:ModifyInstanceCreditSpecification",
@@ -12393,7 +12394,8 @@
                 "Kernel.Value": "KernelId",
                 "Ramdisk.Value": "RamdiskId",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ],
           "take": [
@@ -12412,7 +12414,8 @@
                 "Kernel.Value": "KernelId",
                 "Ramdisk.Value": "RamdiskId",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ]
         },
@@ -12433,7 +12436,8 @@
                 "Kernel.Value": "KernelId",
                 "Ramdisk.Value": "RamdiskId",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ],
           "take": [
@@ -12452,7 +12456,8 @@
                 "Kernel.Value": "KernelId",
                 "Ramdisk.Value": "RamdiskId",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ]
         },
@@ -12473,7 +12478,8 @@
                 "Kernel.Value": "KernelId",
                 "Ramdisk.Value": "RamdiskId",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ],
           "take": [
@@ -12492,7 +12498,8 @@
                 "Kernel.Value": "KernelId",
                 "Ramdisk.Value": "RamdiskId",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ]
         }
@@ -12905,7 +12912,8 @@
               "Description.Value": "Description",
               "EnablePrimaryIpv6": "EnablePrimaryIpv6",
               "SourceDestCheck.Value": "SourceDestCheck"
-            }
+            },
+            "oneOf": "ec2:Attribute/"
           },
           {
             "action": "ec2:UnassignIpv6Addresses",
@@ -13027,7 +13035,8 @@
                 "Description.Value": "Description",
                 "EnablePrimaryIpv6": "EnablePrimaryIpv6",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ],
           "take": [
@@ -13043,7 +13052,8 @@
                 "Description.Value": "Description",
                 "EnablePrimaryIpv6": "EnablePrimaryIpv6",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ]
         },
@@ -13061,7 +13071,8 @@
                 "Description.Value": "Description",
                 "EnablePrimaryIpv6": "EnablePrimaryIpv6",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ],
           "take": [
@@ -13077,7 +13088,8 @@
                 "Description.Value": "Description",
                 "EnablePrimaryIpv6": "EnablePrimaryIpv6",
                 "SourceDestCheck.Value": "SourceDestCheck"
-              }
+              },
+              "oneOf": "ec2:Attribute/"
             }
           ]
         }
@@ -13664,7 +13676,8 @@
               "EnableResourceNameDnsARecordOnLaunch.Value": "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord",
               "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch",
               "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"
-            }
+            },
+            "oneOf": "ec2:Attribute/"
           },
           {
             "action": "ec2:AssociateSubnetCidrBlock",
@@ -13760,6 +13773,7 @@
                 "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch",
                 "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"
               },
+              "oneOf": "ec2:Attribute/",
               "unless": "false"
             }
           ],
@@ -13779,6 +13793,7 @@
                 "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch",
                 "PrivateDnsHostnameTypeOnLaunch": "PrivateDnsNameOptionsOnLaunch/HostnameType"
               },
+              "oneOf": "ec2:Attribute/",
               "unless": "false"
             }
           ]
@@ -14338,7 +14353,8 @@
             "changed": {
               "EnableDnsHostnames.Value": "EnableDnsHostnames",
               "EnableDnsSupport.Value": "EnableDnsSupport"
-            }
+            },
+            "oneOf": "ec2:Attribute/"
           },
           {
             "action": "ec2:ModifyVpcTenancy",

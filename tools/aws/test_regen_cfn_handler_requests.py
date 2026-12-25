@@ -250,6 +250,21 @@ def test_an_update_gives_the_new_value_of_what_its_requests_name_otherwise(resou
     assert next(need for need in needed if need["action"] == action)["changed"][member] == given
 
 
+def test_a_request_that_takes_one_attribute_says_what_the_condition_key_of_each_starts_with():
+    keys = json.loads((r.OUTPUT.parent / "request-condition-keys.json").read_text())["members"]
+    found = {}
+    for entry in json.loads(r.OUTPUT.read_text())["types"].values():
+        granted = [need for each in entry.get("granting", {}).values() for of in each.values() for need in of]
+        for need in [*entry.get("needs", {}).get("update", []), *granted]:
+            if "changed" in need:
+                found.setdefault(need["action"], set()).add(need.get("oneOf"))
+            if "oneOf" in need:
+                assert {need["oneOf"] + member.split(".")[0] for member in need["changed"]} <= keys[need["call"]].keys()
+    assert {action: starts for action, starts in found.items() if starts != {None}} == {
+        action: {"ec2:Attribute/"} for action in ("ec2:ModifyInstanceAttribute", "ec2:ModifyNetworkInterfaceAttribute",
+                                                  "ec2:ModifySubnetAttribute", "ec2:ModifyVpcAttribute")}
+
+
 def test_a_member_named_value_is_the_property_unless_its_structure_has_one():
     keys = {"test:Size": ["Size.Value"], "test:Limit": ["Limit.Value"]}
     held = r.holding({"AWS::T::Thing": {"members": {"Limit": "Limit"}}, "Limit": {"members": {"Value": "String"}}},

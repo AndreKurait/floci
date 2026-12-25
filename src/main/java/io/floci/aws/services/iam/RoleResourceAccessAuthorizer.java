@@ -34,6 +34,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * Decides whether a role may perform an action on a resource, the way a service that calls another as that role is
@@ -140,6 +141,13 @@ public class RoleResourceAccessAuthorizer {
         public Needed(String action, String operation, String tags, String on, List<String> held,
                       Map<String, List<String>> known, List<String> open) {
             this(action, operation, tags, on, held, known, open, null);
+        }
+
+        /** The same of a request that is known not to have the condition keys {@code absent}. */
+        public Needed without(List<String> absent) {
+            return absent.isEmpty() ? this : new Needed(action, operation, tags, on, held, known,
+                    Stream.concat(open.stream(), absent.stream().map(key -> IamPolicyEvaluator.NOT_OPEN + key))
+                            .toList(), further);
         }
 
         String decided() {

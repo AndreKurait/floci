@@ -32,6 +32,7 @@ The table answers two questions, each from what its sources can say:
                                                             "members": {"<request member>": "<property>"},
                                                             "conditions": {"<request member>": "<property>"},
                                                             "changed": {"<request member>": "<property>"},
+                                                            "oneOf": "<what their condition keys start with>",
                                                             "requestTags": true, "tagsIncluded": true,
                                                             "with": ["<property>", ...],
                                                             "without": ["<property>", ...],
@@ -353,6 +354,12 @@ INSTANCE_ATTRIBUTES = {
               **{name: f"PrivateDnsNameOptions/{name}" for name in (
                   "EnableResourceNameDnsAAAARecord", "EnableResourceNameDnsARecord")},
               "PrivateDnsHostnameType": "PrivateDnsNameOptions/HostnameType"}}
+# "You can specify only one attribute at a time." of an instance and a network interface, "You can only modify one
+# attribute at a time." of a subnet, and of a VPC "Use separate requests for each attribute.", each on its call's page:
+# https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html. The condition key of an
+# attribute is this and its name.
+ONE_ATTRIBUTE = {f"ec2:Modify{of}Attribute": "ec2:Attribute/" for of in (
+    "Instance", "NetworkInterface", "Subnet", "Vpc")}
 INTERFACE_ATTRIBUTES = {
     # "Groups": "Changes the security groups for the network interface."
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html",
@@ -1738,6 +1745,7 @@ class Needs:
                 **({"fixed": fixed} if fixed else {}),
                 **({"conditions": read} if read else {}),
                 **({"changed": changed} if changed else {}),
+                **({"oneOf": ONE_ATTRIBUTE[call]} if changed and call in ONE_ATTRIBUTE else {}),
                 **{given: [*page[given][action]] for given in ("with", "without") if action in page.get(given, {})},
                 **({"requestTags": True} if tagged.get("requestTags") else {}),
                 **({"tagsIncluded": True} if tagged and not tagged["tagging"] and not through else {})}

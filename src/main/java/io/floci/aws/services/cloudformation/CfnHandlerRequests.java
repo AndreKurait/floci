@@ -100,6 +100,8 @@ public final class CfnHandlerRequests {
      *                     call reads
      * @param changed      as {@code conditions}, those of an update whose request is known to have the member only where
      *                     it changes the property
+     * @param oneOf        what the names of the condition keys of {@code changed} start with where a request changes one
+     *                     attribute, so that it has one of them, or null
      * @param requestTags  whether the tags of the request, a create, are {@code aws:RequestTag} keys of it
      * @param tagsIncluded whether AWS names no other action for a create with tags
      * @param on           the property giving the ARN the action is needed on, for one of another service than the
@@ -112,7 +114,7 @@ public final class CfnHandlerRequests {
      *                     gives
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
-                       Map<String, String> changed, boolean requestTags, boolean tagsIncluded, String on,
+                       Map<String, String> changed, String oneOf, boolean requestTags, boolean tagsIncluded, String on,
                        String unless, boolean apart, List<String> with, List<String> without,
                        Map<String, String> fixed) {
     }
@@ -639,6 +641,7 @@ public final class CfnHandlerRequests {
                     properties(resourceType, need.path("members")),
                     properties(resourceType, need.path("conditions")),
                     properties(resourceType, need.path("changed")),
+                    need.has("oneOf") ? text(resourceType, need.path("oneOf")) : null,
                     flag(resourceType, need, "requestTags"), flag(resourceType, need, "tagsIncluded"),
                     need.has("on") ? text(resourceType, need.path("on")) : null,
                     need.has("unless") ? text(resourceType, need.path("unless")) : null,

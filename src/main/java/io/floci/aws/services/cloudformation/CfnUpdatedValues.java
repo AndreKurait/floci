@@ -6,6 +6,9 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -23,6 +26,8 @@ public final class CfnUpdatedValues {
     private final Function<String, JsonNode> before;
     private final Function<String, JsonNode> after;
     private final boolean again;
+    /** The property whose change is asked for, or null where that is not told. */
+    private final String asked;
 
     /**
      * @param before the value the resource has of a property, or of the part of one, that the update writes
@@ -30,9 +35,20 @@ public final class CfnUpdatedValues {
      * @param again  whether those are written again that did not change
      */
     public CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after, boolean again) {
+        this(before, after, again, null);
+    }
+
+    private CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after, boolean again,
+                             String asked) {
         this.before = before;
         this.after = after;
         this.again = again;
+        this.asked = asked;
+    }
+
+    /** The same for the requests that change {@code property}: one that takes one attribute has no other's. */
+    CfnUpdatedValues of(String property) {
+        return new CfnUpdatedValues(before, after, again, property);
     }
 
     /** What the rollback of an update gives, of which {@link #undo} kept {@code kept}, or null for nothing. */
@@ -78,10 +94,45 @@ public final class CfnUpdatedValues {
     }
 
     /**
-     * The request {@code body} of {@code need} with each member it is known to have: one for each entry that is new or
-     * changed of a list whose entries are in requests of their own, as the inventories of a bucket.
+     * A request of an update.
+     *
+     * @param absent the condition keys it is known not to have
      */
-    Stream<ObjectNode> requests(ObjectNode body, String resourceType, Need need) {
+    record Request(ObjectNode body, List<String> absent) {
+    }
+
+    /**
+     * The request {@code body} of {@code need} with each member it is known to have: one for each entry that is new or
+     * changed of a list whose entries are in requests of their own, as the inventories of a bucket, and one for each
+     * attribute that the property asked for gives where a request takes one.
+     */
+    Stream<Request> requests(ObjectNode body, String resourceType, Need need) {
+        if (need.oneOf() == null || asked == null) {
+            return entries(body, resourceType, need).map(request -> new Request(request, List.of()));
+        }
+        List<String> own = need.changed().entrySet().stream()
+                .filter(read -> CfnPropertyValues.property(read.getValue()).equals(asked)).map(Map.Entry::getKey)
+                .toList();
+        List<Request> requests = new ArrayList<>();
+        for (String member : own) {
+            JsonNode value = given(resourceType, need, member, need.changed().get(member));
+            if (value != null) {
+                ObjectNode request = body.deepCopy();
+                CfnHandlerRequests.add(request, member, value);
+                requests.add(new Request(request, absent(need, List.of(member))));
+            }
+        }
+        // What one that takes a value away sends instead is not known.
+        return requests.isEmpty() ? Stream.of(new Request(body, absent(need, own))) : requests.stream();
+    }
+
+    /** The condition keys of the attributes other than {@code members}, each named as the member that gives it. */
+    private static List<String> absent(Need need, List<String> members) {
+        return need.changed().keySet().stream().filter(member -> !members.contains(member))
+                .map(member -> need.oneOf() + member.split("\\.", 2)[0]).toList();
+    }
+
+    private Stream<ObjectNode> entries(ObjectNode body, String resourceType, Need need) {
         need.changed().forEach((member, property) -> CfnHandlerRequests.add(body, member, property,
                 whole -> given(resourceType, need, member, whole)));
         String list = CfnHandlerRequests.listOfRequests(need.changed());

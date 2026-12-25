@@ -215,9 +215,22 @@ public final class CfnHandlerAccess {
                                UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
                                CfnUpdatedValues updated, String region) {
         written.entrySet().stream().flatMap(property -> property.getValue().stream()
-                        .map(grant -> CfnHandlerRequests.writing(resourceType, property.getKey(), grant))).distinct()
-                .forEach(needs -> refuse(refusal(resourceType, new ArrayList<>(needs), physicalId, attributes,
-                        CfnPropertyValues.given(properties, resolve), updated, region)));
+                        .map(grant -> Written.of(property.getKey(),
+                                CfnHandlerRequests.writing(resourceType, property.getKey(), grant)))).distinct()
+                .forEach(each -> refuse(refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
+                        CfnPropertyValues.given(properties, resolve), updated.of(each.property()), region)));
+    }
+
+    /**
+     * What writes a property, asked for once for all it writes.
+     *
+     * @param property the one written, where a request takes one attribute, or null
+     */
+    private record Written(String property, List<Need> needs) {
+
+        static Written of(String property, List<Need> needs) {
+            return new Written(needs.stream().anyMatch(need -> need.oneOf() != null) ? property : null, needs);
+        }
     }
 
     /**
@@ -238,7 +251,7 @@ public final class CfnHandlerAccess {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             refuse(refusal(resourceType, needs, physicalId, attributes,
-                    CfnPropertyValues.given(properties, resolve), updated, region));
+                    CfnPropertyValues.given(properties, resolve), updated.of(property), region));
         }));
     }
 
@@ -314,14 +327,17 @@ public final class CfnHandlerAccess {
                 && arns.stream().noneMatch(arn -> AwsArnUtils.isArnFor(arn, service(need.action())))) {
             // The request deleting the resource takes the name it is known by.
             Need delete = deletes.getFirst();
-            List<ObjectNode> bodies = bodiesOfHeld(delete, known).stream()
-                    .flatMap(body -> updated.requests(body, resourceType, need)).toList();
-            return refusal(further(delete, need, delete.call()), bodies, region);
+            return refusal(further(delete, need, delete.call()), bodiesOfHeld(delete, known).stream()
+                    .flatMap(body -> updated.requests(body, resourceType, need)), region);
         }
-        List<ObjectNode> bodies = bodiesOfHeld(need, known).stream()
-                .flatMap(body -> updated.requests(body, resourceType, need)).toList();
         return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns, Map.of(),
-                ANY_TAGS), bodies, region);
+                ANY_TAGS), bodiesOfHeld(need, known).stream()
+                .flatMap(body -> updated.requests(body, resourceType, need)), region);
+    }
+
+    private Optional<String> refusal(Needed needed, Stream<CfnUpdatedValues.Request> requests, String region) {
+        return requests.flatMap(request -> access.neededRefusal(needed.without(request.absent()), request.body(),
+                region).stream()).findFirst();
     }
 
     /**

@@ -555,6 +555,24 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    /** A request takes one attribute, so who may give a subnet one may not give it another in the same update. */
+    @Test
+    void whoMayGiveOneAttributeMayNotGiveAnotherWithIt() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.9.0.0/16")).vpc().vpcId();
+        String subnet = resource("AWS::EC2::Subnet", "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.9.1.0/24\","
+                + "\"MapPublicIpOnLaunch\":%s,\"PrivateDnsNameOptionsOnLaunch\":{\"HostnameType\":\"%s\"}");
+        String modify = "ec2:ModifySubnetAttribute";
+        String names = tagged("Allow", modify, "ec2:Attribute/PrivateDnsHostnameTypeOnLaunch", "resource-name");
+        String opens = tagged("Allow", modify, "ec2:Attribute/MapPublicIpOnLaunch", "true");
+        String updated = subnet.formatted(true, "resource-name");
+        deploy("CreateStack", root, subnet.formatted(false, "ip-name"), "CREATE_COMPLETE");
+
+        assertUpdateRefused(updated, modify, names);
+        assertUpdateRefused(updated, modify, opens);
+        deploy("UpdateStack", caller(STACKS_ONLY, names, opens), updated, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
     /** What makes one has no member for the source/destination check, so a request of its own turns it off. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', textBlock = """

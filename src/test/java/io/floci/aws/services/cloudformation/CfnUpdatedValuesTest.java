@@ -107,6 +107,65 @@ class CfnUpdatedValuesTest {
         assertDoesNotThrow(() -> update(deny, type, whole, grant, name -> null, name -> null));
     }
 
+    /** A request takes one attribute of an instance, so what may give it one may not give it another in one update. */
+    @Test
+    void eachAttributeIsARequestOfItsOwn() {
+        String type = "AWS::EC2::Instance";
+        String change = "ec2:ModifyInstanceAttribute";
+        Function<String, JsonNode> before = Map.of("DisableApiTermination", text("true"), "EbsOptimized",
+                text("true"))::get;
+        Function<String, JsonNode> after = Map.of("DisableApiTermination", text("false"), "EbsOptimized",
+                text("false"))::get;
+        String mayOptimize = onlyWith("Allow", change, "StringEquals", "EbsOptimized");
+
+        assertDoesNotThrow(() -> update(mayOptimize, type, "EbsOptimized", Grant.GIVE, before, after));
+        assertThrows(AwsException.class,
+                () -> update(mayOptimize, type, "DisableApiTermination", Grant.GIVE, before, after));
+        assertDoesNotThrow(() -> update(mayOptimize + "," + onlyWith("Allow", change, "StringEquals",
+                "DisableApiTermination"), type, "DisableApiTermination", Grant.GIVE, before, after));
+        assertThrows(AwsException.class, () -> update(allowed() + "," + onlyWith("Deny", change, "StringNotEquals",
+                "EbsOptimized"), type, "DisableApiTermination", Grant.GIVE, before, after));
+    }
+
+    /** The groups of an instance are an attribute too, and a property that is taken away gives a value not known. */
+    @Test
+    void anAttributeWithoutAKnownValueIsNoOther() {
+        String type = "AWS::EC2::Instance";
+        String change = "ec2:ModifyInstanceAttribute";
+        String mayOptimize = onlyWith("Allow", change, "StringEquals", "EbsOptimized");
+        Function<String, JsonNode> none = name -> null;
+
+        assertThrows(AwsException.class, () -> update(mayOptimize, type, "SecurityGroupIds", Grant.GIVE,
+                only("SecurityGroupIds", tree("[\"sg-1\"]")), only("SecurityGroupIds", tree("[\"sg-2\"]"))));
+        assertDoesNotThrow(() -> update(mayOptimize, type, "EbsOptimized", Grant.TAKE,
+                only("EbsOptimized", text("true")), none));
+    }
+
+    /** Each part of a property that gives several attributes is one. */
+    @Test
+    void eachPartThatIsAnAttributeIsARequestOfItsOwn() {
+        String type = "AWS::EC2::Subnet";
+        String options = "PrivateDnsNameOptionsOnLaunch";
+        String change = "ec2:ModifySubnetAttribute";
+        Function<String, JsonNode> after = Map.of(options + "/HostnameType", text("resource-name"),
+                options + "/EnableResourceNameDnsARecord", text("true"))::get;
+        String mayName = onlyWith("Allow", change, "StringEquals", "PrivateDnsHostnameTypeOnLaunch", "resource-name");
+
+        assertDoesNotThrow(() -> update(mayName, type, options, Grant.GIVE, name -> null,
+                only(options + "/HostnameType", text("resource-name"))));
+        assertThrows(AwsException.class, () -> update(mayName, type, options, Grant.GIVE, name -> null, after));
+    }
+
+    private static String onlyWith(String effect, String action, String operator, String attribute) {
+        return onlyWith(effect, action, operator, attribute, "false");
+    }
+
+    private static String onlyWith(String effect, String action, String operator, String attribute, String value) {
+        return """
+                {"Effect": "%s", "Action": "%s", "Resource": "*", "Condition": {"%s": {"ec2:Attribute/%s": "%s"}}}"""
+                .formatted(effect, action, operator, attribute, value);
+    }
+
     /** The list that {@code property} is one of each entry of, as {@code Sources[]/Auth/Type}, or the value alone. */
     private static String inEntry(String property, String value) {
         String[] listed = property.split("\\[]/", 2);
