@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.services.cloudwatch.metrics.MetricKeyIndex.Hour;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -21,15 +22,18 @@ class MetricKeyIndexTest {
             index.add("111122223333", key(series, timestamp, "a"));
         }
         index.add("111122223333", key("us-east-1::MyApp::Refunds::::", 3_700, "a"));
-        List<List<String>> hours = new ArrayList<>();
+        Hour first = new Hour("111122223333",
+                List.of(key(series, 3_600, "a"), key(series, 7_100, "a"), key(series, 7_199, "a")));
+        Hour second = new Hour("111122223333", List.of(key(series, 7_200, "a"), key(series, 7_300, "a")));
 
-        index.eachHourWithSeveral(7_400, (account, keys) -> {
-            assertEquals("111122223333", account);
-            hours.add(keys);
-        });
-
-        assertEquals(List.of(List.of(key(series, 3_600, "a"), key(series, 7_100, "a"), key(series, 7_199, "a")),
-                List.of(key(series, 7_200, "a"), key(series, 7_300, "a"))), hours);
+        for (int atOnce : new int[] {4, 5, 100}) {
+            List<List<Hour>> together = new ArrayList<>();
+            index.eachHourWithSeveral(7_400, atOnce, together::add);
+            assertEquals(List.of(List.of(first, second)), together);
+        }
+        List<List<Hour>> apart = new ArrayList<>();
+        index.eachHourWithSeveral(7_400, 3, apart::add);
+        assertEquals(List.of(List.of(first), List.of(second)), apart);
         assertTrue(index.contains("111122223333", key(series, 7_300, "a")));
         index.remove("111122223333", key(series, 7_300, "a"));
         index.remove("444455556666", key(series, 7_300, "a"));
