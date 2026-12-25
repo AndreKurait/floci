@@ -34,7 +34,11 @@ public final class IcebergRestException extends RuntimeException {
 
     /** An access refusal: 403 with the refusal's message and Glue's own exception as its type. */
     static IcebergRestException refused(AwsException refusal) {
-        return new IcebergRestException(403, "AccessDeniedException", refusal.getMessage());
+        return refused(refusal.getMessage());
+    }
+
+    static IcebergRestException refused(String message) {
+        return new IcebergRestException(403, "AccessDeniedException", message);
     }
 
     static IcebergRestException noSuchNamespace(String namespace) {

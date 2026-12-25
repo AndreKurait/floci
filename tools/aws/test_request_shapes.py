@@ -533,7 +533,7 @@ def test_build_constraints_output_is_stable():
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
     (regen_ce_shapes, "ce/2017-10-25", "ce-request-shapes.json", {}),
-    (regen_glue_shapes, "glue/2017-03-31", "glue-request-shapes.json", {}),
+    (regen_glue_shapes, "glue/2017-03-31", "glue-request-shapes.json", {"prepare": regen_glue_shapes.prepare}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
      {"prepare": regen_securityhub_shapes.prepare}),
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),

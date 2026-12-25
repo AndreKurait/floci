@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3.S3Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -66,8 +67,15 @@ public final class IcebergGlueTables {
      * @throws IllegalArgumentException when the location is not an S3 object
      */
     public static JsonNode readMetadata(S3Service s3, ObjectMapper mapper, String metadataLocation) throws IOException {
+        return readMetadata(s3, mapper, metadataLocation, null);
+    }
+
+    /** As above, as {@code reader}, an identity no request is signed by; null for the request's own caller. */
+    static JsonNode readMetadata(S3Service s3, ObjectMapper mapper, String metadataLocation, Caller.Session reader)
+            throws IOException {
         S3Location location = s3Location(metadataLocation);
-        try (InputStream stream = s3.openObjectStream(location.bucket(), location.key(), null)) {
+        try (InputStream stream = reader == null ? s3.openObjectStream(location.bucket(), location.key(), null)
+                : s3.openObjectAs(reader, location.bucket(), location.key(), null).body()) {
             return mapper.readTree(stream);
         }
     }

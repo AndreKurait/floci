@@ -38,10 +38,10 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 
 | Action | Description |
 |--------|-------------|
-| CreateTable | Creates a table definition in the local Glue Data Catalog. |
+| CreateTable | Creates a table definition in the local Glue Data Catalog, or with an `OpenTableFormatInput` an [Iceberg table](#iceberg-tables). |
 | GetTable | Returns a stored table definition and resolves schema references when possible. |
 | GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`. `Expression` is read as AWS reads it, as a table pattern of Hive's metastore: `\|` separates alternatives, `*` stands for any characters, and the rest is a regular expression for the whole name. |
-| UpdateTable | Replaces a table definition; the previous version is archived unless `SkipArchive` is set. |
+| UpdateTable | Replaces a table definition, or with an `UpdateOpenTableFormatInput` changes an [Iceberg table](#iceberg-tables); the previous version is archived unless `SkipArchive` is set. |
 | DeleteTable | Deletes a table definition from a database. |
 | BatchDeleteTable | Deletes several tables of a database, reporting the missing ones in `Errors`. |
 | GetTableVersions | Lists the current and archived versions of a table, newest first, in pages using `MaxResults` and `NextToken`. |
@@ -53,6 +53,35 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 `BatchDeleteTable` requires `TablesToDelete` with 0 to 100 names. Missing or oversized lists
 fail with `InvalidInputException` before any table is deleted. Valid batches keep their per-table
 `Errors` response.
+
+#### Iceberg tables
+
+`CreateTable` with an `OpenTableFormatInput.IcebergInput` writes the table's first metadata file to
+`<location>/metadata/` in S3 and creates the Glue table that points at it (`Parameters.table_type` `ICEBERG` and
+`Parameters.metadata_location`), so Athena, Spark and the [Iceberg REST endpoint](#iceberg-rest-endpoint) can use it
+at once. The table is described either by the columns and the location of the `TableInput`'s storage descriptor, as in
+the [AWS Lake Formation guide's example](https://docs.aws.amazon.com/lake-formation/latest/dg/creating-iceberg-tables.html),
+or by a `CreateIcebergTableInput` with its schema, partition spec, sort order and properties. `Version` is `1`, `2`
+(the default) or `3`. The first form takes no `PartitionKeys`: the same guide says that the Data Catalog doesn't
+support creating partitions of an Iceberg table.
+
+```bash
+aws glue create-table --database-name lake --open-table-format-input '{"IcebergInput":{"MetadataOperation":"CREATE"}}' \
+  --table-input '{"Name":"events","StorageDescriptor":{"Location":"s3://my-bucket/events","Columns":[{"Name":"id","Type":"bigint"}]}}'
+```
+
+`UpdateTable` with an `UpdateOpenTableFormatInput.UpdateIcebergInput` applies its `Updates` in order as one commit: the
+actions `add-schema`, `set-current-schema`, `add-spec`, `set-default-spec`, `add-sort-order`, `set-default-sort-order`,
+`set-location`, `set-properties` and `remove-properties`. Without a schema, spec or order ID, a `set-` action takes
+what the request added last. Setting the property `format-version` upgrades the table. The table keeps what its
+`TableInput` said before, unless the request has a new one.
+
+No AWS page says how Glue answers a wrong input, so these refusals are Floci's: an unknown type, a field ID used twice,
+a partition or sort field of no column, a bucket that does not exist, an update without an `Action` and the two
+encryption key actions are an `InvalidInputException`, and nothing is written.
+
+Under IAM enforcement the caller also needs `s3:PutObject` on the metadata file a create or an update writes, and
+`s3:GetObject` on the current one for an update, as on the Iceberg REST endpoint.
 
 #### Partitions
 
@@ -112,8 +141,8 @@ not is refused with `AccessDeniedException`.
 
 The catalog operations above refuse a request without the name of its database, table or function, or with an empty one,
 with `InvalidInputException`, such as `Table name cannot be equal to null or empty`. `CreateTable` and `UpdateTable`
-need a `TableInput`: Floci does not create or update a table from an `OpenTableFormatInput` or an
-`UpdateOpenTableFormatInput` alone. Another required member left out is a `ValidationException`.
+need a `TableInput` unless they create or change an [Iceberg table](#iceberg-tables). Another required member left out
+is a `ValidationException`.
 
 #### Connections
 
