@@ -253,7 +253,7 @@ class CfnFailedUpdateUndoTest {
         }
     }
 
-    private static Set<String> types() {
+    static Set<String> types() {
         try (InputStream table = CfnFailedUpdateUndoTest.class.getResourceAsStream(
                 "/aws/cfn-handler-requests.json")) {
             return new LinkedHashSet<>(JacksonConfig.jsonMapper().readTree(new String(table.readAllBytes(),

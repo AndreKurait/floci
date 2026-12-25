@@ -572,6 +572,11 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
   undo. Where a setting may have been written before the update failed, the action is needed. A rollback that was
   skipped, and that the next update of the resource finishes, needs the action then. AWS does not say what it asks in
   these cases.
+- The new resource of a replacement is deleted again when the update fails, also when the replacement itself fails half
+  way, and that needs the action of a delete. Where it is refused, the new resource stays, with a `DELETE_FAILED` event
+  that has the reason, and the rollback goes on: CloudFormation deletes new resources once the stack is rolled back. The
+  next successful update or the delete of the stack deletes it. One made again under the physical ID the resource
+  had is what the resource then is, so it fails the rollback when it stays.
 - A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
   (`cloudformation.amazonaws.com`); one made as the service role does not. For Cloud Control no AWS page says what
   `aws:CalledVia` names, so there an Allow that depends on it does not hold and a Deny does.

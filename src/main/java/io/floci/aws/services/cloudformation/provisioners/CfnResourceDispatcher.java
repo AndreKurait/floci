@@ -438,6 +438,7 @@ public class CfnResourceDispatcher {
                                   ProvisionContext ctx, boolean restores) {
         ObjectNode told = CfnHandlerAccess.told(resource.getResourceType(), properties,
                 value -> ctx.engine().resolveNode(value));
+        ctx.handlerWork().names(told);
         try {
             owner.provision(resource, properties, ctx);
         } catch (RuntimeException e) {

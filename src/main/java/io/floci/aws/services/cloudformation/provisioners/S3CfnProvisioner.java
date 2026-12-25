@@ -924,16 +924,15 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /** Restores an in-place bucket update or removes a newly created bucket after a failed provision. */
     private void unwind(StackResource r, String bucketName, boolean created, ProvisionContext ctx,
                         RuntimeException failure) {
+        if (created) {
+            CfnRollback.removeCreated(r, ctx, bucketName, failure, () -> s3Service.deleteBucket(bucketName));
+            return;
+        }
         String before = r.getAttributes().get(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         try {
             // A bucket that still is as it was takes nothing to put back.
-            if (before != null && !before.equals(s3Service.snapshotBucketConfiguration(bucketName))
-                    && !ctx.mayUndo(r)) {
-                return;
-            }
-            if (created) {
-                s3Service.deleteBucket(bucketName);
-            } else if (before != null) {
+            if (before != null && (before.equals(s3Service.snapshotBucketConfiguration(bucketName))
+                    || ctx.mayUndo(r))) {
                 rollbackUpdate(r);
             }
         } catch (RuntimeException e) {
@@ -942,10 +941,6 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             if (ctx.isUpdate()) {
                 r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
                         "Could not restore bucket " + bucketName + ": " + e.getMessage());
-                if (created) {
-                    // The bucket this update created stays listed, so a later commit or the stack delete removes it.
-                    ReplacementCleanup.recordOrphan(r, bucketName, BUCKET, ctx.region());
-                }
             }
         }
     }

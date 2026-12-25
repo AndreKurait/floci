@@ -706,7 +706,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // DeletionPolicy Retain does not keep it: AWS validates the tags and the stream inside
             // CreateTable, so on AWS such a failure leaves no table to retain.
             if (created) {
-                deleteCreatedTable(r, scope, tableName, ctx.isUpdate(), failure);
+                CfnRollback.removeCreated(r, ctx, tableName, failure, () -> CfnDeletes.safeDelete("DynamoDB table",
+                        tableName, () -> dynamoDb.tables().deleteTable(scope, tableName),
+                        "ResourceNotFoundException"));
             }
             throw failure;
         }
@@ -952,34 +954,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             warm = null;
         }
         return capacity == null && warm == null ? null : new ThroughputSpec(capacity, warm);
-    }
-
-    /**
-     * Deletes the table a failed provision created. A delete that fails on create leaves the table
-     * owned by the resource, so the stack's create rollback retries it. On a replacing update the
-     * engine puts the previous resource back and never learns this table, so the failure is
-     * reported as a rollback failure that names it, and the table stays listed for a later commit or
-     * the stack delete to remove.
-     */
-    private void deleteCreatedTable(StackResource r, Scope scope, String tableName, boolean update,
-                                    RuntimeException failure) {
-        try {
-            CfnDeletes.safeDelete("DynamoDB table", tableName,
-                    () -> dynamoDb.tables().deleteTable(scope, tableName), "ResourceNotFoundException");
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-            String reason = "Could not delete DynamoDB table " + tableName + ", created for "
-                    + r.getLogicalId() + " by a failed provision: " + cleanupFailure.getMessage();
-            LOG.warnv("{0}", reason);
-            if (update) {
-                r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-                // The table this update created stays listed, so a later commit or the stack delete removes it.
-                ReplacementCleanup.recordOrphan(r, tableName, r.getResourceType(), scope.region());
-            } else {
-                r.setPhysicalId(tableName);
-                r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
-            }
-        }
     }
 
     private void callDynamoDb(Scope scope, String action, ObjectNode request) {

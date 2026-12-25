@@ -75,7 +75,9 @@ public final class CfnHandlerWork {
     private final boolean restores;
     private boolean asksCreate;
     private boolean writesAll;
+    private Map<String, String> before = Map.of();
     private Map<String, String> earlier = Map.of();
+    private ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
 
     /** @param restores whether the resource is put back by a rollback, which {@link #requireUndo} asked for */
     CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, CfnResourceProvisioner owner,
@@ -93,7 +95,13 @@ public final class CfnHandlerWork {
 
     /** @param attributes of the resource before this provision, with what undoing the update before it takes */
     void follows(Map<String, String> attributes) {
+        before = new HashMap<>(attributes);
         earlier = needed(attributes);
+    }
+
+    /** @param told what the template names the resource by ({@link CfnHandlerAccess#told}) */
+    void names(ObjectNode told) {
+        this.told = told;
     }
 
     boolean writesAll() {
@@ -535,6 +543,28 @@ public final class CfnHandlerWork {
             handlers.requireChange(resource.getResourceType(), List.of(Work.DELETE), null, UnaryOperator.identity(),
                     ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
         }
+    }
+
+    /**
+     * What is known of {@code physicalId}, which the provision in flight made: not what {@code resource} still says of
+     * the one before it.
+     */
+    Map<String, String> known(StackResource resource, String physicalId, ProvisionContext ctx) {
+        StackResource made = new StackResource();
+        made.setResourceType(resource.getResourceType());
+        made.setPhysicalId(physicalId);
+        made.setAttributes(new HashMap<>(resource.getAttributes()));
+        if (!physicalId.equals(ctx.priorPhysicalId())) {
+            made.getAttributes().entrySet().removeAll(before.entrySet());
+        }
+        CfnHandlerAccess.keep(made, told.deepCopy());
+        return made.getAttributes();
+    }
+
+    /** Why deleting {@code physicalId}, of which this is {@code known}, is not allowed, or empty when it is. */
+    Optional<String> removalRefusal(StackResource resource, String physicalId, Map<String, String> known,
+                                    String region) {
+        return handlers.refusal(resource.getResourceType(), Work.DELETE, physicalId, known, region);
     }
 
     /**

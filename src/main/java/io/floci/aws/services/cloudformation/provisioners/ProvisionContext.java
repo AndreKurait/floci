@@ -346,6 +346,20 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return handlerWork == null || handlerWork.mayUndo(resource, region);
     }
 
+    /** What is known of {@code physicalId}, which this provision made ({@link CfnHandlerWork#known}). */
+    Map<String, String> knownOf(StackResource resource, String physicalId) {
+        return handlerWork == null ? Map.of() : handlerWork.known(resource, physicalId, this);
+    }
+
+    /**
+     * Why this update may not delete {@code physicalId} again, which it made, or empty when it may. A create is not
+     * asked here.
+     */
+    Optional<String> removalRefusal(StackResource resource, String physicalId, Map<String, String> known) {
+        return handlerWork == null || !isUpdate() ? Optional.empty()
+                : handlerWork.removalRefusal(resource, physicalId, known, region);
+    }
+
     /**
      * Runs {@code undo}, with which a provisioner finishes the rollback of an earlier update before it goes on with
      * this one, once what that takes is required ({@link CfnHandlerWork#finishUndo}).

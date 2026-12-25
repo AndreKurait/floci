@@ -235,6 +235,31 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The replacement is there when a setting of it is refused, and is deleted by the next update where it stays. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            s3:DeleteBucket | AWS::S3::Bucket | "BucketName": "%s" | "VersioningConfiguration": {"Status": "Enabled"} | "ReplicationConfiguration": {"Role": "arn:aws:iam::111122223333:role/r", "Rules": [{"Status": "Enabled", "Destination": {"Bucket": "arn:aws:s3:::no-such-bucket-here"}}]}
+            ec2:DeleteSecurityGroup | AWS::EC2::SecurityGroup | "GroupDescription": "%s" | "Tags": [{"Key": "team", "Value": "red"}] | "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "SourceSecurityGroupId": "sg-0123456789abcdef0"}]
+            """)
+    void aReplacementThatFailedIsDeletedOnlyByWhoMay(String delete, String type, String name, String setting,
+                                                     String refused) {
+        String before = name.formatted(stack + "-a");
+        String half = resource(type, name.formatted(stack + "-b") + ", " + setting + ", " + refused);
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", root, half, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), not(containsString("DELETE_FAILED")));
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", delete, "*")), half, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("DELETE_FAILED"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + delete));
+        assertThat(stackEvents(), not(containsString("DELETE_COMPLETE")));
+
+        deploy("UpdateStack", root, resource(type, before + ", " + setting), "UPDATE_COMPLETE");
+        assertThat(stackEvents(), containsString("DELETE_COMPLETE"));
+        deleteStack(root);
+    }
+
     /** With rollback disabled the half that is there stays too where it may not be undone, until an operation may. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

@@ -1507,8 +1507,15 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // The method is put before its responses and its integration, which can be refused. A create, or a move,
         // that fails there takes the method it made away again, or the corrected template would find it taken.
         String made = methodPhysicalId(apiId, resourceId, httpMethod);
-        CfnRollback.guarded(r, ctx, true, () -> deleteMethodPut(r, made, ctx.region(), apiId, resourceId, httpMethod),
-                () -> { }, () -> applyMethod(r, props, ctx, apiId, resourceId, httpMethod));
+        try {
+            applyMethod(r, props, ctx, apiId, resourceId, httpMethod);
+        } catch (RuntimeException failure) {
+            if (made.equalsIgnoreCase(r.getPhysicalId())) {
+                CfnRollback.removeCreated(r, ctx, r.getPhysicalId(), failure,
+                        () -> deleteMethod(made, ctx.region(), apiId, resourceId, httpMethod));
+            }
+            throw failure;
+        }
     }
 
     /** What {@code live} has of the properties that condition keys read, where {@link #applyMethod} gives it another. */
@@ -1524,13 +1531,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return held;
     }
 
-    /** Deletes the method {@code r} put under {@code physicalId}; nothing, when the put did not happen. */
-    private void deleteMethodPut(StackResource r, String physicalId, String region, String apiId, String resourceId,
-                                 String httpMethod) {
-        if (physicalId.equalsIgnoreCase(r.getPhysicalId())) {
-            CfnDeletes.safeDelete("API method", physicalId,
-                    () -> apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod), "NotFoundException");
-        }
+    private void deleteMethod(String physicalId, String region, String apiId, String resourceId, String httpMethod) {
+        CfnDeletes.safeDelete("API method", physicalId,
+                () -> apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod), "NotFoundException");
     }
 
     private boolean methodExists(String region, String apiId, String resourceId, String httpMethod) {
@@ -1548,8 +1551,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private void applyMethod(StackResource r, JsonNode props, ProvisionContext ctx, String apiId,
                              String resourceId, String httpMethod) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        // The marker of a create that is being undone is not an attribute the resource had before.
-        attributesBefore.remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         String region = ctx.region();
         CloudFormationTemplateEngine engine = ctx.engine();
 

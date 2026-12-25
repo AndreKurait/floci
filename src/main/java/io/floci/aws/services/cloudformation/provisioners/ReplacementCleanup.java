@@ -565,11 +565,17 @@ public final class ReplacementCleanup {
      * again. Never retainable: a failed update created it.
      */
     public static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
+        recordOrphan(r, physicalId, resourceType, region, Map.of());
+    }
+
+    /** @param attributes of the entity, as far as the request deleting it is decided by them */
+    static void recordOrphan(StackResource r, String physicalId, String resourceType, String region,
+                             Map<String, String> attributes) {
         ObjectNode cleanup = readOrEmpty(r);
         if (region != null) {
             cleanup.put("region", region);
         }
-        addDisplaced(cleanup, physicalId, resourceType, region, false, Map.of());
+        addDisplaced(cleanup, physicalId, resourceType, region, false, attributes);
         write(r, cleanup);
     }
 

@@ -732,24 +732,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             ecsService.awaitServiceStable(svc);
         } catch (RuntimeException failure) {
             if (ctx.isUpdate()) {
-                unwindReplacement(r, ctx.region(), failure);
+                CfnRollback.removeCreated(r, ctx, r.getPhysicalId(), failure,
+                        () -> deleteService(r.getPhysicalId(), ctx.region()));
             }
             throw failure;
         }
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-    }
-
-    private void unwindReplacement(StackResource r, String region, RuntimeException failure) {
-        try {
-            deleteService(r.getPhysicalId(), region);
-            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-            String reason = "Could not remove " + r.getPhysicalId() + ", the replacement created for "
-                    + r.getLogicalId() + " by a failed update: " + cleanupFailure.getMessage();
-            LOG.warnv("{0}", reason);
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-        }
     }
 
     /** The cluster name a template value addresses: a name, an ARN's last segment, or the default. */

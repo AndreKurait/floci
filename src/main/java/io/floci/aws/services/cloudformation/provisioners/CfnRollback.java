@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -14,6 +15,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
@@ -823,23 +825,7 @@ public final class CfnRollback {
             r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
         } catch (RuntimeException e) {
             if (created) {
-                try {
-                    undoCreate.run();
-                    r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
-                } catch (RuntimeException undo) {
-                    if (undo != e) {
-                        e.addSuppressed(undo);
-                    }
-                    String reason = "Could not remove " + r.getPhysicalId() + ", created for " + r.getLogicalId()
-                            + " by a failed update: " + undo.getMessage();
-                    LOG.warn(reason);
-                    r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-                    if (ctx.isUpdate()) {
-                        // The engine restores the previous resource and keeps only what the cleanup
-                        // record carries, so the replacement is listed there for the next cleanup.
-                        ReplacementCleanup.recordOrphan(r, r.getPhysicalId(), r.getResourceType(), ctx.region());
-                    }
-                }
+                removeCreated(r, ctx, r.getPhysicalId(), e, undoCreate);
             } else if (!isUnchanged(unchanged) && ctx.mayUndo(r)) {
                 try {
                     undoInPlace.run();
@@ -854,6 +840,53 @@ public final class CfnRollback {
                 }
             }
             throw e;
+        }
+    }
+
+    /**
+     * Has {@code delete} take away {@code physicalId}, which this provision made before it failed with {@code failure}.
+     * An update asks for what that takes, as the rollback of one that failed later does
+     * ({@link CfnResourceDispatcher#rollbackUpdate(StackResource, String, Consumer)}). Where it is refused, the entity
+     * stays, reported {@code DELETE_FAILED}, and is owed to the next cleanup, which does not fail the rollback: the
+     * resource is the one before it again. One under the physical ID of that one is what the resource then has, so that
+     * it stays does fail the rollback, as a delete that fails does.
+     */
+    static void removeCreated(StackResource r, ProvisionContext ctx, String physicalId, RuntimeException failure,
+                              Runnable delete) {
+        Map<String, String> known = ctx.knownOf(r, physicalId);
+        RuntimeException undone;
+        try {
+            Optional<String> refusal = ctx.removalRefusal(r, physicalId, known);
+            if (refusal.isEmpty()) {
+                delete.run();
+                r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+                return;
+            }
+            undone = new CfnRequestRefusedException(refusal.get());
+        } catch (RuntimeException e) {
+            undone = e;
+        }
+        if (undone != failure) {
+            failure.addSuppressed(undone);
+        }
+        String reason = "Could not remove " + physicalId + ", created for " + r.getLogicalId()
+                + " by a failed update: " + undone.getMessage();
+        LOG.warn(reason);
+        if (!ctx.isUpdate()) {
+            // The create rollback deletes what the resource names and owns, so it tries again.
+            r.setPhysicalId(physicalId);
+            r.getAttributes().put(ROLLBACK_OWNED_ATTR, "true");
+            r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
+            return;
+        }
+        // The engine restores the previous resource and keeps only what the cleanup record carries, so the
+        // replacement is listed there for the next cleanup.
+        ReplacementCleanup.recordOrphan(r, physicalId, r.getResourceType(), ctx.region(), known);
+        if (undone instanceof CfnRequestRefusedException && !physicalId.equals(ctx.priorPhysicalId())) {
+            r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+            ProvisionContext.report(ctx.progress(), physicalId, "DELETE_FAILED", undone.getMessage());
+        } else {
+            r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
         }
     }
 

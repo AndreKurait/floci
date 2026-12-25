@@ -619,8 +619,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         try {
             reconcileBodyRoutes(resource, ctx.region(), replacement.getApiId(), body, routePrefix);
         } catch (RuntimeException failure) {
+            Optional<String> refused = ctx.removalRefusal(resource, replacement.getApiId(),
+                    ctx.knownOf(resource, replacement.getApiId()));
+            refused.ifPresent(reason -> ReplacementCleanup.keepReplacement(resource));
             try {
                 rollbackUpdate(resource);
+                refused.ifPresent(reason -> ProvisionContext.report(ctx.progress(), replacement.getApiId(),
+                        "DELETE_FAILED", reason));
             } catch (RuntimeException cleanupFailure) {
                 if (cleanupFailure != failure) {
                     failure.addSuppressed(cleanupFailure);
