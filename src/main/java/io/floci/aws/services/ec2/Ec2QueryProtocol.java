@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.ws.rs.core.MediaType;
@@ -79,6 +80,12 @@ final class Ec2QueryProtocol {
         } catch (NumberFormatException e) {
             throw new AwsException("InvalidParameterValue", name + " is not a valid integer.", 400);
         }
+    }
+
+    /** The {@code field} of each entry of {@code list} that has one. */
+    static List<String> fieldOfEach(MultivaluedMap<String, String> p, String list, String field) {
+        return AwsQueryLists.members(p, list, null).stream().map(entry -> p.getFirst(entry.prefix() + "." + field))
+                .filter(Ec2QueryProtocol::isSet).toList();
     }
 
     /** Whether any member's name starts with {@code prefix}. */

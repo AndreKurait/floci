@@ -69,6 +69,8 @@ public final class Ec2LaunchTemplateInputs {
             placed.setDeleteOnTermination(primary.getDeleteOnTermination());
             placed.setSubnetId(existingInterface ? null : primary.getSubnetId());
             placed.setPrivateIpAddress(primary.getPrivateIpAddress());
+            placed.setSecondaryPrivateIpAddressCount(primary.getSecondaryPrivateIpAddressCount());
+            placed.setIpv6AddressCount(primary.getIpv6AddressCount());
             placed.setAssociatePublicIpAddress(primary.getAssociatePublicIpAddress());
             placed.setNetworkInterfaceId(primary.getNetworkInterfaceId());
             taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));
@@ -125,7 +127,7 @@ public final class Ec2LaunchTemplateInputs {
      * Whether an interface of the device index is the primary, as the handler reads the number: none, or 0. A value
      * that is no integer, which the handler refuses, is none here.
      */
-    private static boolean primary(String deviceIndex) {
+    static boolean primary(String deviceIndex) {
         if (deviceIndex == null || deviceIndex.isEmpty()) {
             return true;
         }

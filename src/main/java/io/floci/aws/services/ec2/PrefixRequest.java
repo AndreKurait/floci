@@ -19,4 +19,9 @@ public record PrefixRequest(List<String> named, Integer count) {
     String askedBy(String member) {
         return !named.isEmpty() ? member : count != null ? member + "Count" : null;
     }
+
+    /** The same request for each of {@code interfaces}, together. */
+    PrefixRequest times(int interfaces) {
+        return count == null ? this : new PrefixRequest(named, count * interfaces);
+    }
 }

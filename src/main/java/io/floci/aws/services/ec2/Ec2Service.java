@@ -7143,12 +7143,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     LaunchTemplateData.CapacityReservationSpecification capacitySpecification,
                                     Boolean networkInterfaceDeleteOnTermination,
                                     String instanceInitiatedShutdownBehavior) {
+        return runInstances(region, imageId, instanceType, minCount,
+                maxCount, keyName, securityGroupIds, subnetId, clientToken, instanceTags, userData,
+                iamInstanceProfileArn, associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex,
+                availabilityZone, metadataOptions, creditSpecificationCpuCredits, encodedUserData, dryRun, hostId,
+                tenancy, blockDeviceMappings, spot, privateIpAddress, capacitySpecification,
+                networkInterfaceDeleteOnTermination, instanceInitiatedShutdownBehavior, LaunchAddresses.NONE);
+    }
+
+    /** @param launchAddresses what the interface the launch creates gets besides its primary private address */
+    public Reservation runInstances(String region, String imageId, String instanceType,
+                                    int minCount, int maxCount, String keyName,
+                                    List<String> securityGroupIds, String subnetId,
+                                    String clientToken, List<Tag> instanceTags,
+                                    String userData, String iamInstanceProfileArn,
+                                    Boolean associatePublicIp, String networkInterfaceId,
+                                    int networkInterfaceDeviceIndex, String availabilityZone,
+                                    LaunchTemplateData.MetadataOptions metadataOptions,
+                                    String creditSpecificationCpuCredits, String encodedUserData, boolean dryRun,
+                                    String hostId, String tenancy,
+                                    List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings, boolean spot,
+                                    String privateIpAddress,
+                                    LaunchTemplateData.CapacityReservationSpecification capacitySpecification,
+                                    Boolean networkInterfaceDeleteOnTermination,
+                                    String instanceInitiatedShutdownBehavior, LaunchAddresses launchAddresses) {
         return operationAdmission.call(() -> runInstancesAdmitted(region, imageId, instanceType, minCount,
                 maxCount, keyName, securityGroupIds, subnetId, clientToken, instanceTags, userData,
                 iamInstanceProfileArn, associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex,
                 availabilityZone, metadataOptions, creditSpecificationCpuCredits, encodedUserData, dryRun, hostId,
                 tenancy, blockDeviceMappings, spot, privateIpAddress, capacitySpecification,
-                networkInterfaceDeleteOnTermination, instanceInitiatedShutdownBehavior));
+                networkInterfaceDeleteOnTermination, instanceInitiatedShutdownBehavior, launchAddresses));
     }
 
     private Reservation runInstancesAdmitted(String region, String imageId, String instanceType,
@@ -7165,7 +7189,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     String privateIpAddress,
                                     LaunchTemplateData.CapacityReservationSpecification capacitySpecification,
                                     Boolean networkInterfaceDeleteOnTermination,
-                                    String instanceInitiatedShutdownBehavior) {
+                                    String instanceInitiatedShutdownBehavior, LaunchAddresses launchAddresses) {
         Map<String, List<String>> parameters = new LinkedHashMap<>();
         replayParameter(parameters, "imageId", imageId);
         replayParameter(parameters, "instanceType", instanceType);
@@ -7193,6 +7217,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         replayParameter(parameters, "capacitySpecification", capacitySpecification);
         replayParameter(parameters, "networkInterfaceDeleteOnTermination", networkInterfaceDeleteOnTermination);
         replayParameter(parameters, "instanceInitiatedShutdownBehavior", instanceInitiatedShutdownBehavior);
+        replayParameter(parameters, "launchAddresses", launchAddresses.isEmpty() ? null : launchAddresses);
         return replayRunInstances(region, clientToken, dryRun, parameters, networkInterfaceId,
                 () -> runInstancesScope(region, subnetId, networkInterfaceId, availabilityZone, hostId),
                 attempt -> launchInstances(region, imageId, instanceType, minCount, maxCount, keyName,
@@ -7200,7 +7225,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone,
                         metadataOptions, creditSpecificationCpuCredits, encodedUserData, dryRun, hostId, tenancy,
                         blockDeviceMappings, spot, privateIpAddress, capacitySpecification,
-                        networkInterfaceDeleteOnTermination, instanceInitiatedShutdownBehavior, attempt));
+                        networkInterfaceDeleteOnTermination, instanceInitiatedShutdownBehavior, launchAddresses,
+                        attempt));
     }
 
     Reservation launchInstances(String region, String imageId, String instanceType,
@@ -7239,7 +7265,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     LaunchTemplateData.CapacityReservationSpecification capacitySpecification,
                                     Boolean networkInterfaceDeleteOnTermination,
                                     Ec2RunInstancesReplay.Attempt attempt) {
-        return launchInstances(region, imageId, instanceType, minCount, maxCount, keyName, securityGroupIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn, associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions, creditSpecificationCpuCredits, encodedUserData, dryRun, hostId, tenancy, blockDeviceMappings, spot, privateIpAddress, capacitySpecification, networkInterfaceDeleteOnTermination, null, attempt);
+        return launchInstances(region, imageId, instanceType, minCount, maxCount, keyName, securityGroupIds,
+                subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn, associatePublicIp,
+                networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions,
+                creditSpecificationCpuCredits, encodedUserData, dryRun, hostId, tenancy, blockDeviceMappings, spot,
+                privateIpAddress, capacitySpecification, networkInterfaceDeleteOnTermination, null,
+                LaunchAddresses.NONE, attempt);
     }
 
     Reservation launchInstances(String region, String imageId, String instanceType,
@@ -7256,7 +7287,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     String privateIpAddress,
                                     LaunchTemplateData.CapacityReservationSpecification capacitySpecification,
                                     Boolean networkInterfaceDeleteOnTermination,
-                                    String instanceInitiatedShutdownBehavior,
+                                    String instanceInitiatedShutdownBehavior, LaunchAddresses launchAddresses,
                                     Ec2RunInstancesReplay.Attempt attempt) {
         requireShutdownBehavior(instanceInitiatedShutdownBehavior);
         String capacityPreference = capacitySpecification == null
@@ -7394,6 +7425,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (privateIpAddress != null) {
             privateIpAddress = validateRequestedPrivateIp(privateIpAddress, subnet, suppliedEni, maxCount);
         }
+        launchAddresses.requireValid(suppliedEni != null, maxCount);
         int capacityMaxCount = maxCount;
         if (capacityTargetId != null || "capacity-reservations-only".equals(capacityPreference)) {
             synchronized (capacityReservationLock) {
@@ -7570,14 +7602,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 suppliedEni = REPLAY_MAPPER.convertValue(current, NetworkInterface.class);
                             }
                         }
-                        List<String> launchIpv6 = allocateLaunchIpv6(region, finalSubnetId, suppliedEni,
-                                requested, Math.max(minCount, 1));
+                        List<String> launchIpv6 = launchAddresses.choosesIpv6() ? List.of()
+                                : allocateLaunchIpv6(region, finalSubnetId, suppliedEni, requested,
+                                        Math.max(minCount, 1));
                         int networkCount = launchIpv6.isEmpty() ? requested : launchIpv6.size();
                         List<String> publicIps = allocateMockPublicAddresses(automaticPublicIp, networkCount);
                         List<String> privateIps = allocateLaunchAddresses(region, finalSubnetId, suppliedEni,
                                 privateIpAddress, networkCount, Math.max(minCount, 1));
                         // A subnet with room for fewer than were asked for, but for the minimum, launches those.
                         int admitted = privateIps.size();
+                        List<FurtherAddresses> further = furtherAddresses(region, finalSubnetId, effectiveInstanceType,
+                                launchAddresses, privateIps, launchIpv6);
                         List<Allocation> allocations = new ArrayList<>(admitted);
                         for (int i = 0; i < admitted; i++) {
                             List<String> additionalVolumeIds = launchVolumes.stream()
@@ -7597,6 +7632,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     for (String address : privateIps) {
                                         vpcNetworkManager.releasePrivateIp(region, finalSubnetId, address);
                                     }
+                                    further.forEach(each -> releasePrivateIps(region, finalSubnetId, each.ipv4()));
                                 }
                                 throw failure;
                             }
@@ -7682,15 +7718,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             if (inst.getLaunchTime() != null) {
                                 eni.setAttachTime(ISO_FMT.format(inst.getLaunchTime()));
                             }
-                            if (suppliedEni == null && !launchIpv6.isEmpty()) {
-                                eni.setIpv6Addresses(new ArrayList<>(List.of(launchIpv6.get(i))));
-                            } else if (suppliedEni != null && !suppliedEni.getIpv6Addresses().isEmpty()) {
-                                eni.setIpv6Addresses(new ArrayList<>(suppliedEni.getIpv6Addresses()));
-                            }
-                            if (suppliedEni != null) {
-                                eni.setIpv4Prefixes(new ArrayList<>(suppliedEni.getIpv4Prefixes()));
-                                eni.setIpv6Prefixes(new ArrayList<>(suppliedEni.getIpv6Prefixes()));
-                            }
+                            FurtherAddresses own = further.get(i);
+                            eni.setIpv6Addresses(new ArrayList<>(suppliedEni == null ? own.ipv6()
+                                    : suppliedEni.getIpv6Addresses()));
+                            eni.setIpv4Prefixes(new ArrayList<>(suppliedEni == null ? own.ipv4Prefixes()
+                                    : suppliedEni.getIpv4Prefixes()));
+                            eni.setIpv6Prefixes(new ArrayList<>(suppliedEni == null ? own.ipv6Prefixes()
+                                    : suppliedEni.getIpv6Prefixes()));
                             carrySubnetIpv6Blocks(region, finalSubnetId, eni);
                             inst.getNetworkInterfaces().add(eni);
                             if (suppliedEni != null) {
@@ -7778,9 +7812,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     }
                                 }
                             }
-                            if (suppliedEni == null && !eni.isDeleteOnTermination()) {
+                            if (suppliedEni == null && (!eni.isDeleteOnTermination() || !own.ipv4().isEmpty())) {
+                                NetworkInterface created = instanceNetworkInterface(callerAccountId(), region, inst,
+                                        eni);
+                                own.ipv4().forEach(address ->
+                                        created.getPrivateIpAddresses().add(secondaryAddress(address, region)));
                                 persistLaunchResource(networkInterfaces, key(region, eni.getNetworkInterfaceId()),
-                                        instanceNetworkInterface(callerAccountId(), region, inst, eni), attempt);
+                                        created, attempt);
                             }
                             if (inst.getGpuDevices() != null) {
                                 gpuDeviceHolds.add(key(region, instanceId));
@@ -9268,8 +9306,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             addIfSet(bySubnet.computeIfAbsent(instance.getSubnetId(), ignored -> new HashSet<>()),
                     instance.getPrivateIpAddress());
             for (InstanceNetworkInterface ni : nullToEmpty(instance.getNetworkInterfaces())) {
-                addIfSet(bySubnet.computeIfAbsent(ni.getSubnetId(), ignored -> new HashSet<>()),
-                        ni.getPrivateIpAddress());
+                Set<String> inUse = bySubnet.computeIfAbsent(ni.getSubnetId(), ignored -> new HashSet<>());
+                addIfSet(inUse, ni.getPrivateIpAddress());
+                inUse.addAll(prefixAddresses(ni.getIpv4Prefixes()));
             }
         }
         for (InstanceConnectEndpoint endpoint : regionInstanceConnectEndpoints) {
@@ -31268,6 +31307,74 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 releasePrivateIps(region, ni.getSubnetId(), leaving);
             }
         }
+    }
+
+    /** What one launched interface holds besides its primary private address. */
+    private record FurtherAddresses(List<String> ipv4, List<String> ipv4Prefixes, List<String> ipv6,
+                                    List<String> ipv6Prefixes) { }
+
+    /**
+     * What each instance of a launch gets besides its address of {@code privateIps} and, where the subnet gives it one,
+     * of {@code launchIpv6}, for all or for none, whose addresses it then releases. The caller holds
+     * {@link #privateIpAllocationLock}.
+     */
+    private List<FurtherAddresses> furtherAddresses(String region, String subnetId, String instanceType,
+                                                    LaunchAddresses wanted, List<String> privateIps,
+                                                    List<String> launchIpv6) {
+        int count = privateIps.size();
+        // The subnet may have had more IPv6 addresses for the launch than private ones.
+        List<String> ipv6 = launchIpv6.isEmpty() ? launchIpv6 : launchIpv6.subList(0, count);
+        List<String> ipv4 = List.of();
+        List<String> ipv4Prefixes = List.of();
+        List<String> ipv6Prefixes = List.of();
+        try {
+            if (!wanted.isEmpty()) {
+                Subnet subnet = requireSubnet(region, subnetId);
+                int limit = maxAddressesPerInterface(instanceType);
+                int free = wanted.ipv4Count() == null ? 0 : wanted.ipv4Count();
+                List<String> named = wanted.ipv4().stream().map(address ->
+                        validateRequestedPrivateIp(address, subnet, null, 1)).distinct().toList();
+                requireWithinIpv4Limit(1L + named.size() + free
+                        + InterfacePrefixes.IPV4.added(wanted.ipv4Prefixes(), List.of()), limit);
+                int freeIpv6 = wanted.ipv6Count() == null ? 0 : wanted.ipv6Count();
+                requireWithinIpv6Limit((long) wanted.ipv6().size() + freeIpv6 + (launchIpv6.isEmpty() ? 0 : 1)
+                                + InterfacePrefixes.IPV6.added(wanted.ipv6Prefixes(), List.of()), limit,
+                        "an interface of type " + instanceType);
+
+                if (wanted.choosesIpv6()) {
+                    ipv6 = wanted.ipv6().isEmpty() ? allocateIpv6(region, subnet, count * freeIpv6)
+                            : claimRequestedIpv6(region, subnet, wanted.ipv6(), List.of());
+                }
+                ipv6Prefixes = claimIpv6Prefixes(region, subnet, wanted.ipv6Prefixes().times(count), ipv6, List.of());
+                for (String address : named) {
+                    if (privateIps.contains(address)) {
+                        throw new AwsException("InvalidIPAddress.InUse", "Address " + address + " is in use.", 400);
+                    }
+                    requireRequestedPrivateIpFree(region, subnetId, address);
+                }
+                List<String> pending = new ArrayList<>(privateIps);
+                pending.addAll(named);
+                ipv4Prefixes = claimIpv4Prefixes(region, subnet, wanted.ipv4Prefixes().times(count), pending,
+                        List.of());
+                pending.addAll(prefixAddresses(ipv4Prefixes));
+                ipv4 = named.isEmpty() ? assignFreePrivateIps(region, subnetId, count * free, pending) : named;
+            }
+        } catch (RuntimeException e) {
+            releasePrivateIps(region, subnetId, privateIps);
+            throw e;
+        }
+        List<FurtherAddresses> each = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            each.add(new FurtherAddresses(share(ipv4, i, count), share(ipv4Prefixes, i, count),
+                    share(ipv6, i, count), share(ipv6Prefixes, i, count)));
+        }
+        return each;
+    }
+
+    /** The {@code index}th of {@code count} equal parts of {@code all}. */
+    private static List<String> share(List<String> all, int index, int count) {
+        int size = all.size() / count;
+        return all.subList(index * size, (index + 1) * size);
     }
 
     /** The record of an interface, made for one that was launched with its instance and has none yet. */

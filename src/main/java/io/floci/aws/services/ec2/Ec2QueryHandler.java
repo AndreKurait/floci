@@ -142,6 +142,7 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.booleanResponse;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.endResponse;
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.fieldOfEach;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.getFiltersList;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.getList;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
@@ -1362,7 +1363,7 @@ public class Ec2QueryHandler {
         // top-level form together with any interface spec is refused below.
         String privateIpAddress = p.getFirst("NetworkInterface.1.PrivateIpAddress");
         if (!isSet(privateIpAddress)) {
-            privateIpAddress = primaryPrivateIpAddress(p, "NetworkInterface.1");
+            privateIpAddress = LaunchAddresses.listedPrimary(p);
         }
         if (!isSet(privateIpAddress)) {
             privateIpAddress = p.getFirst("PrivateIpAddress");
@@ -1428,6 +1429,12 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterCombination",
                     "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
         }
+        if (anyParamStartsWith(p, "Ipv6Address") && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and instance-level IPv6 addresses may not be specified on the same request",
+                    400);
+        }
+        LaunchAddresses launchAddresses = LaunchAddresses.of(p);
         if (launchTemplateData != null) {
             if (marketType == null && launchTemplateData.getInstanceMarketOptions() != null) {
                 marketType = launchTemplateData.getInstanceMarketOptions().getMarketType();
@@ -1439,6 +1446,8 @@ public class Ec2QueryHandler {
             if (templatePrimary != null) {
                 subnetId = templatePrimary.getSubnetId();
                 privateIpAddress = templatePrimary.getPrivateIpAddress();
+                launchAddresses = LaunchAddresses.counted(templatePrimary.getSecondaryPrivateIpAddressCount(),
+                        templatePrimary.getIpv6AddressCount());
                 networkInterfaceDeleteOnTermination = templatePrimary.getDeleteOnTermination();
                 if (associatePublicIp == null) {
                     associatePublicIp = templatePrimary.getAssociatePublicIpAddress();
@@ -1514,14 +1523,15 @@ public class Ec2QueryHandler {
                 associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
-                "spot".equals(marketType), privateIpAddress, capacitySpecification, networkInterfaceDeleteOnTermination, shutdownBehavior)
+                "spot".equals(marketType), privateIpAddress, capacitySpecification, networkInterfaceDeleteOnTermination,
+                shutdownBehavior, launchAddresses)
                 : service.launchInstances(region, imageId, instanceType, minCount, maxCount,
                 keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
                 associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, false,
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
                 "spot".equals(marketType), privateIpAddress, capacitySpecification,
-                networkInterfaceDeleteOnTermination, shutdownBehavior, attempt);
+                networkInterfaceDeleteOnTermination, shutdownBehavior, launchAddresses, attempt);
 
         if (launchTemplateData != null && !isSet(networkInterfaceId)) {
             List<Tag> templateInterfaceTags = launchTemplateData.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName());
@@ -1584,19 +1594,6 @@ public class Ec2QueryHandler {
      * The address of the {@code PrivateIpAddresses} entry an interface spec marks {@code Primary},
      * or null when it marks none. Secondary entries are not applied.
      */
-    private static String primaryPrivateIpAddress(MultivaluedMap<String, String> p, String interfacePrefix) {
-        for (int i = 1; ; i++) {
-            String entry = interfacePrefix + ".PrivateIpAddresses." + i;
-            String address = p.getFirst(entry + ".PrivateIpAddress");
-            if (address == null) {
-                return null;
-            }
-            if (Boolean.parseBoolean(p.getFirst(entry + ".Primary"))) {
-                return address;
-            }
-        }
-    }
-
     private LaunchTemplateData resolveRunInstancesLaunchTemplateData(MultivaluedMap<String, String> p, String region,
                                                                      boolean decodeUserData) {
         String id = p.getFirst("LaunchTemplate.LaunchTemplateId");
@@ -6816,12 +6813,6 @@ public class Ec2QueryHandler {
                 .end("association").build();
     }
 
-    /** The {@code field} of each entry of {@code list} that has one. */
-    private static List<String> ofEach(MultivaluedMap<String, String> p, String list, String field) {
-        return AwsQueryLists.members(p, list, null).stream().map(entry -> p.getFirst(entry.prefix() + "." + field))
-                .filter(value -> value != null && !value.isBlank()).toList();
-    }
-
     private Response handleCreateNetworkInterface(MultivaluedMap<String, String> p, String region) {
         String subnetId = p.getFirst("SubnetId");
         String description = p.getFirst("Description");
@@ -6859,12 +6850,12 @@ public class Ec2QueryHandler {
             securityGroupIds = getList(p, "Groups.SecurityGroupId");
         }
         List<Tag> tagList = parseTagsForResource(p, Ec2ResourceType.NETWORK_INTERFACE.typeName());
-        List<String> ipv6Addresses = ofEach(p, "Ipv6Addresses", "Ipv6Address");
+        List<String> ipv6Addresses = fieldOfEach(p, "Ipv6Addresses", "Ipv6Address");
         Integer ipv6AddressCount = parseOptionalInt(p.getFirst("Ipv6AddressCount"));
         Integer secondaryCount = intParam(p, "SecondaryPrivateIpAddressCount");
-        PrefixRequest ipv4Prefixes = new PrefixRequest(ofEach(p, "Ipv4Prefix", "Ipv4Prefix"),
+        PrefixRequest ipv4Prefixes = new PrefixRequest(fieldOfEach(p, "Ipv4Prefix", "Ipv4Prefix"),
                 intParam(p, "Ipv4PrefixCount"));
-        PrefixRequest ipv6Prefixes = new PrefixRequest(ofEach(p, "Ipv6Prefix", "Ipv6Prefix"),
+        PrefixRequest ipv6Prefixes = new PrefixRequest(fieldOfEach(p, "Ipv6Prefix", "Ipv6Prefix"),
                 intParam(p, "Ipv6PrefixCount"));
         Ec2Service.requireIpv6Source(ipv6Addresses.isEmpty() ? ipv6Prefixes.askedBy("Ipv6Prefix") : "Ipv6Addresses",
                 ipv6AddressCount);
