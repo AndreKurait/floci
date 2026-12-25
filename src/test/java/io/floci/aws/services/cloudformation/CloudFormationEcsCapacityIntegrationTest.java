@@ -207,7 +207,7 @@ class CloudFormationEcsCapacityIntegrationTest {
         createStack(stackName, template);
         CfnRequests.cfn("UpdateStack", stackName).header("Authorization", CFN_AUTH)
                 .formParam("TemplateBody", template.replace(
-                        "\"ClusterName\": \"" + clusterName + "\"", "\"ClusterName\": \"" + otherCluster + "\"")
+                        "\"ClusterName\": \"" + clusterName + "\",", "\"ClusterName\": \"" + otherCluster + "\",")
                         .replace("\"Resources\": {", "\"Resources\": {\"Other\": {\"Type\": \"AWS::ECS::Cluster\","
                                 + " \"Properties\": {\"ClusterName\": \"" + otherCluster + "\"}},"))
                 .when().post("/").then().statusCode(200);

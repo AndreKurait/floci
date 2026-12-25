@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.ChangeInfo;
@@ -653,6 +654,40 @@ class Route53CfnProvisionerTest {
         List<String> actions = captor.getAllValues().stream()
                 .map(changes -> (String) changes.get(0).get("action")).toList();
         assertEquals(List.of("CREATE", "DELETE"), actions);
+    }
+
+    @Test
+    void aNewRecordThatStaysAfterAFailedRenameIsReported() {
+        Route53Service service = mock(Route53Service.class);
+        when(service.listResourceRecordSets("Z1", null, null, 0)).thenReturn(
+                List.of(named("auth.example.com."), named("login.example.com.")));
+        when(service.changeResourceRecordSets(eq("Z1"), argThat(changes -> changes != null
+                && "DELETE".equals(changes.getFirst().get("action"))), any()))
+                .thenThrow(new AwsException("PriorRequestNotComplete", "old record", 400))
+                .thenThrow(new AwsException("PriorRequestNotComplete", "new record", 400));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Www");
+        resource.setResourceType("AWS::Route53::RecordSet");
+        resource.setPhysicalId("auth.example.com");
+        resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z1");
+        resource.getAttributes().put("__FlociRoute53RecordType", "A");
+        List<StackEvent> events = new ArrayList<>();
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner(service).provision(resource,
+                MAPPER.readTree("{\"HostedZoneId\":\"Z1\",\"Name\":\"login.example.com\",\"Type\":\"A\"}"),
+                new ProvisionContext(recordEngine(), "us-east-1", "000000000000", "dns-stack", "auth.example.com",
+                        events::add, null)));
+
+        assertEquals("old record", failure.getMessage());
+        assertEquals(List.of("login.example.com DELETE_FAILED new record"), events.stream()
+                .map(event -> event.getPhysicalResourceId() + " " + event.getResourceStatus() + " "
+                        + event.getResourceStatusReason()).toList());
+    }
+
+    private static ResourceRecordSet named(String name) {
+        ResourceRecordSet record = record("A", "192.0.2.1");
+        record.setName(name);
+        return record;
     }
 
     @ParameterizedTest

@@ -40,6 +40,7 @@ class S3TablesCfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
     private static final String BUCKET_ARN = "arn:aws:s3tables:us-east-1:000000000000:bucket/analytics";
+    private static final String RENAMED_ARN = "arn:aws:s3tables:us-east-1:000000000000:bucket/renamed";
     private static final String KMS_KEY_ARN =
             "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String NAMESPACE_ID = BUCKET_ARN + "|raw";
@@ -577,14 +578,42 @@ class S3TablesCfnProvisionerTest {
     }
 
     @Test
-    void bucketUpdateThatChangesTheNameIsRefusedAsAReplacement() throws Exception {
-        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucket("analytics", null, Map.of()));
+    void anotherNameMakesAnotherBucketAndTheOldOneIsDeletedOnceTheUpdateIsDone() throws Exception {
+        when(service.createTableBucket(eq("renamed"), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("renamed", null, Map.of()));
 
-        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource("TableBucket"), ProvisionContexts.json("{\"TableBucketName\":\"renamed\"}"), context(BUCKET_ARN)));
+        StackResource updated = replaced("TableBucket", BUCKET_ARN, PLAIN, "{\"TableBucketName\":\"renamed\"}");
 
-        assertEquals("ValidationError", error.getErrorCode());
-        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString());
+        assertEquals(RENAMED_ARN, updated.getPhysicalId());
+        assertEquals(RENAMED_ARN, updated.getAttributes().get("TableBucketARN"));
+        verify(service, never()).deleteTableBucket(anyString(), anyString());
+        provisioner.completeUpdate(updated);
+        verify(service).deleteTableBucket(BUCKET_ARN, REGION);
+    }
+
+    @Test
+    void aRollbackDeletesTheBucketThatReplacedTheOldOne() throws Exception {
+        when(service.createTableBucket(eq("renamed"), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("renamed", null, Map.of()));
+        StackResource updated = replaced("TableBucket", BUCKET_ARN, PLAIN, "{\"TableBucketName\":\"renamed\"}");
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(BUCKET_ARN, updated.getPhysicalId());
+        assertEquals(BUCKET_ARN, updated.getAttributes().get("TableBucketARN"));
+        verify(service).deleteTableBucket(RENAMED_ARN, REGION);
+        verify(service, never()).deleteTableBucket(BUCKET_ARN, REGION);
+    }
+
+    /** An update of {@code prior}, made from {@code before}, as the engine runs it. */
+    private StackResource replaced(String type, String prior, String before, String after) throws Exception {
+        StackResource previous = resource(type);
+        previous.setPhysicalId(prior);
+        if (type.equals("TableBucket")) {
+            previous.getAttributes().put("TableBucketARN", prior);
+        }
+        return ProvisionContexts.provisionUpdate(provisioner, previous, ProvisionContexts.json(after),
+                ProvisionContexts.standalone(prior, ProvisionContexts.json(before)));
     }
 
     @Test
@@ -627,14 +656,17 @@ class S3TablesCfnProvisionerTest {
     }
 
     @Test
-    void namespaceUpdateThatChangesTheNameIsRefusedAsAReplacement() throws Exception {
-        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource("Namespace"),
-                ProvisionContexts.json("{\"TableBucketARN\":\"" + BUCKET_ARN + "\",\"Namespace\":\"curated\"}"),
-                context(NAMESPACE_ID)));
+    void anotherNameMakesAnotherNamespaceAndTheOldOneIsDeletedOnceTheUpdateIsDone() throws Exception {
+        String properties = "{\"TableBucketARN\":\"" + BUCKET_ARN + "\",\"Namespace\":\"%s\"}";
 
-        assertEquals("ValidationError", error.getErrorCode());
-        verifyNoInteractions(service);
+        StackResource updated = replaced("Namespace", NAMESPACE_ID, properties.formatted("raw"),
+                properties.formatted("curated"));
+
+        assertEquals(BUCKET_ARN + "|curated", updated.getPhysicalId());
+        verify(service).createNamespace(BUCKET_ARN, List.of("curated"), REGION);
+        verify(service, never()).deleteNamespace(anyString(), anyString(), anyString());
+        provisioner.completeUpdate(updated);
+        verify(service).deleteNamespace(BUCKET_ARN, "raw", REGION);
     }
 
     @Test
@@ -668,38 +700,36 @@ class S3TablesCfnProvisionerTest {
         when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
                 .thenReturn(bucket("analytics", null, Map.of()));
         String stubId = "Resource-0123abcd";
-        StackResource resource = resource("TableBucket");
-        resource.setPhysicalId(stubId);
-        resource.getAttributes().put("Arn", "arn:aws:stub:::Resource");
-        provisioner.provision(resource, ProvisionContexts.json("{\"TableBucketName\":\"analytics\"}"), context(stubId));
-        resource.getAttributes().remove("Arn");
+        StackResource stub = resource("TableBucket");
+        stub.setPhysicalId(stubId);
+        stub.getAttributes().put("Arn", "arn:aws:stub:::Resource");
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, stub, ProvisionContexts.json(PLAIN),
+                ProvisionContexts.standalone(stubId, ProvisionContexts.json(PLAIN)));
+        assertEquals(BUCKET_ARN, updated.getPhysicalId());
 
-        assertTrue(provisioner.rollbackUpdate(resource));
+        assertTrue(provisioner.rollbackUpdate(updated));
 
         verify(service).deleteTableBucket(BUCKET_ARN, REGION);
-        assertEquals(stubId, resource.getPhysicalId());
-        assertEquals(Map.of("Arn", "arn:aws:stub:::Resource"), resource.getAttributes());
+        assertEquals(stubId, updated.getPhysicalId());
+        assertEquals(Map.of("Arn", "arn:aws:stub:::Resource"), updated.getAttributes());
     }
 
-    // Catches: a bucket left behind when its metrics fail after an update created it from a stub.
+    // Catches: a bucket left behind when its metrics fail after an update created it.
     @Test
-    void rollbackDeletesABucketCreatedFromAStubWhoseMetricsFailed() throws Exception {
+    void aReplacingBucketWhoseMetricsFailIsDeletedAtOnce() throws Exception {
         when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
         when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
                 .thenReturn(bucket("analytics", null, Map.of()));
         doThrow(new AwsException("InternalServerErrorException", "no metrics", 500))
                 .when(service).putTableBucketMetricsConfiguration(BUCKET_ARN, REGION);
-        String stubId = "Resource-0123abcd";
         StackResource resource = resource("TableBucket");
-        resource.setPhysicalId(stubId);
-        resource.getAttributes().put("Arn", "arn:aws:stub:::Resource");
-        assertThrows(AwsException.class, () -> provisioner.provision(resource, ProvisionContexts.json(METRICS_ONLY),
-                context(stubId)));
+        resource.setPhysicalId(RENAMED_ARN);
 
-        assertTrue(provisioner.rollbackUpdate(resource));
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, ProvisionContexts.json(METRICS_ONLY),
+                context(RENAMED_ARN)));
 
         verify(service).deleteTableBucket(BUCKET_ARN, REGION);
-        assertEquals(stubId, resource.getPhysicalId());
+        verify(service, never()).deleteTableBucket(RENAMED_ARN, REGION);
     }
 
     @Test

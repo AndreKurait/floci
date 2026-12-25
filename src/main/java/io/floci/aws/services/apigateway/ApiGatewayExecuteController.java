@@ -3906,8 +3906,7 @@ public class ApiGatewayExecuteController {
             Decision decision;
             if (credentials == null || credentials.isBlank()) {
                 String functionRegion = AwsArnUtils.parse(functionName).region();
-                String sourceArn = AwsArnUtils.Arn.of("execute-api", functionRegion, accountId,
-                        apiId + "/" + stageName + "/" + httpMethod + path).toString();
+                String sourceArn = buildRouteArn(functionRegion, apiId, stageName, route, httpMethod);
                 decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionName,
                         sourceArn, accountId);
             } else if (callerCredentialsPassthrough(credentials)) {
@@ -3947,6 +3946,19 @@ public class ApiGatewayExecuteController {
             boolean throttled = e.getHttpStatus() == 429;
             return throttled ? httpApiError(503, "Service Unavailable") : httpApiError(500, "Internal Server Error");
         }
+    }
+
+    /**
+     * The execute-api ARN an HTTP API's integration calls its backend for: it names the request verb and the route's
+     * own path ({@code GET/items/{id}}), as the grant the AWS CDK's {@code HttpLambdaIntegration} writes does, or
+     * {@code $default} for the default route, as in API Gateway's developer guide ("Troubleshooting issues with HTTP
+     * API Lambda integrations").
+     */
+    private String buildRouteArn(String region, String apiId, String stageName, Route route, String httpMethod) {
+        String routeKey = route.getRouteKey();
+        int path = routeKey.indexOf('/');
+        return AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(), apiId + "/" + stageName + "/"
+                + (path < 0 ? routeKey : httpMethod + routeKey.substring(path))).toString();
     }
 
     /**
@@ -4004,7 +4016,7 @@ public class ApiGatewayExecuteController {
                 serviceRegion = hostRegion;
             }
             ObjectNode actionRequest = awsServiceIntegrationMapper.actionRequest(subtype, parameters);
-            String sourceArn = buildMethodArn(hostRegion, apiId, stageName, httpMethod, path);
+            String sourceArn = buildRouteArn(hostRegion, apiId, stageName, route, httpMethod);
             // The check and the call read the same request, Region and credentials.
             Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusalV2(
                     integration.getCredentialsArn(), subtype.service(), subtype.action(),
@@ -4013,7 +4025,8 @@ public class ApiGatewayExecuteController {
                 return httpApiError(500, "Internal Server Error");
             }
             if (refusal.isPresent()) {
-                return awsServiceErrorV2("AccessDeniedException", refusal.get().reason(), 403, requestId);
+                return awsServiceErrorV2(IamEnforcementFilter.queryAccessDeniedCode(subtype.service()),
+                        refusal.get().reason(), 403, requestId);
             }
             IntegrationCaller caller = IntegrationCaller.of(integration.getCredentialsArn(), null, sourceArn,
                     AwsArnUtils.parse(sourceArn).accountId());

@@ -231,8 +231,8 @@ public class TransferService {
                                Map<String, String> identityProviderDetails,
                                String loggingRole,
                                String securityPolicyName) {
-        return updateServer(serverId, protocols, endpointType, endpointDetails, identityProviderDetails, loggingRole,
-                securityPolicyName, ServerSettings.NONE);
+        return updateServer(serverId, protocols, endpointType, endpointDetails, null, identityProviderDetails,
+                loggingRole, securityPolicyName, ServerSettings.NONE);
     }
 
     /** Settings the request leaves out stay as they are, and each it gives replaces the one held. */
@@ -240,6 +240,7 @@ public class TransferService {
                                List<String> protocols,
                                String endpointType,
                                Map<String, Object> endpointDetails,
+                               String identityProviderType,
                                Map<String, String> identityProviderDetails,
                                String loggingRole,
                                String securityPolicyName,
@@ -256,6 +257,9 @@ public class TransferService {
         }
         if (endpointDetails != null) {
             server.setEndpointDetails(mergedEndpointDetails(server.getEndpointDetails(), endpointDetails));
+        }
+        if (identityProviderType != null) {
+            server.setIdentityProviderType(identityProviderType);
         }
         if (identityProviderDetails != null) {
             server.setIdentityProviderDetails(identityProviderDetails);
@@ -279,15 +283,19 @@ public class TransferService {
                                              Map<String, String> identityProviderDetails,
                                              String loggingRole,
                                              String securityPolicyName) {
-        return replaceServerConfiguration(serverId, protocols, endpointType, endpointDetails,
+        return replaceServerConfiguration(serverId, protocols, endpointType, endpointDetails, null,
                 identityProviderDetails, loggingRole, securityPolicyName, null);
     }
 
-    /** As above, and with {@code settings}, as they are, in place of the ones held: none leaves them alone. */
+    /**
+     * As above, and with {@code settings}, as they are, in place of the ones held: none leaves them alone. So does no
+     * {@code identityProviderType}.
+     */
     public synchronized Server replaceServerConfiguration(String serverId,
                                              List<String> protocols,
                                              String endpointType,
                                              Map<String, Object> endpointDetails,
+                                             String identityProviderType,
                                              Map<String, String> identityProviderDetails,
                                              String loggingRole,
                                              String securityPolicyName,
@@ -299,6 +307,9 @@ public class TransferService {
         server.setProtocols(protocols);
         server.setEndpointType(endpointType);
         server.setEndpointDetails(endpointDetails);
+        if (identityProviderType != null) {
+            server.setIdentityProviderType(identityProviderType);
+        }
         server.setIdentityProviderDetails(identityProviderDetails);
         server.setLoggingRole(loggingRole);
         server.setSecurityPolicyName(securityPolicyName);

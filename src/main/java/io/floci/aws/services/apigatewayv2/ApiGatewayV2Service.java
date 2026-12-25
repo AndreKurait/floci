@@ -1461,13 +1461,6 @@ public class ApiGatewayV2Service {
      * given, null included. A timeout of 0 is the unset value. UpdateIntegration keeps a field the
      * request leaves out, so it cannot remove one that CloudFormation dropped.
      */
-    public void replaceIntegrationTlsConfig(String region, String apiId, String integrationId,
-                                            Integration.TlsConfig tlsConfig) {
-        Integration integration = getIntegration(region, apiId, integrationId);
-        integration.setTlsConfig(tlsConfig);
-        integrationStore.put(integrationKey(region, apiId, integrationId), integration);
-    }
-
     public Integration replaceIntegrationSettings(String region, String apiId, String integrationId,
                                                   String integrationMethod, String templateSelectionExpression,
                                                   int timeoutInMillis, Map<String, String> requestParameters,

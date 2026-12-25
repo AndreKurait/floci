@@ -92,7 +92,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
         if (ctx.isUpdate()) {
             if (requiresUpdateRecovery(r)) {
-                rollbackUpdate(r);
+                ctx.finishUndo(r, () -> rollbackUpdate(r));
             }
             ReplacementCleanup.endRollbackRetry(r);
         }

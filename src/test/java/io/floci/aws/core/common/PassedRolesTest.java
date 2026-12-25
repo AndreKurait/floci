@@ -562,7 +562,7 @@ class PassedRolesTest {
     @Test
     void aStackOperationPassesTheServiceRoleItNames() {
         for (String action : List.of("CreateStack", "UpdateStack", "DeleteStack", "CreateChangeSet",
-                "ContinueUpdateRollback")) {
+                "ContinueUpdateRollback", "RollbackStack")) {
             assertEquals(List.of(passed("stack", CLOUDFORMATION)),
                     PassedRoles.of("cloudformation:" + action, form("RoleARN=" + ROLES + "stack"), LOOKUPS), action);
             assertEquals(List.of(), PassedRoles.of("cloudformation:" + action, form("StackName=s"), LOOKUPS), action);

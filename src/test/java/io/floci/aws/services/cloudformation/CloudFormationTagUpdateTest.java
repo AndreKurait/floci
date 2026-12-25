@@ -1,9 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -13,14 +10,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
-import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.organizations.OrganizationsClient;
-import software.amazon.awssdk.services.organizations.model.PolicyType;
-import software.amazon.awssdk.services.s3.S3Client;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -66,7 +57,6 @@ class CloudFormationTagUpdateTest {
 
     private static final Path RESOURCES = Path.of("src/test/resources/cloudformation");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final String ACCOUNT = "000000000000";
     private static final int PARTS = 6;
     /** Stores of templates and of requests, which have the tags of the template too. */
     private static final Pattern OTHER_STORES = Pattern.compile("cloudformation-stacks$|cloudformation-stackset-|"
@@ -81,7 +71,6 @@ class CloudFormationTagUpdateTest {
     private static final Pattern OF_REQUEST = Pattern.compile("request(Tags|Parameters)|creation(Tags|Parameters)|"
             + "createRequest");
     private static final String SYSTEM_TAG = "aws:cloudformation:stack-name";
-    private static final String EMPTY_CRL = "-----BEGIN X509 CRL-----\nMAA=\n-----END X509 CRL-----\n";
 
     /** The cases with the outputs of the common stack filled in. */
     private static Map<String, JsonNode> deployableCases;
@@ -182,7 +171,7 @@ class CloudFormationTagUpdateTest {
      */
     private static Map<String, JsonNode> cases(Map<String, String> outputs) throws IOException {
         Map<String, JsonNode> cases = new TreeMap<>();
-        MAPPER.readTree(filled("update-audit/cases.json", outputs)).forEach(one -> {
+        MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/cases.json", outputs)).forEach(one -> {
             String type = one.get("type").asString();
             String pointer = CfnHandlerRequests.tagPointer(type);
             if (pointer != null && (!cases.containsKey(type)
@@ -190,55 +179,16 @@ class CloudFormationTagUpdateTest {
                 cases.put(type, one);
             }
         });
-        MAPPER.readTree(filled("update-tags/cases.json", outputs))
+        MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-tags/cases.json", outputs))
                 .forEach(one -> cases.put(one.get("type").asString(), one));
         cases.keySet().removeAll(notMade());
         return cases;
     }
 
     private void deployTheCommonStackOnce() throws IOException {
-        if (deployableCases != null) {
-            return;
+        if (deployableCases == null) {
+            deployableCases = cases(CloudFormationUpdateAuditTest.deployTheCommonStack());
         }
-        Map<String, String> outputs = new LinkedHashMap<>();
-        try (CloudFormationClient client = client(ACCOUNT, "us-east-1")) {
-            CloudFormationUpdateAuditTest.deployTheCommonStack(client)
-                    .forEach(output -> outputs.put(output.outputKey(), output.outputValue()));
-        }
-        CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
-                .generateSelfSignedCertificate("tags.example.com", List.of(), KeyAlgorithm.RSA_2048);
-        outputs.put("CertificateBody", certificate.certificatePem());
-        outputs.put("PrivateKey", certificate.privateKeyPem());
-        outputs.put("Crl", EMPTY_CRL);
-        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT, Region.US_EAST_1)) {
-            for (String key : List.of("ca.pem", "a.zip", "dags/dag.py")) {
-                s3.putObject(request -> request.bucket(outputs.get("BucketA")).key(key),
-                        RequestBody.fromString(certificate.certificatePem()));
-            }
-        }
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            outputs.put("PrimaryKey", kms.createKey(request -> request.multiRegion(true)).keyMetadata().arn());
-        }
-        try (OrganizationsClient organizations = AwsTestClients.create(OrganizationsClient.builder(), ACCOUNT,
-                Region.US_EAST_1)) {
-            String root = organizations.listRoots(request -> { }).roots().getFirst().id();
-            organizations.enablePolicyType(request -> request.rootId(root)
-                    .policyType(PolicyType.SERVICE_CONTROL_POLICY));
-        }
-        deployableCases = cases(outputs);
-    }
-
-    private static String filled(String file, Map<String, String> outputs) throws IOException {
-        String cases = Files.readString(RESOURCES.resolve(file));
-        for (Map.Entry<String, String> output : outputs.entrySet()) {
-            String quoted = MAPPER.writeValueAsString(output.getValue());
-            cases = cases.replace("@{" + output.getKey() + "}", quoted.substring(1, quoted.length() - 1));
-        }
-        return cases;
-    }
-
-    private static CloudFormationClient client(String account, String region) {
-        return AwsTestClients.create(CloudFormationClient.builder(), account, Region.of(region));
     }
 
     /** Takes the resource of one case through its updates. The values of its tags tell it from every other. */
@@ -249,8 +199,7 @@ class CloudFormationTagUpdateTest {
                 "Dropped", value + "dropped");
         Map<String, String> second = tags("Kept", value + "kept", "Changed", value + "new", "Added", value + "added");
         String step = "create";
-        try (CloudFormationClient client = client(one.path("account").asString(ACCOUNT),
-                one.path("region").asString("us-east-1"))) {
+        try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
             try {
                 String template = template(type, one, stack, step, first, false);
                 int before = held(value).systemTags();
@@ -366,7 +315,8 @@ class CloudFormationTagUpdateTest {
         Stream.of("fixed", "a").flatMap(part -> one.path(part).properties().stream())
                 .forEach(property -> properties.set(property.getKey(), property.getValue()));
         tag(CfnHandlerRequests.tagPointer(type), one, properties, tags);
-        String text = template.toString().replace("{S}", stack).replace("{N}", stack + step);
+        String text = CloudFormationUpdateAuditTest.withPrimaryKey(
+                template.toString().replace("{S}", stack).replace("{N}", stack + step), stack);
         return fails ? text.substring(0, text.length() - 2) + CfnStackWaits.failingResourceAfter("R") + "}}" : text;
     }
 

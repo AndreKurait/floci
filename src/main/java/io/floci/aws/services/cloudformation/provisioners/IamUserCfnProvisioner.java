@@ -3,7 +3,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.IamService.StoredInlinePolicyChange;
@@ -26,8 +28,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::IAM::User}, moved out of the
@@ -39,10 +44,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(IamUserCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
-    private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
-    private static final String GROUPS_ATTR = "__FlociGroups";
-    private static final String USER_ID_ATTR = "__FlociUserId";
+    private static final String INLINE_NAMES_ATTR = IamRoleCfnProvisioner.INLINE_NAMES_ATTR;
+    private static final String MANAGED_ARNS_ATTR = IamRoleCfnProvisioner.MANAGED_ARNS_ATTR;
+    static final String GROUPS_ATTR = "__FlociGroups";
+    static final String USER_ID_ATTR = "__FlociUserId";
     private static final String SNAPSHOT = CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR;
 
     private final CfnIam iam;
@@ -60,16 +65,21 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * What an update did to the console password: made a profile, deleted the one the template dropped, or
-     * wrote a new password, and the reset flag the profile had when the update changed it.
+     * wrote a new password at {@code passwordDate}, and the reset flag the profile had when the update changed it.
      */
-    private record LoginProfileChange(boolean created, boolean deleted, boolean passwordChanged,
+    private record LoginProfileChange(boolean created, boolean deleted, String passwordDate,
                                       Boolean previousResetRequired) {
-        static final LoginProfileChange NONE = new LoginProfileChange(false, false, false, null);
+        static final LoginProfileChange NONE = new LoginProfileChange(false, false, null, null);
     }
 
     @Override
     public Set<String> resourceTypes() {
         return Set.of("AWS::IAM::User");
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> iam.getUser(id.getFirst()) != null);
     }
 
     @Override
@@ -81,14 +91,20 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one a skipped rollback left behind is stale.
         r.getAttributes().remove(SNAPSHOT);
-        String userName = ctx.stablePhysicalName(ctx.resolveOptional(props, "UserName"),
-                r.getLogicalId(), 64, false);
-        final String resolvedUserName = userName;
-        if (ctx.isUpdate() && !ctx.priorPhysicalId().equals(resolvedUserName)) {
-            throw new AwsException("ValidationError",
-                    "Updating UserName requires resource replacement, which is not supported.", 400);
+        ReplacementCleanup.endRollbackRetry(r);
+        boolean stub = ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        NamedChange change = ctx.changes("AWS::IAM::User", props, ctx.resolveOptional(props, "UserName"),
+                r.getLogicalId(), 64, false, UnaryOperator.identity(), stub);
+        if (change.replaces()) {
+            ReplacementCleanup.replace(r, ctx, replacement -> settle(replacement, change.name(), props, ctx));
+            r.getAttributes().remove(SNAPSHOT);
+        } else {
+            settle(r, change.name(), props, ctx);
         }
+    }
 
+    /** Creates the user, or gives the one {@code r} already names what the template says. */
+    private void settle(StackResource r, String resolvedUserName, JsonNode props, ProvisionContext ctx) {
         String path = ctx.resolveOptional(props, "Path");
         if (path == null) {
             path = "/";
@@ -100,7 +116,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String permissionsBoundary = ctx.resolveOptionalLimit(props, "PermissionsBoundary", "AWS::IAM::User");
         LoginProfileSetting loginProfile = resolveLoginProfile(props, ctx);
-        boolean loginProfileDropped = loginProfile == null && ctx.previouslyDeclared("LoginProfile");
+        boolean loginProfileDropped = loginProfile == null && ctx.reusesPriorEntity(resolvedUserName)
+                && ctx.previouslyDeclared("LoginProfile");
 
         IamUser user;
         boolean createdUser = false;
@@ -258,7 +275,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     groupsAddedByThisAttempt, groupsRemovedByThisAttempt, tagsBefore, tagChanges);
             ObjectNode written = snapshot;
             boolean cleanupSucceeded = CfnRollback.attemptIamCleanup(failure,
-                    "undo the changes to user " + resolvedUserName, () -> undoUpdate(written, reattach));
+                    "undo the changes to user " + resolvedUserName, () -> undoUpdate(written, reattach, () -> null));
             if (createdUser) {
                 cleanupSucceeded &= CfnRollback.attemptIamCleanup(failure, "delete user " + resolvedUserName,
                         () -> iam.deleteUser(resolvedUserName));
@@ -413,7 +430,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode profile = snapshot.putObject("loginProfile");
         profile.put("created", change.created());
         profile.put("deleted", change.deleted());
-        profile.put("passwordChanged", change.passwordChanged());
+        profile.put("passwordChanged", change.passwordDate() != null);
+        profile.put("passwordDate", change.passwordDate());
         if (change.previousResetRequired() != null) {
             profile.put("previousResetRequired", change.previousResetRequired());
         }
@@ -447,12 +465,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             boolean existed = currentLoginProfile(userName) != null;
             CfnDeletes.safeDelete("login profile on user", userName,
                     () -> iam.deleteLoginProfile(userName), "NoSuchEntity");
-            return new LoginProfileChange(false, existed, false, null);
+            return new LoginProfileChange(false, existed, null, null);
         }
         LoginProfile current = currentLoginProfile(userName);
         if (current == null) {
             iam.createLoginProfile(userName, setting.password(), setting.passwordResetRequired());
-            return new LoginProfileChange(true, false, false, null);
+            return new LoginProfileChange(true, false, null, null);
         }
         String password = setting.password().equals(current.getPassword()) ? null : setting.password();
         // Read before the update, which changes this very profile.
@@ -462,8 +480,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         if (password != null || resetRequired != null) {
             iam.updateLoginProfile(userName, password, resetRequired);
         }
-        return new LoginProfileChange(false, false, password != null,
+        return new LoginProfileChange(false, false,
+                password == null ? null : passwordDate(currentLoginProfile(userName)),
                 resetRequired == null ? null : resetWasRequired);
+    }
+
+    /** When the profile got its password, which tells it from one that was set since. Null for no profile. */
+    private static String passwordDate(LoginProfile profile) {
+        return profile == null ? null : String.valueOf(profile.getPasswordLastChanged());
     }
 
     /** The user's console password profile, or null when it has none. */
@@ -503,6 +527,48 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        return rollBack(resource, () -> {
+            throw new IllegalStateException("The console password of user " + resource.getPhysicalId()
+                    + " cannot be restored: the previous template is not known");
+        });
+    }
+
+    /** The record of the update says that there was another password, and not which. */
+    @Override
+    public boolean undoTakesPreviousProperties(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        return snapshot != null && replacedPassword(snapshot.path("loginProfile"));
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource, JsonNode previousProperties, ProvisionContext ctx) {
+        return rollBack(resource, previousLoginProfile(previousProperties, ctx));
+    }
+
+    /**
+     * Resolved before the undo locks the user, as a dynamic reference calls another service. A failure is one of the
+     * password alone, so it is thrown where that is written.
+     */
+    private static Supplier<LoginProfileSetting> previousLoginProfile(JsonNode properties, ProvisionContext ctx) {
+        try {
+            LoginProfileSetting previous = resolveLoginProfile(properties, ctx);
+            return () -> previous;
+        } catch (RuntimeException failure) {
+            return () -> {
+                throw failure;
+            };
+        }
+    }
+
+    private static boolean replacedPassword(JsonNode profile) {
+        return JsonNodes.asBoolean(profile.path("deleted"), false)
+                || JsonNodes.asBoolean(profile.path("passwordChanged"), false);
+    }
+
+    private boolean rollBack(StackResource resource, Supplier<LoginProfileSetting> previousLoginProfile) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
         JsonNode stored = CfnRollback.updateSnapshot(resource, SNAPSHOT);
         if (stored == null) {
             return CfnResourceProvisioner.super.rollbackUpdate(resource);
@@ -519,7 +585,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             deleteCreatedUser(userName, userId);
         } else {
             try {
-                undoUpdate(snapshot, Map.of());
+                undoUpdate(snapshot, Map.of(), previousLoginProfile);
             } catch (RuntimeException failure) {
                 // The undo notes which policies it took off, which a retry must not take for a later change.
                 resource.getAttributes().put(SNAPSHOT, snapshot.toString());
@@ -582,11 +648,13 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes an update that finished or failed halfway, under one lock and only on the user it changed.
-     * {@code reattach} says how to put a policy back that this very attempt detached.
+     * {@code reattach} says how to put a policy back that this very attempt detached, {@code previousLoginProfile}
+     * what the previous template declares, or fails where that is not known.
      */
-    private void undoUpdate(ObjectNode snapshot, Map<String, Runnable> reattach) {
+    private void undoUpdate(ObjectNode snapshot, Map<String, Runnable> reattach,
+                            Supplier<LoginProfileSetting> previousLoginProfile) {
         iam.withVerifiedUser(JsonNodes.asText(snapshot.path("name")), JsonNodes.asText(snapshot.path("id")), user -> {
-            undoUpdate(snapshot, user, reattach);
+            undoUpdate(snapshot, user, reattach, previousLoginProfile);
             return user;
         });
     }
@@ -601,28 +669,54 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
      * <li>The boundary the user had comes back, or the one the update set goes. After it the tags it had.</li>
      * <li>The groups and policies the update took away or rewrote return.</li>
      * </ol>
-     * The path and the console password's settings do not wait. A console password the update replaced or deleted
-     * cannot be put back, as the one before it is not kept: that is reported after the rest is restored.
+     * The path and the reset flag of a password that stayed do not wait. The console password of the previous template
+     * returns last, to a user that has its boundary and tags again and nothing of the update.
      */
-    private void undoUpdate(ObjectNode snapshot, IamUser user, Map<String, Runnable> reattach) {
+    private void undoUpdate(ObjectNode snapshot, IamUser user, Map<String, Runnable> reattach,
+                            Supplier<LoginProfileSetting> previousLoginProfile) {
         String userName = user.getUserName();
         JsonNode profile = snapshot.path("loginProfile");
         IamUpdateUndo undo = new IamUpdateUndo(iam, "user", userName, snapshot.path("prior"),
                 snapshot.path("changes"), snapshot.path("policyIds"));
         restoreLoginProfile(undo, profile, userName);
-        restoreGrants(undo, snapshot, user, reattach);
+        boolean grantsAsBefore = restoreGrants(undo, snapshot, user, reattach);
         undo.restoreValue("path", "path", user.getPath(), before -> iam.updateUser(userName, before, user.getUserId()));
-        if (JsonNodes.asBoolean(profile.path("deleted"), false)
-                || JsonNodes.asBoolean(profile.path("passwordChanged"), false)) {
-            undo.attempt("restore the console password", () -> {
-                throw new IllegalStateException("The console password of user " + userName
-                        + " cannot be restored: the one before the update is not kept");
-            });
+        if (grantsAsBefore && replacedPassword(profile)) {
+            undo.attempt("restore the console password",
+                    () -> restorePassword(profile, userName, previousLoginProfile.get()));
         }
         undo.throwFirstFailure();
     }
 
-    private void restoreGrants(IamUpdateUndo undo, ObjectNode snapshot, IamUser user, Map<String, Runnable> reattach) {
+    /**
+     * Writes the login profile of the previous template, as that one's update did. A password set since the update
+     * stays. So does the update's where the previous template gives the same one, as the user had another then.
+     */
+    private void restorePassword(JsonNode profile, String userName, LoginProfileSetting before) {
+        LoginProfile live = currentLoginProfile(userName);
+        boolean changedSince = !Objects.equals(passwordDate(live), CfnRollback.snapshotText(profile, "passwordDate"));
+        boolean asBefore = before != null && live != null && before.password().equals(live.getPassword());
+        if (asBefore && changedSince) {
+            return;
+        }
+        if (before == null || asBefore) {
+            throw new IllegalStateException("The console password of user " + userName
+                    + " cannot be restored: the previous template does not have it");
+        }
+        if (changedSince) {
+            throw new AwsException("ConcurrentModification", "The console password of user " + userName
+                    + " cannot be restored: it was changed after the update.", 409);
+        }
+        if (live == null) {
+            iam.createLoginProfile(userName, before.password(), before.passwordResetRequired());
+        } else {
+            iam.updateLoginProfile(userName, before.password(), before.passwordResetRequired());
+        }
+    }
+
+    /** @return whether nothing that the update added is left, and the user has its boundary and tags again */
+    private boolean restoreGrants(IamUpdateUndo undo, ObjectNode snapshot, IamUser user,
+                                  Map<String, Runnable> reattach) {
         String userName = user.getUserName();
         String userId = user.getUserId();
         Set<String> liveArns = Set.copyOf(user.getAttachedPolicyArns());
@@ -645,7 +739,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 || !undo.restoreBoundary(liveBoundary, snapshot.path("boundaryIds"),
                         boundary -> applyPermissionsBoundary(userName, boundary, userId))
                 || !restoreTags(undo, snapshot, liveTags, true, replaced -> iam.tagUser(userName, replaced))) {
-            return;
+            return false;
         }
 
         undo.addRemoved("groups", liveGroups, groupId ->
@@ -660,6 +754,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                         () -> iam.undoInlinePolicyChange("User", userName, name, change));
             }
         });
+        return true;
     }
 
     /**
@@ -742,7 +837,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             undo.attempt("delete the login profile", () -> CfnDeletes.safeDelete("login profile on user", userName,
                     () -> iam.deleteLoginProfile(userName), "NoSuchEntity"));
         }
-        if (profile.hasNonNull("previousResetRequired")) {
+        // A password that the update wrote keeps its own flag until it goes.
+        if (profile.hasNonNull("previousResetRequired") && !replacedPassword(profile)) {
             boolean previous = JsonNodes.asBoolean(profile.path("previousResetRequired"), false);
             undo.attempt("restore the password reset flag",
                     () -> iam.updateLoginProfile(userName, null, previous));

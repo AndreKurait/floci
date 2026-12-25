@@ -2,17 +2,21 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationServiceFixture;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -38,6 +42,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -58,11 +63,25 @@ class CfnFailedUpdateUndoTest {
     private static final String REPLACED = "replaces the resource";
     private static final String UNASKED = "asks for nothing";
     private static final String UNWRITTEN = "is not made";
+    private static final String SNAPSHOT = "__FlociTestUpdateSnapshot";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> done = new ArrayList<>();
     private String policy;
     private String afterTheWrite;
+    /** Whether the provisioner leaves the undo to the rollback of the stack. */
+    private boolean leaves;
+    private int failingUndos;
+    /** Whether the provisioner notes what its update changes. */
+    private boolean records;
+    /** Whether the update makes another entity instead of changing the one there is. */
+    private boolean replaces;
+    /** Whether the provisioner undoes an update by a record of its own alone. */
+    private boolean looksForItsRecord;
+    /** Whether a failed update is left as it is, with {@code DisableRollback}. */
+    private boolean keepsFailures;
+    private int changeSets;
+    private AwsException failure;
     /** What the updates of a type came to that do not reach the undo. */
     private final Set<String> others = new TreeSet<>();
     private final CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper,
@@ -74,6 +93,13 @@ class CfnFailedUpdateUndoTest {
     void allowEverything() {
         policy = allow("*");
         afterTheWrite = null;
+        leaves = false;
+        failingUndos = 0;
+        records = true;
+        replaces = false;
+        looksForItsRecord = false;
+        keepsFailures = false;
+        failure = new AwsException("InternalFailure", "Half way", 500);
         done.clear();
     }
 
@@ -106,8 +132,192 @@ class CfnFailedUpdateUndoTest {
         done.clear();
         afterTheWrite = allow(actions.toArray(String[]::new));
         run(stack, "UPDATE", type, update.after());
-        assertEquals(List.of("write", "undo"), done);
+        // The rollback of the stack writes the previous properties of some types once more.
+        assertEquals(CfnRollbackPolicy.replays(type) ? List.of("write", "undo", "undo") : List.of("write", "undo"),
+                done);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AWS::WAFv2::RuleGroup, Description, wafv2:UpdateRuleGroup",
+            "AWS::SQS::Queue, VisibilityTimeout, sqs:SetQueueAttributes"})
+    void theStackUndoesWhatAProvisionerLeavesToIt(String type, String property, String action) throws Exception {
+        String stack = "left-" + type.replace("::", "-");
+        String before = "{\"%s\": \"1\"}".formatted(property);
+        String after = "{\"%s\": \"2\"}".formatted(property);
+        leaves = true;
+        run(stack, "CREATE", type, before);
+
+        afterTheWrite = allow("*");
+        run(stack, "UPDATE", type, after);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals(List.of("write", "undo"), done);
+
+        done.clear();
+        policy = allow("*");
+        afterTheWrite = allow();
+        run(stack, "UPDATE", type, after);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+        assertEquals(List.of("write"), done);
+
+        policy = allow(action);
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals(List.of("write", "undo"), done);
+    }
+
+    /** The first undo is the provisioner's own, or that of the stack. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUndoThatFailedIsTriedAgainWithWhatItTakes(boolean leftToTheStack) throws Exception {
+        String type = "AWS::SQS::Queue";
+        String stack = "tried-again-" + leftToTheStack;
+        leaves = leftToTheStack;
+        run(stack, "CREATE", type, "{\"VisibilityTimeout\": \"1\"}");
+
+        afterTheWrite = allow("*");
+        failingUndos = 1;
+        run(stack, "UPDATE", type, "{\"VisibilityTimeout\": \"2\"}");
+        StackResource resource = stack(stack).getResources().get("One");
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+        assertTrue(resource.getStatusReason().contains("Not now"), resource.getStatusReason());
+        assertTrue(dispatcher.requiresUpdateRecovery(resource), "the next update writes every property");
+        assertEquals(List.of("write"), done);
+
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals(List.of("write", "undo"), done);
+        assertFalse(dispatcher.requiresUpdateRecovery(stack(stack).getResources().get("One")));
+    }
+
+    /** Its provisioner finds nothing to put back and says that it is done. */
+    @Test
+    void anUndoWithoutARecordOfTheUpdateIsNotDone() throws Exception {
+        String type = "AWS::SQS::Queue";
+        records = false;
+        run("unrecorded", "CREATE", type, "{\"VisibilityTimeout\": \"1\"}");
+
+        afterTheWrite = allow();
+        run("unrecorded", "UPDATE", type, "{\"VisibilityTimeout\": \"2\"}");
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack("unrecorded").getStatus());
+
+        policy = allow("*");
+        service.continueUpdateRollback("unrecorded", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack("unrecorded").getStatus());
+        assertEquals(List.of("write"), done);
+        assertTrue(dispatcher.requiresUpdateRecovery(stack("unrecorded").getResources().get("One")));
+
+        service.continueUpdateRollback("unrecorded", List.of("One"), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("unrecorded").getStatus());
+    }
+
+    /** The first rollback has the resource back and only the entity left that the failed update had made. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aReplacementThatStayedGoesWhenTheRollbackIsContinued(boolean ownRecord) throws Exception {
+        String stack = "replaced-" + ownRecord;
+        looksForItsRecord = ownRecord;
+        replaceAndFail(stack);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+
+        failingUndos = 1;
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+
+        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals("one", stack(stack).getResources().get("One").getPhysicalId());
+        assertEquals(List.of("write", "delete two"), done);
+    }
+
+    @Test
+    void aReplacementThatStayedIsDeletedOnlyByWhoMay() throws Exception {
+        replaceAndFail("not-allowed");
+
+        // As for the undo of any update: what the update needed, and the delete beside it.
+        policy = allow("sqs:SetQueueAttributes");
+        service.continueUpdateRollback("not-allowed", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("not-allowed").getStatus());
+        assertEquals(List.of("write"), done);
+        StackEvent refused = stack("not-allowed").getEvents().stream()
+                .filter(event -> "DELETE_FAILED".equals(event.getResourceStatus())).findFirst().orElseThrow();
+        assertEquals("two", refused.getPhysicalResourceId());
+        assertTrue(refused.getResourceStatusReason().contains("sqs:DeleteQueue"), refused.getResourceStatusReason());
+    }
+
+    /** The resource is as it was, so the next update has nothing to put right and deletes the other one. */
+    @Test
+    void aReplacementThatStayedWithRollbackDisabledIsLeftToTheCleanup() throws Exception {
+        keepsFailures = true;
+        replaceAndFail("kept");
+        assertEquals("UPDATE_FAILED", stack("kept").getStatus());
+        assertFalse(dispatcher.requiresUpdateRecovery(stack("kept").getResources().get("One")));
+
+        allowEverything();
+        keepsFailures = true;
+        run("kept", "UPDATE", "AWS::SQS::Queue", "{\"VisibilityTimeout\": \"1\"}");
+        assertEquals("UPDATE_COMPLETE", stack("kept").getStatus());
+        assertEquals("one", stack("kept").getResources().get("One").getPhysicalId());
+        assertEquals("delete two", done.getLast());
+    }
+
+    /** The next cleanup deletes it, and the rollback of the next update undoes that one. */
+    @Test
+    void aReplacementLeftByASkippedRollbackIsNotTakenForTheNextUpdate() throws Exception {
+        replaceAndFail("left-over");
+        service.continueUpdateRollback("left-over", List.of("One"), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("left-over").getStatus());
+
+        allowEverything();
+        leaves = true;
+        afterTheWrite = allow("*");
+        run("left-over", "UPDATE", "AWS::SQS::Queue", "{\"VisibilityTimeout\": \"3\"}");
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("left-over").getStatus());
+        assertEquals(List.of("write", "undo"), done);
+    }
+
+    private void replaceAndFail(String stack) throws Exception {
+        String type = "AWS::SQS::Queue";
+        run(stack, "CREATE", type, "{\"VisibilityTimeout\": \"1\"}");
+        replaces = true;
+        afterTheWrite = allow("*");
+        failingUndos = 1;
+        run(stack, "UPDATE", type, "{\"VisibilityTimeout\": \"2\"}");
+        StackResource resource = stack(stack).getResources().get("One");
+        assertTrue(resource.getStatusReason().contains("Not now"), resource.getStatusReason());
+        assertEquals("one", resource.getPhysicalId());
+        assertEquals(List.of("write"), done);
+    }
+
+    /** Such a type asks before it writes, so there is nothing to undo, and nobody is asked for the right to. */
+    @Test
+    void anUpdateOfAResourceThatIsRefusedARequestIsNotUndone() throws Exception {
+        String type = "AWS::WAFv2::RuleGroup";
+        leaves = true;
+        run("refused", "CREATE", type, "{\"Description\": \"1\"}");
+
+        failure = new CfnRequestRefusedException("It may not.");
+        afterTheWrite = allow();
+        run("refused", "UPDATE", type, "{\"Description\": \"2\"}");
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("refused").getStatus());
+        assertEquals(List.of("write"), done);
+    }
+
+    /** Nothing says that it changed anything, and its previous properties may have another value now. */
+    @Test
+    void aResourceThatCannotBeWrittenAgainStaysAsItsProvisionerLeftIt() throws Exception {
+        String type = "AWS::WAFv2::RuleGroup";
+        leaves = true;
+        String before = "{\"Description\": {\"Fn::GetStackOutput\": {\"StackName\": \"other\", \"OutputName\": \"One\"}}}";
+        run("other", "CREATE", type, "{\"Description\": \"1\"}", "{\"One\": {\"Value\": \"1\"}}");
+        run("looked-up", "CREATE", type, before);
+
+        afterTheWrite = allow("*");
+        run("looked-up", "UPDATE", type, "{\"Description\": \"2\"}");
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("looked-up").getStatus());
+        assertEquals(List.of("write"), done);
     }
 
     @Test
@@ -185,7 +395,7 @@ class CfnFailedUpdateUndoTest {
         }
     }
 
-    private static Set<String> types() {
+    static Set<String> types() {
         try (InputStream table = CfnFailedUpdateUndoTest.class.getResourceAsStream(
                 "/aws/cfn-handler-requests.json")) {
             return new LinkedHashSet<>(JacksonConfig.jsonMapper().readTree(new String(table.readAllBytes(),
@@ -203,12 +413,17 @@ class CfnFailedUpdateUndoTest {
     }
 
     private void run(String stack, String kind, String type, String properties) throws Exception {
+        run(stack, kind, type, properties, "{}");
+    }
+
+    private void run(String stack, String kind, String type, String properties, String outputs) throws Exception {
         ObjectNode template = mapper.createObjectNode();
+        template.set("Outputs", mapper.readTree(outputs));
         template.putObject("Resources").putObject("One").put("Type", type)
                 .set("Properties", mapper.readTree(properties));
-        String name = kind.toLowerCase() + done.size() + (afterTheWrite == null ? "" : afterTheWrite.length());
+        String name = kind.toLowerCase() + ++changeSets;
         service.createChangeSet(stack, name, kind, template.toString(), null, Map.of(), List.of(), Map.of(), REGION);
-        service.executeChangeSet(stack, name, REGION).get(30, TimeUnit.SECONDS);
+        service.executeChangeSetWithToken(stack, name, REGION, keepsFailures, null).get(30, TimeUnit.SECONDS);
     }
 
     private Stack stack(String name) {
@@ -232,6 +447,11 @@ class CfnFailedUpdateUndoTest {
             if (!ctx.isUpdate()) {
                 resource.setPhysicalId("one");
                 resource.getAttributes().put("Arn", "one");
+                SettledValues.record(resource, "digest");
+                return;
+            }
+            if (ctx.restoresPrevious()) {
+                done.add("undo");
                 return;
             }
             if (ctx.changes(resource.getResourceType(), properties).requiresReplacement()) {
@@ -243,21 +463,61 @@ class CfnFailedUpdateUndoTest {
                         : "write RetentionInDays");
                 return;
             }
-            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> rollbackUpdate(resource), () -> {
-                done.add("write");
-                policy = afterTheWrite;
-                throw new AwsException("InternalFailure", "Half way", 500);
-            });
+            if (replaces) {
+                resource.setPhysicalId("two");
+                CfnRollback.guarded(resource, ctx, true, () -> delete(resource.getResourceType(), "two", REGION),
+                        () -> { }, this::writeAndFail);
+            }
+            if (records) {
+                resource.getAttributes().put(SNAPSHOT, "before");
+            }
+            if (leaves) {
+                writeAndFail();
+            }
+            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> undo(resource), this::writeAndFail);
+        }
+
+        /** As the provisioners do, which have nothing to undo without the snapshot. */
+        private void undo(StackResource resource) {
+            SettledValues.forget(resource);
+            if (resource.getAttributes().remove(SNAPSHOT) == null) {
+                return;
+            }
+            if (failingUndos-- > 0) {
+                throw new AwsException("InternalFailure", "Not now", 500);
+            }
+            done.add("undo");
+        }
+
+        private void writeAndFail() {
+            done.add("write");
+            policy = afterTheWrite;
+            throw failure;
+        }
+
+        @Override
+        public boolean leavesUndoToTheStack(StackResource resource) {
+            return leaves && !CfnRollbackPolicy.replays(resource.getResourceType());
         }
 
         @Override
         public boolean rollbackUpdate(StackResource resource) {
-            done.add("undo");
+            if (!looksForItsRecord && ReplacementCleanup.rollback(resource, this::delete)) {
+                return true;
+            }
+            if (CfnRollbackPolicy.replays(resource.getResourceType())) {
+                return false;
+            }
+            undo(resource);
             return true;
         }
 
         @Override
         public void delete(String resourceType, String physicalId, String region) {
+            if (failingUndos-- > 0) {
+                throw new AwsException("InternalFailure", "Not now", 500);
+            }
+            done.add("delete " + physicalId);
         }
     }
 }

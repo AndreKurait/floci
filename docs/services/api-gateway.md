@@ -484,6 +484,10 @@ is absent, matching current AWS behavior, or explicitly set to `true`. The depre
 identifier. A caller-supplied `value` remains available only from create responses and reads that
 explicitly request values.
 
+`CreateApiKey` with the value of another key of the Region is refused with `ConflictException`
+("API Key already exists"), and `CreateUsagePlanKey` for a key the plan already has with
+"API Key is already subscribed to Usage Plan". An import takes a value that a key already has.
+
 #### Revocation
 
 `DeleteApiKey` detaches the key from every usage plan before removing it, matching AWS. A usage plan key
@@ -1701,9 +1705,10 @@ since SQS accepts it), and an SQS error is relayed in the same
 shape with its status. A call is checked before it is sent. With `credentialsArn` set to a role, the role must be one API Gateway can
 assume and be allowed `sqs:SendMessage` on the queue, and a role it cannot assume answers `500` with
 `{"message":"Internal Server Error"}`. Without one, the queue's resource policy must allow
-`apigateway.amazonaws.com` with `aws:SourceArn` set to the route's ARN, and a queue in another account needs that
+`apigateway.amazonaws.com` with `aws:SourceArn` set to the route's ARN, which names the request's method and the
+route's own path (`<api-id>/<stage>/GET/items/{id}`) or `$default`, and a queue in another account needs that
 policy in any case. A caller passed through (`arn:aws:iam::*:user/*`) on an `AWS_IAM` route is checked as that
-caller. A refused call answers `403` with `AccessDeniedException` and nothing is sent. With IAM enforcement off
+caller. A refused call answers `403` with SQS's `AccessDenied` and nothing is sent. With IAM enforcement off
 the call is sent without a check, as before.
 
 A Lambda proxy integration's response is read as AWS reads it (measured): a function that raises, a
@@ -2148,10 +2153,15 @@ their separate execution path. This check does not implement role assumption.
 WebSocket Lambda integrations (`AWS` and `AWS_PROXY`) without credentials check Lambda resource permissions when IAM enforcement is enabled. Grants must allow API Gateway for the qualified function and source API, stage, and selected route. Configured-role and caller-passthrough credentials retain their separate invocation behavior.
 
 HTTP API AWS/AWS_PROXY Lambda integrations without `credentialsArn` check Lambda
-resource policies when IAM enforcement is enabled. The check uses the API owner,
-stage, HTTP method and request path, the Lambda function region, and the exact
-qualified target passed to invocation. Missing permission returns HTTP 500 before
-invocation. Configured roles and caller passthrough retain their separate paths;
+resource policies when IAM enforcement is enabled. The source ARN names the function's
+Region, the API owner, the stage and the route: `<api-id>/<stage>/<VERB>/<path>`, where
+`<path>` is the route's own, such as `items/{id}`, so the grant `<api-id>/*/*/items/{id}`
+that the AWS CDK's `HttpLambdaIntegration` writes covers every item, and
+`<api-id>/<stage>/$default` for the `$default` route, as in the
+[grants of the developer guide](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-troubleshooting-lambda.html).
+`<VERB>` is the request's, also for an `ANY` route; this was not measured on AWS. The
+target is the exact qualified one passed to invocation. Missing permission returns HTTP
+500 before invocation. Configured roles and caller passthrough retain their separate paths;
 this check does not implement role assumption.
 
 ### REST Lambda caller passthrough

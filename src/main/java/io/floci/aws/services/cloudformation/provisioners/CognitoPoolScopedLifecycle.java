@@ -82,7 +82,7 @@ final class CognitoPoolScopedLifecycle {
         ReplacementCleanup.endRollbackRetry(resource);
         if (retainsFailedUpdateState(resource)) {
             try {
-                rollbackUpdate(resource);
+                ctx.finishUndo(resource, () -> rollbackUpdate(resource));
                 resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
                 resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
             } catch (RuntimeException failure) {

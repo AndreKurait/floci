@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
@@ -30,8 +29,8 @@ import java.util.Set;
  * live in the EC2 tag store, as a {@code CreateFlowLogs} TagSpecification's do, and an update
  * reconciles the keys the template owns on the reused log, keeping tags added outside the stack, as
  * AWS does. What an update changes is recorded in {@link CfnRollback#FLOW_LOG_UPDATE_SNAPSHOT_ATTR},
- * so a stack update that fails on a later resource puts the touched keys back, or deletes a log the
- * update recreated because the stack's own was gone.
+ * so a stack update that fails on a later resource puts the touched keys back. Every other property is
+ * create-only: a change makes another log, and the old one is deleted once the stack update is done.
  */
 @ApplicationScoped
 public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
@@ -66,6 +65,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         // An update re-invokes provision with the prior physical id. Creating unconditionally
         // would leave a second flow log on every update and orphan the first, which then outlives
         // the stack, since delete only knows the id recorded last.
@@ -81,11 +81,8 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         if (existingId != null && !existingId.isBlank()) {
             FlowLog existing = flowLogService.describeFlowLogs(ctx.region(), List.of(existingId))
                     .stream().findFirst().orElse(null);
-            if (existing != null) {
-                // Every property except Tags is createOnly, so only the tags change on the reused
-                // log and a change to any other property is a replacement. Reusing regardless would
-                // report the stack complete while DescribeFlowLogs kept serving the old config.
-                requireUnchanged(existing, props, ctx);
+            // Every property except Tags is createOnly, so only the tags change on the reused log.
+            if (existing != null && isAsDeclared(existing, props, ctx)) {
                 r.getAttributes().put("Id", existingId);
                 // Only the keys the last deployment wrote are the stack's to remove.
                 Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -128,14 +125,6 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, true, () -> flowLogService.deleteFlowLogs(region, List.of(flowLogId)),
                 () -> { }, () -> Ec2Tags.reconcileOwned(ec2Service, region, flowLogId, Set.of(), desiredTags));
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
-        if (ctx.isUpdate()) {
-            // The stack's log was removed outside it, so a rollback deletes this one and names the
-            // prior id again rather than keeping the failed update's log.
-            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
-            ObjectNode created = (ObjectNode) CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
-            created.put("tagKeys", priorTagKeys);
-            r.getAttributes().put(SNAPSHOT_ATTR, created.toString());
-        }
     }
 
     @Override
@@ -151,18 +140,14 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Undoes what the failed update recorded: deletes a log it recreated, or puts back the tag keys
+     * Undoes what the failed update recorded: deletes the log it made, or puts back the tag keys
      * it touched on the reused one. Without a snapshot the update changed nothing.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot != null && CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, "Id",
-                (id, region) -> flowLogService.deleteFlowLogs(region, List.of(id)))) {
-            Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
-            return true;
+        if (!ReplacementCleanup.rollback(resource, this::delete)) {
+            undoInPlace(resource);
         }
-        undoInPlace(resource);
         return true;
     }
 
@@ -199,55 +184,53 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Rejects a change to any createOnly property. AWS replaces the flow log for these, and this
-     * provisioner has no replacement path, so reporting is better than reusing a log whose
-     * configuration no longer matches the template.
+     * Whether the stored log is the one the template describes. Compared as effective values on both sides:
+     * createFlowLog defaults ResourceType, TrafficType and LogDestinationType when the template omits them, so an
+     * unchanged template reads null here against a stored default. Other properties without a create-time default
+     * stay null on both sides.
      */
-    private void requireUnchanged(FlowLog existing, JsonNode props, ProvisionContext ctx) {
-        // Compared as effective values on both sides. createFlowLog defaults ResourceType,
-        // TrafficType and LogDestinationType when the template omits them, so a re-apply of an
-        // unchanged template reads null here against a stored default. Defaulting the requested
-        // side the same way keeps a no-op update a no-op, while a genuine add, drop or change
-        // still differs. Other properties without a create-time default stay null on both sides.
-        rejectIfChanged("ResourceId", existing.getResourceId(),
-                ctx.resolveOptional(props, "ResourceId"));
-        rejectIfChanged("ResourceType", existing.getResourceType(),
-                orDefault(ctx.resolveOptional(props, "ResourceType"), DEFAULT_RESOURCE_TYPE));
-        rejectIfChanged("TrafficType", existing.getTrafficType(),
-                orDefault(ctx.resolveOptional(props, "TrafficType"), DEFAULT_TRAFFIC_TYPE));
+    private static boolean isAsDeclared(FlowLog existing, JsonNode props, ProvisionContext ctx) {
         String destination = ctx.resolveOptional(props, "LogDestination");
         String groupName = ctx.resolveOptional(props, "LogGroupName");
-        rejectIfChanged("LogDestinationType", existing.getLogDestinationType(),
-                FlowLogService.effectiveLogDestinationType(ctx.resolveOptional(props, "LogDestinationType"),
-                        destination, groupName));
-        rejectIfChanged("LogDestination", existing.getLogDestination(), destination);
-        rejectIfChanged("LogGroupName",
-                FlowLogService.effectiveLogGroupName(existing.getLogDestination(), existing.getLogGroupName()),
-                FlowLogService.effectiveLogGroupName(destination, groupName));
-        rejectIfChanged("DeliverLogsPermissionArn", existing.getDeliverLogsPermissionArn(),
-                ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
-        rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
-        rejectIfChanged("DeliverCrossAccountRole", existing.getDeliverCrossAccountRole(),
-                ctx.resolveOptional(props, "DeliverCrossAccountRole"));
-        rejectIfChanged("TagFieldSpecifications", describe(existing.getTagFieldSpecifications()),
-                describe(tagFieldSpecifications(props, ctx)));
-        // Only an s3 log stored before its options were kept has none to compare, so any template
-        // reuses it. A non-s3 log stores none unless sent, so its absence is a real default.
-        if (!"s3".equals(existing.getLogDestinationType()) || existing.getDestinationFileFormat() != null) {
-            JsonNode options = destinationOptionsBlock(props, ctx);
-            rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
-                            existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
-                    destinationOptions(ctx.resolveOptional(options, "FileFormat"),
-                            ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
-                            ctx.resolveOptionalBoolean(options, "PerHourPartition")));
-        }
-        int requestedInterval = maxAggregationInterval(props, ctx);
-        // A log stored with 0, never a valid interval, was created before an intrinsic was resolved here,
-        // so there is no interval to compare.
-        if (existing.getMaxAggregationInterval() != 0 && requestedInterval != existing.getMaxAggregationInterval()) {
-            throw new AwsException("ValidationError",
-                    "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
-        }
+        return isSame(existing.getResourceId(), ctx.resolveOptional(props, "ResourceId"))
+                && isSame(existing.getResourceType(),
+                        orDefault(ctx.resolveOptional(props, "ResourceType"), DEFAULT_RESOURCE_TYPE))
+                && isSame(existing.getTrafficType(),
+                        orDefault(ctx.resolveOptional(props, "TrafficType"), DEFAULT_TRAFFIC_TYPE))
+                && isSame(existing.getLogDestinationType(), FlowLogService.effectiveLogDestinationType(
+                        ctx.resolveOptional(props, "LogDestinationType"), destination, groupName))
+                && isSame(existing.getLogDestination(), destination)
+                && isSame(FlowLogService.effectiveLogGroupName(existing.getLogDestination(), existing.getLogGroupName()),
+                        FlowLogService.effectiveLogGroupName(destination, groupName))
+                && isSame(existing.getDeliverLogsPermissionArn(),
+                        ctx.resolveOptional(props, "DeliverLogsPermissionArn"))
+                && isSame(existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"))
+                && isSame(existing.getDeliverCrossAccountRole(),
+                        ctx.resolveOptional(props, "DeliverCrossAccountRole"))
+                && isSame(describe(existing.getTagFieldSpecifications()), describe(tagFieldSpecifications(props, ctx)))
+                && hasDeclaredOptions(existing, destinationOptionsBlock(props, ctx), ctx)
+                && hasDeclaredInterval(existing, maxAggregationInterval(props, ctx));
+    }
+
+    /**
+     * Only an s3 log stored before its options were kept has none to compare, so any template reuses it. A non-s3
+     * log stores none unless sent, so its absence is a real default.
+     */
+    private static boolean hasDeclaredOptions(FlowLog existing, JsonNode options, ProvisionContext ctx) {
+        return "s3".equals(existing.getLogDestinationType()) && existing.getDestinationFileFormat() == null
+                || destinationOptions(existing.getDestinationFileFormat(), existing.getHiveCompatiblePartitions(),
+                        existing.getPerHourPartition()).equals(destinationOptions(
+                                ctx.resolveOptional(options, "FileFormat"),
+                                ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
+                                ctx.resolveOptionalBoolean(options, "PerHourPartition")));
+    }
+
+    /**
+     * A log stored with 0, never a valid interval, was created before an intrinsic was resolved here, so there is
+     * no interval to compare.
+     */
+    private static boolean hasDeclaredInterval(FlowLog existing, int requested) {
+        return existing.getMaxAggregationInterval() == 0 || existing.getMaxAggregationInterval() == requested;
     }
 
     private static int maxAggregationInterval(JsonNode props, ProvisionContext ctx) {
@@ -309,18 +292,10 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         return requested == null || requested.isBlank() ? fallback : requested;
     }
 
-    /**
-     * Both sides are the effective value, so an absent one means genuinely absent rather than
-     * unknown. Adding a property, dropping one, and altering one all read as changes.
-     */
-    private void rejectIfChanged(String property, String existing, String requested) {
-        String a = existing == null || existing.isBlank() ? null : existing;
-        String b = requested == null || requested.isBlank() ? null : requested;
-        if (Objects.equals(a, b)) {
-            return;
-        }
-        throw new AwsException("ValidationError",
-                "Updating " + property + " requires resource replacement, which is not supported.", 400);
+    /** An absent and a blank value are the same; adding a property, dropping one and altering one are changes. */
+    private static boolean isSame(String existing, String requested) {
+        return Objects.equals(existing == null || existing.isBlank() ? null : existing,
+                requested == null || requested.isBlank() ? null : requested);
     }
 
     /**

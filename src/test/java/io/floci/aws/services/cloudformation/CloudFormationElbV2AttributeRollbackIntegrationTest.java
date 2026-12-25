@@ -219,7 +219,7 @@ class CloudFormationElbV2AttributeRollbackIntegrationTest {
 
     private static String templateWithoutAttributes() {
         return template("false", "300", false)
-                .replaceAll("\"LoadBalancerAttributes\": \\[[^\\]]*\\]", "\"Scheme\": \"internet-facing\"")
+                .replaceAll(",\\s*\"LoadBalancerAttributes\": \\[[^\\]]*\\]", "")
                 .replaceAll(",\\s*\"TargetGroupAttributes\": \\[[^\\]]*\\]", "");
     }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
@@ -17,6 +18,7 @@ import tools.jackson.databind.node.JsonNodeType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -41,10 +43,29 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id ->
+                !cloudWatchMetricsService.describeAlarms(id, null, region).isEmpty());
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "AlarmName"),
                 r.getLogicalId(), ALARM_NAME_MAX_LENGTH, false);
+        PutAlarm put = CfnRollback.firstWrite(r, ctx, () -> put(name, r, props, ctx));
+        // An alarm that was deleted outside the stack is made again, with its tags.
+        if (put.made() || !ctx.leavesTags(r)) {
+            reconcileTags(props, ctx, put.arn());
+        }
+        // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
+        r.setPhysicalId(name);
+        r.getAttributes().put("Arn", put.arn());
+    }
 
+    /** @param made whether there was no alarm to update */
+    private record PutAlarm(String arn, boolean made) {}
+
+    private PutAlarm put(String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName(name);
         alarm.setAlarmDescription(ctx.resolveOptional(props, "AlarmDescription"));
@@ -124,19 +145,12 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         }
         List<MetricAlarm> held = holdsName
                 ? cloudWatchMetricsService.describeAlarms(List.of(name), null, ctx.region()) : List.of();
-        if (held.isEmpty() || !ctx.changesTagsAlone(r)) {
-            cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
-                    ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
-        } else {
-            alarm = held.getFirst();
+        if (!held.isEmpty() && ctx.changesTagsAlone(r)) {
+            return new PutAlarm(held.getFirst().getAlarmArn(), false);
         }
-        // An alarm that was deleted outside the stack is made again, with its tags.
-        if (held.isEmpty() || !ctx.leavesTags(r)) {
-            reconcileTags(props, ctx, alarm.getAlarmArn());
-        }
-        // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
-        r.setPhysicalId(name);
-        r.getAttributes().put("Arn", alarm.getAlarmArn());
+        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
+                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
+        return new PutAlarm(alarm.getAlarmArn(), held.isEmpty());
     }
 
     /**

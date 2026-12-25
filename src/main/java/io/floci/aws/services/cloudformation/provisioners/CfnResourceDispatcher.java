@@ -5,8 +5,13 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
+import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -19,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -28,6 +34,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -114,6 +121,34 @@ public class CfnResourceDispatcher {
         return registry.forType(resourceType)
                 .map(owner -> owner.attributeValue(resourceType, attributeName, value))
                 .orElseGet(() -> objectMapper.getNodeFactory().textNode(value));
+    }
+
+    /**
+     * {@link CfnResourceProvisioner#existing}, as far as the stack operation may create the resource: one that may not
+     * is not told that the name is taken, and fails for the missing right when the resource is provisioned.
+     */
+    public Optional<String> existing(String resourceType, CfnKnownProperties known, JsonNode properties,
+                                     CloudFormationTemplateEngine engine, String region) {
+        return registry.forType(resourceType).flatMap(owner -> owner.existing(resourceType, known, region))
+                .filter(taken -> mayCreate(resourceType, properties, engine, region));
+    }
+
+    private boolean mayCreate(String resourceType, JsonNode properties, CloudFormationTemplateEngine engine,
+                              String region) {
+        // Also for a type whose provisioner requires its requests itself, which it does only as it makes them.
+        CfnHandlerAccess creates = new CfnHandlerAccess(access);
+        if (!creates.enforces()) {
+            return true;
+        }
+        if (!creates.asks(resourceType)) {
+            return false;
+        }
+        try {
+            creates.requireCreate(resourceType, properties, engine::resolveNode, engine.stackTagKeys(), region);
+            return true;
+        } catch (AwsException refused) {
+            return false;
+        }
     }
 
     public Set<String> importIdentifiers(String resourceType) {
@@ -311,6 +346,7 @@ public class CfnResourceDispatcher {
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
                 CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
+                handlerWork.follows(existingAttributes);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
                         updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,
@@ -321,7 +357,7 @@ public class CfnResourceDispatcher {
                 String chosenId = ctx.isUpdate() ? null
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
                 Runnable provision = () -> ChosenResourceId.during(chosenId,
-                        () -> provision(owner, resource, properties, ctx));
+                        () -> provision(owner, resource, properties, ctx, restores));
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
                 boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
@@ -433,9 +469,13 @@ public class CfnResourceDispatcher {
     }
 
     private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
-                                  ProvisionContext ctx) {
+                                  ProvisionContext ctx, boolean restores) {
         ObjectNode told = CfnHandlerAccess.told(resource.getResourceType(), properties,
                 value -> ctx.engine().resolveNode(value));
+        ctx.handlerWork().names(told);
+        if (ctx.isUpdate()) {
+            leaveToCleanup(resource);
+        }
         try {
             owner.provision(resource, properties, ctx);
         } catch (RuntimeException e) {
@@ -443,9 +483,103 @@ public class CfnResourceDispatcher {
                 CfnHandlerAccess.keep(resource, told);
             }
             owner.undoFailedCreate(resource, ctx, e);
+            if (!restores && keptItsPlace(resource, properties, ctx)) {
+                if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
+                        || owner.leavesUndoToTheStack(resource)) {
+                    CfnHandlerWork.oweUndo(resource);
+                } else if (CfnRollbackPolicy.replays(resource.getResourceType())
+                        && !(e instanceof CfnRequestRefusedException)) {
+                    // These types ask for all they need before they write, so a refusal left nothing to undo.
+                    CfnHandlerWork.oweReplay(resource);
+                }
+            }
             throw e;
         }
         CfnHandlerAccess.keep(resource, told);
+    }
+
+    /**
+     * Has the next cleanup, and no rollback, delete a replacement that the undo of an update could not.
+     *
+     * @return whether there is one
+     */
+    public static boolean leaveToCleanup(StackResource resource) {
+        boolean left = ReplacementCleanup.retriesDelete(resource);
+        ReplacementCleanup.endRollbackRetry(resource);
+        return left;
+    }
+
+    /**
+     * Whether a failed update changed the resource in place, as far as it got, and its provisioner has not undone it.
+     * One made again under the same physical ID is owed to the next cleanup instead.
+     */
+    private static boolean keptItsPlace(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        Map<String, String> attributes = resource.getAttributes();
+        return ctx.isUpdate() && !isStub(ctx.priorPhysicalId(), attributes)
+                && ctx.priorPhysicalId().equals(resource.getPhysicalId())
+                && !ctx.changes(resource.getResourceType(), properties).requiresReplacement()
+                && !attributes.containsKey(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR)
+                && !ReplacementCleanup.owedPhysicalIds(resource).contains(resource.getPhysicalId());
+    }
+
+    /**
+     * Refuses a reserved key among the {@code Tags} a Cloud Control create gives its resource, as the service's create
+     * request refuses it. Only the keys the desired state gives are read. A resource of a stack is not checked here:
+     * CloudFormation refuses those itself, at the resource, with its own reason.
+     */
+    private static void requireNoReservedDesiredTags(String resourceType, JsonNode properties,
+                                                     CloudFormationTemplateEngine engine) {
+        String pointer = CfnHandlerRequests.tagPointer(resourceType);
+        if (properties == null || pointer == null) {
+            return;
+        }
+        List<String> keys = desiredTagKeys(pointer, properties, engine);
+        String operation = createAction(resourceType);
+        if (!keys.isEmpty() && operation != null) {
+            ReservedTagKeys.requireNone(operation, keys, List.of(), false);
+        }
+    }
+
+    /**
+     * The keys the desired state gives at {@code pointer}, the type's tag property: a top-level {@code Tags}, or the
+     * {@code Tags} of each element of a list of tag specifications, or of the one at an index.
+     */
+    private static List<String> desiredTagKeys(String pointer, JsonNode properties, CloudFormationTemplateEngine engine) {
+        String[] segments = pointer.substring(1).split("/");
+        List<JsonNode> holders = new ArrayList<>();
+        if (segments.length == 1) {
+            holders.add(properties);
+        } else if (segments.length == 3 && properties.has(segments[0])) {
+            JsonNode specs = engine.resolveNode(properties.get(segments[0]));
+            if (specs != null && specs.isArray()) {
+                for (int i = 0; i < specs.size(); i++) {
+                    if ("*".equals(segments[1]) || segments[1].equals(String.valueOf(i))) {
+                        holders.add(specs.get(i));
+                    }
+                }
+            }
+        }
+        List<String> keys = new ArrayList<>();
+        holders.forEach(holder -> keys.addAll(
+                ProvisionContext.resolveTags(holder, segments[segments.length - 1], engine).keySet()));
+        return keys;
+    }
+
+    /**
+     * The create action a Cloud Control create of the type is refused under: its create in the namespace its tagging
+     * actions name, else the first create of the handler, so a type is never left unchecked for want of a match.
+     */
+    private static String createAction(String resourceType) {
+        List<String> create = CfnHandlerPermissions.of(resourceType, CfnHandlerPermissions.Handler.CREATE)
+                .orElse(List.of());
+        Optional<String> namespace = CfnHandlerPermissions.tagging(resourceType)
+                .map(CfnHandlerPermissions.Tagging::permissions)
+                .filter(permissions -> !permissions.isEmpty() && permissions.get(0).indexOf(':') > 0)
+                .map(permissions -> permissions.get(0).substring(0, permissions.get(0).indexOf(':')));
+        return create.stream().filter(action -> action.contains(":Create") && namespace.isPresent()
+                        && action.startsWith(namespace.get() + ":")).findFirst()
+                .or(() -> create.stream().filter(action -> action.contains(":Create")).findFirst())
+                .orElseGet(() -> create.isEmpty() ? null : create.get(0));
     }
 
     /**
@@ -561,6 +695,7 @@ public class CfnResourceDispatcher {
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
                 STANDALONE_STACK, objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
+        requireNoReservedDesiredTags(resourceType, properties, engine);
         StackResource resource = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
                 STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, false);
         // No stack wraps a Cloud Control create, so it commits here; its attributes are kept for the
@@ -645,7 +780,7 @@ public class CfnResourceDispatcher {
         String resourceType = resource.getResourceType();
         CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
         if (owner != null) {
-            requireDelete(deleteRefusal(resource, region));
+            requireDelete(resource, region);
             if (peers == null) {
                 owner.delete(resource, region);
             } else {
@@ -708,6 +843,11 @@ public class CfnResourceDispatcher {
                         .or(() -> registry.forType(resource.getResourceType())
                                 .flatMap(owner -> owner.deleteRefusal(resource, region)))
                         .or(() -> deleteRequestRefusal(resource, region));
+    }
+
+    /** @throws AwsException {@code AccessDenied} with the {@link #deleteRefusal} where there is one */
+    public void requireDelete(StackResource resource, String region) {
+        requireDelete(deleteRefusal(resource, region));
     }
 
     /**
@@ -853,6 +993,16 @@ public class CfnResourceDispatcher {
                 .orElse(false);
     }
 
+    /** Has the next update write all of a resource whose failed update could not be undone. */
+    public void oweUndo(StackResource resource) {
+        CfnHandlerWork.oweUndo(resource);
+    }
+
+    /** Whether only writing the previous properties of the resource undoes its failed update. */
+    public boolean owesReplay(StackResource resource) {
+        return CfnHandlerWork.owesReplay(resource);
+    }
+
     public boolean requiresUpdateRecovery(StackResource resource) {
         return CfnHandlerWork.owesUndo(resource) || registry.forType(resource.getResourceType())
                 .map(owner -> owner.requiresUpdateRecovery(resource))
@@ -900,6 +1050,7 @@ public class CfnResourceDispatcher {
      * standing, reported {@code DELETE_FAILED} and owed to the next cleanup, with the resource put back: CloudFormation
      * removes new resources once the rollback is complete, so that failing to does not fail it.
      *
+     * @return whether the update is undone: not where the resource owes that and its provisioner had no record of it
      * @throws AwsException {@code AccessDenied} when undoing the update is not allowed
      */
     public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress) {
@@ -909,6 +1060,25 @@ public class CfnResourceDispatcher {
     /** As above, with the {@link #claimingPeers} of the resource. */
     public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress,
                                   Collection<StackResource> peers) {
+        return undoUpdate(resource, region, progress, owner -> peers == null
+                ? owner.rollbackUpdate(resource, progress) : owner.rollbackUpdate(resource, progress, peers));
+    }
+
+    /** Whether the undo needs {@code previousProperties} of the method below. */
+    public boolean undoTakesPreviousProperties(StackResource resource) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> owner.undoTakesPreviousProperties(resource)).isPresent();
+    }
+
+    /** As above, with what the previous template gives the resource, for {@code ctx} to resolve. */
+    public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress, JsonNode previousProperties,
+                                  ProvisionContext ctx) {
+        return undoUpdate(resource, ctx.region(), progress,
+                owner -> owner.rollbackUpdate(resource, previousProperties, ctx));
+    }
+
+    private boolean undoUpdate(StackResource resource, String region, Consumer<StackEvent> progress,
+                               Predicate<CfnResourceProvisioner> undo) {
         CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElse(null);
         if (owner == null) {
             return false;
@@ -919,12 +1089,24 @@ public class CfnResourceDispatcher {
         String replacement = handlers.enforces() ? ReplacementCleanup.rollbackDeletes(resource) : null;
         Optional<String> refused = replacement == null ? Optional.empty()
                 : handlers.refusal(resource.getResourceType(), Work.DELETE, replacement,
-                        replacement.equals(resource.getPhysicalId()) ? resource.getAttributes() : Map.of(), region);
+                        replacement.equals(resource.getPhysicalId()) ? resource.getAttributes()
+                                : ReplacementCleanup.owedAttributes(resource, replacement), region);
         if (refused.isPresent()) {
             ReplacementCleanup.keepReplacement(resource);
         }
-        boolean rolledBack = peers == null ? owner.rollbackUpdate(resource, progress)
-                : owner.rollbackUpdate(resource, progress, peers);
+        String physicalId = resource.getPhysicalId();
+        Map<String, String> attributes = SettledValues.without(resource);
+        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> {
+            boolean done = undo.test(owner);
+            // A provisioner with a record of its own does not look for one that its failed update could not delete.
+            return ReplacementCleanup.retriesDelete(resource)
+                    ? ReplacementCleanup.rollback(resource, owner::delete) : done;
+        });
+        if (rolledBack && CfnHandlerWork.owesUndo(resource) && Objects.equals(physicalId, resource.getPhysicalId())
+                && attributes.equals(SettledValues.without(resource))) {
+            // An undo ends the record it was done from. Where there was none, the failed update is still in place.
+            rolledBack = false;
+        }
         if (refused.isPresent()) {
             ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
         }

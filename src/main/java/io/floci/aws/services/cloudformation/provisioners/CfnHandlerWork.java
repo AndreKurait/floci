@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -64,8 +65,9 @@ public final class CfnHandlerWork {
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
     private static final String UNFINISHED_ATTR = "__FlociHandlerUnfinished";
-    /** The update failed and undoing it was refused, so the resource still has what that update changed. */
+    /** The update failed and could not be undone, so the resource may still have what that update changed. */
     private static final String UNDO_OWED_ATTR = "__FlociHandlerUndoOwed";
+    private static final String REPLAY = "replay";
 
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
@@ -73,6 +75,9 @@ public final class CfnHandlerWork {
     private final boolean restores;
     private boolean asksCreate;
     private boolean writesAll;
+    private Map<String, String> before = Map.of();
+    private Map<String, String> earlier = Map.of();
+    private ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
 
     /** @param restores whether the resource is put back by a rollback, which {@link #requireUndo} asked for */
     CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, CfnResourceProvisioner owner,
@@ -86,6 +91,17 @@ public final class CfnHandlerWork {
     /** The provision gives the resource every property, as the one before it left it half done. */
     void writeAll() {
         writesAll = true;
+    }
+
+    /** @param attributes of the resource before this provision, with what undoing the update before it takes */
+    void follows(Map<String, String> attributes) {
+        before = new HashMap<>(attributes);
+        earlier = needed(attributes);
+    }
+
+    /** @param told what the template names the resource by ({@link CfnHandlerAccess#told}) */
+    void names(ObjectNode told) {
+        this.told = told;
     }
 
     boolean writesAll() {
@@ -182,7 +198,7 @@ public final class CfnHandlerWork {
     private static Done done(String resourceType, PropertyChanges changes, Set<String> required, Side from, Side to,
                              boolean again) {
         Set<String> written = again ? new LinkedHashSet<>(changes.byName().keySet()) : changes.written();
-        List<Work> works = tagWorks(resourceType, changes, written, from, to);
+        List<Work> works = tagWorks(resourceType, changes, written, from, to, again);
         Map<String, List<Grant>> grants = updateGrants(resourceType, changes, from, to, again);
         written.removeIf(name -> grants.containsKey(name)
                 && !CfnHandlerRequests.writtenBeside(resourceType, name));
@@ -290,9 +306,11 @@ public final class CfnHandlerWork {
      * What the change of the tags is, which are taken out of {@code written} where they have actions of their own:
      * giving some, taking some away, or both. One that is neither, as of whether an Auto Scaling group gives a tag to
      * its instances, gives the tag again.
+     *
+     * @param again whether it gives those again that did not change
      */
     private static List<Work> tagWorks(String resourceType, PropertyChanges changes, Set<String> written, Side from,
-                                       Side to) {
+                                       Side to, boolean again) {
         List<Work> works = new ArrayList<>();
         String tags = CfnHandlerRequests.tagPointer(resourceType);
         String holder = tags == null ? null : tags.split("/")[1];
@@ -302,7 +320,7 @@ public final class CfnHandlerWork {
                 Map<String, String> before = tags(resourceType, changes.byName().get(holder), from);
                 Map<String, String> after = tags(resourceType, changes.byName().get(holder), to);
                 boolean takes = !after.keySet().containsAll(before.keySet());
-                if (!takes || !before.entrySet().containsAll(after.entrySet())) {
+                if (!takes || again && !after.isEmpty() || !before.entrySet().containsAll(after.entrySet())) {
                     works.add(Work.TAG);
                 }
                 if (takes) {
@@ -401,6 +419,14 @@ public final class CfnHandlerWork {
     /** Has the rollback of the update ask for the request {@code operation} with {@code body}. */
     void undoneBy(StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
         undoneByIn(null, resource, operation, body, ctx);
+    }
+
+    /** Has the rollback of the update ask for a delete, and nothing else, as the update made the resource. */
+    void undoneByDelete(StackResource resource) {
+        if (!restores) {
+            forget(resource);
+            resource.getAttributes().put(WORK_ATTR, Work.DELETE.name());
+        }
     }
 
     /** The same for a request made in {@code region}, or in the stack's when it is null. */
@@ -528,6 +554,28 @@ public final class CfnHandlerWork {
     }
 
     /**
+     * What is known of {@code physicalId}, which the provision in flight made: not what {@code resource} still says of
+     * the one before it.
+     */
+    Map<String, String> known(StackResource resource, String physicalId, ProvisionContext ctx) {
+        StackResource made = new StackResource();
+        made.setResourceType(resource.getResourceType());
+        made.setPhysicalId(physicalId);
+        made.setAttributes(new HashMap<>(resource.getAttributes()));
+        if (!physicalId.equals(ctx.priorPhysicalId())) {
+            made.getAttributes().entrySet().removeAll(before.entrySet());
+        }
+        CfnHandlerAccess.keep(made, told.deepCopy());
+        return made.getAttributes();
+    }
+
+    /** Why deleting {@code physicalId}, of which this is {@code known}, is not allowed, or empty when it is. */
+    Optional<String> removalRefusal(StackResource resource, String physicalId, Map<String, String> known,
+                                    String region) {
+        return handlers.refusal(resource.getResourceType(), Work.DELETE, physicalId, known, region);
+    }
+
+    /**
      * Requires what the update in flight needed of the resource.
      *
      * @return whether there is anything to undo: not where the update left the resource as it was
@@ -584,12 +632,40 @@ public final class CfnHandlerWork {
             return true;
         } catch (RuntimeException refused) {
             LOG.warnv("The failed update of {0} is not undone: {1}", resource.getLogicalId(), refused.getMessage());
-            resource.getAttributes().put(UNDO_OWED_ATTR, "true");
+            oweUndo(resource);
             return false;
         }
     }
 
-    /** Whether undoing the last update was refused ({@link #mayUndo}). */
+    /** Has the resource keep that its last update is not undone, so the next one writes every property. */
+    static void oweUndo(StackResource resource) {
+        resource.getAttributes().put(UNDO_OWED_ATTR, "true");
+    }
+
+    /**
+     * Requires what undoing the update before this one takes, and runs {@code undo}, which does so. Where it is refused
+     * or fails, the resource is left to the undo of that update, and not to that of this one, which wrote nothing.
+     */
+    void finishUndo(StackResource resource, String region, Runnable undo) {
+        Map<String, String> current = needed(resource.getAttributes());
+        replaceNeeded(resource, earlier);
+        if (!restores) {
+            requireUndo(resource, region);
+        }
+        undo.run();
+        replaceNeeded(resource, current);
+    }
+
+    /** As {@link #oweUndo}, where only writing the previous properties undoes the update, and nothing refused it yet. */
+    static void oweReplay(StackResource resource) {
+        resource.getAttributes().putIfAbsent(UNDO_OWED_ATTR, REPLAY);
+    }
+
+    static boolean owesReplay(StackResource resource) {
+        return REPLAY.equals(resource.getAttributes().get(UNDO_OWED_ATTR));
+    }
+
+    /** Whether the last update failed and is not undone, as where that was refused ({@link #mayUndo}). */
     static boolean owesUndo(StackResource resource) {
         return resource.getAttributes().containsKey(UNDO_OWED_ATTR);
     }
@@ -648,12 +724,17 @@ public final class CfnHandlerWork {
 
     /** What the failed update needed goes with the resource put back in its place, for an undo that is tried again. */
     static void carry(StackResource previous, StackResource attempted) {
-        forget(previous);
-        for (String attribute : NEEDED_ATTRS) {
-            String needed = attempted.getAttributes().get(attribute);
-            if (needed != null) {
-                previous.getAttributes().put(attribute, needed);
-            }
-        }
+        replaceNeeded(previous, needed(attempted.getAttributes()));
+    }
+
+    private static Map<String, String> needed(Map<String, String> attributes) {
+        Map<String, String> needed = new HashMap<>(attributes);
+        needed.keySet().retainAll(NEEDED_ATTRS);
+        return needed;
+    }
+
+    private static void replaceNeeded(StackResource resource, Map<String, String> needed) {
+        forget(resource);
+        resource.getAttributes().putAll(needed);
     }
 }

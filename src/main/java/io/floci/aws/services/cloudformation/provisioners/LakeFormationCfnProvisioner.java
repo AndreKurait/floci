@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lakeformation.LakeFormationService;
@@ -63,6 +64,20 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(SETTINGS, LOCATION, TAG, ASSOCIATION);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        String catalog = properties.text("CatalogId");
+        if (!TAG.equals(resourceType) || catalog == null && properties.has("CatalogId")) {
+            return Optional.empty();
+        }
+        return properties.identifying(id -> {
+            GetLFTagRequest request = new GetLFTagRequest();
+            request.setCatalogId(catalog);
+            request.setTagKey(id.getFirst());
+            return lakeFormation.getLFTag(region, request) != null;
+        });
     }
 
     @Override

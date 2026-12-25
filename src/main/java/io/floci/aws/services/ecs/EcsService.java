@@ -2222,6 +2222,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (!taskTags.isEmpty()) {
                 task.setTags(taskTags);
             }
+            // Before the task exists, as ECS refuses RunTask itself for a role it may not assume.
+            containerManager.requireAssumable(task, roleArn(EcsImagePullService.executionRoleArn(task, taskDef)));
+            containerManager.requireAssumable(task, roleArn(EcsContainerManager.taskRoleArn(task, taskDef)));
             // Before the task is visible: an awsvpc task that cannot get its ENI (an unknown
             // subnet, say) never existed, the way AWS rejects the request rather than placing it.
             containerManager.attachTaskNetwork(task, taskDef, region);

@@ -1,7 +1,25 @@
+ACMPCACertificateAuthority	both	acm-pca-authorities.csrPem	an authority has a key and certificates of its own
+ACMPCACertificateAuthorityActivation	both	acm-pca-authorities.certificatePem	an authority has a key and certificates of its own
+ACMPCACertificateAuthorityActivation	both	acm-pca-authorities.certificates	an authority has a key and certificates of its own
+ACMPCACertificateAuthorityActivation	both	acm-pca-authorities.csrPem	an authority has a key and certificates of its own
 Accelerator	ba	globalaccelerator-accelerators.IpSets[].IpAddresses[]	each accelerator gets IPv6 addresses of its own
 AgentCoreHarness	both	bedrock-agentcore-harnesses.versions	an update gives a harness its next version and keeps the former ones
+ApiGatewayV2Api	ba	apigatewayv2-apis.corsConfiguration	open: no AWS page says what dropping it does
+ApiGatewayV2Api	ba	apigatewayv2-apis.description	open: no AWS page says what dropping it does
+ApiGatewayV2Api	ba	apigatewayv2-apis.disableExecuteApiEndpoint	open: no AWS page says what dropping it does
+ApiGatewayV2Route	ab	apigatewayv2-routes.operationName	open: no AWS page says what dropping it does
+ApiGatewayV2Stage	ba	apigatewayv2-stages.accessLogSettings	open: no AWS page says what dropping it does
+ApiGatewayV2Stage	ba	apigatewayv2-stages.defaultRouteSettings	open: no AWS page says what dropping it does
+ApiGatewayV2Stage	ba	apigatewayv2-stages.description	open: no AWS page says what dropping it does
+ApiGatewayV2Stage	ba	apigatewayv2-stages.stageVariables	open: no AWS page says what dropping it does
 ApiKey	ba	apigateway-apikeys.stageKeys	open: no AWS page says what dropping it does
 AthenaWorkGroup	ba	workgroups.Configuration.ManagedQueryResultsConfiguration	the handler AWS publishes leaves it when the template drops it
+BatchComputeEnvironment	ba	batch-compute-environments.state	open: no AWS page says what dropping it does
+BatchComputeEnvironment	ba	batch-compute-environments.unmanagedvCpus	open: no AWS page says what dropping it does
+BatchJobDefinition	both	batch-job-definitions	the previous version stays
+BatchJobQueue	ba	batch-job-queues.state	open: no AWS page says what dropping it does
+BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	an update makes a new version
+BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.versions	an update makes a new version
 Broker	ba	amazonmq-brokers.configuration	open: no AWS page says what dropping it does
 Bucket	ba	s3-buckets.abacStatus	the default is written instead of none
 Bucket	ba	s3-buckets.accelerateStatus	acceleration can be suspended, not removed
@@ -11,12 +29,23 @@ Bucket	ba	s3-buckets.inventoryConfigurations	an empty map is no configuration
 Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
 Bucket	ba	s3-buckets.versioning	versioning that was on can be suspended, not removed
 CidrCollection	both	route53-cidr-collections.version	each change of a collection gives it its next version
+CloudFrontDistributionTenant	ab	cloudfront-connection-groups	the account's default connection group, made for its first tenant
 Cluster	ba	cwlogs-groups	the log group of Container Insights stays when it is turned off
+CodeBuildProject	ba	codebuild-projects.<R>.concurrentBuildLimit	open: no AWS page says what dropping it does
+CodeBuildProject	ba	codebuild-projects.<R>.description	open: no AWS page says what dropping it does
+CodeBuildProject	ba	codebuild-projects.<R>.encryptionKey	open: no AWS page says what dropping it does
+CodeBuildProject	ba	codebuild-projects.<R>.logsConfig	open: no AWS page says what dropping it does
+CodeBuildProject	ba	codebuild-projects.<R>.queuedTimeoutInMinutes	open: no AWS page says what dropping it does
+CodeBuildProject	ba	codebuild-projects.<R>.timeoutInMinutes	open: no AWS page says what dropping it does
+CodePipelinePipeline	ba	codepipeline-pipelines.transitions	a transition that is enabled again keeps when and by whom it was changed
+CodePipelinePipeline	both	codepipeline-pipelines.declaration	an update makes a new version
+CodePipelinePipeline	both	codepipeline-pipelines.version	an update makes a new version
 DataSyncLocationHDFS	ba	datasync-locations.configuration.KerberosPrincipal	open: no AWS page says what dropping it does
 DataSyncLocationSMB	ba	datasync-locations.configuration.KerberosPrincipal	open: no AWS page says what dropping it does
 Database	ba	rds-instances.autoMinorVersionUpgrade	AWS keeps it when an update drops it
 Database	ba	rds-instances.backupRetentionPeriod	AWS keeps it when an update drops it
 Database	ba	rds-instances.copyTagsToSnapshot	AWS keeps it when an update drops it
+Database	ba	rds-instances.iamDatabaseAuthenticationEnabled	AWS keeps it when an update drops it
 Database	ba	rds-instances.maxAllocatedStorage	a dropped limit is set to the storage there is, which turns autoscaling off
 Database	ba	rds-instances.monitoringInterval	AWS keeps it when an update drops it
 Database	ba	rds-instances.monitoringRoleArn	AWS keeps it when an update drops it
@@ -24,23 +53,30 @@ Database	ba	rds-instances.multiAz	AWS keeps it when an update drops it
 Database	ba	rds-instances.parameterGroupName	AWS keeps it when an update drops it
 Database	ba	rds-instances.preferredBackupWindow	AWS keeps it when an update drops it
 Database	ba	rds-instances.promotionTier	AWS keeps it when an update drops it
+Database	ba	rds-instances.publiclyAccessible	AWS keeps it when an update drops it
 Cluster	ba	ecs-clusters.configuration	open: no AWS page says what dropping it does
 Cluster	ba	ecs-clusters.configuration.executeCommandConfiguration.logging	open: no AWS page says what dropping it does
 DatabaseClusterSnapshot	both	rds-cluster-snapshots.port	a mocked cluster listens on a port of its own
-DatabaseClusterSnapshot	both	rds-clusters.endpoint.port	a mocked cluster listens on a port of its own
-DatabaseClusterSnapshot	both	rds-clusters.readerEndpoint.port	a mocked cluster listens on a port of its own
 DatabaseSnapshot	both	rds-snapshots.port	a mocked instance listens on a port of its own
 DsqlCluster	ba	dsql-clusters.deletionProtectionEnabled	open: no AWS page says what dropping it does
 DsqlCluster	ba	dsql-clusters.kmsEncryptionKey	open: no AWS page says what dropping it does
+ECSCapacityProvider	both	ecs-capacity-providers.updateStatus	the status names the last change
+EMRServerlessApplication	ba	emr-serverless-applications.autoStopConfiguration	open: no AWS page says what dropping it does
+EMRServerlessApplication	ba	emr-serverless-applications.maximumCapacity	open: no AWS page says what dropping it does
 Ec2CapacityReservation	both	ec2-capacity-reservations.creationParameters	the create request, which a repeated ClientToken is compared with
 Ec2CapacityReservation	both	ec2-capacity-reservations.requestParameters	the create request, which a repeated ClientToken is compared with
 EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mode off does to the node role's entry
 EksClusterOneWay	ab	eks-clusters.k3sVersion	an update changes the version a cluster reports, not the one its node runs
+ElastiCacheCacheCluster	both	elasticache-redis-clusters	gap: a cache cluster is not changed in place, which the documentation says
+ElastiCacheReplicationGroup	both	elasticache-groups.description	gap: not taken by ModifyReplicationGroup, which the documentation says
+ElastiCacheUser	ab	elasticache-users	the account's default user, made by the first use of the service
 EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.functionResponseTypes	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.parallelizationFactor	the default is written instead of none
 EventSource	ba	lambda-esm.reportBatchItemFailures	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.tumblingWindowInSeconds	the default is written instead of none
+EventsV2EventBus	both	eventbridgev2-buses.createRequest	the create request, which a repeated ClientToken is compared with
+EventsV2Subscriber	both	eventbridgev2-subscribers.createRequest	the create request, which a repeated ClientToken is compared with
 FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
 Firehose	ba	streams.Destinations	open: UpdateDestination keeps what a call leaves out, but no AWS page says what a stack update sends
 FisExperimentTemplate	both	fis-idempotency	the request a client token was used with, and its answer
@@ -59,6 +95,8 @@ Group	ba	autoscaling-groups.instanceMaintenancePolicy	open: no AWS page says wha
 GroupScheduledAction	ba	autoscaling-scheduled-actions.desiredCapacity	open: no AWS page says what dropping it does
 GroupScheduledAction	ba	autoscaling-scheduled-actions.endTime	open: no AWS page says what dropping it does
 GroupScheduledAction	ba	autoscaling-scheduled-actions.maxSize	open: no AWS page says what dropping it does
+GuardDutyDetector	ba	guardduty-detectors.features	open: no AWS page says what dropping it does
+GuardDutyDetector	ba	guardduty-detectors.findingPublishingFrequency	open: no AWS page says what dropping it does
 GuardDutyFilter	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
 GuardDutyIPSet	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
 GuardDutyThreatEntitySet	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
@@ -67,8 +105,17 @@ GuardDutyTrustedEntitySet	both	guardduty-filters-and-lists.version	Floci counts 
 Hook	ba	autoscaling-lifecycle-hooks.notificationMetadata	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.notificationTargetArn	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping it does
+IAMServerCertificate	both	iam-server-certificates.formerArns	Floci keeps the ARNs that a certificate had
 InstanceConnectEndpoint	both	ec2-instance-connect-endpoints.creationTags[]	what the endpoint was created with
+IoTAuthorizer	ba	iot-authorizers.enableCachingForHttp	open: no AWS page says what dropping it does
+IoTPolicy	both	iot-policies.versions	the previous version stays
 IotThingGroup	both	iot-thing-groups.version	every update gives a group its next version
+LambdaMicrovmImage	both	lambda-microvm-images.latestActiveImageVersion	an update makes a new version
+LambdaMicrovmImage	both	lambda-microvm-images.state	an update makes a new version
+LambdaMicrovmImage	both	lambda-microvm-images.versions	an update makes a new version
+LambdaNetworkConnector	both	lambda-network-connectors.latestVersion	an update makes a new version
+LambdaNetworkConnector	both	lambda-network-connectors.stateReason	an update makes a new version
+LambdaNetworkConnector	both	lambda-network-connectors.versions	an update makes a new version
 LaunchTemplate	both	ec2-launch-templates.versions	an update makes a new version
 LaunchTemplate	both	ec2-launch-templates.versionDescriptions	an update makes a new version
 LightsailInstance	both	lightsail-resources.publicIpAddress	Floci derives the address from the name
@@ -79,12 +126,21 @@ LightsailStaticIp	both	lightsail-resources.ipAddress	Floci derives the address f
 LightsailStaticIp	both	lightsail-resources.publicIpAddress	Floci derives the address from the name
 LoadBalancer	ba	elbv2-load-balancers.<R>.attributes	open: no AWS page says what dropping it does
 LogsDestination	both	kinesis-streams	each write of a destination sends its stream a control message
+MWAAEnvironment	ba	mwaa-environments.AirflowConfigurationOptions	open: no AWS page says what dropping it does
+MWAAEnvironment	ba	mwaa-environments.EnvironmentClass	open: no AWS page says what dropping it does
+MWAAEnvironment	ba	mwaa-environments.MaxWorkers	open: no AWS page says what dropping it does
 ManagedPolicy	both	iam-policies.versions	an update makes a new version
+MemoryDBCluster	ba	memorydb-clusters.description	open: no AWS page says what dropping it does
+MemoryDBCluster	ba	memorydb-clusters.maintenanceWindow	open: no AWS page says what dropping it does
+MemoryDBCluster	ba	memorydb-clusters.snapshotRetentionLimit	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.currentBrokerSoftwareInfo.configurationArn	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.openMonitoring	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.rebalancing	open: no AWS page says what dropping it does
 MskClusterPolicy	both	msk-cluster-policies.currentVersion	every put gives the policy another version
 MskConfiguration	both	msk-configurations.description	an update describes the new revision, not the configuration
+OpenSearchServiceDomain	ba	opensearch-domains.AccessPolicies	open: no AWS page says what dropping it does
+OpenSearchServiceDomain	ba	opensearch-domains.AdvancedOptions	open: no AWS page says what dropping it does
+OrganizationsPolicy	ba	organizations-policies.description	open: no AWS page says what dropping it does
 PaymentAlias	both	payment-cryptography-keys.keyCheckValue	the check value of key material made at random
 PaymentKey	both	payment-cryptography-keys.keyCheckValue	the check value of key material made at random
 Pipe	ba	pipes	open: no AWS page says what dropping it does
@@ -93,6 +149,13 @@ PrefixListSize	both	ec2-managed-prefix-lists.state	the state names the last chan
 Queue	ba	sqs-queues.attributes	the queue has the default without storing it
 QueueFifo	ba	sqs-queues.attributes.DeduplicationScope	AWS keeps it when an update drops it
 QueueFifo	ba	sqs-queues.attributes.FifoThroughputLimit	AWS keeps it when an update drops it
+RDSDBCluster	ba	rds-clusters.iamDatabaseAuthenticationEnabled	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+RDSDBCluster	ba	rds-clusters.preferredBackupWindow	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+RDSDBCluster	ba	rds-clusters.preferredMaintenanceWindow	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+RDSEventSubscription	ba	rds-event-subscriptions.eventCategoriesList	open: no AWS page says what dropping it does
+RDSEventSubscription	ba	rds-event-subscriptions.sourceType	open: no AWS page says what dropping it does
+RDSIntegration	ba	rds-integrations.Description	open: no AWS page says what dropping it does
+RedshiftClusterParameterGroup	ba	redshift-events	the event of the change
 ResolverConfig	both	route53resolver-resolver-configs	the VPC whose rules are on again stays a configured one
 ResourceShare	both	ram-resource-share-invitations	the invitation of a principal taken off the share stays, as after DisassociateResourceShare
 RestApi	ba	apigateway-apis.apiKeySource	open: no AWS page says what dropping it does
@@ -101,12 +164,39 @@ RestApi	ba	apigateway-apis.disableExecuteApiEndpoint	open: no AWS page says what
 RestApi	ba	apigateway-apis.endpointAccessMode	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.securityPolicy	open: no AWS page says what dropping it does
 Role	ba	iam-roles.description	UpdateRole can empty a description, not remove it
+RolesAnywhereCRL	ba	rolesanywhere-crls.enabled	open: no AWS page says what dropping it does
+RolesAnywhereProfile	ba	rolesanywhere-profiles.durationSeconds	open: no AWS page says what dropping it does
+RolesAnywhereProfile	ba	rolesanywhere-profiles.enabled	open: no AWS page says what dropping it does
+RolesAnywhereTrustAnchor	ba	rolesanywhere-trust-anchors.enabled	open: no AWS page says what dropping it does
+Route53HealthCheck	both	route53-health-checks.healthCheckVersion	an update makes a new version
+Route53HealthCheck	both	route53-health-checks.requestSettings	the create request, which a repeated CallerReference is compared with
+SESConfigurationSet	ba	ses-config-sets.SendingEnabled	null for the default, true
+SESConfigurationSet	both	ses-config-sets.ReputationMetricsEnabled	null for the default, true
+SESContactList	both	ses-contact-lists.UnsubscribeLinkKey	a list has a random key of its own
+SSMAssociation	both	ssm-associations.AssociationVersion	an update makes a new version
+SSMDocument	both	ssm-documents.DefaultVersion	an update makes a new version
+SSMDocument	both	ssm-documents.DocumentVersion	an update makes a new version
+SSMDocument	both	ssm-documents.Versions	an update makes a new version
+SSOApplication	both	ssoadmin-application-update-overrides	what an update changed is kept apart from what the application was created with
+SSOApplication	both	ssoadmin-applications.description	what an update changed is kept apart from what the application was created with
+SSOApplication	both	ssoadmin-applications.status	what an update changed is kept apart from what the application was created with
+SSOInstance	both	ssoadmin-instance-update-states	what an update changed is kept apart from what the instance was created with
+SSOInstance	both	ssoadmin-instances.name	what an update changed is kept apart from what the instance was created with
 SageMakerCodeRepository	ba	sagemaker-code-repositories.gitConfig.SecretArn	UpdateCodeRepository gives a repository another secret, but can't take it away
 SageMakerNotebookLifecycleConfig	ba	sagemaker-notebook-lifecycle-configs.onStart[].Content	UpdateNotebookInstanceLifecycleConfig leaves a script it is not given
 Secret	both	secretsmanager-secrets.versions	the previous version stays
+SecretsManagerSecretTargetAttachment	both	secretsmanager-secrets.versions	the previous version stays
 SecurityGroup	ba	ec2-security-group	AWS gives a group no default egress rule after its rules are removed
+SecurityHubConfigurationPolicy	ab	securityhub-state	the settings of the account, made by the first use of the service
+SecurityHubConfigurationPolicy	ba	securityhub-state.policies	open: no AWS page says what dropping it does
+SecurityHubConfigurationPolicy	both	organizations-	an account with an organization of its own
+SecurityHubHub	ab	securityhub-state	the settings of the account, made by the first use of the service
+SecurityHubHub	ba	securityhub-state.autoEnableControls	open: no AWS page says what dropping it does
+SecurityHubHub	ba	securityhub-state.controlFindingGenerator	open: no AWS page says what dropping it does
+SecurityHubStandard	ab	securityhub-state	the settings of the account, made by the first use of the service
 Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list
 Service	ba	ecs-services.unparsed	open: no AWS page says what dropping Monitoring, GatewayConnectors or VpcLatticeConfigurations does, and AWS removes volume configurations only through an empty list
+ServiceDiscoveryPublicDnsNamespace	ba	cloudmap-namespaces.soaTtl	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterEnabled	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterSize	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterStatus	the status follows the cache cluster, which stays
@@ -125,7 +215,9 @@ Table	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of
 TargetGroup	ba	elbv2-target-groups.<R>.attributes	open: no AWS page says what dropping it does
 Trail	ba	cloudtrail-trails.trail.IncludeGlobalServiceEvents	open: no AWS page says what dropping it does
 Trail	ba	cloudtrail-trails.trail.SnsTopicARN	open: no AWS page says what dropping it does
+TransferServer	ba	transfer-servers.settings	open: no AWS page says what dropping it does
 UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent
+VerifiedPermissionsPolicyStore	ba	verifiedpermissions-policy-stores.description	taken away by an empty one
 Volume	both	ec2-volume-modifications	EC2 keeps the last modification of a volume
 Volume	both	ec2-volumes.requestParameters[]	what the volume was created with
 VpcOrigin	ab	ec2-security-group	CloudFront's own group stays in the VPC the first of its VPC origins made it in

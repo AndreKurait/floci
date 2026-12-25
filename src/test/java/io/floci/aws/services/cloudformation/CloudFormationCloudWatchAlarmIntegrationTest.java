@@ -394,7 +394,7 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
             putAlarm(cloudWatch, taken, 50.0);
             try {
                 stacks.add(stackName);
-                CfnStackWaits.createStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(taken, 20, "", ""),
+                CfnStackWaits.createStackUnvalidated(cfn, stackName, ROLLBACK_TEMPLATE.formatted(taken, 20, "", ""),
                         "ROLLBACK_COMPLETE");
 
                 // Catches: a stack create that takes over an alarm that existed before it and removes it when the

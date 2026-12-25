@@ -20,8 +20,8 @@ import java.util.Set;
  * property and names the policy after the stack and logical id.
  *
  * <p>PutScalingPolicy is an upsert keyed by group and name, so an update reuses the name recorded
- * at create time and rewrites the policy in place. AutoScalingGroupName is createOnly: moving the
- * policy to another group is refused as a replacement rather than left behind on the old group.
+ * at create time and rewrites the policy in place. AutoScalingGroupName is createOnly: another group
+ * gets a new policy, and the one on the old group is deleted once the stack update is done.
  * StepAdjustments, MinAdjustmentMagnitude, MetricAggregationType, PredictiveScalingConfiguration
  * and the whole of TargetTrackingConfiguration are stored on the policy and described as given;
  * Floci runs no scaling, so none of them acts on the group. A property left out of the template
@@ -52,21 +52,26 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ScalingPolicy policy = CfnRollback.firstWrite(r, ctx, () -> put(r, props, ctx));
+        r.setPhysicalId(policy.getPolicyArn());
+        r.getAttributes().put("Arn", policy.getPolicyArn());
+        // Not a Fn::GetAtt attribute of the type. It is the record of which group owns this policy,
+        // which the next update needs to tell a rewrite from a move.
+        r.getAttributes().put("AutoScalingGroupName", ctx.resolveOptional(props, "AutoScalingGroupName"));
+    }
+
+    private ScalingPolicy put(StackResource r, JsonNode props, ProvisionContext ctx) {
         String asgName = ctx.resolveOptional(props, "AutoScalingGroupName");
-        String policyName = priorAttribute(r, ctx, "PolicyName");
-        if (policyName != null) {
-            // Identity comes from the group recorded at create time, not from finding the name on
-            // the group the template now asks for. A same-named policy already on the destination
-            // group is somebody else's: reading it as this resource would overwrite it and orphan
-            // the original. A resource provisioned before this attribute existed has no prior group
-            // and keeps the old behaviour of trusting the template.
-            String priorAsgName = priorAttribute(r, ctx, "AutoScalingGroupName");
-            if (priorAsgName != null && !priorAsgName.equals(asgName)) {
-                throw new AwsException("ValidationError",
-                        "Updating AutoScalingGroupName requires resource replacement, which is not supported.", 400);
-            }
-        } else {
+        // Identity comes from the group recorded at create time, not from finding the name on the group
+        // the template now asks for. A resource provisioned before this attribute existed has no prior
+        // group and is compared by the template.
+        String priorAsgName = priorAttribute(r, ctx, "AutoScalingGroupName");
+        boolean replaces = ctx.isUpdate() && (ctx.changes(TYPE, props).requiresReplacement()
+                || priorAsgName != null && !priorAsgName.equals(asgName));
+        String policyName = replaces ? null : priorAttribute(r, ctx, "PolicyName");
+        if (policyName == null) {
             policyName = ctx.generatePhysicalName(r.getLogicalId(), POLICY_NAME_MAX, false);
+            ctx.requireCreate(r, props);
         }
 
         if (asgName != null) {
@@ -87,13 +92,8 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
                 nullableInt(ctx.resolveOptional(props, "EstimatedInstanceWarmup")),
                 targetTracking(props, ctx),
                 options(props, ctx));
-
-        r.setPhysicalId(policy.getPolicyArn());
-        r.getAttributes().put("Arn", policy.getPolicyArn());
         r.getAttributes().put("PolicyName", policyName);
-        // Not a Fn::GetAtt attribute of the type. It is the record of which group owns this policy,
-        // which the next update needs to tell a rewrite from a move.
-        r.getAttributes().put("AutoScalingGroupName", asgName);
+        return policy;
     }
 
     /**

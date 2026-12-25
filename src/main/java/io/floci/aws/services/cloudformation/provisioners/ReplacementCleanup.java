@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
@@ -68,6 +70,10 @@ public final class ReplacementCleanup {
             EmrCfnProvisioner.CLUSTER_APPLIED_ATTR,
             EmrCfnProvisioner.CLUSTER_SHAPE_ATTR,
             IamAccessKeyCfnProvisioner.SERIAL_ATTR,
+            IamRoleCfnProvisioner.INLINE_NAMES_ATTR,
+            IamRoleCfnProvisioner.MANAGED_ARNS_ATTR,
+            IamUserCfnProvisioner.GROUPS_ATTR,
+            IamUserCfnProvisioner.USER_ID_ATTR,
             KmsReplicaKeyCfnProvisioner.PENDING_WINDOW_ATTR,
             LambdaVersionAliasCfnProvisioner.FOUND_ATTR,
             RedshiftServerlessCfnProvisioner.FINAL_SNAPSHOT_ATTR,
@@ -78,6 +84,34 @@ public final class ReplacementCleanup {
     @FunctionalInterface
     interface Deleter {
         void delete(String resourceType, String physicalId, String region);
+
+        /** As above, with the attributes the entity had in the stack, for a type that needs them to find it. */
+        default void delete(StackResource entity, String region) {
+            delete(entity.getResourceType(), entity.getPhysicalId(), region);
+        }
+
+        /** A provisioner's delete of a resource with its attributes, for a type whose physical ID alone does not do. */
+        static Deleter ofResource(BiConsumer<StackResource, String> delete) {
+            return new Deleter() {
+                @Override
+                public void delete(String resourceType, String physicalId, String region) {
+                    delete(entity(resourceType, physicalId, Map.of()), region);
+                }
+
+                @Override
+                public void delete(StackResource entity, String region) {
+                    delete.accept(entity, region);
+                }
+            };
+        }
+    }
+
+    private static StackResource entity(String resourceType, String physicalId, Map<String, String> attributes) {
+        StackResource entity = new StackResource();
+        entity.setResourceType(resourceType);
+        entity.setPhysicalId(physicalId);
+        entity.getAttributes().putAll(attributes);
+        return entity;
     }
 
     /** Why the stack operation being run may not delete an entity, whose attributes are given as far as known. */
@@ -151,6 +185,29 @@ public final class ReplacementCleanup {
             cleanup.remove("replacementPreexisting");
         }
         write(r, cleanup);
+    }
+
+    /**
+     * Has {@code create} make the entity that replaces the one {@code r} names, on a resource that knows nothing of
+     * the old one, and gives {@code r} what it published. A create that fails leaves {@code r} as it was; what it made
+     * and could not take away again is owed a delete.
+     */
+    static void replace(StackResource r, ProvisionContext ctx, Consumer<StackResource> create) {
+        StackResource replacement = new StackResource();
+        replacement.setLogicalId(r.getLogicalId());
+        replacement.setResourceType(r.getResourceType());
+        try {
+            create.accept(replacement);
+        } catch (RuntimeException e) {
+            if ("true".equals(replacement.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
+                recordOrphan(r, replacement.getPhysicalId(), r.getResourceType(), ctx.region(),
+                        replacement.getAttributes());
+            }
+            throw e;
+        }
+        r.setPhysicalId(replacement.getPhysicalId());
+        r.getAttributes().keySet().removeIf(ReplacementCleanup::restoredOnRevert);
+        r.getAttributes().putAll(replacement.getAttributes());
     }
 
     /**
@@ -269,7 +326,7 @@ public final class ReplacementCleanup {
                                              String resourceType, String replacement,
                                              Map<String, String> attributes) {
         try {
-            deleter.delete(resourceType, replacement, region(cleanup));
+            deleter.delete(entity(resourceType, replacement, attributes), region(cleanup));
         } catch (RuntimeException deleteFailure) {
             addDisplaced(cleanup, replacement, resourceType, region(cleanup), false, attributes);
             cleanup.put("undeletedReplacement", replacement);
@@ -285,7 +342,7 @@ public final class ReplacementCleanup {
     /**
      * Ends the retry a failed rollback left for the replacement it could not delete. Only
      * ContinueUpdateRollback retries that delete, and a new update reaches the resource only once
-     * one skipped it, so a provisioner calls this as an update starts: otherwise rolling back an
+     * one skipped it, so the dispatcher calls this as an update starts: otherwise rolling back an
      * attempt that failed before {@link #record} would retry the earlier delete instead of undoing
      * the attempt. The replacement stays listed, so the next committed update or the stack delete
      * still removes it.
@@ -295,6 +352,12 @@ public final class ReplacementCleanup {
         if (cleanup != null && cleanup.remove("undeletedReplacement") != null) {
             write(r, cleanup);
         }
+    }
+
+    /** Whether {@link #rollback} deletes a replacement that an undo before it could not. */
+    static boolean retriesDelete(StackResource r) {
+        ObjectNode cleanup = read(r);
+        return cleanup != null && cleanup.hasNonNull("undeletedReplacement");
     }
 
     /** Current rollback work, distinct from deletes a skipped earlier attempt still owes. */
@@ -353,6 +416,19 @@ public final class ReplacementCleanup {
             }
         }
         return owed;
+    }
+
+    /** What is known of an entity still owed a delete, as far as the request deleting it is decided by that. */
+    static Map<String, String> owedAttributes(StackResource r, String physicalId) {
+        ObjectNode cleanup = read(r);
+        if (cleanup != null) {
+            for (JsonNode entry : cleanup.path("displaced")) {
+                if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                    return attributes(entry.path("attributes"));
+                }
+            }
+        }
+        return Map.of();
     }
 
     /**
@@ -510,8 +586,8 @@ public final class ReplacementCleanup {
             int entryAttempts = JsonNodes.asInt(entry.path("cleanupAttempts"), 0);
             if (entryAttempts < MAX_ATTEMPTS) {
                 try {
-                    deleter.delete(JsonNodes.asText(entry.path("resourceType"), r.getResourceType()), physicalId,
-                            JsonNodes.asText(entry.path("region"), null));
+                    deleter.delete(entity(JsonNodes.asText(entry.path("resourceType"), r.getResourceType()), physicalId,
+                            attributes(entry.path("attributes"))), JsonNodes.asText(entry.path("region"), null));
                     continue;
                 } catch (RuntimeException deleteFailure) {
                     adoptNotesMadeDuringDelete(r, entry);
@@ -565,17 +641,34 @@ public final class ReplacementCleanup {
      * again. Never retainable: a failed update created it.
      */
     public static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
+        recordOrphan(r, physicalId, resourceType, region, Map.of());
+    }
+
+    /** @param attributes of the entity, as far as the request deleting it is decided by them */
+    static void recordOrphan(StackResource r, String physicalId, String resourceType, String region,
+                             Map<String, String> attributes) {
         ObjectNode cleanup = readOrEmpty(r);
         if (region != null) {
             cleanup.put("region", region);
         }
-        addDisplaced(cleanup, physicalId, resourceType, region, false, Map.of());
+        addDisplaced(cleanup, physicalId, resourceType, region, false, attributes);
+        write(r, cleanup);
+    }
+
+    /**
+     * Has {@link #rollback} delete the orphan {@code physicalId} when the rollback that fails over it is continued. It
+     * replaces the resource and has another physical ID.
+     */
+    static void retryOrphan(StackResource r, String physicalId) {
+        ObjectNode cleanup = readOrEmpty(r);
+        cleanup.put("undeletedReplacement", physicalId);
         write(r, cleanup);
     }
 
     /**
      * Carries the entities {@code from} owes a delete onto {@code into}, keeping their attempt
-     * counts and regions and skipping ids {@code into} already lists or owns. The engine calls this
+     * counts and regions and skipping ids {@code into} already lists or owns, and the one of them that a
+     * continued rollback deletes. The engine calls this
      * through {@code mergeFailedUpdateResourceTracking} when it restores the previous resource
      * after a failed update, so an orphan the attempt recorded is not lost with the attempt.
      */
@@ -604,6 +697,10 @@ public final class ReplacementCleanup {
             if (!present) {
                 displaced.add(entry.deepCopy());
             }
+        }
+        String undeleted = JsonNodes.asText(source.path("undeletedReplacement"), null);
+        if (undeleted != null && !undeleted.equals(into.getPhysicalId())) {
+            target.put("undeletedReplacement", undeleted);
         }
         write(into, target);
     }

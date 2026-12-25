@@ -126,7 +126,20 @@ class DynamoDbCfnProvisionerTest {
         assertEquals(Map.of(), preview("PAY_PER_REQUEST", "PROVISIONED"));
     }
 
+    /** By the conditional create-only properties of the type's registry schema, which has no AttributeDefinitions. */
+    @Test
+    void aChangeOfAGlobalTablesKeysIsPreviewedAsAReplacement() throws Exception {
+        String type = "AWS::DynamoDB::GlobalTable";
+        assertEquals(Map.of("KeySchema", CfnReplacement.ALWAYS), preview(type, "'pk','KeyType'", "'by','KeyType'"));
+        assertEquals(Map.of("LocalSecondaryIndexes", CfnReplacement.ALWAYS), preview(type, "'ALL'", "'KEYS_ONLY'"));
+        assertEquals(Map.of(), preview(type, "'by','AttributeType':'S'", "'by','AttributeType':'N'"));
+    }
+
     private Map<String, CfnReplacement> preview(String before, String after) throws Exception {
+        return preview("AWS::DynamoDB::Table", before, after);
+    }
+
+    private Map<String, CfnReplacement> preview(String type, String before, String after) throws Exception {
         String table = """
                 {'BillingMode':'PAY_PER_REQUEST','AttributeDefinitions':[{'AttributeName':'pk','AttributeType':'S'},\
                 {'AttributeName':'sk','AttributeType':'S'},{'AttributeName':'by','AttributeType':'S'},\
@@ -135,7 +148,7 @@ class DynamoDbCfnProvisionerTest {
                  'LocalSecondaryIndexes':[{'IndexName':'sorted','KeySchema':[{'AttributeName':'pk'},{'AttributeName':'by'}],
                    'Projection':{'ProjectionType':'ALL'}}]}""";
         assertTrue(table.contains(before), before);
-        return provisioner.conditionalReplacements("AWS::DynamoDB::Table", props(table.replace('\'', '"')),
+        return provisioner.conditionalReplacements(type, props(table.replace('\'', '"')),
                 props(table.replace(before, after).replace('\'', '"')));
     }
 

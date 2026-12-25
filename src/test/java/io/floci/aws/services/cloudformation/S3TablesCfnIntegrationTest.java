@@ -132,6 +132,31 @@ class S3TablesCfnIntegrationTest {
     }
 
     @Test
+    void anotherNameReplacesTheBucketWithItsNamespacesAndAFailedUpdateKeepsThem() {
+        String name = "s3tables-cfn-repl-" + System.nanoTime();
+        try {
+            CfnRequests.deploy("CreateStack", name, TEMPLATE.formatted(name, AES, "v1", ""),
+                    CFN_AUTH, "CREATE_COMPLETE");
+            String old = CfnRequests.output(CfnRequests.describe(name, CFN_AUTH), "BucketArn");
+
+            CfnRequests.deploy("UpdateStack", name, TEMPLATE.formatted(name + "-b", AES, "v2", ""),
+                    CFN_AUTH, "UPDATE_COMPLETE");
+            String arn = CfnRequests.output(CfnRequests.describe(name, CFN_AUTH), "BucketArn");
+            assertEquals(old + "-b", arn);
+            get("/buckets/", old, "").statusCode(404);
+            namespaces(arn);
+
+            CfnRequests.deploy("UpdateStack", name, TEMPLATE.formatted(name + "-c", AES, "v3", FAILING_NAMESPACE),
+                    CFN_AUTH, "UPDATE_ROLLBACK_COMPLETE");
+            get("/buckets/", old + "-c", "").statusCode(404);
+            namespaces(arn);
+            get("/tag/", arn, "").statusCode(200).body("tags.stack", equalTo("v2"));
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    @Test
     void anInvalidEncryptionConfigurationCreatesNoBucket() {
         String name = "s3tables-cfn-bad-" + System.nanoTime();
         try {

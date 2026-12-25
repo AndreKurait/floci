@@ -308,6 +308,26 @@ class ReplacementCleanupTest {
         assertFalse(ReplacementCleanup.hasReplacement(previous));
     }
 
+    /** The failed update never got as far as recording what it replaced, so nothing else names the replacement. */
+    @Test
+    void mergingHasTheContinuedRollbackDeleteTheReplacementOfTheFailedUpdate() {
+        StackResource attempted = resource("subnet-2");
+        ReplacementCleanup.recordOrphan(attempted, "subnet-2", "AWS::EC2::Subnet", "us-east-1",
+                Map.of("VpcId", "vpc-new"));
+        ReplacementCleanup.retryOrphan(attempted, "subnet-2");
+        StackResource previous = resource("subnet-1");
+
+        ReplacementCleanup.mergeDisplaced(previous, attempted);
+
+        assertEquals("subnet-2", ReplacementCleanup.rollbackDeletes(previous));
+        assertEquals(Map.of("VpcId", "vpc-new"), ReplacementCleanup.owedAttributes(previous, "subnet-2"));
+        List<String> deleted = new ArrayList<>();
+        assertTrue(ReplacementCleanup.rollback(previous, (type, id, region) -> deleted.add(id)));
+        assertEquals(List.of("subnet-2"), deleted);
+        assertEquals("subnet-1", previous.getPhysicalId());
+        assertFalse(ReplacementCleanup.retriesDelete(previous));
+    }
+
     @Test
     void committedUpdateStillStopsAfterThreeFailuresAndAbandonsTheExhaustedEntity() {
         StackResource r = resource("subnet-prior");

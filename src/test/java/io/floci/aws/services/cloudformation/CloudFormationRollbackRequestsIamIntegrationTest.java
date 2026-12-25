@@ -8,10 +8,13 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -19,6 +22,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -234,17 +238,163 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The replacement is there when a setting of it is refused, and is deleted by the next update where it stays. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            s3:DeleteBucket | AWS::S3::Bucket | "BucketName": "%s" | "VersioningConfiguration": {"Status": "Enabled"} | "LoggingConfiguration": {"DestinationBucketName": "no-such-bucket-here"}
+            logs:DeleteLogGroup | AWS::Logs::LogGroup | "LogGroupName": "%s" | "RetentionInDays": 7 | "LogGroupClass": "INFREQUENT_ACCESS", "FieldIndexPolicies": [{"Fields": ["a"]}]
+            ec2:DeleteSecurityGroup | AWS::EC2::SecurityGroup | "GroupDescription": "%s" | "Tags": [{"Key": "team", "Value": "red"}] | "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "SourceSecurityGroupId": "sg-0123456789abcdef0"}]
+            """)
+    void aReplacementThatFailedIsDeletedOnlyByWhoMay(String delete, String type, String name, String setting,
+                                                     String refused) {
+        String before = name.formatted(stack + "-a");
+        String half = resource(type, name.formatted(stack + "-b") + ", " + setting + ", " + refused);
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", root, half, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), not(containsString("DELETE_FAILED")));
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", delete, "*")), half, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("DELETE_FAILED"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + delete));
+        // What failed the update comes first, the delete it led to after it.
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), not(containsString(delete)));
+        assertThat(stackEvents(), not(containsString("DELETE_COMPLETE")));
+
+        deploy("UpdateStack", root, resource(type, before + ", " + setting), "UPDATE_COMPLETE");
+        assertThat(stackEvents(), containsString("DELETE_COMPLETE"));
+        deleteStack(root);
+    }
+
+    /** With rollback disabled the half that is there stays too where it may not be undone, until an operation may. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUpdateThatFailedHalfWayAndWasNotUndoneIsWrittenWholeByTheNext(boolean rollback) {
+        String type = "AWS::S3Tables::TableBucket";
+        String take = "s3tables:DeleteTableBucketEncryption";
+        String name = "\"TableBucketName\": \"" + stack + "\"";
+        Map<String, String> mayNot = caller(ALL, statement("Deny", take, "*"));
+        deploy("CreateStack", root, resource(type, name), "CREATE_COMPLETE");
+
+        updateWithoutRollback(mayNot, resource(type, name
+                + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
+                + "\"KMSKeyArn\": \"arn:aws:kms:us-east-1:" + account + ":key/1234abcd-12ab-34cd-56ef-1234567890ab\"}, "
+                + "\"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}"), "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        assertEquals("aws:kms", encryption());
+        updateWithoutRollback(mayNot, resource(type, name), "UPDATE_FAILED");
+        assertEquals("aws:kms", encryption());
+
+        if (rollback) {
+            cfn("RollbackStack", root).when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        } else {
+            updateWithoutRollback(root, resource(type, name), "UPDATE_COMPLETE");
+        }
+        assertEquals("AES256", encryption());
+        deleteStack(root);
+    }
+
+    /** The next template has the encryption as the one before the failed update, which took it away. */
+    @Test
+    void whatAnUpdateThatWasNotUndoneTookAwayIsGivenAgainByTheNext() {
+        String type = "AWS::S3Tables::TableBucket";
+        String give = "s3tables:PutTableBucketEncryption";
+        String name = "\"TableBucketName\": \"" + stack + "\"";
+        String encrypted = resource(type, name + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
+                + "\"KMSKeyArn\": \"arn:aws:kms:us-east-1:" + account + ":key/1234abcd-12ab-34cd-56ef-1234567890ab\"}");
+        Map<String, String> mayNot = caller(ALL, statement("Deny", give, "*"));
+        deploy("CreateStack", root, encrypted, "CREATE_COMPLETE");
+
+        updateWithoutRollback(mayNot, resource(type, name
+                + ", \"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}"), "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + give));
+        assertEquals("AES256", encryption());
+        updateWithoutRollback(mayNot, encrypted, "UPDATE_FAILED");
+        assertEquals("AES256", encryption());
+
+        updateWithoutRollback(root, encrypted, "UPDATE_COMPLETE");
+        assertEquals("aws:kms", encryption());
+        deleteStack(root);
+    }
+
+    /** Nothing tells how far the failed update of a rule came, so the next one asks for all that undoing it takes. */
+    @ParameterizedTest
+    @ValueSource(strings = {"xray:UpdateSamplingRule", "xray:TagResource", "xray:UntagResource"})
+    void whatAFailedUpdateMayHaveChangedIsWrittenOnlyByWhoMay(String action) {
+        String type = "AWS::XRay::SamplingRule";
+        String before = resource(type, samplingRule("0.5") + tags("red"));
+        deploy("CreateStack", root, before, "CREATE_COMPLETE");
+        updateWithoutRollback(root, resource(type, samplingRule("2") + tags("blue", "more")), "UPDATE_FAILED");
+        assertThat(stackEvents(), not(containsString("is not authorized to perform")));
+
+        updateWithoutRollback(caller(ALL, statement("Deny", action, "*")), before, "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+
+        updateWithoutRollback(root, before, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** Who may not take a tag away can give the queue one but not undo that, so it is left to the next update. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sqs:SetQueueAttributes", "sqs:TagQueue", "sqs:UntagQueue"})
+    void whatAFailedUpdateLeftIsUndoneOnlyByWhoMay(String action) {
+        String type = "AWS::SQS::Queue";
+        String before = resource(type, "\"VisibilityTimeout\": 40" + tags("red"));
+        deploy("CreateStack", root, before, "CREATE_COMPLETE");
+        updateWithoutRollback(caller(ALL, statement("Deny", "sqs:UntagQueue", "*")),
+                resource(type, "\"VisibilityTimeout\": 99999" + tags("blue", "more")), "UPDATE_FAILED");
+        String refused = "is not authorized to perform: ";
+        assertThat(stackEvents(), containsString(refused + "sqs:UntagQueue"));
+        int refusals = stackEvents().split(refused + action, -1).length;
+
+        updateWithoutRollback(caller(ALL, statement("Deny", action, "*")), before, "UPDATE_FAILED");
+        assertThat(stackEvents().split(refused + action, -1).length, greaterThan(refusals));
+
+        updateWithoutRollback(root, before, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** A queue tells what it had, so it has that again at once, and the next update has nothing to give it. */
+    @Test
+    void aQueueWhoseUpdateFailedIsPutBackByWhoUpdatedIt() {
+        String type = "AWS::SQS::Queue";
+        String before = resource(type, "\"VisibilityTimeout\": 40" + tags("red"));
+        deploy("CreateStack", root, before, "CREATE_COMPLETE");
+        updateWithoutRollback(root, resource(type, "\"VisibilityTimeout\": 99999" + tags("blue", "more")),
+                "UPDATE_FAILED");
+
+        updateWithoutRollback(caller(ALL, statement("Deny", "sqs:SetQueueAttributes", "*"),
+                statement("Deny", "sqs:TagQueue", "*"), statement("Deny", "sqs:UntagQueue", "*")), before,
+                "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String samplingRule(String fixedRate) {
+        return "\"SamplingRule\": {\"RuleName\": \"" + suffix + "\", \"Priority\": 1, \"ReservoirSize\": 1, "
+                + "\"ServiceName\": \"*\", \"ServiceType\": \"*\", \"Host\": \"*\", \"HTTPMethod\": \"*\", "
+                + "\"URLPath\": \"*\", \"ResourceARN\": \"*\", \"Version\": 1, \"FixedRate\": " + fixedRate + "}";
+    }
+
+    private static String tags(String team, String... more) {
+        return ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"" + team + "\"}" + Arrays.stream(more)
+                .map(key -> ", {\"Key\": \"" + key + "\", \"Value\": \"x\"}").collect(Collectors.joining()) + "]";
+    }
+
+    private void updateWithoutRollback(Map<String, String> caller, String template, String expectedStatus) {
+        cfn("UpdateStack", caller).formParam("TemplateBody", template).formParam("DisableRollback", "true")
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
+    }
+
     /** The rate is refused before anything is written, so there is nothing to undo and no action is asked for. */
     @Test
     void anUpdateThatFailsBeforeItWritesIsRolledBackByWhoMayNotUndoIt() {
         String type = "AWS::XRay::SamplingRule";
-        String rule = "\"SamplingRule\": {\"RuleName\": \"" + suffix + "\", \"Priority\": 1, \"ReservoirSize\": 1, "
-                + "\"ServiceName\": \"*\", \"ServiceType\": \"*\", \"Host\": \"*\", \"HTTPMethod\": \"*\", "
-                + "\"URLPath\": \"*\", \"ResourceARN\": \"*\", \"Version\": 1, \"FixedRate\": ";
-        deploy("CreateStack", root, resource(type, rule + "0.5}"), "CREATE_COMPLETE");
+        deploy("CreateStack", root, resource(type, samplingRule("0.5")), "CREATE_COMPLETE");
 
-        deploy("UpdateStack", caller(ALL, statement("Deny", "xray:UntagResource", "*")), resource(type,
-                rule + "2}, \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", "xray:UntagResource", "*")),
+                resource(type, samplingRule("2") + tags("red")), "UPDATE_ROLLBACK_COMPLETE");
 
         assertThat(stackEvents(), containsString("FixedRate"));
         assertThat(stackEvents(), not(containsString("is not authorized to perform")));

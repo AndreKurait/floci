@@ -583,19 +583,21 @@ class CloudFormationEc2InstanceIntegrationTest {
             String instanceId = CfnStackWaits.output(created, "InstanceId");
             assertInstanceProfile(instanceId, CfnStackWaits.output(created, "FirstArn"));
 
-            // A template version naming another profile gives the same instance that profile, a
-            // failed update puts it back, and a version naming none leaves the instance without one.
+            // Each version of the template launches another instance with its profile, and a failed update keeps
+            // the one there was.
             Stack changed = CfnStackWaits.updateStack(cloudFormation, stackName,
                     launchTemplateProfileStack("Second", false), "UPDATE_COMPLETE");
-            assertEquals(instanceId, CfnStackWaits.output(changed, "InstanceId"));
-            assertInstanceProfile(instanceId, CfnStackWaits.output(changed, "SecondArn"));
+            String second = CfnStackWaits.output(changed, "InstanceId");
+            assertNotEquals(instanceId, second);
+            assertInstanceProfile(second, CfnStackWaits.output(changed, "SecondArn"));
             Stack rolledBack = CfnStackWaits.updateStack(cloudFormation, stackName,
                     launchTemplateProfileStack("First", true), "UPDATE_ROLLBACK_COMPLETE");
-            assertInstanceProfile(instanceId, CfnStackWaits.output(rolledBack, "SecondArn"));
+            assertEquals(second, CfnStackWaits.output(rolledBack, "InstanceId"));
+            assertInstanceProfile(second, CfnStackWaits.output(rolledBack, "SecondArn"));
             Stack cleared = CfnStackWaits.updateStack(cloudFormation, stackName,
                     launchTemplateProfileStack(null, false), "UPDATE_COMPLETE");
-            assertEquals(instanceId, CfnStackWaits.output(cleared, "InstanceId"));
-            assertInstanceProfile(instanceId, null);
+            assertNotEquals(second, CfnStackWaits.output(cleared, "InstanceId"));
+            assertInstanceProfile(CfnStackWaits.output(cleared, "InstanceId"), null);
         } finally {
             CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }

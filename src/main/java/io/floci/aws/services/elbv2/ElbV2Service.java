@@ -54,6 +54,7 @@ import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -212,6 +213,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private final Map<String, List<String>> lbToListeners   = new ConcurrentHashMap<>(); // LB-ARN → listener ARNs
     private final Map<String, List<String>> listenerToRules  = new ConcurrentHashMap<>(); // Listener-ARN → rule ARNs
     private final Map<String, Set<String>>  tgToLbs          = new ConcurrentHashMap<>(); // TG-ARN → LB-ARNs
+    /** Held while a target group's name is checked and taken, so that two creates at once make one group. */
+    private final Object targetGroupNames = new Object();
 
     // tags: resource-ARN → {key → value}
     private Map<String, Map<String, String>> tags = new ConcurrentHashMap<>();
@@ -766,8 +769,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String lbScheme = scheme != null ? scheme : "internet-facing";
         String ipType = ipAddressType != null ? ipAddressType : "ipv4";
         Map<String, LoadBalancer> regionLbs = loadBalancers.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
+        // A name is taken per type: a network load balancer can have the name of an application one.
         LoadBalancer existing = regionLbs.values().stream()
-                .filter(lb -> lb.getLoadBalancerName().equals(name))
+                .filter(lb -> lb.getLoadBalancerName().equals(name) && lbType.equals(lb.getType()))
                 .findFirst()
                 .orElse(null);
         if (existing != null) {
@@ -779,11 +783,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     existed.set(true);
                     return existing;
                 }
-                throw new AwsException("DuplicateLoadBalancerName",
-                        "A load balancer with the same name '" + name + "' exists, but with different settings", 400);
             }
             throw new AwsException("DuplicateLoadBalancerName",
-                    "A load balancer with name '" + name + "' already exists.", 400);
+                    "A load balancer with the same name '" + name + "' exists, but with different settings", 400);
         }
 
         String typePrefix = lbTypePrefix(lbType);
@@ -1061,7 +1063,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (names != null && !names.isEmpty()) {
             Set<String> nameSet = new HashSet<>(names);
             result = result.stream().filter(lb -> nameSet.contains(lb.getLoadBalancerName())).collect(Collectors.toList());
-            if (result.size() != nameSet.size()) {
+            // Load balancers of two types can have one name.
+            if (result.stream().map(LoadBalancer::getLoadBalancerName).distinct().count() != nameSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
@@ -1869,6 +1872,40 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                           Integer healthyThreshold, Integer unhealthyThreshold,
                                           String matcher, String grpcMatcher, String ipAddressType,
                                           Map<String, String> initialTags, Integer targetControlPort) {
+        return createTargetGroup(false, region, name, protocol, protocolVersion, port, vpcId, targetType,
+                healthCheckProtocol, healthCheckPort, healthCheckEnabled, healthCheckPath, healthCheckInterval,
+                healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, grpcMatcher, ipAddressType,
+                initialTags, targetControlPort);
+    }
+
+    /**
+     * CreateTargetGroup as a client sends it. The call is idempotent: "If you attempt to create multiple target groups
+     * with the same settings, each call succeeds" (CreateTargetGroup), and each gets the first one's target group. A
+     * group whose settings differ is refused with DuplicateTargetGroupName. The tags are no such setting: a repeated
+     * request without them succeeds too, and leaves the group's own.
+     */
+    public TargetGroup createTargetGroupRequest(String region, String name, String protocol, String protocolVersion,
+                                          Integer port, String vpcId, String targetType,
+                                          String healthCheckProtocol, String healthCheckPort,
+                                          Boolean healthCheckEnabled, String healthCheckPath,
+                                          Integer healthCheckInterval, Integer healthCheckTimeout,
+                                          Integer healthyThreshold, Integer unhealthyThreshold,
+                                          String matcher, String grpcMatcher, String ipAddressType,
+                                          Map<String, String> initialTags, Integer targetControlPort) {
+        return createTargetGroup(true, region, name, protocol, protocolVersion, port, vpcId, targetType,
+                healthCheckProtocol, healthCheckPort, healthCheckEnabled, healthCheckPath, healthCheckInterval,
+                healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, grpcMatcher, ipAddressType,
+                initialTags, targetControlPort);
+    }
+
+    private TargetGroup createTargetGroup(boolean returnMatching, String region, String name, String protocol,
+                                          String protocolVersion, Integer port, String vpcId, String targetType,
+                                          String healthCheckProtocol, String healthCheckPort,
+                                          Boolean healthCheckEnabled, String healthCheckPath,
+                                          Integer healthCheckInterval, Integer healthCheckTimeout,
+                                          Integer healthyThreshold, Integer unhealthyThreshold,
+                                          String matcher, String grpcMatcher, String ipAddressType,
+                                          Map<String, String> initialTags, Integer targetControlPort) {
         validateHealthCheckTimeout(healthCheckTimeout);
         validateHealthCheckInterval(healthCheckInterval);
         validatePort(port, "port");
@@ -1885,13 +1922,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 : defaultHealthCheckProtocol(groupProtocol, groupTargetType);
         validateLayer7Members(checkProtocol, healthCheckPath, matcher != null ? matcher : grpcMatcher);
         validateHealthCheckEnabled(groupTargetType, healthCheckEnabled);
-        Map<String, TargetGroup> regionTgs = targetGroups.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
-        boolean duplicate = regionTgs.values().stream()
-                .anyMatch(tg -> tg.getTargetGroupName().equals(name));
-        if (duplicate) {
-            throw new AwsException("DuplicateTargetGroupName",
-                    "A target group with name '" + name + "' already exists.", 400);
-        }
 
         String id = randomHex16();
         String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(),
@@ -1926,14 +1956,34 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             tg.setGrpcMatcher(grpcMatcher);
         }
 
-        regionTgs.put(arn, tg);
-        targetGroups.put(region, regionTgs);
-        tgToLbs.put(arn, ConcurrentHashMap.newKeySet());
-        if (!initialTags.isEmpty()) {
-            tags.put(arn, new LinkedHashMap<>(initialTags));
+        synchronized (targetGroupNames) {
+            Map<String, TargetGroup> regionTgs = targetGroups.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
+            TargetGroup existing = regionTgs.values().stream()
+                    .filter(group -> group.getTargetGroupName().equals(name)).findFirst().orElse(null);
+            if (existing != null) {
+                if (returnMatching && createSettings(existing).equals(createSettings(tg))) {
+                    return existing;
+                }
+                throw new AwsException("DuplicateTargetGroupName",
+                        "A target group with the same name '" + name + "' exists, but with different settings", 400);
+            }
+            regionTgs.put(arn, tg);
+            targetGroups.put(region, regionTgs);
+            tgToLbs.put(arn, ConcurrentHashMap.newKeySet());
+            if (!initialTags.isEmpty()) {
+                tags.put(arn, new LinkedHashMap<>(initialTags));
+            }
         }
         healthChecker.startMonitoring(tg);
         return tg;
+    }
+
+    private static List<Object> createSettings(TargetGroup tg) {
+        return Arrays.asList(tg.getProtocol(), tg.getProtocolVersion(), tg.getPort(), tg.getVpcId(), tg.getTargetType(),
+                tg.getIpAddressType(), tg.getTargetControlPort(), tg.getHealthCheckEnabled(),
+                tg.getHealthCheckProtocol(), tg.getHealthCheckPort(), tg.getHealthCheckPath(),
+                tg.getHealthCheckIntervalSeconds(), tg.getHealthCheckTimeoutSeconds(), tg.getHealthyThresholdCount(),
+                tg.getUnhealthyThresholdCount(), tg.getMatcher(), tg.getGrpcMatcher());
     }
 
     public List<TargetGroup> describeTargetGroups(String region, String lbArn, List<String> tgArns,

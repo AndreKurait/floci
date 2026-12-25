@@ -160,7 +160,7 @@ AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored 
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
 AWS::CloudTrail::Trail	Tags	clear
-AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
+AWS::CloudTrail::Trail	TrailName	create-only
 AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	keep:removing the property does not change the stored value
 AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
 AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
@@ -189,16 +189,16 @@ AWS::EC2::Instance	EbsOptimized	keep:no AWS page gives a default, which depends 
 AWS::EC2::Instance	EnclaveOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	HibernationOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
-AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
+AWS::EC2::Instance	ImageId	create-only
 AWS::EC2::Instance	InstanceInitiatedShutdownBehavior	default:stop
 AWS::EC2::Instance	InstanceType	default:t3.micro	when no launch template supplies a type
 AWS::EC2::Instance	Ipv6AddressCount	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	Ipv6Addresses	create-only	a drop differs from the declared value, so the instance is replaced
-AWS::EC2::Instance	KeyName	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different key, which replaces it
-AWS::EC2::Instance	LaunchTemplate	keep:the instance is kept, the instance type and the MetadataOptions members the template supplied go back to their defaults, and the instance profile it supplied is disassociated
+AWS::EC2::Instance	KeyName	create-only
+AWS::EC2::Instance	LaunchTemplate	create-only
 AWS::EC2::Instance	MetadataOptions	default:launch defaults, member by member	a member the launch template still supplies takes the template's value
 AWS::EC2::Instance	Monitoring	default:false
-AWS::EC2::Instance	NetworkInterfaces	keep:read only when an instance launches
+AWS::EC2::Instance	NetworkInterfaces	create-only
 AWS::EC2::Instance	PlacementGroupName	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	PrivateDnsNameOptions	keep:no AWS page gives a default, and a launch takes what is not given from the subnet
 AWS::EC2::Instance	PrivateIpAddress	create-only	a drop differs from the declared value, so the instance is replaced
@@ -207,7 +207,7 @@ AWS::EC2::Instance	SecurityGroupIds	keep:only a declared set is applied
 AWS::EC2::Instance	SecurityGroups	create-only	currently read only to reject instance-level group names with NetworkInterfaces; names are not applied to native instance groups
 AWS::EC2::Instance	SourceDestCheck	default:true
 AWS::EC2::Instance	SsmAssociations	clear	only the associations the stack made
-AWS::EC2::Instance	SubnetId	create-only	a drop is read as no preference and the instance is kept
+AWS::EC2::Instance	SubnetId	create-only
 AWS::EC2::Instance	Tags	clear	only the keys the stack wrote
 AWS::EC2::Instance	Tenancy	keep:read only when an instance launches
 AWS::EC2::Instance	UserData	clear	a running instance is stopped for the rewrite and started again
@@ -373,7 +373,7 @@ AWS::Events::Connection	AuthorizationType	keep:refused with a ValidationError, E
 AWS::Events::Connection	Description	keep:a real AWS account leaves a dropped Description as it is; an empty one clears it
 AWS::Events::Connection	InvocationConnectivityParameters	clear	a real AWS account clears it
 AWS::Events::Connection	KmsKeyIdentifier	clear	a real AWS account clears it
-AWS::Events::Connection	Name	keep:refused with a ValidationError, a different name is a replacement, which a real AWS account performs and Floci does not
+AWS::Events::Connection	Name	create-only	a dropped name is another one: the connection is replaced and gets a generated name
 AWS::IAM::Role	AssumeRolePolicyDocument	clear	AWS requires it; without it the role gets a trust policy without statements
 AWS::IAM::Role	Description	clear	emptied, as UpdateRole can only empty it; one set outside a stack that never declared it stays
 AWS::IAM::Role	ManagedPolicyArns	clear	detaches the policies the stack attached; ones attached outside the stack stay

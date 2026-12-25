@@ -195,6 +195,30 @@ class CloudFormationLogStreamIntegrationTest {
     }
 
     @Test
+    void aContinuedRollbackDeletesTheNewStreamAndKeepsTheOriginal() throws Exception {
+        String originalGroup = createGroup();
+        String targetGroup = createGroup();
+        String stream = "application";
+        String stack = createStack(template(originalGroup, stream, null, false, false), "CREATE_COMPLETE");
+        putEvent(originalGroup, stream, "original event");
+        doThrow(new AwsException("ServiceUnavailableException", "temporary delete failure", 503))
+                .doThrow(new AwsException("ServiceUnavailableException", "temporary delete failure", 503))
+                .doCallRealMethod().when(logsService).deleteLogStream(targetGroup, stream, "us-east-1");
+        updateStack(stack, template(targetGroup, stream, null, false, true));
+        awaitStatus(stack, "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
+        assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack).status());
+        assertEquals(List.of("original event"), messages(originalGroup, stream));
+        assertEquals(List.of(stream), streams(targetGroup));
+
+        CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        // Both streams have one name, which is the physical ID, so only the log group tells them apart.
+        assertEquals(List.of("original event"), messages(originalGroup, stream));
+        assertTrue(streams(targetGroup).isEmpty(), "The continued rollback deletes the new stream");
+    }
+
+    @Test
     void aDuplicateStreamDoesNotBecomeOwnedByTheFailedStack() throws Exception {
         String group = createGroup();
         logs("CreateLogStream", Map.of("logGroupName", group, "logStreamName", "external"))

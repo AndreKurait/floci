@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import org.junit.jupiter.api.BeforeEach;
@@ -12,6 +13,7 @@ import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -61,6 +63,25 @@ class EventBusDeleteOwnershipTest {
 
         assertTrue(e.getMessage().contains("ownership changed"), e.getMessage());
         verify(eventBridgeService, never()).deleteEventBus(BUS, REGION);
+    }
+
+    @Test
+    void aReplacedBusRecreatedUnderItsNameIsNotDeleted() {
+        StackResource live = resource("2026-03-03T00:00:00Z");
+        live.setPhysicalId("orders-bus-2");
+        live.getAttributes().put(CfnRollback.REPLACEMENT_CLEANUP_ATTR, """
+                {"region": "us-east-1", "displaced": [{"physicalId": "orders-bus", "cleanupAttempts": 0,
+                    "resourceType": "AWS::Events::EventBus", "region": "us-east-1", "retainable": true,
+                    "attributes": {"FlociEventBusCreatedTime": "2026-01-01T00:00:00Z"}}]}
+                """);
+        when(eventBridgeService.describeEventBus(BUS, REGION))
+                .thenReturn(bus(Instant.parse("2026-02-02T00:00:00Z")), bus(Instant.parse("2026-01-01T00:00:00Z")));
+
+        assertFalse(provisioner.completeUpdate(live, REGION).complete());
+        verify(eventBridgeService, never()).deleteEventBus(BUS, REGION);
+
+        assertTrue(provisioner.completeUpdate(live, REGION).complete());
+        verify(eventBridgeService).deleteEventBus(BUS, REGION);
     }
 
     /**

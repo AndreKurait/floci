@@ -34,8 +34,10 @@ class CloudFormationKmsKeyAccessIntegrationTest {
 
     private static final String ROTATE = "kms:EnableKeyRotation";
     private static final String DISABLE = "kms:DisableKey";
+    private static final String DELETE = "kms:ScheduleKeyDeletion";
     private static final String STACKS = statement("Allow", "cloudformation:*", "*");
     private static final String CREATES = STACKS + "," + statement("Allow", "kms:CreateKey", "*");
+    private static final String CREATES_AND_DELETES = CREATES + "," + statement("Allow", DELETE, "*");
     private static final String ROTATED = "\"EnableKeyRotation\": true";
 
     @RegisterExtension
@@ -66,10 +68,10 @@ class CloudFormationKmsKeyAccessIntegrationTest {
         kms.close();
     }
 
-    /** The API page has the permission as "kms:EnableKeyRotation (key policy)". */
+    /** The API pages have them as "kms:EnableKeyRotation (key policy)" and "kms:ScheduleKeyDeletion (key policy)". */
     @Test
     void theKeyPolicyOfTheTemplateAllowsWhatTheCallersOwnPoliciesDoNot() {
-        assertRefused(CREATES, ROTATED, "", ROTATE);
+        assertRefused(CREATES, ROTATED, "," + keyStatement("Allow", DELETE), ROTATE);
         String key = create(CREATES, ROTATED, "," + keyStatement("Allow", "kms:*"));
         assertTrue(kms.getKeyRotationStatus(request -> request.keyId(key)).keyRotationEnabled());
     }
@@ -95,9 +97,18 @@ class CloudFormationKmsKeyAccessIntegrationTest {
     @Test
     void aKeyIsMadeDisabledOnlyByWhoMayDisableIt() {
         String disabled = "\"Enabled\": false";
-        assertRefused(CREATES, disabled, "", DISABLE);
+        assertRefused(CREATES_AND_DELETES, disabled, "", DISABLE);
         String key = create(CREATES, disabled, "," + keyStatement("Allow", "kms:*"));
         assertEquals(KeyState.DISABLED, state(key));
+    }
+
+    /** The key is there before it is turned off, and the rollback deletes it only where that is allowed. */
+    @Test
+    void aKeyThatFailedIsDeletedOnlyByWhoMay() {
+        deploy(CREATES, "\"Enabled\": false", "", "ROLLBACK_FAILED");
+        assertStays(DISABLE);
+        deploy(CREATES_AND_DELETES, "\"Enabled\": false", "," + keyStatement("Deny", DELETE), "ROLLBACK_FAILED");
+        assertStays(DISABLE);
     }
 
     /** CreateKey takes what the switches are when they are off, or on, by default. */
@@ -145,12 +156,25 @@ class CloudFormationKmsKeyAccessIntegrationTest {
     /** The key is left to be deleted, as one cannot be removed outright. */
     private void assertRefused(String statements, String properties, String keyStatements, String action) {
         deploy(statements, properties, keyStatements, "ROLLBACK_COMPLETE");
+        assertEquals(KeyState.PENDING_DELETION, state(refusedKey("CREATE_FAILED", action)));
+        CfnStackWaits.deleteStack(root, name);
+    }
+
+    private void assertStays(String action) {
+        String key = refusedKey("CREATE_FAILED", action);
+        assertEquals(key, refusedKey("DELETE_FAILED", DELETE));
+        assertEquals(KeyState.ENABLED, state(key));
+        CfnStackWaits.deleteStack(root, name);
+        assertEquals(KeyState.PENDING_DELETION, state(key));
+    }
+
+    /** The key whose newest event of {@code status} says that {@code action} was refused. */
+    private String refusedKey(String status, String action) {
         StackEvent refused = root.describeStackEvents(request -> request.stackName(name)).stackEvents().stream()
                 .filter(event -> "Key".equals(event.logicalResourceId())
-                        && "CREATE_FAILED".equals(event.resourceStatusAsString())).findFirst().orElseThrow();
+                        && status.equals(event.resourceStatusAsString())).findFirst().orElseThrow();
         assertTrue(refused.resourceStatusReason().contains(action), refused::resourceStatusReason);
-        assertEquals(KeyState.PENDING_DELETION, state(refused.physicalResourceId()));
-        CfnStackWaits.deleteStack(root, name);
+        return refused.physicalResourceId();
     }
 
     private String create(String statements, String properties, String keyStatements) {

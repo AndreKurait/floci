@@ -3,6 +3,7 @@ package io.floci.aws.services.resourcegroupstagging;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -86,6 +87,7 @@ public class ResourceGroupsTaggingJsonHandler {
     private Response handleTagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         Map<String, String> tags = toTagsOrNull(request.path("Tags"));
+        ReservedTagKeys.requireNone("tag:TagResources", tags == null ? List.of() : tags.keySet(), List.of(), false);
 
         Map<String, AwsException> failures = service.applyTags(arns, tags, region,
                 authorizer.forTagging(authorization, tags));
@@ -100,6 +102,7 @@ public class ResourceGroupsTaggingJsonHandler {
     private Response handleUntagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         List<String> tagKeys = toStringListOrNull(request.path("TagKeys"));
+        ReservedTagKeys.requireNone("tag:UntagResources", List.of(), tagKeys == null ? List.of() : tagKeys, false);
 
         Map<String, AwsException> failures = service.removeTags(arns, tagKeys, region,
                 authorizer.forUntagging(authorization, tagKeys));

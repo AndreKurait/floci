@@ -149,18 +149,19 @@ class EventsConnectionCfnProvisionerTest {
     }
 
     @Test
-    void aDifferentNameIsAReplacementAndRefused() {
+    void aDifferentNameMakesANewConnectionAndLeavesTheOldOne() {
+        when(events.createConnection(any(), any(), any(), any(), any(), any(), any())).thenReturn(stored());
         StackResource r = resource("ApiDestinationConnection");
         ObjectNode renamed = props(null, "tok");
         renamed.put("Name", "another-name");
 
-        AwsException e = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, renamed, ctx(NAME, props(null, "tok"))));
+        provisioner.provision(r, renamed, ctx(NAME, props(null, "tok")));
 
-        assertEquals("ValidationError", e.getErrorCode());
-        assertTrue(e.getMessage().contains("requires resource replacement"), e.getMessage());
-        verify(events, never()).createConnection(any(), any(), any(), any(), any(), any(), any());
+        assertEquals("another-name", r.getPhysicalId());
+        verify(events).createConnection(eq("another-name"), isNull(), eq("API_KEY"), anyString(), isNull(), isNull(),
+                eq(REGION));
         verify(events, never()).updateConnection(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).deleteConnection(any(), any());
     }
 
     @Test
@@ -341,7 +342,9 @@ class EventsConnectionCfnProvisionerTest {
     }
 
     @Test
-    void aRenameRefusedAfterACommittedUpdateLeavesNothingToRestore() {
+    void aRenameToATakenNameAfterACommittedUpdateLeavesNothingToRestore() {
+        when(events.createConnection(eq("another-connection"), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "Connection exists.", 400));
         ObjectNode refused = props("new description", "rotated");
         refused.put("Name", "another-connection");
 

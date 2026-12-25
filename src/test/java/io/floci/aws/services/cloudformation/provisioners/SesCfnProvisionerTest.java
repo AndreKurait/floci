@@ -44,6 +44,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SesCfnProvisionerTest {
@@ -440,6 +441,18 @@ class SesCfnProvisionerTest {
     void deleteDelegatesToSes() {
         provisioner.delete("AWS::SES::EmailIdentity", "example.com", "us-east-1");
         verify(ses).deleteIdentity("example.com", "us-east-1");
+    }
+
+    @Test
+    void aPendingRollbackIsFinishedOnlyByWhoMay() throws Exception {
+        StackResource resource = resource();
+        resource.setPhysicalId("example.com");
+        resource.getAttributes().put("__FlociSesUpdateSnapshot", "{\"managedTags\":\"[]\"}");
+
+        ProvisionContexts.assertEarlierUndoIsAskedFor(provisioner, resource,
+                props("{\"EmailIdentity\": \"example.com\"}"), context("example.com"));
+
+        verifyNoInteractions(ses);
     }
 
     @Test

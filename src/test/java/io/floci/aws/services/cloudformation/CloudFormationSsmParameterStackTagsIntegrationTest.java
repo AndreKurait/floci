@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -13,6 +14,7 @@ import software.amazon.awssdk.services.ssm.model.Tag;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -30,6 +32,9 @@ class CloudFormationSsmParameterStackTagsIntegrationTest {
 
     @Inject
     CfnResourceDispatcher dispatcher;
+
+    @Inject
+    SsmService ssmService;
 
     @Test
     void aParameterCarriesTheTagsOfTheStackBesideThoseOfItsTemplate() {
@@ -55,11 +60,11 @@ class CloudFormationSsmParameterStackTagsIntegrationTest {
     @Test
     void anUpdatePutsBackTheTagsOfTheStackThatTheParameterLacks() {
         Map<String, String> stackTags = stackTags(stack.create(template("one", "\"team\": \"red\"")).stackId());
-        SsmClient ssm = stack.client(SsmClient.builder());
-        ssm.removeTagsFromResource(request -> request.resourceType("Parameter").resourceId(parameter())
-                .tagKeys("aws:cloudformation:logical-id"));
-        ssm.addTagsToResource(request -> request.resourceType("Parameter").resourceId(parameter()).tags(
-                Tag.builder().key("aws:cloudformation:stack-name").value("another").build()));
+        // SSM's own API refuses a reserved tag key, so the parameter loses and gains its stack's tags in-process.
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            ssmService.removeTagsFromResource(parameter(), List.of("aws:cloudformation:logical-id"), REGION);
+            ssmService.addTagsToResource(parameter(), Map.of("aws:cloudformation:stack-name", "another"), REGION);
+        });
 
         stack.update(template("two", "\"team\": \"red\""), "UPDATE_COMPLETE");
 

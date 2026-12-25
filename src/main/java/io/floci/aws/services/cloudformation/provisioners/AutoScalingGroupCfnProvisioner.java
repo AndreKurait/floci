@@ -21,6 +21,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -39,6 +40,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -91,6 +93,17 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return switch (resourceType) {
+            case GROUP -> properties.identifying(id ->
+                    !autoScalingService.describeAutoScalingGroups(region, id).isEmpty());
+            case LAUNCH_CONFIGURATION -> properties.identifying(id ->
+                    !autoScalingService.describeLaunchConfigurations(region, id).isEmpty());
+            default -> Optional.empty();
+        };
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case LAUNCH_CONFIGURATION -> provisionLaunchConfiguration(r, props, ctx);
@@ -138,7 +151,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (GROUP.equals(resource.getResourceType())) {
-            String rawSnapshot = resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
+            // Spent once all of it is put back, so that a rollback that fails here can be continued.
+            String rawSnapshot = resource.getAttributes().get(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
             if (rawSnapshot != null) {
                 try {
                     AsgSnapshot snapshot = MAPPER.readValue(rawSnapshot, AsgSnapshot.class);
@@ -209,8 +223,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     if (snapshot.touchedNotificationTopics() != null && snapshot.notificationConfigurations() != null) {
                         restoreNotificationConfigurations(snapshot);
                     }
+                    resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
                     return true;
-                } catch (Exception e) {
+                } catch (JacksonException e) {
                     LOG.errorv("Could not restore Auto Scaling group update snapshot for {0}: {1}",
                             resource.getLogicalId(), e.getMessage());
                     return false;
@@ -218,6 +233,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return false;
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
     }
 
     @Override
@@ -618,6 +638,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     notificationSnapshots(region, name, touchedTopics),
                     touchedTopics
             );
+            if (ctx.writes(GROUP, props)) {
+                requireLaunches(props, ctx, subnetIds, availabilityZones);
+            }
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             } catch (JacksonException e) {
@@ -625,9 +648,6 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         r.getLogicalId(), e.getMessage());
             }
 
-            if (ctx.writes(GROUP, props)) {
-                requireLaunches(props, ctx, subnetIds, availabilityZones);
-            }
             autoScalingService.updateAutoScalingGroup(region, name,
                     blankToNull(launchConfigName),
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
@@ -667,7 +687,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
             }
-            attachCreatedGroupExtras(region, name, trafficSources, lifecycleHooks, notifications);
+            attachCreatedGroupExtras(r, ctx, name, trafficSources, lifecycleHooks, notifications);
             r.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         }
         // Ref returns the Auto Scaling group name.
@@ -836,9 +856,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
      * lifecycle hooks and its notification configurations. A group that cannot take them is deleted again, since a
      * create that fails leaves the stack no physical id to delete it by.
      */
-    private void attachCreatedGroupExtras(String region, String name, List<TrafficSourceIdentifier> trafficSources,
+    private void attachCreatedGroupExtras(StackResource r, ProvisionContext ctx, String name,
+                                          List<TrafficSourceIdentifier> trafficSources,
                                           List<LifecycleHookSpec> lifecycleHooks,
                                           Map<String, List<String>> notifications) {
+        String region = ctx.region();
         try {
             if (!trafficSources.isEmpty()) {
                 autoScalingService.attachTrafficSources(region, name, trafficSources);
@@ -846,7 +868,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             reconcileLifecycleHooks(region, name, List.of(), lifecycleHooks);
             reconcileNotificationConfigurations(region, name, Map.of(), notifications);
         } catch (RuntimeException failure) {
-            deleteAutoScalingGroup(region, name);
+            CfnRollback.removeCreated(r, ctx, name, failure, () -> deleteAutoScalingGroup(region, name));
             throw failure;
         }
     }

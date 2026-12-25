@@ -34,11 +34,15 @@ class CloudFormationLightsailIamIntegrationTest extends CloudFormationEnforcemen
     @Test
     void theRightToMakeAnInstanceIsNoneToOpenItsPortsOrGiveItADisk() {
         String[] makes = {"lightsail:CreateInstances", "lightsail:CreateDisk", "lightsail:DeleteDisk"};
-        assertCreateRefused(caller(STACKS_ONLY, allow(makes), allow("lightsail:AttachDisk")),
+        String delete = "lightsail:DeleteInstance";
+        assertCreateRefused(caller(STACKS_ONLY, allow(makes), allow("lightsail:AttachDisk", delete)),
                 instance(PORTS.formatted(80)), "lightsail:PutInstancePublicPorts", "Instance/");
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, allow(makes), allow("lightsail:PutInstancePublicPorts")),
+        assertCreateRefused(caller(STACKS_ONLY, allow(makes), allow("lightsail:PutInstancePublicPorts", delete)),
                 instance(DISKS), "lightsail:AttachDisk", "Disk/");
+        deleteStack(root);
+        assertCreateRefusedAndKept(caller(STACKS_ONLY, allow(makes), allow("lightsail:AttachDisk")),
+                instance(PORTS.formatted(80)), "lightsail:PutInstancePublicPorts", delete);
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, allow(makes),
                         allow("lightsail:PutInstancePublicPorts", "lightsail:AttachDisk")),
@@ -55,15 +59,18 @@ class CloudFormationLightsailIamIntegrationTest extends CloudFormationEnforcemen
         assertUpdateRefused(caller(STACKS_ONLY, allow("lightsail:DetachDisk")),
                 instance(PORTS.formatted(443) + DISKS), "lightsail:AttachDisk");
         assertDeleteRefused(caller(STACKS_ONLY, allow("lightsail:DeleteDisk")));
-        deleteStack(caller(STACKS_ONLY, allow("lightsail:DeleteInstance", "lightsail:DeleteDisk")));
+        deleteStack(caller(STACKS_ONLY, allow(delete, "lightsail:DeleteDisk")));
     }
 
     @Test
     void aStaticIpIsMovedOnlyByWhoMayDetachAndAttachIt() {
-        String makes = "lightsail:AllocateStaticIp";
-        Map<String, String> creates = caller(STACKS_ONLY, allow(makes, "lightsail:CreateInstances",
-                "lightsail:DeleteInstance"));
-        assertCreateRefused(creates, ip("Red"), "lightsail:AttachStaticIp", "Instance/");
+        String makes = allow("lightsail:AllocateStaticIp", "lightsail:CreateInstances", "lightsail:DeleteInstance");
+        String release = "lightsail:ReleaseStaticIp";
+        assertCreateRefused(caller(STACKS_ONLY, makes, allow(release)), ip("Red"), "lightsail:AttachStaticIp",
+                "Instance/");
+        deleteStack(root);
+        Map<String, String> creates = caller(STACKS_ONLY, makes);
+        assertCreateRefusedAndKept(creates, ip("Red"), "lightsail:AttachStaticIp", release);
         deleteStack(root);
         deploy("CreateStack", creates, ip(null), "CREATE_COMPLETE");
         assertUpdateRefused(caller(STACKS_ONLY, allow("lightsail:DetachStaticIp")), ip("Red"),

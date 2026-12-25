@@ -10,6 +10,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -32,6 +33,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -119,6 +121,12 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(BUCKET, BUCKET_POLICY);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return BUCKET.equals(resourceType)
+                ? properties.identifying(id -> s3Service.ownsBucket(id.getFirst())) : Optional.empty();
     }
 
     /** A bucket policy is named by its bucket. */
@@ -924,16 +932,15 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /** Restores an in-place bucket update or removes a newly created bucket after a failed provision. */
     private void unwind(StackResource r, String bucketName, boolean created, ProvisionContext ctx,
                         RuntimeException failure) {
+        if (created) {
+            CfnRollback.removeCreated(r, ctx, bucketName, failure, () -> s3Service.deleteBucket(bucketName));
+            return;
+        }
         String before = r.getAttributes().get(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         try {
             // A bucket that still is as it was takes nothing to put back.
-            if (before != null && !before.equals(s3Service.snapshotBucketConfiguration(bucketName))
-                    && !ctx.mayUndo(r)) {
-                return;
-            }
-            if (created) {
-                s3Service.deleteBucket(bucketName);
-            } else if (before != null) {
+            if (before != null && (before.equals(s3Service.snapshotBucketConfiguration(bucketName))
+                    || ctx.mayUndo(r))) {
                 rollbackUpdate(r);
             }
         } catch (RuntimeException e) {
@@ -942,10 +949,6 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             if (ctx.isUpdate()) {
                 r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
                         "Could not restore bucket " + bucketName + ": " + e.getMessage());
-                if (created) {
-                    // The bucket this update created stays listed, so a later commit or the stack delete removes it.
-                    ReplacementCleanup.recordOrphan(r, bucketName, BUCKET, ctx.region());
-                }
             }
         }
     }

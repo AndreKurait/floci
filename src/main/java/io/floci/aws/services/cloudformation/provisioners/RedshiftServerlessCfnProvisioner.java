@@ -280,7 +280,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                 reconcileCopies(name, copyTargets, ctx.region());
                 putResourcePolicy(namespace, resourcePolicy);
             } catch (RuntimeException failure) {
-                removeFreshNamespace(name, ctx.region(), failure);
+                CfnRollback.removeCreated(r, ctx, name, failure, () -> service.deleteNamespace(name, ctx.region(),
+                        operationCaller.caller(ctx.region())));
                 throw failure;
             }
         }
@@ -435,15 +436,6 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     }
 
     /** A namespace this create made is removed again when a setting that follows it fails. */
-    private void removeFreshNamespace(String name, String region, RuntimeException failure) {
-        try {
-            service.deleteNamespace(name, region, operationCaller.caller(region));
-        } catch (RuntimeException cleanupFailure) {
-            LOG.warnv(cleanupFailure, "Could not remove namespace {0} after its settings failed", name);
-            failure.addSuppressed(cleanupFailure);
-        }
-    }
-
     private NamedChange provisionWorkgroup(StackResource r, JsonNode props, ProvisionContext ctx, boolean priorIsStub) {
         for (String unsupported : UNSUPPORTED_WORKGROUP_PROPERTIES) {
             if (ctx.resolveOptional(props, unsupported) != null) {
@@ -477,7 +469,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             workgroup = service.createWorkgroup(name, namespaceName, settings, tags, ctx.region());
         }
         if (restores) {
-            restoreNamespace(name, workgroup.getNamespaceName(), restoreSource, ctx.region(), !inPlace);
+            restoreNamespace(r, ctx, name, workgroup.getNamespaceName(), restoreSource, !inPlace);
         }
 
         r.setPhysicalId(name);
@@ -553,8 +545,9 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
      * Restores the workgroup's namespace from the snapshot. A workgroup this create made is removed again when the
      * restore is refused. The restore replaces the database contents, so a rolled-back update does not undo it.
      */
-    private void restoreNamespace(String workgroupName, String namespaceName, RestoreSource source, String region,
-                                  boolean fresh) {
+    private void restoreNamespace(StackResource r, ProvisionContext ctx, String workgroupName, String namespaceName,
+                                  RestoreSource source, boolean fresh) {
+        String region = ctx.region();
         try {
             if (service.isOtherAccount(source.ownerAccount())) {
                 service.restoreFromSharedSnapshot(namespaceName, workgroupName, source.snapshotName(),
@@ -565,18 +558,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             }
         } catch (RuntimeException e) {
             if (fresh) {
-                removeFreshWorkgroup(workgroupName, region, e);
+                CfnRollback.removeCreated(r, ctx, workgroupName, e,
+                        () -> service.deleteWorkgroup(workgroupName, region));
             }
             throw e;
-        }
-    }
-
-    private void removeFreshWorkgroup(String name, String region, RuntimeException failure) {
-        try {
-            service.deleteWorkgroup(name, region);
-        } catch (RuntimeException cleanupFailure) {
-            LOG.warnv(cleanupFailure, "Could not remove workgroup {0} after its restore failed", name);
-            failure.addSuppressed(cleanupFailure);
         }
     }
 

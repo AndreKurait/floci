@@ -141,12 +141,13 @@ final class Ec2Tags {
      * update started from (see {@link ProvisionContext}), so a key taken from a parameter reads as
      * that deployment wrote it. Recorded rather than re-resolved, because a key taken from a dynamic
      * reference, an export or another stack's output still resolves to its current value there. A rollback
-     * that provisions the former template again owns the keys of the failed one, too.
+     * that provisions the former template again owns the keys of the failed one, too, and so does the update after
+     * one that was not undone.
      */
     static Set<String> ownedKeys(StackResource r, String recordAttr, ProvisionContext ctx) {
         String recorded = r.getAttributes().get(recordAttr);
         Set<String> keys = new LinkedHashSet<>();
-        if (recorded == null || ctx.restoresPrevious()) {
+        if (recorded == null || ctx.restoresPrevious() || ctx.writesAll()) {
             keys.addAll(ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet());
         }
         if (recorded == null) {

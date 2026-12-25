@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -352,18 +353,6 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
     }
 
     @Test
-    void aMoveOntoAGroupThatAlreadyHasThatNameDoesNotOverwriteIt() {
-        // The destination group's own policy shares the name. Reading it as this resource would
-        // rewrite somebody else's policy and orphan the original.
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource(ARN, "my-stack-MyPolicy-abc", "my-asg"),
-                mapper.createObjectNode().put("AutoScalingGroupName", "other-asg"), ctx(ARN)));
-
-        assertTrue(e.getMessage().contains("AutoScalingGroupName"), e.getMessage());
-        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any());
-    }
-
-    @Test
     void anUpdateOfAResourceProvisionedBeforeTheGroupWasRecordedStillWorks() {
         when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
@@ -388,14 +377,27 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
     }
 
     @Test
-    void movingThePolicyToAnotherGroupIsRefusedAsReplacementWorthy() {
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource(ARN, "my-stack-MyPolicy-abc", "old-asg"),
-                mapper.createObjectNode().put("AutoScalingGroupName", "new-asg"), ctx(ARN)));
+    void anotherGroupGetsANewPolicyAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        String moved = ARN + "-moved";
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    ScalingPolicy policy = policy(call.getArgument(1), call.getArgument(2));
+                    policy.setPolicyArn(moved);
+                    return policy;
+                });
 
-        assertEquals("ValidationError", e.getErrorCode());
-        assertTrue(e.getMessage().contains("AutoScalingGroupName"), e.getMessage());
-        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any());
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner,
+                resource(ARN, "my-stack-MyPolicy-abc", "old-asg"),
+                mapper.createObjectNode().put("AutoScalingGroupName", "new-asg"),
+                ProvisionContexts.standalone(ARN, mapper.createObjectNode().put("AutoScalingGroupName", "old-asg")));
+
+        assertEquals(moved, r.getPhysicalId());
+        // The name is a fresh one: a policy of the old name on the new group would be somebody else's.
+        assertNotEquals("my-stack-MyPolicy-abc", r.getAttributes().get("PolicyName"));
+        verify(autoScaling, never()).deletePolicy(any(), any(), any());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(autoScaling).deletePolicy(REGION, null, ARN);
     }
 
     @Test

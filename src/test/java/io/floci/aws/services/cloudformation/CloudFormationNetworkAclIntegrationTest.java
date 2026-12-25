@@ -1,18 +1,27 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.NetworkAcl;
+import software.amazon.awssdk.services.ec2.model.NetworkAclAssociation;
 
 import java.time.Duration;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * End-to-end check that CloudFormation provisions the network ACL family
@@ -26,6 +35,9 @@ class CloudFormationNetworkAclIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String EC2_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
+
+    @RegisterExtension
+    final CfnTestStack moving = new CfnTestStack("cfn-nacl-move");
 
     @Test
     void aclEntryAndSubnetAssociationProvision() {
@@ -117,6 +129,62 @@ class CloudFormationNetworkAclIntegrationTest {
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
                 .until(() -> describeNetworkAcl(aclId).extract().xmlPath()
                         .getList("DescribeNetworkAclsResponse.networkAclSet.item.networkAclId", String.class), empty());
+    }
+
+    /** An ACL with an entry and a subnet, all of them in {@code vpc}, beside two VPCs. */
+    private static String aclIn(String vpc, String moreResources) {
+        return """
+                {
+                  "Resources": {
+                    "VpcA": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.71.0.0/16"}},
+                    "VpcB": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.71.0.0/16"}},
+                    "Subnet": {"Type": "AWS::EC2::Subnet",
+                      "Properties": {"VpcId": {"Ref": "%1$s"}, "CidrBlock": "10.71.1.0/24"}},
+                    "Acl": {"Type": "AWS::EC2::NetworkAcl", "Properties": {"VpcId": {"Ref": "%1$s"},
+                      "Tags": [{"Key": "vpc", "Value": "%1$s"}]}},
+                    "Entry": {"Type": "AWS::EC2::NetworkAclEntry", "Properties": {"NetworkAclId": {"Ref": "Acl"},
+                      "RuleNumber": 100, "Protocol": "6", "RuleAction": "deny", "CidrBlock": "0.0.0.0/0",
+                      "PortRange": {"From": 22, "To": 22}}},
+                    "Assoc": {"Type": "AWS::EC2::SubnetNetworkAclAssociation",
+                      "Properties": {"SubnetId": {"Ref": "Subnet"}, "NetworkAclId": {"Ref": "Acl"}}}%2$s
+                  },
+                  "Outputs": {
+                    "Acl": {"Value": {"Ref": "Acl"}},
+                    "Subnet": {"Value": {"Ref": "Subnet"}},
+                    "Vpc": {"Value": {"Ref": "%1$s"}}
+                  }
+                }
+                """.formatted(vpc, moreResources);
+    }
+
+    @Test
+    void anotherVpcReplacesTheAclWithItsEntryAndSubnetAndAFailedUpdateKeepsThem() {
+        Stack created = moving.create(aclIn("VpcA", ""));
+        String old = CfnStackWaits.output(created, "Acl");
+
+        Stack rolledBack = moving.update(aclIn("VpcB", CfnStackWaits.failingResourceAfter("Assoc")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(old, CfnStackWaits.output(rolledBack, "Acl"));
+        assertHoldsSubnetAndEntry(rolledBack, "VpcA");
+
+        Stack moved = moving.update(aclIn("VpcB", ""), "UPDATE_COMPLETE");
+        assertNotEquals(old, CfnStackWaits.output(moved, "Acl"));
+        assertHoldsSubnetAndEntry(moved, "VpcB");
+        describeNetworkAcl(old).body("DescribeNetworkAclsResponse.networkAclSet.item.size()", equalTo(0));
+    }
+
+    /** The stack's ACL is the only one of its VPC beside the default one, and it has the stack's subnet and entry. */
+    private void assertHoldsSubnetAndEntry(Stack stack, String tag) {
+        List<NetworkAcl> acls = moving.client(Ec2Client.builder()).describeNetworkAcls(request -> request
+                .filters(filter -> filter.name("vpc-id").values(CfnStackWaits.output(stack, "Vpc")),
+                        filter -> filter.name("default").values("false"))).networkAcls();
+        assertEquals(List.of(CfnStackWaits.output(stack, "Acl")),
+                acls.stream().map(NetworkAcl::networkAclId).toList());
+        NetworkAcl acl = acls.getFirst();
+        assertEquals(List.of(CfnStackWaits.output(stack, "Subnet")),
+                acl.associations().stream().map(NetworkAclAssociation::subnetId).toList());
+        assertEquals(1, acl.entries().stream().filter(entry -> entry.ruleNumber() == 100).count());
+        assertEquals(List.of(tag), acl.tags().stream().filter(t -> "vpc".equals(t.key())).map(t -> t.value()).toList());
     }
 
     private static ValidatableResponse describeNetworkAcl(String aclId) {

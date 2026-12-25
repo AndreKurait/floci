@@ -19,6 +19,7 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -1068,6 +1069,78 @@ class ElbV2CfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
+    /** The name of the load balancer it replaces stays taken unless the template gives another one or another type. */
+    @ParameterizedTest
+    @CsvSource(value = {"Type, application, network, -", "Scheme, internal, internet-facing, -",
+            "Type, application, network, web"}, nullValues = "-")
+    void anotherTypeOrSchemeReplacesALoadBalancer(String property, String before, String after, String name) {
+        LoadBalancer other = loadBalancer("other");
+        other.setLoadBalancerArn(LB_ARN.replace("/web/", "/other/"));
+        when(elb.createLoadBalancer(any(), any(), any(), any(), any(), anyList(), anyList(), any(), anyMap()))
+                .thenReturn(other);
+        ObjectNode props = onTwoSubnets(mapper.createObjectNode().put(property, after));
+        if (name != null) {
+            props.put("Name", name);
+        }
+        ObjectNode prior = props.deepCopy().put(property, before);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
+        r.getAttributes().put("LoadBalancerName", "web");
+        r = ProvisionContexts.provisionUpdate(provisioner, withId(r, LB_ARN), props,
+                ProvisionContexts.standalone(LB_ARN, prior));
+
+        ArgumentCaptor<String> made = ArgumentCaptor.forClass(String.class);
+        verify(elb).createLoadBalancer(eq(REGION), made.capture(), any(), any(), any(), anyList(), anyList(), any(),
+                anyMap());
+        assertEquals(name != null, "web".equals(made.getValue()), made.getValue());
+        assertEquals(other.getLoadBalancerArn(), r.getPhysicalId());
+        assertEquals(LB_ARN, provisioner.updateCleanupPhysicalId(r));
+        verify(elb, never()).describeLoadBalancers(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aReplacementUnderATakenNameIsRefusedAndChangesNothing() {
+        AwsException taken = new AwsException("DuplicateLoadBalancerName", "exists", 400);
+        when(elb.createLoadBalancer(any(), any(), any(), any(), any(), anyList(), anyList(), any(), anyMap()))
+                .thenThrow(taken);
+        ObjectNode props = onTwoSubnets(mapper.createObjectNode().put("Name", "web").put("Scheme", "internal"));
+        ObjectNode prior = props.deepCopy();
+        prior.remove("Scheme");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
+        r.getAttributes().put("LoadBalancerName", "web");
+
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.provision(withId(r, LB_ARN), props,
+                ProvisionContexts.standalone(LB_ARN, prior))));
+
+        verify(elb, never()).describeLoadBalancers(any(), any(), any(), any(), any());
+        assertEquals(LB_ARN, r.getPhysicalId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Port, 80, 8080", "Protocol, HTTP, HTTPS", "ProtocolVersion, HTTP1, GRPC", "VpcId, vpc-1, vpc-2",
+            "TargetType, ip, instance", "IpAddressType, ipv4, ipv6"})
+    void anotherCreateOnlySettingReplacesATargetGroup(String property, String before, String after) {
+        TargetGroup other = targetGroup("other");
+        other.setTargetGroupArn(TG_ARN.replace("/web-tg/", "/other/"));
+        when(anyCreateTargetGroup(elb)).thenReturn(other);
+        ObjectNode props = mapper.createObjectNode().put("Port", "80").put(property, after);
+        ObjectNode prior = props.deepCopy().put(property, before);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::TargetGroup", "Group");
+        r.getAttributes().put("TargetGroupName", "web-tg");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, withId(r, TG_ARN), props,
+                ProvisionContexts.standalone(TG_ARN, prior));
+
+        verify(elb).createTargetGroup(eq(REGION), argThat(name -> !"web-tg".equals(name)), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertEquals(other.getTargetGroupArn(), r.getPhysicalId());
+        assertEquals(TG_ARN, provisioner.updateCleanupPhysicalId(r));
+    }
+
+    private static StackResource withId(StackResource r, String physicalId) {
+        r.setPhysicalId(physicalId);
+        return r;
+    }
+
     @Test
     void anUnchangedLoadBalancerOrTargetGroupHasNothingToRollBack() {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
@@ -1815,7 +1888,7 @@ class ElbV2CfnProvisionerTest {
     void droppedHealthSettingsGoBackToTheirDefaultsAndARollbackRestoresThem() throws Exception {
         group.setProtocol("HTTP");
         group.setTargetType("ip");
-        healthUpdated(changedHealth(), declaring());
+        healthUpdated(changedHealth().put("Port", "80"), declaring());
 
         verify(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", "traffic-port", true, "/", 30, 5, 5, 2, "200", null);
         assertTrue(provisioner.rollbackUpdate(tgResource));
@@ -1826,7 +1899,7 @@ class ElbV2CfnProvisionerTest {
     void aTcpGroupThatDropsItsHttpCheckGetsATcpCheckWithoutPathAndMatcher() throws Exception {
         group.setProtocol("TCP");
         group.setTargetType("ip");
-        healthUpdated(changedHealth(), declaring());
+        healthUpdated(changedHealth().put("Port", "80"), declaring());
 
         verify(elb).modifyTargetGroup(REGION, TG_ARN, "TCP", "traffic-port", true, null, 30, 5, 5, 2, null, null);
     }

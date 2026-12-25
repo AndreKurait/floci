@@ -68,11 +68,14 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     @Test
     void aGroupIsOpenedOnlyAsItsCallerMayOpenIt() {
         String open = group("SecurityGroupIngress", "10.0.0.0/8");
+        String delete = "ec2:DeleteSecurityGroup";
         assertCreateRefused(caller(STACKS_ONLY), open, "ec2:CreateSecurityGroup", "");
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP), open, AUTHORIZE, "");
+        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP, allow(delete)), open, AUTHORIZE, "");
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP, allow("ec2:AuthorizeSecurityGroupEgress")),
+        assertCreateRefusedAndKept(caller(STACKS_ONLY, CREATE_GROUP), open, AUTHORIZE, delete);
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP, allow("ec2:AuthorizeSecurityGroupEgress", delete)),
                 group("SecurityGroupEgress", "10.0.0.0/8"), "ec2:RevokeSecurityGroupEgress", "security-group/sg-");
         deleteStack(root);
 
@@ -91,7 +94,6 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deploy("UpdateStack", caller(STACKS_ONLY, allow(REVOKE, AUTHORIZE)), moved, "UPDATE_COMPLETE");
         assertEquals(Set.of("172.16.0.0/12"), sources(id, false));
 
-        String delete = "ec2:DeleteSecurityGroup";
         assertDeleteRefused(delete, tagged("Allow", delete, "aws:ResourceTag/cost", "1"));
         assertDeleteRefused(delete, allow(delete), statement("Deny", delete, arn("security-group/" + id)));
         deleteStack(caller(STACKS_ONLY, allow(delete)));
@@ -986,7 +988,12 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
         assertCreateRefused(caller(STACKS_ONLY, allow(create, delete)), plain, open, "vpc-endpoint-service/vpce-svc-");
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, allow(create, open)), paid, pay, "vpc-endpoint-service/vpce-svc-");
+        assertCreateRefused(caller(STACKS_ONLY, allow(create, open, delete)), paid, pay,
+                "vpc-endpoint-service/vpce-svc-");
+        assertEquals(List.of(), ec2.describeVpcEndpointServiceConfigurations().serviceConfigurations());
+        deleteStack(root);
+        assertCreateRefusedAndKept(caller(STACKS_ONLY, allow(create, open)), paid, pay, delete);
+        assertEquals(1, ec2.describeVpcEndpointServiceConfigurations().serviceConfigurations().size());
         deleteStack(root);
         assertEquals(List.of(), ec2.describeVpcEndpointServiceConfigurations().serviceConfigurations());
         deploy("CreateStack", caller(STACKS_ONLY, allow(create, open)), plain, "CREATE_COMPLETE");

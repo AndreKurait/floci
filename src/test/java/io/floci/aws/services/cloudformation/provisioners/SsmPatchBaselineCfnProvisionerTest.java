@@ -169,6 +169,18 @@ class SsmPatchBaselineCfnProvisionerTest {
     }
 
     @Test
+    void aPendingRollbackIsFinishedOnlyByWhoMay() {
+        StackResource resource = resource();
+        resource.setPhysicalId(ID);
+        resource.getAttributes().put("__FlociSsmPatchBaselineUpdate", "{}");
+
+        ProvisionContexts.assertEarlierUndoIsAskedFor(provisioner, resource,
+                MAPPER.createObjectNode().put("Name", "example"), context(ID));
+
+        verifyNoInteractions(baselines);
+    }
+
+    @Test
     void failedRollbackKeepsItsSnapshotUntilARetrySucceeds() {
         when(baselines.create(any(), eq(REGION))).thenReturn(address());
         ObjectNode current = address().put("Name", "example").put("OperatingSystem", "WINDOWS");

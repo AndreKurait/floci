@@ -458,7 +458,7 @@ class CloudFormationStackSetsIntegrationTest {
         // Update the template to add a second queue; existing instances are re-applied.
         String twoQueues = """
             {"Resources":{
-              "Q1":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"%s"}},
+              "Q":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"%s"}},
               "Q2":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"%s"}}}}
             """.formatted(q1, q2);
         given()

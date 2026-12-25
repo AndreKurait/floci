@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -21,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -99,6 +102,26 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
         verify(privateLink, never()).modifyPayerResponsibility(anyString(), anyString(), anyString());
     }
 
+    // Catches: with rollback disabled a failed update left the tag it had added, and the next update, whose template
+    // does not have it, took it for one added outside the stack.
+    @Test
+    void theUpdateAfterAFailedOneRemovesATagThatOneAdded() {
+        service();
+        when(ec2.describeTags(REGION, Map.of("resource-id", List.of(SERVICE_ID)))).thenReturn(List.of(
+                Map.of("key", "Kept", "value", "kept"), Map.of("key", "Added", "value", "added"),
+                Map.of("key", "Other", "value", "by hand")));
+        StackResource resource = ProvisionContexts.resource("AWS::EC2::VPCEndpointService", "Service");
+        resource.getAttributes().put("__FlociDeclaredTagKeys", "[\"Kept\"]");
+        String kept = "{\"Key\": \"Kept\", \"Value\": \"kept\"}";
+
+        provisioner.provision(resource, props("{\"Tags\": [" + kept + "]}"),
+                ProvisionContexts.afterAFailedUpdate(ProvisionContexts.standalone(SERVICE_ID, props(
+                        "{\"Tags\": [" + kept + ", {\"Key\": \"Added\", \"Value\": \"added\"}]}"))));
+
+        verify(ec2).deleteTags(eq(REGION), eq(List.of(SERVICE_ID)), argThat(removed ->
+                List.of("Added").equals(removed.stream().map(Tag::getKey).toList())));
+    }
+
     @Test
     void aPayerResponsibilityTheServiceRefusesFailsTheResource() {
         service();
@@ -118,7 +141,7 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
         service();
 
         StackResource refused = provisionAs("AWS::EC2::VPCEndpointService", null, "{\"PayerResponsibility\":"
-                + "\"ServiceOwner\"}", null, "ec2:CreateVpcEndpointServiceConfiguration", "*");
+                + "\"ServiceOwner\"}", null, "ec2:*VpcEndpointServiceConfiguration*", "*");
 
         assertEquals("CREATE_FAILED", refused.getStatus());
         assertTrue(refused.getStatusReason().contains("ec2:ModifyVpcEndpointServicePayerResponsibility"),

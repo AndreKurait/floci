@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -42,15 +43,35 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         return Set.of(CLOUDTRAIL_TRAIL);
     }
 
+    /** AWS names a trail by its name in {@code Ref} and in its own responses, while the ARN identifies it here. */
+    @Override
+    public String referenceValue(String physicalId) {
+        return AwsArnUtils.afterLastSlash(physicalId);
+    }
+
+    @Override
+    public String publicPhysicalId(String physicalId) {
+        return physicalId == null ? null : referenceValue(physicalId);
+    }
+
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(resource);
+        resource.getAttributes().remove(SNAPSHOT);
         JsonNode resolved = ctx.engine().resolveNode(props);
         String previousPhysicalId = resource.getPhysicalId();
-        boolean isCreate = previousPhysicalId == null;
-
         String name = text(resolved, "TrailName");
-        if (name == null || name.isBlank()) {
-            name = isCreate ? ctx.generatePhysicalName(resource.getLogicalId(), 128, false) : previousPhysicalId;
+        boolean named = name != null && !name.isBlank();
+        // An update that the engine sees no change of the name in may still find the trail under another one.
+        boolean replaces = ctx.isUpdate() && previousPhysicalId != null
+                && (ctx.changes(CLOUDTRAIL_TRAIL, props).requiresReplacement()
+                        || named && !name.equals(referenceValue(previousPhysicalId)));
+        if (replaces && named && name.equals(referenceValue(previousPhysicalId))) {
+            throw CfnExceptions.customNamedReplacement(name);
+        }
+        boolean creates = previousPhysicalId == null || replaces;
+        if (!named) {
+            name = creates ? ctx.generatePhysicalName(resource.getLogicalId(), 128, false) : previousPhysicalId;
         }
         String s3BucketName = text(resolved, "S3BucketName");
         String s3KeyPrefix = text(resolved, "S3KeyPrefix");
@@ -60,23 +81,36 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         String logsRoleArn = text(resolved, "CloudWatchLogsRoleArn");
 
         Trail trail;
-        if (isCreate) {
+        if (creates) {
             boolean includeGlobalServiceEvents = JsonNodes.asBoolean(resolved.path("IncludeGlobalServiceEvents"), true);
             boolean isMultiRegionTrail = JsonNodes.asBoolean(resolved.path("IsMultiRegionTrail"), false);
             boolean enableLogFileValidation = JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false);
             boolean isOrganizationTrail = JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false);
             boolean startsLogging = JsonNodes.asBoolean(resolved.path("IsLogging"), false);
-            if (startsLogging) {
+            ctx.requireCreate(resource, props);
+            if (startsLogging && replaces) {
+                ctx.requireUpdateCall(resource, loggingAction(true), loggingRequest(name));
+            } else if (startsLogging) {
                 ctx.requireCall(resource, loggingAction(true), loggingRequest(name));
             }
             trail = trailService.createTrail(ctx.region(), name, s3BucketName, s3KeyPrefix, snsTopicName,
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
                     ctx.resolveTags(props, "Tags"), kmsKeyId, logGroupArn, logsRoleArn);
-            resource.setPhysicalId(trail.trailArn());
-            applySelectors(resolved, ctx.region(), name, false);
-            applyInsightsAndAggregation(resolved, props, ctx, name);
-            if (startsLogging) {
-                trailService.startLogging(ctx.region(), name);
+            String trailArn = trail.trailArn();
+            String trailName = name;
+            resource.setPhysicalId(trailArn);
+            Runnable steps = () -> {
+                applySelectors(resolved, ctx.region(), trailName, false);
+                applyInsightsAndAggregation(resolved, props, ctx, trailName, true);
+                if (startsLogging) {
+                    trailService.startLogging(ctx.region(), trailName);
+                }
+            };
+            if (replaces) {
+                CfnRollback.guarded(resource, ctx, true, () -> delete(CLOUDTRAIL_TRAIL, trailArn, ctx.region()),
+                        () -> { }, steps);
+            } else {
+                steps.run();
             }
         } else {
             Boolean includeGlobalServiceEvents = resolved.has("IncludeGlobalServiceEvents")
@@ -96,7 +130,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             boolean switchesLogging = resolved.has("IsLogging") && !left.test("IsLogging")
                     && logs != trailService.getTrailStatus(ctx.region(), previousPhysicalId).logging();
             if (switchesLogging) {
-                String trailName = previousPhysicalId.substring(previousPhysicalId.lastIndexOf('/') + 1);
+                String trailName = referenceValue(previousPhysicalId);
                 ctx.requireUpdateCall(resource, loggingAction(logs), loggingRequest(trailName));
                 ctx.undoneBy(resource, loggingAction(!logs), loggingRequest(trailName));
             }
@@ -128,7 +162,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             if (!left.test("EventSelectors") || !left.test("AdvancedEventSelectors")) {
                 applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
             }
-            applyInsightsAndAggregation(resolved, props, ctx, previousPhysicalId);
+            applyInsightsAndAggregation(resolved, props, ctx, previousPhysicalId, false);
             if (switchesLogging) {
                 if (logs) {
                     trailService.startLogging(ctx.region(), previousPhysicalId);
@@ -255,19 +289,23 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
      * the property. What was put on the trail outside the stack stays while the template doesn't change it.
      */
     private void applyInsightsAndAggregation(JsonNode resolved, JsonNode props, ProvisionContext ctx,
-                                             String trailNameOrArn) {
+                                             String trailNameOrArn, boolean creates) {
         String region = ctx.region();
-        if (writes("InsightSelectors", resolved, props, ctx)) {
+        if (writes("InsightSelectors", resolved, props, ctx, creates)) {
             trailService.putInsightSelectors(region, trailNameOrArn,
                     CloudTrailSelectorJson.parseInsightSelectors(resolved.path("InsightSelectors")));
         }
-        if (writes("AggregationConfigurations", resolved, props, ctx)) {
+        if (writes("AggregationConfigurations", resolved, props, ctx, creates)) {
             trailService.putAggregationConfigurations(region, trailNameOrArn,
                     CloudTrailSelectorJson.parseAggregationConfigurations(resolved.path("AggregationConfigurations")));
         }
     }
 
-    private static boolean writes(String property, JsonNode resolved, JsonNode props, ProvisionContext ctx) {
+    private static boolean writes(String property, JsonNode resolved, JsonNode props, ProvisionContext ctx,
+                                  boolean creates) {
+        if (creates) {
+            return resolved.hasNonNull(property);
+        }
         return (resolved.hasNonNull(property) || ctx.previouslyDeclared(property))
                 && !ctx.leaves(CLOUDTRAIL_TRAIL, props, property);
     }

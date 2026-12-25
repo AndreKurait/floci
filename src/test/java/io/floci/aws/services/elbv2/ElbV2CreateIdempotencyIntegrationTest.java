@@ -2,28 +2,34 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.CreateLoadBalancerRequest;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.CreateTargetGroupRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DuplicateLoadBalancerNameException;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.DuplicateTargetGroupNameException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerNotFoundException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Tag;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -114,7 +120,6 @@ class ElbV2CreateIdempotencyIntegrationTest {
         try (Fixture fixture = new Fixture(region)) {
             LoadBalancer original = fixture.create(fixture.request().build());
             List<CreateLoadBalancerRequest> conflicts = List.of(
-                    fixture.request().type("network").build(),
                     fixture.request().scheme("internal").build(),
                     fixture.request().ipAddressType("dualstack").build(),
                     fixture.request().subnets(fixture.subnets.getFirst()).build(),
@@ -128,6 +133,51 @@ class ElbV2CreateIdempotencyIntegrationTest {
             }
             assertEquals(original.loadBalancerArn(), fixture.elb.describeLoadBalancers(r -> r.names(fixture.name))
                     .loadBalancers().getFirst().loadBalancerArn());
+        }
+    }
+
+    /** Names are taken per type, so a network load balancer gets one of its own under the same name. */
+    @Test
+    void aLoadBalancerOfAnotherTypeCanHaveTheSameName() {
+        try (Fixture fixture = new Fixture("us-east-1")) {
+            LoadBalancer application = fixture.create(fixture.request().build());
+            LoadBalancer network = fixture.create(fixture.request().type("network").build());
+
+            assertNotEquals(application.loadBalancerArn(), network.loadBalancerArn());
+            assertEquals(Set.of(application.loadBalancerArn(), network.loadBalancerArn()),
+                    fixture.elb.describeLoadBalancers(r -> r.names(fixture.name)).loadBalancers().stream()
+                            .map(LoadBalancer::loadBalancerArn).collect(Collectors.toSet()));
+            assertEquals(network.loadBalancerArn(),
+                    fixture.create(fixture.request().type("network").build()).loadBalancerArn());
+        }
+    }
+
+    @Test
+    void aRepeatedTargetGroupIsTheFirstOneUnlessASettingDiffers() {
+        try (Fixture fixture = new Fixture("us-east-1")) {
+            CreateTargetGroupRequest request = CreateTargetGroupRequest.builder().name(fixture.name).protocol("HTTP")
+                    .port(80).vpcId(fixture.vpc).build();
+            Tag tag = Tag.builder().key("first").value("one").build();
+            String original = fixture.create(request.toBuilder().tags(tag).build());
+            try {
+                assertEquals(original, fixture.create(request));
+                assertEquals(original, fixture.create(request.toBuilder().targetType("instance")
+                        .protocolVersion("HTTP1").healthCheckPath("/").build()), "its defaults written out");
+                for (CreateTargetGroupRequest other : List.of(request.toBuilder().port(81).build(),
+                        request.toBuilder().healthCheckPath("/ready").build(),
+                        request.toBuilder().targetControlPort(3001).build())) {
+                    DuplicateTargetGroupNameException error = assertThrows(DuplicateTargetGroupNameException.class,
+                            () -> fixture.create(other));
+                    assertEquals("A target group with the same name '" + fixture.name
+                            + "' exists, but with different settings", error.awsErrorDetails().errorMessage());
+                }
+                assertEquals(80, fixture.elb.describeTargetGroups(r -> r.names(fixture.name)).targetGroups()
+                        .getFirst().port());
+                assertEquals(List.of(tag), fixture.elb.describeTags(r -> r.resourceArns(original)).tagDescriptions()
+                        .getFirst().tags());
+            } finally {
+                fixture.elb.deleteTargetGroup(r -> r.targetGroupArn(original));
+            }
         }
     }
 
@@ -172,6 +222,10 @@ class ElbV2CreateIdempotencyIntegrationTest {
 
         private LoadBalancer create(CreateLoadBalancerRequest request) {
             return elb.createLoadBalancer(request).loadBalancers().getFirst();
+        }
+
+        private String create(CreateTargetGroupRequest request) {
+            return elb.createTargetGroup(request).targetGroups().getFirst().targetGroupArn();
         }
 
         @Override

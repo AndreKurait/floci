@@ -21,6 +21,8 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -557,7 +559,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         rollBackAnotherAccountsAlias(othersAlias("3"));
 
-        verify(lambda).updateAlias("us-east-1", OTHERS_FUNCTION, "production", "2", "", Map.of());
+        verify(lambda).updateAlias("us-east-1", OTHERS_FUNCTION, "production", "2", null, Map.of());
         verify(concurrency, times(3)).get("us-east-1", OTHERS_FUNCTION, "production", "000000000000");
         verify(concurrency, never()).put(any(), any(), any(), anyInt(), any());
     }
@@ -631,7 +633,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertTrue(retry.rollbackUpdate(restored, event -> {}));
         verify(deployments).shift(eq(restored), eq("us-east-1"), any(), eq("2"),
                 eq(priorPolicy.get("CodeDeployLambdaAliasUpdate")), any());
-        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", "", Map.of());
+        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", null, Map.of());
         verify(concurrency).delete("us-east-1", "my-fn", "production", "000000000000");
         assertFalse(restored.getAttributes().containsKey(LambdaAliasDeployment.DEPLOYMENT_ATTR));
     }
@@ -652,7 +654,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         provisioner.provision(resource, aliasProperties(), updateContext(null, null));
         assertTrue(provisioner.rollbackUpdate(resource, event -> {}));
         verify(lambda).updateAlias("us-east-1", "my-fn", "production", "3", "changed", Map.of());
-        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", "", Map.of());
+        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", null, Map.of());
         verify(concurrency).delete("us-east-1", "my-fn", "production", "000000000000");
     }
 
@@ -1003,6 +1005,23 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertNull(real.getAlias("us-east-1", "my-fn", "production").getDescription());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aliasDescriptionThatTheUpdateAddedIsGoneAfterItsRollback(boolean empty) throws Exception {
+        LambdaService real = realLambda();
+        StackResource r = deployAlias(real, WITHOUT_DESCRIPTION);
+        if (empty) {
+            real.updateAlias("us-east-1", "my-fn", "production", null, "", null);
+        }
+
+        updateAlias(real, r, WITHOUT_DESCRIPTION, WITH_DESCRIPTION);
+        assertEquals("orig", real.getAlias("us-east-1", "my-fn", "production").getDescription());
+        assertTrue(new LambdaVersionAliasCfnProvisioner(real, uncheckedFunctions(real), concurrency, deployments)
+                .rollbackUpdate(r, event -> {}));
+
+        assertEquals(empty ? "" : null, real.getAlias("us-east-1", "my-fn", "production").getDescription());
+    }
+
     @Test
     void changedAliasDescriptionStillApplies() throws Exception {
         LambdaService real = realLambda();
@@ -1202,7 +1221,7 @@ class LambdaVersionAliasCfnProvisionerTest {
                                         WITH_PROVISIONED)));
 
         assertTrue(thrown.getMessage().contains("Init failed for version 4"), thrown.getMessage());
-        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "3", "", Map.of());
+        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "3", null, Map.of());
         verify(concurrency).put("us-east-1", "my-fn", "production", 2, "000000000000");
         verify(lambda, never()).deleteAlias(any(), any(), any());
     }

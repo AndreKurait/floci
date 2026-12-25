@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.AwsSdkErrors;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -99,6 +100,34 @@ class ApiGatewayUsagePlanSdkIntegrationTest {
                 client.deleteApiKey(r -> r.apiKey(inNoPlan));
                 client.deleteUsagePlan(r -> r.usagePlanId(first));
                 client.deleteUsagePlan(r -> r.usagePlanId(second));
+            }
+        }
+    }
+
+    @Test
+    void aSecondKeyOfTheSameValueAndASecondAssociationAreRefused() {
+        String value = "duplicate-value-0123456789";
+        try (ApiGatewayClient client = client()) {
+            // Its id is its value, so a second one would take its place.
+            String key = client.createApiKey(r -> r.name("first").value(value).generateDistinctId(false).enabled(true))
+                    .id();
+            String plan = client.createUsagePlan(r -> r.name("duplicate-plan")).id();
+            try {
+                for (boolean distinct : List.of(true, false)) {
+                    AwsSdkErrors.assertAwsError("ConflictException", 409, () -> client.createApiKey(
+                            r -> r.name("second").value(value).generateDistinctId(distinct)));
+                }
+                assertEquals("first", client.getApiKey(r -> r.apiKey(key)).name());
+
+                client.createUsagePlanKey(r -> r.usagePlanId(plan).keyId(key).keyType("API_KEY"));
+                AwsSdkErrors.assertAwsError("ConflictException", 409, () -> client.createUsagePlanKey(
+                        r -> r.usagePlanId(plan).keyId(key).keyType("API_KEY")));
+
+                client.deleteApiKey(r -> r.apiKey(key));
+                String again = client.createApiKey(r -> r.name("again").value(value)).id();
+                client.deleteApiKey(r -> r.apiKey(again));
+            } finally {
+                client.deleteUsagePlan(r -> r.usagePlanId(plan));
             }
         }
     }

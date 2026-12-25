@@ -89,7 +89,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
             // A previous rollback may have failed to persist the last successful identity. Restore
             // it before either an in-place update or replacement can overwrite its snapshot.
-            rollbackUpdate(resource);
+            ctx.finishUndo(resource, () -> rollbackUpdate(resource));
             recoveredSnapshot = true;
             ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
         }
@@ -128,18 +128,19 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             }
         } catch (RuntimeException failure) {
             if (!updating && created) {
-                try {
-                    sesService.deleteIdentity(identityName, ctx.region());
-                    resource.setPhysicalId(ctx.priorPhysicalId());
+                String region = ctx.region();
+                String priorId = ctx.priorPhysicalId();
+                CfnRollback.removeCreated(resource, ctx, identityName, failure, () -> {
+                    sesService.deleteIdentity(identityName, region);
+                    resource.setPhysicalId(priorId);
                     resource.getAttributes().clear();
                     resource.getAttributes().putAll(attributesBefore);
-                } catch (RuntimeException cleanupFailure) {
-                    if (!ctx.isUpdate()) {
-                        resource.setPhysicalId(identityName);
-                        resource.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
-                    }
-                    ReplacementCleanup.recordOrphan(resource, identityName, TYPE, ctx.region());
-                    failure.addSuppressed(cleanupFailure);
+                });
+                if (ctx.isUpdate()) {
+                    // The identity before this one was never changed, so the rollback does not fail where this one could
+                    // not be deleted. The next cleanup deletes it.
+                    resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+                    ReplacementCleanup.endRollbackRetry(resource);
                 }
             }
             if (recoveredSnapshot && !resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {

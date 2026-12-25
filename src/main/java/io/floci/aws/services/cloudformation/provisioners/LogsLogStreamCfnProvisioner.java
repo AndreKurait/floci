@@ -174,14 +174,18 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
         Identity replacement = identity(resource, resource.getPhysicalId());
         Identity prior = identity(snapshot);
         boolean replaced = JsonNodes.asBoolean(snapshot.path("replacement"), false);
-        // Restore the old address before a delete can fail; retain the new address for a retry.
+        // Restore the old address before a delete can fail; retain the new address for a retry, which finds the
+        // resource at the old one and must not take that for the replacement.
         setIdentity(resource, prior, JsonNodes.asText(snapshot.path("nameMode")));
-        resource.getAttributes().remove(UPDATE_ATTR);
-        resource.getAttributes().remove(CLEANUP_ATTR);
-        if (replaced) {
-            setCleanup(resource, replacement, JsonNodes.asText(snapshot.path("region")), false);
+        if (!replaced) {
+            resource.getAttributes().remove(CLEANUP_ATTR);
+        } else {
+            if (!replacement.equals(prior)) {
+                setCleanup(resource, replacement, JsonNodes.asText(snapshot.path("region")), false);
+            }
             deletePending(resource);
         }
+        resource.getAttributes().remove(UPDATE_ATTR);
         return true;
     }
 

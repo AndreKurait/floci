@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -22009,11 +22010,51 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public static void validateUserTagKeys(List<Tag> tagList) {
         for (Tag tag : tagList) {
             if (isAwsTagKey(tag.getKey())) {
-                throw new AwsException("InvalidParameterValue",
-                        "Value ( " + tag.getKey() + " ) for parameter key is invalid. "
-                                + "Tag keys starting with 'aws:' are reserved for internal use", 400);
+                throw userTagKeyRefusal(tag.getKey());
             }
         }
+    }
+
+    /**
+     * The refusal of a reserved key in a CreateTags, DeleteTags or CreatePlacementGroup request, or of the one a
+     * tag-specification member of another creation carries: the key's own answer, as the operation's handler gives it.
+     */
+    public static AwsException userTagKeyRefusal(String key) {
+        return new AwsException("InvalidParameterValue",
+                "Value ( " + key + " ) for parameter key is invalid. "
+                        + "Tag keys starting with 'aws:' are reserved for internal use", 400);
+    }
+
+    /** The refusal of a reserved key in a tag specification, in the code of the type it tags, as the query handler gives it. */
+    public static AwsException tagSpecificationRefusal(String resourceType) {
+        String code = resourceType == null ? "InvalidParameterValue" : switch (ArnResourcePrefix.forStem(Ec2ResourceType.values(), resourceType)) {
+            case VPC, SUBNET, SECURITY_GROUP_RULE, SPOT_INSTANCES_REQUEST -> "InvalidParameter";
+            case null, default -> "InvalidParameterValue";
+        };
+        return new AwsException(code, "Tag keys starting with 'aws:' are reserved for internal use", 400);
+    }
+
+    /** The refusal of a reserved key in a launch template's tag specification. */
+    public static AwsException launchTemplateTagKeyRefusal(String key) {
+        return new AwsException("InvalidTagKey.Malformed",
+                "The tag key ‘" + key + "’ is not valid. "
+                        + "Tag keys starting with 'aws:' are reserved for internal use.", 400);
+    }
+
+    /**
+     * The refusal this service's own checks give a reserved key of a request, for {@link
+     * io.floci.aws.core.common.ReservedTagKeys}: the one CreateTags, DeleteTags, CreatePlacementGroup, a launch template
+     * and the creation of a tagged resource each give, empty for a key that is not reserved.
+     */
+    public static Optional<AwsException> reservedTagKeyRefusal(String operation, String key, String resourceType) {
+        if (!isAwsTagKey(key)) {
+            return Optional.empty();
+        }
+        return Optional.of(switch (operation.substring(operation.indexOf(':') + 1)) {
+            case "CreateTags", "DeleteTags", "CreatePlacementGroup" -> userTagKeyRefusal(key);
+            case "CreateLaunchTemplate" -> launchTemplateTagKeyRefusal(key);
+            default -> tagSpecificationRefusal(resourceType);
+        });
     }
 
     public static boolean isAwsTagKey(String key) {

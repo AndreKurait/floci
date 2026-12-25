@@ -144,6 +144,11 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
@@ -337,15 +342,15 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-        // provision is also the update path. createQueue on a name that exists hands back the
-        // queue only when every attribute matches and answers QueueAlreadyExists otherwise, so the
+        // provision is also the update path. A queue is made only under a name that is free, so the
         // second UpdateStack that changes VisibilityTimeout must go through SetQueueAttributes, the
         // registry schema's update handler, rather than a second create. The prior physical id is
         // the queue URL SetQueueAttributes addresses. A replacing update derives a different name
         // and still creates.
         String queueUrl;
         boolean leavesTags = false;
-        if (ctx.isUpdate() && queueName.equals(priorName)) {
+        boolean created = !ctx.isUpdate() || !queueName.equals(priorName);
+        if (!created) {
             leavesTags = ctx.leaves("AWS::SQS::Queue", props, "Tags");
             attrs.remove("FifoQueue");
             resetDroppedAttributes(attrs, fifo);
@@ -369,6 +374,10 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             }
             queueUrl = ctx.priorPhysicalId();
         } else {
+            // CreateQueue hands back a queue of the same attributes, which this resource did not make.
+            if (sqsService.hasQueue(queueName, ctx.region())) {
+                throw new AwsException("AlreadyExists", "Queue creation failed because the queue already exists", 400);
+            }
             Queue queue = sqsService.createQueue(queueName, attrs, ctx.region());
             queueUrl = queue.getQueueUrl();
         }
@@ -376,10 +385,13 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         // Queue object, so build it here from region + accountId + queueName. Without this,
         // Fn::GetAtt [Queue, Arn] references resolve to an empty string.
         String queueArn = AwsArnUtils.Arn.of("sqs", ctx.region(), ctx.accountId(), queueName).toString();
-        if (!leavesTags) {
+        r.setPhysicalId(queueUrl);
+        if (created) {
+            CfnRollback.guarded(r, ctx, true, () -> sqsService.deleteQueue(queueUrl, ctx.region()), () -> { },
+                    () -> reconcileTags(queueUrl, ctx.resolveTags(props, "Tags"), ctx.region()));
+        } else if (!leavesTags) {
             reconcileTags(queueUrl, ctx.resolveTags(props, "Tags"), ctx.region());
         }
-        r.setPhysicalId(queueUrl);
         r.getAttributes().put("Arn", queueArn);
         r.getAttributes().put("QueueName", queueName);
         r.getAttributes().put("QueueUrl", queueUrl);

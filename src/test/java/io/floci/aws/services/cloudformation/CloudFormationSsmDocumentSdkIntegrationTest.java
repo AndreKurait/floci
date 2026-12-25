@@ -74,7 +74,7 @@ class CloudFormationSsmDocumentSdkIntegrationTest {
     void newVersionsRollbackAndRetryThroughTheSelectedDefault(String region) throws Exception {
         String stackName = "ssm-version-" + UUID.randomUUID();
         String documentName = "inventory-" + stackName;
-        String collision = "/" + stackName;
+        String collision = "/" + documentName;
         ObjectNode template = template();
         properties(template).put("UpdateMethod", "NewVersion");
         try (CloudFormationClient cfn = cfn(region); SsmClient ssm = ssm(region)) {
@@ -93,7 +93,9 @@ class CloudFormationSsmDocumentSdkIntegrationTest {
                 ObjectNode blocked = failed.withObject("/Resources").putObject("Blocked");
                 blocked.put("Type", "AWS::SSM::Parameter");
                 blocked.put("DependsOn", "Inventory");
-                blocked.putObject("Properties").put("Name", collision).put("Type", "String").put("Value", "replace");
+                // The name comes from the document, so the validation before provisioning does not see the collision.
+                ObjectNode parameter = blocked.putObject("Properties").put("Type", "String").put("Value", "replace");
+                parameter.putObject("Name").put("Fn::Sub", "/${Inventory}");
                 update(cfn, stackName, failed, "UPDATE_ROLLBACK_COMPLETE");
                 assertDocument(ssm, documentName, "$DEFAULT", "2", "second");
                 assertDocument(ssm, documentName, "$LATEST", "3", "third");

@@ -46,7 +46,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT)) {
-            rollbackUpdate(resource);
+            ctx.finishUndo(resource, () -> rollbackUpdate(resource));
         }
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);

@@ -826,6 +826,19 @@ class SchedulerScheduleCfnProvisionerTest {
     }
 
     @Test
+    void aPendingRollbackIsFinishedOnlyByWhoMay() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("same", "a"), context(null));
+        AtomicReference<Schedule> current = trackScheduleUpdates("same", "a");
+        ObjectNode changed = properties("same", "a").put("ScheduleExpression", "rate(10 minutes)");
+        provisioner.provision(resource, changed, context("same"));
+
+        ProvisionContexts.assertEarlierUndoIsAskedFor(provisioner, resource, changed, context("same"));
+
+        assertEquals("rate(10 minutes)", current.get().getScheduleExpression());
+    }
+
+    @Test
     void aNewUpdateRecoversPendingRollbackBeforeTakingAnotherSnapshot() throws Exception {
         StackResource resource = resource();
         provisioner.provision(resource, properties("same", "a"), context(null));
