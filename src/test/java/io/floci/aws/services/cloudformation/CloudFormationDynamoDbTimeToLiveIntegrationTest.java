@@ -206,8 +206,8 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
 
     /**
      * A committed in-place update is never rolled back. A later replacing update fails and cannot
-     * delete the table it created, so its rollback fails; retrying that rollback must keep the tags
-     * the committed update set rather than put back the ones from before it.
+     * delete the table it created, so its rollback fails; retrying that rollback deletes that table
+     * and must keep the tags the committed update set rather than put back the ones from before it.
      */
     @Test
     void retryingAFailedReplacementRollbackKeepsTheCommittedTags() {
@@ -240,16 +240,15 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
                 Mockito.doCallRealMethod().when(dynamoDbService).deleteTable(anyString(), anyString());
             }
 
-            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
-            assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status(),
-                    "a replacing table update still has no rollback, so the retry fails again");
+            describeTable(replacement).statusCode(200);
 
+            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH);
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+
+            describeTable(replacement).statusCode(400).body("__type", containsString("ResourceNotFoundException"));
             dynamoDb("ListTagsOfResource", "{\"ResourceArn\": \"" + tableArn + "\"}")
                 .statusCode(200)
                 .body("Tags.Value", contains("prod"));
-
-            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH, "Orders");
-            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         } catch (RuntimeException | Error failure) {
             testFailure = failure;
             throw failure;
@@ -468,6 +467,10 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
 
     private ValidatableResponse describeTimeToLive(String table) {
         return dynamoDb("DescribeTimeToLive", "{\"TableName\": \"" + table + "\"}").statusCode(200);
+    }
+
+    private ValidatableResponse describeTable(String table) {
+        return dynamoDb("DescribeTable", "{\"TableName\": \"" + table + "\"}");
     }
 
     private ValidatableResponse dynamoDb(String action, String body) {
