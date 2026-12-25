@@ -1,8 +1,10 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -43,6 +45,9 @@ class Ec2LaunchInterfacesIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    Ec2Service service;
 
     private Ec2Client ec2;
     private String vpc;
@@ -115,6 +120,24 @@ class Ec2LaunchInterfacesIntegrationTest {
                 second -> second.deviceIndex(1).networkInterfaceId(existing)));
 
         ec2.terminateInstances(request -> request.instanceIds(launched.instanceId()));
+        assertEquals(List.of(existing), interfaces());
+        assertEquals(NetworkInterfaceStatus.AVAILABLE, networkInterface(existing).status());
+    }
+
+    /** A launch that fails ends its instance before it gives the interfaces back, and a read may come between. */
+    @Test
+    void interfacesOfAnInstanceThatEndedGoWithItWhateverReadsThemFirst() {
+        String existing = existing(back, backGroup);
+        String launched = launch(1, primary -> primary.deviceIndex(0).subnetId(front),
+                second -> second.deviceIndex(1).subnetId(back).groups(backGroup),
+                third -> third.deviceIndex(2).networkInterfaceId(existing)).getFirst().instanceId();
+        String second = interfacesOf(launched).get(1).networkInterfaceId();
+        ec2.assignPrivateIpAddresses(request -> request.networkInterfaceId(second).secondaryPrivateIpAddressCount(1));
+        service.findInstanceForAccount(ACCOUNT, REGION.id(), launched).orElseThrow()
+                .setState(InstanceState.terminated());
+
+        assertAwsError("InvalidNetworkInterfaceID.NotFound", 400, () -> ec2.assignPrivateIpAddresses(request ->
+                request.networkInterfaceId(second).secondaryPrivateIpAddressCount(1)));
         assertEquals(List.of(existing), interfaces());
         assertEquals(NetworkInterfaceStatus.AVAILABLE, networkInterface(existing).status());
     }

@@ -26512,7 +26512,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     networkInterface = describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
                             .networkInterfaces().getFirst();
                 }
-                networkInterface = releaseIfHostIsGone(region, networkInterface);
+                networkInterface = releaseIfHostIsGone(region, networkInterface)
+                        .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
                 NetworkInterfaceAttachment attachment = networkInterface.getAttachment();
                 if (attachment != null) {
                     if (attachment.getDeviceIndex() != 0) {
@@ -30099,8 +30100,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 ? aware.scanForAccount(safeAccount, k -> k.startsWith(region + "::"))
                 : networkInterfaces.scan(k -> k.startsWith(region + "::"));
         for (NetworkInterface standalone : standaloneInterfaces) {
-            NetworkInterface ni = readOnly ? releasedIfHostIsGone(safeAccount, region, standalone)
-                    : releaseIfHostIsGone(safeAccount, region, standalone);
+            NetworkInterface ni = (readOnly ? releasedIfHostIsGone(safeAccount, region, standalone)
+                    : releaseIfHostIsGone(safeAccount, region, standalone)).orElse(null);
+            if (ni == null) {
+                continue;
+            }
             if (freedIds.contains(ni.getNetworkInterfaceId())) {
                 ni = ni.copy();
                 markReleased(ni);
@@ -31009,7 +31013,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private Ipv6Holder ipv6Holder(String region, String networkInterfaceId) {
         NetworkInterface stored = networkInterfaces.get(key(region, networkInterfaceId))
-                .map(ni -> releaseIfHostIsGone(region, ni)).orElse(null);
+                .flatMap(ni -> releaseIfHostIsGone(region, ni)).orElse(null);
         Instance host = interfaceHost(region, networkInterfaceId).orElse(null);
         InstanceNetworkInterface copy = host == null ? null : instanceCopy(host, networkInterfaceId);
         if (stored == null && copy == null) {
@@ -31150,7 +31154,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private List<GroupIdentifier> validateNetworkInterfaceAttributeChange(String region, String networkInterfaceId,
                                                                           NetworkInterfaceAttributeChange change) {
         NetworkInterface stored = networkInterfaces.get(key(region, networkInterfaceId))
-                .map(ni -> releaseIfHostIsGone(region, ni)).orElse(null);
+                .flatMap(ni -> releaseIfHostIsGone(region, ni)).orElse(null);
         Instance host = interfaceHost(region, networkInterfaceId).orElse(null);
         InstanceNetworkInterface copy = host == null ? null : instanceCopy(host, networkInterfaceId);
         if (stored == null && copy == null) {
@@ -31561,11 +31565,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private NetworkInterface interfaceRecord(String region, String networkInterfaceId) {
         NetworkInterface stored = networkInterfaces.get(key(region, networkInterfaceId)).orElse(null);
         if (stored != null) {
-            return releaseIfHostIsGone(region, stored);
+            return releaseIfHostIsGone(region, stored)
+                    .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
         }
-        Instance host = interfaceHost(region, networkInterfaceId).orElseThrow(() ->
-                new AwsException("InvalidNetworkInterfaceID.NotFound",
-                        "The network interface ID '" + networkInterfaceId + "' does not exist", 400));
+        Instance host = interfaceHost(region, networkInterfaceId)
+                .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
         return recordOfLaunched(region, host, instanceCopy(host, networkInterfaceId));
     }
 
@@ -32626,7 +32630,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (held.isEmpty()) {
                     continue;
                 }
-                NetworkInterface ni = releaseIfHostIsGone(region, stored);
+                NetworkInterface ni = releaseIfHostIsGone(region, stored).orElse(null);
+                if (ni == null) {
+                    break;
+                }
                 NetworkInterfaceAttachment attachment = ni.getAttachment();
                 String grantee = held.get().getAwsAccountId();
                 if (!force && attachment != null && grantee.equals(attachment.getInstanceOwnerId())) {
@@ -32674,13 +32681,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String storeKey = key(region, networkInterfaceId);
         Optional<NetworkInterface> own = networkInterfaces.get(storeKey);
         if (own.isPresent()) {
-            return new AccountAwareStorageBackend.OwnedEntry<>(caller, releaseIfHostIsGone(region, own.get()));
+            return new AccountAwareStorageBackend.OwnedEntry<>(caller, releaseIfHostIsGone(region, own.get())
+                    .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
         }
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
             for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry : aware.findAllAccountEntries(storeKey)) {
                 if (!caller.equals(entry.accountId()) && grantsInstanceAttach(entry.value(), caller)) {
                     return new AccountAwareStorageBackend.OwnedEntry<>(entry.accountId(),
-                            releaseIfHostIsGone(entry.accountId(), region, entry.value()));
+                            releaseIfHostIsGone(entry.accountId(), region, entry.value())
+                                    .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
                 }
             }
         }
@@ -33002,10 +33011,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private NetworkInterface requireStandaloneNetworkInterface(String region, String networkInterfaceId) {
-        NetworkInterface ni = networkInterfaces.get(key(region, networkInterfaceId)).orElseThrow(() ->
-                new AwsException("InvalidNetworkInterfaceID.NotFound",
-                        "The network interface ID '" + networkInterfaceId + "' does not exist", 400));
-        return releaseIfHostIsGone(region, ni);
+        return networkInterfaces.get(key(region, networkInterfaceId)).flatMap(ni -> releaseIfHostIsGone(region, ni))
+                .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
+    }
+
+    private static AwsException networkInterfaceNotFound(String networkInterfaceId) {
+        return new AwsException("InvalidNetworkInterfaceID.NotFound",
+                "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
     }
 
     private static boolean isMissingOrTerminated(Instance host) {
@@ -33020,15 +33032,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * interface must not stay pinned to an instance that is gone, in AWS an ENI outlives its
      * instance as "available", it does not outlive it stuck "in-use" and unusable. Reconciling on
      * read covers every such path at once, rather than chasing each terminal transition.
+     *
+     * @return the interface, or empty when its attachment's DeleteOnTermination deleted it with the instance
      */
-    private NetworkInterface releaseIfHostIsGone(String region, NetworkInterface ni) {
+    private Optional<NetworkInterface> releaseIfHostIsGone(String region, NetworkInterface ni) {
         return releaseIfHostIsGone(callerAccountId(), region, ni);
     }
 
-    private NetworkInterface releaseIfHostIsGone(String accountId, String region, NetworkInterface ni) {
+    private Optional<NetworkInterface> releaseIfHostIsGone(String accountId, String region, NetworkInterface ni) {
         String safeAccount = interfaceAccount(accountId, ni);
         if (!hostIsGone(safeAccount, region, ni)) {
-            return ni;
+            return Optional.of(ni);
         }
         // Cleared under the topology lock, after a second look: runInstances writes the attachment
         // and stores the instance inside that lock, so an unlocked clear could see the attachment
@@ -33039,11 +33053,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 NetworkInterface fresh = AccountAwareStorageBackend.readInAccount(networkInterfaces, safeAccount,
                         key(region, ni.getNetworkInterfaceId())).orElse(ni);
                 if (!hostIsGone(safeAccount, region, fresh)) {
-                    return fresh;
+                    return Optional.of(fresh);
                 }
-                return clearGoneHost(safeAccount, region, fresh);
+                if (fresh.getAttachment().isDeleteOnTermination()) {
+                    deleteWithGoneHost(safeAccount, region, fresh);
+                    return Optional.empty();
+                }
+                return Optional.of(clearGoneHost(safeAccount, region, fresh));
             }
         }
+    }
+
+    /** What {@link #releaseStandaloneInterfacesOnTermination} does with an interface that goes with its instance. */
+    private void deleteWithGoneHost(String safeAccount, String region, NetworkInterface ni) {
+        String networkInterfaceId = ni.getNetworkInterfaceId();
+        RequestScopes.runAs(safeAccount, region, () -> {
+            releaseInterfaceAddresses(region, networkInterfaceId, true);
+            networkInterfaces.delete(key(region, networkInterfaceId));
+            removeTags(region, networkInterfaceId);
+        });
+        detachFromInstance(hostAccount(safeAccount, ni.getAttachment()), region, ni.getAttachment().getInstanceId(),
+                networkInterfaceId);
     }
 
     private NetworkInterface clearGoneHost(String safeAccount, String region, NetworkInterface ni) {
@@ -33081,13 +33111,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * As {@link #releaseIfHostIsGone}, for a read that must leave the store as it is: the interface as releasing it
      * leaves it, in a copy, with nothing written. Describing or using the interface writes the release.
      */
-    private NetworkInterface releasedIfHostIsGone(String accountId, String region, NetworkInterface ni) {
+    private Optional<NetworkInterface> releasedIfHostIsGone(String accountId, String region, NetworkInterface ni) {
         if (!hostIsGone(interfaceAccount(accountId, ni), region, ni)) {
-            return ni;
+            return Optional.of(ni);
+        }
+        if (ni.getAttachment().isDeleteOnTermination()) {
+            return Optional.empty();
         }
         NetworkInterface released = ni.copy();
         markReleased(released);
-        return released;
+        return Optional.of(released);
     }
 
     /**

@@ -415,6 +415,7 @@ class Ec2ServiceConcurrencyTest {
                 gone.setAttachmentId("eni-attach-gone" + i);
                 gone.setInstanceId("i-0000000000000gone");
                 gone.setStatus("attached");
+                gone.setDeleteOnTermination(false);
                 eni.setAttachment(gone);
                 eni.setStatus("in-use");
                 service.deleteNetworkInterface(region, eni.getNetworkInterfaceId());
