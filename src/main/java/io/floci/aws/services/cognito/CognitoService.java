@@ -3178,7 +3178,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     private void requireWritableByClient(UserPool pool, UserPoolClient client, Map<String, String> attributes) {
         requireWritableByClient(pool, client, attributes.keySet().stream()
-                .filter(name -> blankToNull(attributes.get(name)) == null || !isRequiredInPool(pool, name))
+                .filter(name -> blankToNull(attributes.get(name)) == null || !isRequiredInPool(pool, name)
+                        || isDeveloperOnly(pool, name))
                 .toList());
     }
 

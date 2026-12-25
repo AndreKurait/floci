@@ -6795,6 +6795,17 @@ class CognitoServiceTest {
         assertEquals("gold", service.adminGetUser(pool.getId(), "pat").getAttributes().get(plan));
     }
 
+    @Test
+    void aDeveloperOnlyAttributeThatIsRequiredIsWrittenByNoClientEither() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "RequiredDeveloperOnlyPool",
+                "Schema", List.of(Map.of("Name", "plan", "AttributeDataType", "String", "Required", true,
+                        "DeveloperOnlyAttribute", true))), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "open", false);
+
+        assertWriteRefused(() -> service.signUp(client.getClientId(), "eve", "Pass1234!",
+                Map.of(schemaNames(pool).getFirst(), "gold"), Map.of(), Map.of()));
+    }
+
     private static void assertWriteRefused(Executable write) {
         AwsException error = assertThrows(AwsException.class, write);
         assertEquals("NotAuthorizedException", error.getErrorCode());
