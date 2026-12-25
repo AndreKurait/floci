@@ -2188,9 +2188,13 @@ changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBIn
 or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
 changes. `AWS::RDS::DBCluster` sends `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and update. An
 update that drops `PubliclyAccessible` sends `false` when the previous template declared it. One that drops
-`DeletionProtection` sends nothing, so the stored setting stays, as the cluster's does. A changed `DBInstanceClass`,
-`AllocatedStorage` or `EngineVersion` is applied at once. A smaller storage fails the update, and a rollback keeps the
-larger one, as on AWS.
+`DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the stored setting stays, as the cluster's
+does. An unchanged `EnableIAMDatabaseAuthentication` or `MasterUserPassword` of an instance is not sent either, so one
+changed outside the stack stays until the template changes it. The source is AWS's public handler, archived since
+October 2025, which
+[sends only what the template changes](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L452-L590).
+A changed `DBInstanceClass`, `AllocatedStorage` or `EngineVersion` is applied at once. A smaller storage fails the
+update, and a rollback keeps the larger one, as on AWS.
 
 ### Managed passwords under IAM enforcement
 

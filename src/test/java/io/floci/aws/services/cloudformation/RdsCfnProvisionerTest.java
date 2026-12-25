@@ -1907,7 +1907,7 @@ class RdsCfnProvisionerTest {
         assertEquals("mydb", r.getPhysicalId());
         verify(rdsService, never()).createDbInstance(any(), any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), anyMap(), anyList(), nullable(String.class), nullable(String.class), anyBoolean(), any(DbInstanceSettings.class), any(), any(), any(),
                 isNull());
-        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null, null);
+        verify(rdsService).modifyDbInstance("mydb", "secret", null, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null, null);
     }
 
     /** An update in a stack outside the default Region finds and changes its own resources, never us-east-1's. */
@@ -1929,7 +1929,7 @@ class RdsCfnProvisionerTest {
                 {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","MasterUserPassword":"changed"}
                 """, "eu-west-1", "mycluster", Map.of("DBClusterIdentifier", "mycluster"));
 
-        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "eu-west-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null, null);
+        verify(rdsService).modifyDbInstance("mydb", "secret", null, null, null, null, "eu-west-1", null, DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null, null);
         verify(rdsService).modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("eu-west-1"), any());
         verify(rdsService, never()).getDbInstance(any());
         verify(rdsService, never()).getDbCluster(any());
@@ -1946,7 +1946,7 @@ class RdsCfnProvisionerTest {
                  "MasterUserPassword":"secret","CACertificateIdentifier":"rds-ca-rsa4096-g1"}
                 """, "mydb");
 
-        verify(rdsService).modifyDbInstance("mydb", "secret", false, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged().withCaCertificateIdentifier("rds-ca-rsa4096-g1"), null, DbInstanceScalingChanges.unchanged(), null, null);
+        verify(rdsService).modifyDbInstance("mydb", "secret", null, null, null, null, "us-east-1", null, DbInstanceSettings.unchanged().withCaCertificateIdentifier("rds-ca-rsa4096-g1"), null, DbInstanceScalingChanges.unchanged(), null, null);
     }
 
     @Test
@@ -4684,6 +4684,38 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).modifyDbInstance(eq(created.id()), any(), any(), any(), any(), any(), any(), any(),
                 any(DbInstanceSettings.class), eq(false), any(), isNull(), isNull());
+    }
+
+    /** Dropped or as it was, the password is not sent, and the instance keeps what it has. */
+    @ParameterizedTest
+    @CsvSource({"declared, declared, ", "declared, , ", "declared, rotated, rotated", ", added, added"})
+    void anUpdateSendsTheMasterPasswordOnlyWhenItsTemplateChangesIt(String before, String after, String sent) {
+        String setting = ",\"MasterUserPassword\":\"";
+        Created created = createInstance("{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":2"
+                + (before == null ? "" : setting + before + "\"") + "}");
+
+        updateInstance(created, "{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":3"
+                + (after == null ? "" : setting + after + "\"") + "}");
+
+        verify(rdsService).modifyDbInstance(eq(created.id()), eq(sent), isNull(), any(), any(), any(), any(), any(),
+                any(DbInstanceSettings.class), any(), any(), any(), any());
+    }
+
+    /** Dropped or as it was, IAM database authentication is not sent, and the instance keeps what it has. */
+    @ParameterizedTest
+    @CsvSource({"true, , ", "true, true, ", ", , ", "true, false, false", "false, true, true", ", true, true"})
+    void anUpdateSendsIamSignInOnlyWhenItsTemplateChangesIt(String before, String after, Boolean sent) {
+        String setting = ",\"EnableIAMDatabaseAuthentication\":";
+        Created created = createInstance("{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":2"
+                + (before == null ? "" : setting + before) + "}");
+
+        updateInstance(created, "{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":3"
+                + (after == null ? "" : setting + after) + "}");
+
+        ArgumentCaptor<Boolean> iamAuthentication = ArgumentCaptor.forClass(Boolean.class);
+        verify(rdsService).modifyDbInstance(eq(created.id()), any(), iamAuthentication.capture(), any(), any(), any(),
+                any(), any(), any(DbInstanceSettings.class), any(), any(), any(), any());
+        assertEquals(sent, iamAuthentication.getValue());
     }
 
     @Test

@@ -1,11 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,6 +49,9 @@ class CloudFormationRdsDbInstanceIntegrationTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-rds-db");
+
+    @Inject
+    RdsService rdsService;
 
     @Test
     void securityGroupsFollowTheTemplateThroughChangeRollbackAndRemoval() {
@@ -188,6 +193,39 @@ class CloudFormationRdsDbInstanceIntegrationTest {
                 request.dbiResourceId(created.dbiResourceId())).dbInstanceAutomatedBackups();
         assertEquals(List.of("retained"), kept.stream().map(DBInstanceAutomatedBackup::status).toList());
         rds().deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(created.dbiResourceId()));
+    }
+
+    @Test
+    void anUpdateChangesIamSignInOnlyWhenItsTemplateDoes() {
+        String iam = ", \"EnableIAMDatabaseAuthentication\": ";
+        String retention = ", \"BackupRetentionPeriod\": ";
+        String id = output(stack.create(withSettings(iam + true + retention + 2, false)), "DbId");
+        assertTrue(instance(id).iamDatabaseAuthenticationEnabled());
+
+        stack.update(withSettings(retention + 3, false), "UPDATE_COMPLETE");
+        assertEquals(3, instance(id).backupRetentionPeriod());
+        assertTrue(instance(id).iamDatabaseAuthenticationEnabled());
+
+        stack.update(withSettings(iam + false + retention + 3, false), "UPDATE_COMPLETE");
+        assertFalse(instance(id).iamDatabaseAuthenticationEnabled());
+
+        // Turned on outside the stack, it stays, too, and so does a password changed there.
+        rds().modifyDBInstance(request -> request.dbInstanceIdentifier(id).enableIAMDatabaseAuthentication(true)
+                .masterUserPassword("outside-Pw-1").applyImmediately(true));
+        stack.update(withSettings(iam + false + retention + 4, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSignIn(id, 3, "outside-Pw-1");
+        stack.update(withSettings(iam + false + retention + 4, false), "UPDATE_COMPLETE");
+        assertSignIn(id, 4, "outside-Pw-1");
+        stack.update(withSettings(iam + false + retention + 4, false).replace("password123", "changed-Pw-2"),
+                "UPDATE_COMPLETE");
+        assertSignIn(id, 4, "changed-Pw-2");
+    }
+
+    /** The instance has IAM database authentication on, and the retention period and master password given. */
+    private void assertSignIn(String id, int retention, String password) {
+        assertEquals(retention, instance(id).backupRetentionPeriod());
+        assertTrue(instance(id).iamDatabaseAuthenticationEnabled());
+        assertEquals(password, rdsService.getDbInstance(id).getMasterPassword());
     }
 
     @Test

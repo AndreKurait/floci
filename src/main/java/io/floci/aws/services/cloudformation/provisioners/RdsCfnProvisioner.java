@@ -1228,6 +1228,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             DbInstanceSettings changes = changedInstanceSettings(props, ctx, instance)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
+            // Neither is sent when the template leaves it as it was, as AWS's handler does it.
+            Boolean iamAuthentication = ctx.leaves(r.getResourceType(), props, "EnableIAMDatabaseAuthentication")
+                    ? null : parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
+            boolean changesPassword = !ctx.leaves(r.getResourceType(), props, "MasterUserPassword");
             // A template that drops the source of a read replica makes it an instance of its own.
             boolean promotes = ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
                     && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null;
@@ -1242,10 +1246,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         blankToNull(resolveOptional(props, "PreferredBackupWindow", engine)), region);
             }
             if (modifies) {
+                // resolved when it is not sent, too: a reference that does not resolve fails the update
+                String masterPassword = masterPassword(props, engine, region);
                 instance = rdsService.modifyDbInstance(
                         id,
-                        masterPassword(props, engine, region),
-                        parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
+                        changesPassword ? masterPassword : null,
+                        iamAuthentication,
                         subnetGroupName, null, changedValue(props, "OptionGroupName", ctx), region,
                         changedBoolean(props, "AutoMinorVersionUpgrade", ctx), changes,
                         publiclyAccessible != null ? publiclyAccessible
