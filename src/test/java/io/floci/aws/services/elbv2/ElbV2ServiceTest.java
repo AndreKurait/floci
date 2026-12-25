@@ -2797,7 +2797,7 @@ class ElbV2ServiceTest {
         return service;
     }
 
-    private static void stubAlbSubnets(Ec2Service ec2Service) {
+    static void stubAlbSubnets(Ec2Service ec2Service) {
         lenient().when(ec2Service.supplyWithSubnetReferencesHeld(anyString(), any()))
                 .thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(1).get());
         lenient().doAnswer(invocation -> {

@@ -1,8 +1,11 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -12,9 +15,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.allowPublications;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 /**
  * The messages are recorded from AWS:
@@ -27,6 +32,16 @@ class ElbV2AttributeRulesTest {
     private static final String REGION = "us-east-1";
 
     private final ElbV2Service service = new ElbV2Service();
+
+    @BeforeEach
+    void setUp() {
+        service.dataPlane = mock(ElbV2DataPlane.class);
+        allowPublications(service.dataPlane);
+        service.healthChecker = mock(ElbV2HealthChecker.class);
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        service.ec2Service = mock(Ec2Service.class);
+        ElbV2ServiceTest.stubAlbSubnets(service.ec2Service);
+    }
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
