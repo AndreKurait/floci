@@ -126,6 +126,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     }
 
     static Stream<Kept> watchers() {
+        String otherAlerts = "YWxlcnRtYW5hZ2VyX2NvbmZpZzogfAogIHJvdXRlOgogICAgcmVjZWl2ZXI6IGIK";
         return Stream.of(
                 kept("AWS::Logs::Destination", """
                         'DestinationName':'{name}','RoleArn':'{role}',
@@ -154,6 +155,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .change(json("logs", "Logs_20140328.UpdateDeliveryConfiguration",
                                 "{'id':'{ref}','fieldDelimiter':';'}"))
                         .read(json("logs", "Logs_20140328.GetDelivery", "{'id':'{ref}'}"), "\"fieldDelimiter\":\";\""),
+                kept("AWS::APS::Workspace", """
+                        'Alias':'first',
+                        'AlertManagerDefinition':'alertmanager_config: |\\n  route:\\n    receiver: a\\n'"""
+                        + LIST)
+                        .tags("aps:TagResource")
+                        .change(rest("aps", "PUT", "/workspaces/{id}/alertmanager/definition",
+                                "{'data':'" + otherAlerts + "'}"))
+                        .read(rest("aps", "GET", "/workspaces/{id}/alertmanager/definition", null),
+                                otherAlerts)
+                        .then("'first'", "'second'", "aps:UpdateWorkspaceAlias"),
                 kept("AWS::RDS::EventSubscription", """
                         'SubscriptionName':'{name}','Enabled':true,
                         'SnsTopicArn':'arn:aws:sns:us-east-1:{account}:{name}'""" + LIST)

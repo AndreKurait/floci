@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -38,6 +39,10 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
 
+    /** The properties of a workspace and what {@link #contents} calls them. */
+    private static final Map<String, String> CONTENTS = Map.of("Alias", "Alias",
+            "AlertManagerDefinition", "Definition", "LoggingConfiguration", "Logs",
+            "QueryLoggingConfiguration", "Queries", "WorkspaceConfiguration", "WorkspaceConfiguration");
     private static final String WORKSPACE = "AWS::APS::Workspace";
     private static final String RULES = "AWS::APS::RuleGroupsNamespace";
     private static final String DETECTOR = "AWS::APS::AnomalyDetector";
@@ -82,7 +87,7 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = POLICY.equals(type) ? Map.of() : ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case WORKSPACE -> workspace(r, values, tags, creates, ctx);
+            case WORKSPACE -> workspace(r, values, tags, creates, left(r, props, creates, ctx), ctx);
             case RULES -> rules(r, values, tags, creates, ctx);
             case DETECTOR -> detector(r, values, tags, creates, ctx);
             case POLICY -> policy(r, values, creates, ctx);
@@ -92,7 +97,7 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private void workspace(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                           ProvisionContext ctx) {
+                           Predicate<String> left, ProvisionContext ctx) {
         String region = ctx.region();
         String key = text(values, "KmsKeyArn");
         ObjectNode request = MAPPER.createObjectNode();
@@ -108,8 +113,14 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
             wanted.putObject("Queries").put("LogGroupArn", text(queries.path("CloudWatchLogs"), "LogGroupArn"))
                     .put("QspThreshold", queries.path("Filters").path("QspThreshold").asLong());
         }
-        requireLogDelivery(creates ? MAPPER.createObjectNode() : contents(id(r.getPhysicalId()), region), wanted,
-                region);
+        ObjectNode now = creates ? MAPPER.createObjectNode() : contents(id(r.getPhysicalId()), region);
+        // Each of these has actions of its own, so what the update does not change is what the workspace has.
+        CONTENTS.forEach((property, content) -> {
+            if (left.test(property)) {
+                keep(wanted, content, now);
+            }
+        });
+        requireLogDelivery(now, wanted, region);
         if (creates) {
             PrometheusWorkspace made = workspaces.createWorkspace(region, text(values, "Alias"), tags, key, null,
                     workspaceArn -> keys.create(key, workspaceArn, operationCaller.caller(region)));

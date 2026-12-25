@@ -77,6 +77,13 @@ public class PrometheusScraperCfnProvisioner extends InPlaceCfnLifecycle {
             log(id(r.getPhysicalId()), wanted.path("logging"), region);
             awaitActive(r.getPhysicalId(), region);
         } else {
+            JsonNode now = held(TYPE, r.getPhysicalId(), region);
+            if (ctx.leaves(TYPE, props, "Alias", "Destination", "RoleConfiguration", "ScrapeConfiguration")) {
+                keep(wanted, "scraper", now);
+            }
+            if (ctx.leaves(TYPE, props, "ScraperLoggingConfiguration")) {
+                keep(wanted, "logging", now);
+            }
             change(r, r.getPhysicalId(), tags, ctx, () -> {
                 write(r.getPhysicalId(), wanted, region);
                 awaitActive(r.getPhysicalId(), region);

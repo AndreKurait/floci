@@ -196,6 +196,13 @@ class ApsCloudFormationIntegrationTest {
         assertThat(scraper(id).alias(), containsString("one"));
         stack.update(scraper("two", 60, ""), "UPDATE_COMPLETE");
         assertScraper(id, "two", 60);
+
+        // An update of the tags alone leaves a setting that was changed outside the stack.
+        amp().updateScraper(request -> request.scraperId(id).alias("outside"));
+        stack.update(scraper("two", 60, "").replace("\"Alias\"",
+                "\"Tags\": [{\"Key\": \"env\", \"Value\": \"b\"}], \"Alias\""), "UPDATE_COMPLETE");
+        assertScraper(id, "outside", 60);
+        assertEquals("b", scraper(id).tags().get("env"));
     }
 
     private void assertFirst(String id) {
