@@ -82,7 +82,9 @@ class SecurityHubAutomationRulesIntegrationTest {
                 rule(0, "{\"Id\": " + ONE + "}", update, ""), rule(1001, "{\"Id\": " + ONE + "}", update, ""),
                 // GetFindings may filter by it, but a rule can't.
                 rule(1, "{\"MalwareName\": " + ONE + "}", update, ""),
-                rule(1, "{\"Id\": " + ONE + "}", update, "\"Tags\": {\"aws:reserved\": \"web\"},"))) {
+                rule(1, "{\"Id\": " + ONE + "}", update, "\"Tags\": {\"aws:reserved\": \"web\"},"),
+                // AWS refuses the prefix in any letter case, so SecurityHub's own check does too.
+                rule(1, "{\"Id\": " + ONE + "}", update, "\"Tags\": {\"AWS:reserved\": \"web\"},"))) {
             as(KEPT).body(rule).post("/automationrules/create").then().statusCode(400)
                     .body("__type", equalTo("InvalidInputException"));
         }

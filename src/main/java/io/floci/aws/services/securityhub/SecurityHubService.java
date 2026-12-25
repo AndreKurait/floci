@@ -1112,7 +1112,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
     }
 
     private static void validateTag(String key, JsonNode value) {
-        if (key == null || key.isBlank() || key.length() > 128 || key.startsWith("aws:")
+        if (key == null || key.isBlank() || key.length() > 128 || key.regionMatches(true, 0, "aws:", 0, 4)
                 || !key.matches("[a-zA-Z+\\-=._:/]+")
                 || value == null || !value.isString() || value.stringValue(null).length() > 256) {
             throw invalid("Tags contain an invalid key or value.");
