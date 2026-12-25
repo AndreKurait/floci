@@ -1355,7 +1355,9 @@ populated"](https://docs.aws.amazon.com/apigateway/latest/developerguide/securit
 A `PutMethod` or `CreateRoute` without an `authorizationType` holds `RouteAuthorizationType` as `NONE`, so the policy
 of the same page refuses a route that has no authorization. A stack's API is checked the same way, but for one with an
 OpenAPI definition, which may say what the template's properties do not. An update that takes the `AuthorizationType` of
-a method or a route away holds the key as `NONE` too, and one that leaves it as it is may be made whatever type it is.
+a method or a route away, or leaves it blank, holds the key as `NONE` too, and one that leaves it as it is may be made
+whatever type it is. A route whose template has no type is given `NONE` by an update, so one that was given another
+outside the stack is checked with that.
 
 The rows of two keys name operations that carry no value: `SecurityPolicy` is said to be available
 during `CreateDomain` and `UpdateDomain`, which neither API has, and `DisableExecuteApiEndpoint`

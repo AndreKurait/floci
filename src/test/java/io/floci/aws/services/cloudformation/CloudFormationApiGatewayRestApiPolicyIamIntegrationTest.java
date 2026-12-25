@@ -15,8 +15,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import software.amazon.awssdk.services.apigatewayv2.model.AuthorizationType;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
 import java.net.URI;
@@ -51,6 +54,15 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
     private static final String POLICY = """
             {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "execute-api:Invoke",
              "Principal": "*", "Resource": "execute-api:/*"}]}""";
+
+    /** An API and a method or a route of it, each with the properties a test gives it. */
+    private static final String ROUTES = """
+            {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "%s"}} \
+            | {"Type": "AWS::ApiGateway::Method", "Properties": {"RestApiId": {"Ref": "Api"}, "HttpMethod": "GET", \
+               "ResourceId": {"Fn::GetAtt": ["Api", "RootResourceId"]}%s}}
+            {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "%s", "ProtocolType": "HTTP"}} \
+            | {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": {"Ref": "Api"}, "RouteKey": "GET /"%s}}
+            """;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -137,13 +149,7 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
 
     /** Without its AuthorizationType a method, and a route of an HTTP API, is open to anyone. */
     @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "%s"}} \
-            | {"Type": "AWS::ApiGateway::Method", "Properties": {"RestApiId": {"Ref": "Api"}, "HttpMethod": "GET", \
-               "ResourceId": {"Fn::GetAtt": ["Api", "RootResourceId"]}%s}}
-            {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "%s", "ProtocolType": "HTTP"}} \
-            | {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": {"Ref": "Api"}, "RouteKey": "GET /"%s}}
-            """)
+    @CsvSource(delimiter = '|', textBlock = ROUTES)
     void anAuthorizationTypeIsTakenAwayOnlyByWhoMayMakeOneOpen(String api, String route) {
         String signed = openOrSigned(api, route, ", \"AuthorizationType\": \"AWS_IAM\"");
         String allowed = STACKS + "," + statement("Allow", "apigateway:PUT", "*");
@@ -163,6 +169,69 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
         CfnStackWaits.updateStack(caller, name, openOrSigned(api, route, ", \"OperationName\": \"get\""),
                 "UPDATE_COMPLETE");
         CfnStackWaits.updateStack(caller, name, signed, "UPDATE_COMPLETE");
+    }
+
+    /** A blank AuthorizationType, as of a parameter without a value, is none, so it makes a method or a route open. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = ROUTES)
+    void aBlankAuthorizationTypeIsCheckedAsTheNoneItMakes(String api, String route) {
+        String signed = openOrSigned(api, route, ", \"AuthorizationType\": \"AWS_IAM\"");
+        String blank = openOrSigned(api, route, ", \"AuthorizationType\": \"\"");
+        String allowed = STACKS + "," + statement("Allow", "apigateway:PUT", "*");
+        String denied = allowed + """
+                ,{"Effect": "Deny", "Action": "apigateway:*", "Resource": "*",
+                 "Condition": {"StringEquals": {"apigateway:Request/RouteAuthorizationType": "NONE"}}}""";
+        allow(denied);
+        caller.createStack(request -> request.stackName(name).templateBody(blank));
+        CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+        CfnStackWaits.deleteStack(root, name);
+        caller.createStack(request -> request.stackName(name).templateBody(signed));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(caller, name, blank, "UPDATE_ROLLBACK_COMPLETE");
+
+        allow(allowed);
+        CfnStackWaits.updateStack(caller, name, blank, "UPDATE_COMPLETE");
+        allow(denied);
+        CfnStackWaits.updateStack(caller, name, openOrSigned(api, route,
+                ", \"AuthorizationType\": \"\", \"OperationName\": \"get\""), "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(caller, name, signed, "UPDATE_COMPLETE");
+    }
+
+    /** UpdateRoute is given NONE for a template without a type, also where the route was signed outside the stack. */
+    @Test
+    void aRouteSignedOutsideTheStackIsOpenedOnlyByWhoMayMakeOneOpen() {
+        String api = """
+                {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "%s", "ProtocolType": "HTTP"}}""";
+        String route = """
+                {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": {"Ref": "Api"}, "RouteKey": "GET /"%s}}""";
+        String named = openOrSigned(api, route, ", \"OperationName\": \"get\"");
+        root.createStack(request -> request.stackName(name).templateBody(openOrSigned(api, route, "")));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        try (ApiGatewayV2Client http = AwsTestClients.create(
+                ApiGatewayV2Client.builder(), ACCOUNT, REGION, Apache5HttpClient.builder())) {
+            String apiId = physicalId("Api");
+            String routeId = physicalId("Route");
+            http.updateRoute(request -> request.apiId(apiId).routeId(routeId)
+                    .authorizationType(AuthorizationType.AWS_IAM));
+
+            allow(STACKS + """
+                    ,{"Effect": "Deny", "Action": "apigateway:*", "Resource": "*",
+                     "Condition": {"StringEquals": {"apigateway:Request/RouteAuthorizationType": "NONE"}}}""");
+            CfnStackWaits.updateStack(caller, name, named, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(AuthorizationType.AWS_IAM, http.getRoute(request -> request.apiId(apiId).routeId(routeId))
+                    .authorizationType());
+
+            allow(STACKS);
+            CfnStackWaits.updateStack(caller, name, named, "UPDATE_COMPLETE");
+            assertEquals(AuthorizationType.NONE, http.getRoute(request -> request.apiId(apiId).routeId(routeId))
+                    .authorizationType());
+        }
+    }
+
+    private String physicalId(String logicalId) {
+        return root.describeStackResource(request -> request.stackName(name).logicalResourceId(logicalId))
+                .stackResourceDetail().physicalResourceId();
     }
 
     private String openOrSigned(String api, String route, String properties) {

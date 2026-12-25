@@ -1378,7 +1378,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         } else {
             routeId = r.getPhysicalId();
             Set<String> dropped = ctx.changes(ROUTE, props).dropped();
-            checkDefaultAuthorization(r, region, apiId, routeId, (String) req.get("authorizationType"), dropped, ctx);
+            checkDefaultAuthorization(r, region, apiId, routeId, ctx.resolveOptional(props, "AuthorizationType"), ctx);
             rememberRoute(r, region, apiId, routeId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackRouteUpdate(r),
                     () -> updateRoute(region, apiId, routeId, req, dropped));
@@ -1389,18 +1389,21 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * UpdateRoute is given NONE where the template no longer has an AuthorizationType, and so is the one that undoes an
-     * update giving a route its first.
+     * UpdateRoute is given NONE where the template has no AuthorizationType or a blank one, and so is the one that
+     * undoes an update giving a route its first.
+     *
+     * @param type the template's
      */
     private void checkDefaultAuthorization(StackResource r, String region, String apiId, String routeId, String type,
-                                           Set<String> dropped, ProvisionContext ctx) {
+                                           ProvisionContext ctx) {
         boolean open = NO_AUTHORIZATION.equals(Objects.requireNonNullElse(
                 apiGatewayV2Service.getRoute(region, apiId, routeId).getAuthorizationType(), NO_AUTHORIZATION));
         ObjectNode request = objectMapper.createObjectNode().put("ApiId", apiId).put("RouteId", routeId)
                 .put("authorizationType", NO_AUTHORIZATION);
-        if (!open && dropped.contains("AuthorizationType")) {
+        boolean opens = type == null || type.isBlank();
+        if (opens && !open) {
             ctx.requireUpdateCall(r, "apigateway:UpdateRoute", request);
-        } else if (open && !NO_AUTHORIZATION.equals(type)) {
+        } else if (open && !opens && !NO_AUTHORIZATION.equals(type)) {
             ctx.undoneBy(r, "apigateway:UpdateRoute", request);
         }
     }
