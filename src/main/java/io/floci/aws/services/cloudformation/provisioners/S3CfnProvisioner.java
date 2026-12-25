@@ -92,6 +92,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
+    private static final String PUT_BUCKET_ACL = "s3:PutBucketAcl";
     /**
      * What a create, or an update that moved the resource to another bucket, overwrote: the bucket, the policy another
      * resource of the stack had written to it and the digest of the policy this write put over it. The rollback puts
@@ -853,8 +854,17 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (acl == null || (keeps ? ctx.leaves(BUCKET, props, "AccessControl") : "private".equals(acl))) {
             return;
         }
-        ctx.requireUpdateCall(r, "s3:PutBucketAcl",
-                JsonNodeFactory.instance.objectNode().put("Bucket", bucketName).put("ACL", acl));
+        ctx.requireUpdateCall(r, PUT_BUCKET_ACL, bucketAcl(bucketName, acl));
+        if (keeps) {
+            JsonNode earlier = ctx.previouslyDeclared("AccessControl")
+                    ? ctx.priorEngine().resolveNodeOmittingNoValue(ctx.priorProperties().get("AccessControl")) : null;
+            ctx.undoneBy(r, PUT_BUCKET_ACL, bucketAcl(bucketName,
+                    earlier == null || !earlier.isString() ? "private" : cannedAclHeader(earlier.stringValue())));
+        }
+    }
+
+    private static JsonNode bucketAcl(String bucketName, String acl) {
+        return JsonNodeFactory.instance.objectNode().put("Bucket", bucketName).put("ACL", acl);
     }
 
     /**

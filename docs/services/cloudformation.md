@@ -714,7 +714,7 @@ are all it may need, more than one request takes, so Floci asks for less:
   itself, so creating a key needs no other, and
   [`CreateBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html) needs `s3:PutBucketAcl` for
   any `AccessControl` but `Private`. A create and an update that changes it are checked with the canned ACL the bucket
-  gets as `s3:x-amz-acl`, `public-read` for `PublicRead`.
+  gets as `s3:x-amz-acl`, `public-read` for `PublicRead`, and a rollback with the one it puts back.
   [`CreateSecret`](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html) with
   `ReplicaRegions` needs `secretsmanager:ReplicateSecretToRegions`. A rotation schedule is checked as the `RotateSecret`
   it makes, with its function, its rules and `RotateImmediatelyOnUpdate`.

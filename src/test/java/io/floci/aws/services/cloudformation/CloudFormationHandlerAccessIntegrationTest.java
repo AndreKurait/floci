@@ -477,6 +477,20 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.updateStack(deployer, stack, bucket("Private"), "UPDATE_COMPLETE");
     }
 
+    /** The rollback of an update asks for the ACL it puts back. */
+    @Test
+    void aBucketGetsItsEarlierAclBackOnlyFromWhoMayPutIt() {
+        grantStatements(statement("Allow", "*", "*"));
+        CfnStackWaits.createStack(deployer, stack, bucket("AuthenticatedRead"), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "s3:PutBucketAcl", "Resource": "*",
+                  "Condition": {"StringEquals": {"s3:x-amz-acl": "authenticated-read"}}}""");
+
+        String closed = bucket("Private");
+        CfnStackWaits.updateStack(deployer, stack, closed.substring(0, closed.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Bucket") + "}}", "UPDATE_ROLLBACK_FAILED");
+    }
+
     /** A policy on the days a vault keeps its backups holds for the lock a stack puts on one. */
     @Test
     void aVaultIsLockedOnlyForTheDaysItsCallerMayChoose() {
