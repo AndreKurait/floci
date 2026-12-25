@@ -273,6 +273,22 @@ class TagOnCreateMembersTest {
     }
 
     @Test
+    void whatACreateMakesWithItsTagsIsRead() throws Exception {
+        assertEquals(new TagOnCreateMembers.Made(Set.of("thing"), Set.of("thing", "part"), true, false),
+                parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"requestTags\":true,"
+                        + "\"made\":{\"own\":[\"thing\"],\"tagged\":[\"part\",\"thing\"],\"mayExist\":true},"
+                        + "\"tags\":[{\"member\":\"Tags{}\"}]}}}")
+                        .entries().get("a:B").made());
+        assertEquals(new TagOnCreateMembers.Made(Set.of(), Set.of("key"), false, false),
+                TagOnCreateMembers.of("kms:CreateKey").made());
+        TagOnCreateMembers.Made copied = TagOnCreateMembers.of("cloudhsm:CopyBackupToRegion").made();
+        assertEquals(new TagOnCreateMembers.Made(Set.of("backup"), Set.of("backup"), false, true), copied);
+        assertTrue(copied.mayExist(List.of()));
+        assertFalse(copied.mayExist(List.of("arn:aws:cloudhsm:us-east-1:123456789012:backup/copy")));
+        assertEquals(TagOnCreateMembers.Made.NONE, TagOnCreateMembers.of("sqs:TagQueue").made());
+    }
+
+    @Test
     void aMalformedListOfTagKeysFailsToLoad() {
         // The keys of the tags removed are read for an operation whose own action takes them.
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
@@ -309,6 +325,17 @@ class TagOnCreateMembersTest {
                 "\"requestTags\":true,\"madeTagKeys\":[\"aws:ResourceTag\"]")) {
             assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
                     + keys + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keys);
+        }
+        // The types an own action takes the request's tags on differ, and what it makes has them where it takes them.
+        for (String types : List.of("\"requestTagTypes\":{\"thing\":[\"aws:TagKeys\"],\"part\":[]}",
+                "\"requestTags\":true,\"requestTagTypes\":{\"thing\":[],\"part\":[]}",
+                "\"requestTags\":true,\"requestTagTypes\":{\"thing\":[\"aws:RequestTag\"],\"part\":[]}",
+                "\"requestTags\":true,\"requestTagTypes\":{\"thing\":\"aws:TagKeys\",\"part\":[]}",
+                "\"made\":{\"own\":[\"thing\"]}", "\"requestTags\":true,\"made\":{}",
+                "\"requestTags\":true,\"made\":{\"mayExist\":true}",
+                "\"requestTags\":true,\"made\":{\"own\":[\"thing\"]},\"madeTagKeys\":[\"aws:ResourceTag/\"]")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
+                    + types + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), types);
         }
         // A key of a namespace for a request's tags is a prefix with the actions of that namespace taking it.
         for (String keyed : List.of("{\"a:req-tag\":[\"a:B\"]}", "{\"a:req-tag/\":[]}", "{\"a:req-tag/\":\"a:B\"}",

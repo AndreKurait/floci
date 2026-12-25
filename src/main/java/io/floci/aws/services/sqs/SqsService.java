@@ -2747,9 +2747,18 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * the handlers read; none when there is no such queue.
      */
     Map<String, String> queueTagsInAccount(String account, String region, String queueName) {
+        return queueInAccount(account, region, queueName).map(Queue::getTags).filter(Objects::nonNull)
+                .orElse(Map.of());
+    }
+
+    /** Whether the queue {@code queueName} is held in {@code region} of {@code account}, read in place. */
+    boolean holdsQueueInAccount(String account, String region, String queueName) {
+        return queueInAccount(account, region, queueName).isPresent();
+    }
+
+    private Optional<Queue> queueInAccount(String account, String region, String queueName) {
         String storageKey = regionKey(region, "sqs://queue/" + account + "/" + queueName);
-        return AccountAwareStorageBackend.readInAccount(queueStore, account, storageKey)
-                .map(Queue::getTags).filter(Objects::nonNull).orElse(Map.of());
+        return AccountAwareStorageBackend.readInAccount(queueStore, account, storageKey);
     }
 
     private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();

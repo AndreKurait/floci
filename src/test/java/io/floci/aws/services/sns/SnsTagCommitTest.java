@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
@@ -67,6 +68,24 @@ class SnsTagCommitTest {
 
     private Map<String, String> read(boolean viaStoredTags) {
         return viaStoredTags ? iam.storedTags(ARN) : service.listTagsForResource(ARN, REGION);
+    }
+
+    /** A topic is there tagged or not; of a subscription, a platform application and an endpoint SNS doesn't say. */
+    @Test
+    void aTopicIsHeldWithTagsAndWithout() {
+        String plain = service.createTopic("plain", Map.of(), Map.of(), REGION).getTopicArn();
+        for (String held : List.of(ARN, plain)) {
+            assertEquals(Optional.of(true), iam.holds(held));
+        }
+        String topics = ARN.substring(0, ARN.lastIndexOf(':') + 1);
+        for (String absent : List.of(topics + "absent", plain.replace(ACCOUNT, "111111111111"),
+                plain.replace(REGION, "eu-central-1"))) {
+            assertEquals(Optional.of(false), iam.holds(absent));
+        }
+        for (String other : List.of(plain + ":0f4e2b0a", topics + "app/GCM/a", topics + "endpoint/GCM/a/1",
+                "arn:aws:sqs:us-east-1:000000000000:plain")) {
+            assertEquals(Optional.empty(), iam.holds(other));
+        }
     }
 
     @ParameterizedTest

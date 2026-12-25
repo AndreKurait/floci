@@ -664,7 +664,12 @@ public final class RequestChecks {
         List<Set<String>> entries = tagging.madeTagKeys().isEmpty() || form != null ? List.of()
                 : RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null);
         return byResource(TagOnCreate.ownChecks(tagging, operation, partition, region, accountId, resources, created,
-                entries));
+                entries, held(stored)));
+    }
+
+    /** Whether {@code stored} holds a resource already, unknown for a namespace without one. */
+    private static Function<String, Optional<Boolean>> held(StoredResourceArns stored) {
+        return resource -> stored == null ? Optional.empty() : stored.holds(resource);
     }
 
     private static Map<String, List<Map<String, List<String>>>> byResource(List<TagOnCreate.OwnCheck> checks) {
@@ -688,7 +693,7 @@ public final class RequestChecks {
         resources.addAll(launch.used());
         Map<String, List<Map<String, List<String>>>> tags = TagOnCreate.ofLaunch(launch)
                 .filter(TagOnCreate.Tagging::requestTags).map(tagging -> byResource(TagOnCreate.ownChecks(tagging,
-                        launch.action(), partition, region, accountId, resources, List.of(), List.of())))
+                        launch.action(), partition, region, accountId, resources, List.of(), List.of(), held(null))))
                 .orElse(Map.of());
         List<Check> checks = new ArrayList<>();
         for (String resource : resources) {
@@ -732,7 +737,7 @@ public final class RequestChecks {
         List<Set<String>> entries = tagging.madeTagKeys().isEmpty() || form != null ? List.of()
                 : RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null);
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
-                entries, partition, region, accountId)) {
+                entries, partition, region, accountId, held(stored))) {
             (through == null ? check.resources() : RequestResources.taggedThrough(through, check.resources(),
                     partition, region, accountId)).forEach(resource -> checks.add(new Check(tagAction, resource,
                     Map.copyOf(check.context()))));

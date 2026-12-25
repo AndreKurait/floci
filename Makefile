@@ -1333,6 +1333,8 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/fetch_s3tables_tag_keys.py tools/aws/test_fetch_s3tables_tag_keys.py \
 	tools/aws/sources/s3-object-tag-keys.json tools/aws/fetch_s3_object_tag_keys.py \
 	tools/aws/test_fetch_s3_object_tag_keys.py tools/aws/vendored_sources.py \
+	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \
+	tools/aws/test_fetch_s3_tag_inheritance.py \
 	tools/aws/sources/s3-access-points.json tools/aws/fetch_s3_access_points.py \
 	tools/aws/test_fetch_s3_access_points.py \
 	tools/aws/sources/s3express-permissions.json tools/aws/fetch_s3express_permissions.py \

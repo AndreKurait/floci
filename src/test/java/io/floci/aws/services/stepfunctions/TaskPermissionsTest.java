@@ -865,7 +865,7 @@ class TaskPermissionsTest {
         Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("data"), "aws:TagKeys", List.of("team"));
         assertEquals(List.of(new Permission("emr-serverless:CreateApplication", "*", tagged),
                         new Permission("emr-serverless:TagResource",
-                                "arn:aws:emr-serverless:eu-west-1:111122223333:/applications/*", tagged)),
+                                "arn:aws:emr-serverless:eu-west-1:111122223333:/applications/*", asItsOwn(tagged))),
                 TaskPermissions.of(integration("emr-serverless:createApplication"),
                         json("{\"Tags\":{\"team\":\"data\"}}"), machine("aws")).orElseThrow().permissions());
         assertEquals(List.of(new Permission("emr-serverless:StartJobRun", APPLICATION, tagged),
@@ -975,6 +975,13 @@ class TaskPermissionsTest {
         return context;
     }
 
+    /** {@code tagged} with the tag also as that of the resource the call makes with it. */
+    private static Map<String, List<String>> asItsOwn(Map<String, List<String>> tagged) {
+        Map<String, List<String>> context = new LinkedHashMap<>(tagged);
+        context.put("aws:ResourceTag/team", List.of("data"));
+        return context;
+    }
+
     /**
      * The tags a RunTask sends need {@code ecs:TagResource}, with the call that tags as {@code ecs:CreateAction}, on
      * the tasks it starts, in the default cluster here, and RunTask itself is checked with them, as a direct RunTask is.
@@ -985,7 +992,7 @@ class TaskPermissionsTest {
         assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, TAGGED),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASKS, tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask")))),
                 TaskPermissions.of(integration(tail),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
@@ -1012,7 +1019,7 @@ class TaskPermissionsTest {
                         new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "b")),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASKS, tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask")))),
                 TaskPermissions.of(integration("ecs:runTask"),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false,
@@ -1090,8 +1097,9 @@ class TaskPermissionsTest {
             primary.put("cloudformation:ChangeSetName", List.of("c"));
         }
         assertEquals(new Permission("cloudformation:" + operation, arn, primary), permissions.getFirst());
-        assertEquals(new Permission("cloudformation:TagResource", taggedArn, tagged("cloudformation", operation)),
-                permissions.getLast());
+        Map<String, List<String>> tagging = tagged("cloudformation", operation);
+        assertEquals(new Permission("cloudformation:TagResource", taggedArn,
+                operation.startsWith("Create") ? asItsOwn(tagging) : tagging), permissions.getLast());
         assertTrue(permissions.stream().noneMatch(permission -> permission.conditionKeys().isEmpty()
                 && permission.action().equals("cloudformation:" + operation)), permissions.toString());
     }
@@ -1106,7 +1114,7 @@ class TaskPermissionsTest {
         assertEquals(List.of(new Permission("cloudformation:CreateStackSet", "*", TAGGED),
                 new Permission("cloudformation:TagResource",
                         "arn:aws:cloudformation:eu-west-1:" + ACCOUNT + ":stackset/n:*",
-                        tagged("cloudformation", "CreateStackSet"))), permissions);
+                        asItsOwn(tagged("cloudformation", "CreateStackSet")))), permissions);
     }
 
     /** A stack operation sending no tags needs no tagging action. */
@@ -1121,6 +1129,8 @@ class TaskPermissionsTest {
     /**
      * The tags a CreateTable sends need {@code dynamodb:TagResource} on the table, as a direct CreateTable's do, and
      * CreateTable itself is checked with them beside its DynamoDB condition keys; without tags it needs nothing more.
+     * The tables aren't looked up here, so one of that name may be there already: each action is checked with the tags
+     * as the table's own and without.
      */
     @Test
     void tagsACreateTableSendsNeedTagResource() throws Exception {
@@ -1129,12 +1139,16 @@ class TaskPermissionsTest {
                 json("{\"TableName\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                 machine("aws")).orElseThrow().permissions();
 
-        assertEquals(2, permissions.size(), permissions.toString());
-        assertEquals("dynamodb:CreateTable", permissions.getFirst().action());
-        assertEquals(table, permissions.getFirst().resourceArn());
-        assertTrue(permissions.getFirst().conditionKeys().entrySet().containsAll(TAGGED.entrySet()),
-                permissions.toString());
-        assertEquals(new Permission("dynamodb:TagResource", table, TAGGED), permissions.getLast());
+        assertEquals(4, permissions.size(), permissions.toString());
+        for (int create = 0; create < 2; create++) {
+            Permission permission = permissions.get(create);
+            assertEquals("dynamodb:CreateTable", permission.action());
+            assertEquals(table, permission.resourceArn());
+            assertTrue(permission.conditionKeys().entrySet().containsAll(TAGGED.entrySet()), permissions.toString());
+            assertEquals(create == 0 ? null : List.of("data"), permission.conditionKeys().get("aws:ResourceTag/team"));
+        }
+        assertEquals(List.of(new Permission("dynamodb:TagResource", table, TAGGED),
+                new Permission("dynamodb:TagResource", table, asItsOwn(TAGGED))), permissions.subList(2, 4));
 
         assertEquals(List.of("dynamodb:CreateTable"), TaskPermissions.of(integration("aws-sdk:dynamodb:createTable"),
                         json("{\"TableName\":\"orders\"}"), machine("aws")).orElseThrow().permissions().stream()

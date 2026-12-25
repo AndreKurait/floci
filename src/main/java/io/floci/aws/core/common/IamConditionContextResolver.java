@@ -1092,8 +1092,13 @@ public class IamConditionContextResolver {
 
     /** Whether the service {@code resource} names is known to hold it, so that a tag it does not have is absent. */
     public boolean holds(String resource) {
+        return held(resource).orElse(false);
+    }
+
+    /** Whether the service {@code resource} names holds it, unknown where the service can't tell. */
+    public Optional<Boolean> held(String resource) {
         return AwsArnUtils.isArn(resource)
-                && held(resource, storedResourceArns(AwsArnUtils.parse(resource).service())).orElse(false);
+                ? held(resource, storedResourceArns(AwsArnUtils.parse(resource).service())) : Optional.empty();
     }
 
     /**

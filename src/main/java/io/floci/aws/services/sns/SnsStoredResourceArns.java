@@ -52,6 +52,20 @@ public class SnsStoredResourceArns implements StoredResourceArns {
     }
 
     /**
+     * Whether the topic {@code arn} names is there, tagged or not. Unknown for a subscription, named below its topic,
+     * and for a platform application or an endpoint, whose names have a slash that no topic's has.
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, NAMESPACE)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn topic = AwsArnUtils.parse(arn);
+        return topic.accountId().isBlank() || !topic.resource().matches("[^:/]+") ? Optional.empty()
+                : Optional.of(sns.holdsTopicInAccount(topic.accountId(), arn));
+    }
+
+    /**
      * A topic or subscription of another account, which SNS looks up under its whole ARN: never the caller's topic of
      * that name.
      */

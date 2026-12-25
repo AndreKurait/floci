@@ -2255,9 +2255,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * read for the ARN's Region; none when there is no such topic.
      */
     Map<String, String> topicTagsInAccount(String account, String topicArn) {
+        return topicInAccount(account, topicArn).map(Topic::getTags).orElse(Map.of());
+    }
+
+    /** Whether the topic whose ARN is {@code topicArn} is held in {@code account}, read in place. */
+    boolean holdsTopicInAccount(String account, String topicArn) {
+        return topicInAccount(account, topicArn).isPresent();
+    }
+
+    private Optional<Topic> topicInAccount(String account, String topicArn) {
         return AccountAwareStorageBackend.readInAccount(topicStore, account,
-                        topicKey(AwsArnUtils.parse(topicArn).region(), topicArn))
-                .map(Topic::getTags).orElse(Map.of());
+                topicKey(AwsArnUtils.parse(topicArn).region(), topicArn));
     }
 
     /** The account that made the subscription, as the topic's account holds it; empty when it holds none. */

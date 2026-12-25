@@ -909,6 +909,115 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * What a create makes has its tags as its own: the AWS evaluation suite records a Deny on {@code aws:ResourceTag}
+     * refusing a CreateStateMachine that carries the tag, and another tag passing
+     * (check_create_state_machine_request_tags_evaluated_as_resource_tag). A policy may require one so as well, for
+     * the create and for its tagging action.
+     */
+    @Test
+    void aStateMachineIsCheckedWithTheTagsOfItsCreateAsItsOwn() {
+        User user = user("tag-machine");
+        String role = "tag-machine-" + suffix();
+        admin("iam").formParam("Action", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", TRUST.replace("lambda.", "states.")).post("/").then()
+                .statusCode(200);
+        deleteRoleLater(role);
+        String create = """
+                {"name":"tag-machine-%s","roleArn":"arn:aws:iam::%s:role/%s",
+                 "definition":"{\\"StartAt\\":\\"S\\",\\"States\\":{\\"S\\":{\\"Type\\":\\"Succeed\\"}}}",
+                 "tags":[{"key":"team","value":"%s"}]}""";
+
+        user.policy(allow("states:CreateStateMachine") + "," + allow("states:TagResource") + ","
+                + allow("iam:PassRole") + "," + onTeam("Deny", "states:CreateStateMachine", "red"));
+        refusedJson(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "red")).then(),
+                "states:CreateStateMachine");
+        deleteStateMachineLater(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "blue")));
+
+        user.policy(onTeam("Allow", "states:CreateStateMachine", "blue") + "," + allow("states:TagResource") + ","
+                + allow("iam:PassRole"));
+        refusedJson(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "red")).then(),
+                "states:CreateStateMachine");
+        deleteStateMachineLater(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "blue")));
+
+        user.policy(allow("states:CreateStateMachine") + "," + onTeam("Allow", "states:TagResource", "blue") + ","
+                + allow("iam:PassRole"));
+        refusedJson(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "red")).then(),
+                "states:TagResource");
+        deleteStateMachineLater(createStateMachine(user, create.formatted(suffix(), ACCOUNT, role, "blue")));
+    }
+
+    /**
+     * A queue and a topic have the tags of their create as their own too. One made again is there already, with the
+     * tags it has: a policy requiring one doesn't let the request bring it, and one refusing it doesn't refuse a
+     * request that names it for a resource without it.
+     */
+    @ParameterizedTest
+    @CsvSource({"sqs, CreateQueue, QueueName, Tag.1., sqs:TagQueue",
+            "sns, CreateTopic, Name, Tags.member.1., sns:TagResource"})
+    void aResourceMadeAgainIsCheckedWithTheTagsItHas(String service, String create, String name, String tag,
+                                                     String tagging) {
+        User user = user("tag-again-" + service);
+        String action = service + ":" + create;
+        String made = "tag-again-" + suffix();
+        String untagged = "tag-again-" + suffix();
+        makeLater(service, create, name, admin(service).formParam("Action", create), untagged).statusCode(200);
+
+        user.policy(allow(action) + "," + allow(tagging) + "," + onTeam("Deny", action, "red"));
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "red"), made), action);
+
+        user.policy(onTeam("Allow", action, "blue") + "," + onTeam("Allow", tagging, "blue"));
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "red"), made), action);
+        makeLater(service, create, name, tagged(user, service, create, tag, "blue"), made).statusCode(200);
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "blue"), untagged), action);
+        user.policy(allow(action) + "," + onTeam("Allow", tagging, "blue"));
+        refused(makeLater(service, create, name, tagged(user, service, create, tag, "blue"), untagged), tagging);
+    }
+
+    private static RequestSpecification tagged(User user, String service, String create, String tag, String team) {
+        return user.query(service, create).formParam(tag + "Key", "team").formParam(tag + "Value", team);
+    }
+
+    /** What {@code request} answers for the queue or topic {@code called}, deleted afterwards where it is made. */
+    private ValidatableResponse makeLater(String service, String create, String name, RequestSpecification request,
+                                          String called) {
+        Response answer = request.formParam(name, called).post("/");
+        if (answer.statusCode() == 200) {
+            String member = "sqs".equals(service) ? "QueueUrl" : "TopicArn";
+            String id = answer.xmlPath().getString(create + "Response." + create + "Result." + member);
+            cleanup.register(() -> admin(service).formParam("Action", create.replace("Create", "Delete"))
+                    .formParam(member, id).post("/"));
+        }
+        return answer.then();
+    }
+
+    /**
+     * PutMetricAlarm "creates or updates an alarm": the tags it carries are not those of an alarm that is there
+     * already, so they don't meet a policy requiring one of it, while a Deny on one refuses a new alarm with it.
+     */
+    @Test
+    void anAlarmThereAlreadyIsNotCheckedWithTheTagsOfAPutAsItsOwnAlone() {
+        User user = user("tag-put-alarm");
+        String untagged = "tag-put-alarm-" + suffix();
+        String blue = "tag-put-alarm-" + suffix();
+        for (String alarm : List.of(untagged, blue)) {
+            putAlarm(admin("monitoring").formParam("Action", "PutMetricAlarm"), alarm,
+                    alarm.equals(blue) ? "blue" : null).then().statusCode(200);
+            cleanup.register(() -> admin("monitoring").formParam("Action", "DeleteAlarms")
+                    .formParam("AlarmNames.member.1", alarm).post("/"));
+        }
+
+        user.policy(onTeam("Allow", "cloudwatch:PutMetricAlarm", "blue") + "," + allow("cloudwatch:TagResource"));
+        refused(putAlarm(user.query("monitoring", "PutMetricAlarm"), untagged, "blue").then(),
+                "cloudwatch:PutMetricAlarm");
+        putAlarm(user.query("monitoring", "PutMetricAlarm"), blue, "blue").then().statusCode(200);
+
+        user.policy(allow("cloudwatch:PutMetricAlarm") + "," + allow("cloudwatch:TagResource") + ","
+                + onTeam("Deny", "cloudwatch:PutMetricAlarm", "red"));
+        refused(putAlarm(user.query("monitoring", "PutMetricAlarm"), "tag-put-alarm-" + suffix(), "red").then(),
+                "cloudwatch:PutMetricAlarm");
+    }
+
+    /**
      * A detector created with tags needs {@code guardduty:TagResource}, on {@code *} as the detector's id is one
      * GuardDuty mints, and {@code CreateDetector} is checked with the tags it carries; one created with none needs
      * {@code CreateDetector} alone.
@@ -1271,6 +1380,33 @@ class IamTagOnCreateEnforcementIntegrationTest {
             index++;
         }
         return request.post("/").then();
+    }
+
+    /** A statement of {@code effect} for {@code action} on what is tagged {@code team} with {@code value}. */
+    private static String onTeam(String effect, String action, String value) {
+        return on(effect, action, "*").replace("}", ",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\""
+                + value + "\"}}}");
+    }
+
+    private static Response createStateMachine(User user, String create) {
+        return user.json("states", "AWSStepFunctions.CreateStateMachine", "1.0").body(create).post("/");
+    }
+
+    private void deleteStateMachineLater(Response created) {
+        String arn = created.then().statusCode(200).extract().path("stateMachineArn");
+        cleanup.register(() -> admin("states").header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
+                .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + arn + "\"}").post("/"));
+    }
+
+    /** A Query PutMetricAlarm of {@code alarm} tagging it with the {@code team} given, or with no tags. */
+    private static Response putAlarm(RequestSpecification put, String alarm, String team) {
+        if (team != null) {
+            put = put.formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", team);
+        }
+        return put.formParam("AlarmName", alarm).formParam("MetricName", "Errors")
+                .formParam("Namespace", "Tag/OnCreate").formParam("Statistic", "Sum").formParam("Period", "60")
+                .formParam("EvaluationPeriods", "1").formParam("Threshold", "1")
+                .formParam("ComparisonOperator", "GreaterThanThreshold").post("/");
     }
 
     /** A deny of {@code action} for a request tagging {@code team} with {@code value}. */

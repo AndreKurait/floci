@@ -5498,6 +5498,20 @@ floci populates:
   match both the tag on the newly created entity and the tag on the newly created change set". `madeTagKeys` gives it,
   from the guide's page vendored by `tools/aws/fetch_marketplace_change_permissions.py`. An entity that is there already
   is compared by the tags it has.
+  What any other create makes has the tags of its request as its own `aws:ResourceTag/<key>` too, for the create's
+  action and its tagging action: the IAM User Guide gives the key to "requests that create a resource with an attached
+  tag", and the AWS evaluation suite records a `Deny` on it
+  [refusing a `CreateStateMachine`](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/stepfunctions/check_create_state_machine_request_tags_evaluated_as_resource_tag.py)
+  that carries the tag. `made` in `iam-tag-on-create.json` gives the resource types this holds for: those the operation's
+  name says it makes, where the Service Reference lists the key for the action on that type. A resource that is there
+  already has the tags it has and none of the request's: a queue whose `CreateQueue` is sent again, or an alarm
+  `cloudwatch:PutMetricAlarm` updates (`mayExist`). Where Floci's service can't tell whether it holds the resource, the
+  request is checked with its tags as the resource's and without them, and both must be allowed. SQS, SNS, Step
+  Functions, ECS, Transfer Family and Service Catalog can tell; elsewhere a create that names what it makes isn't allowed
+  by an `Allow` that requires the tag, while a `Deny` on it holds. A request that names another resource of the type and
+  doesn't say which it makes, such as a copy, is checked both ways too (`namesExisting`). None of this holds for EC2's
+  creates that the reference lists with the type they make and without the key, nor for an S3 bucket, whose tags count
+  "only after you enable ABAC on your bucket".
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys

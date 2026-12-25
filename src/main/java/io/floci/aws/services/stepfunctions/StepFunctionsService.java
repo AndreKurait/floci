@@ -2856,6 +2856,27 @@ public class StepFunctionsService
                 : Map.of();
     }
 
+    /**
+     * Whether the state machine or the activity {@code arn} names is there, tagged or not. For a version, an alias and
+     * an execution only their tags tell, as for any service by default.
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        if (AwsArnUtils.isArnFor(arn, "states")) {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            String[] resource = parsed.resource().split(":", -1);
+            if (resource.length == 2 && StepFunctionsResourceType.STATE_MACHINE.typeName().equals(resource[0])) {
+                return Optional.of(AccountAwareStorageBackend.readInAccount(stateMachineStore, parsed.accountId(), arn)
+                        .isPresent());
+            }
+            if (parsed.resource().startsWith(StepFunctionsResourceType.ACTIVITY.prefix())) {
+                return Optional.of(AccountAwareStorageBackend.readInAccount(activityStore, parsed.accountId(), arn)
+                        .isPresent());
+            }
+        }
+        return StoredResourceArns.super.holds(arn);
+    }
+
     /** The tags of the state machine stored under {@code arn} in the account, when it holds {@code version} if one. */
     private Map<String, String> stateMachineTags(String account, String arn, String version) {
         Optional<StateMachine> stored = AccountAwareStorageBackend.readInAccount(stateMachineStore, account, arn);

@@ -10,6 +10,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,7 +42,7 @@ class TagOnCreateOperationScopeTest {
     private static List<TagCheck> checks(String operation, Tagging tagging, List<String> created,
                                          List<String> resources) {
         return TagOnCreate.checks(tagging, operation, "s3tables:TagResource", tagging.checked(), created, resources,
-                List.of(), "aws", REGION, ACCOUNT);
+                List.of(), "aws", REGION, ACCOUNT, resource -> Optional.empty());
     }
 
     @Test

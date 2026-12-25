@@ -5,10 +5,12 @@ Run with: pytest tools/aws -q  (or: make iam-tag-on-create-test)
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
 
+import regen_iam_request_resources as resources_module
 import regen_iam_tag_on_create as r
 
 
@@ -1678,6 +1680,7 @@ def test_the_vendored_file_is_well_formed():
     assert r.stale_namespaces(document) == []
     operations = document["operations"]
     assert operations["sqs:CreateQueue"] == {"tagging": ["sqs:TagQueue"], "requestTags": True,
+                                             "made": {"own": ["queue"], "tagged": ["queue"]},
                                              "tags": [{"member": "tags{}", "query": "Tag{}", "queryNumbering": {
                                                  "flattened": True, "key": "Key", "value": "Value"}}]}
     assert operations["kms:CreateKey"]["tags"] == [{"member": "Tags[]", "key": "TagKey", "value": "TagValue"}]
@@ -1696,6 +1699,17 @@ def test_the_vendored_file_is_well_formed():
     assert operations["ram:CreateResourceShare"]["requestTagTypes"] == {
         "customer-managed-permission": ["aws:TagKeys"], "permission": ["aws:TagKeys"], "resource-share": both}
     assert "requestTagTypes" not in operations["route53:ChangeTagsForResource"]
+    # What a create makes has its tags as its own, where AWS gives its actions the key there.
+    assert operations["states:CreateStateMachine"]["made"] == {"own": ["statemachine"], "tagged": ["statemachine"]}
+    assert operations["cloudwatch:PutMetricAlarm"]["made"] == {"own": ["alarm"], "tagged": ["alarm"], "mayExist": True}
+    assert operations["kms:CreateKey"]["made"] == {"tagged": ["key"]}
+    assert operations["elasticloadbalancing:CreateListener"]["made"] == {
+        "tagged": ["listener/app", "listener/gwy", "listener/net"]}
+    assert operations["elasticloadbalancing:CreateLoadBalancer"]["made"]["own"] == [
+        "loadbalancer", "loadbalancer/app/", "loadbalancer/gwy/", "loadbalancer/net/"]
+    assert operations["guardduty:CreateDetector"]["made"] == {"tagged": ["detector"]}
+    for unmade in ("ec2:CreateVpc", "s3:CreateBucket", "aps:CreateWorkspace", "states:TagResource", "sts:AssumeRole"):
+        assert "made" not in operations[unmade]
     # sts:TagSession takes the transitive tag keys an AssumeRole names, as the reference gives both actions the key.
     assert operations["sts:AssumeRole"]["sharedKeys"] == {
         "sts:TagSession": ["sts:RequestContextProviders", "sts:TransitiveTagKeys"]}
@@ -1707,7 +1721,8 @@ def test_the_vendored_file_is_well_formed():
                                           "tags": [{"member": "Tags{}", "query": "Tag{}", "queryNumbering": {
                                               "flattened": True, "key": "Key", "value": "Value"}}]}
     assert operations["elasticbeanstalk:CreateApplication"] == {
-        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+        "tagging": [], "requestTags": True, "made": {"own": ["application"]},
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
     assert operations["cloudwatch:TagResource"]["tagging"] == []
     # Glue's TagsToAdd, "Tags to add to this resource."
     assert operations["glue:TagResource"]["tags"] == [{"member": "TagsToAdd{}"}]
@@ -1734,11 +1749,13 @@ def test_the_vendored_file_is_well_formed():
     assert document["namespaces"]["es"] == ["es", "opensearch"]
     for operation in ("es:CreateDomain", "es:CreateElasticsearchDomain"):
         assert operations[operation] == {"tagging": ["es:AddTags"], "requestTags": True,
+                                         "made": {"own": ["domain"], "tagged": ["domain"]},
                                          "tags": [{"member": "TagList[]", "key": "Key", "value": "Value"}]}
     # "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup
     # permission."
     assert operations["logs:CreateLogGroup"] == {"tagging": ["logs:TagResource", "logs:TagLogGroup"],
                                                  "requestTags": True, "anyTagging": True,
+                                                 "made": {"own": ["log-group"], "tagged": ["log-group"]},
                                                  "tags": [{"member": "tags{}"}]}
     # A security profile's AllowedAccessControlTags are "The list of tags that a security profile uses to restrict
     # access to resources", and an IPAM pool's AllocationResourceTag "Tags that are required for resources that use
@@ -1986,6 +2003,103 @@ def test_verify_fails_where_the_reference_gives_other_types_the_request_s_tags(c
     untrue, _added = r.verify_against(document, upstream)
     assert untrue == ["AWS's own action for svc:E takes the request's tags on every resource type alike, not on "
                       "{'part': ['aws:TagKeys'], 'whole': []}"]
+
+
+RESOURCE_TAG = "aws:ResourceTag/${TagKey}"
+
+
+def made_in(document: dict) -> dict[str, dict]:
+    return {operation: entry["made"] for operation, entry in r.tag_on_create_operations([document]).items()
+            if "made" in entry}
+
+
+def test_the_reference_says_which_types_a_create_makes_have_its_tags_as_their_own():
+    both = ["aws:RequestTag/${TagKey}", "aws:TagKeys"]
+    creates = ("CreateThing", "PutThing", "CopyThing", "CopyThingToRegion", "CreateThingV2", "CreatePart",
+               "CreateBox", "CreateLid", "DeleteThing")
+    document = reference("svc", {name: ["svc:TagResource"] for name in creates}, keys={name: both for name in creates})
+    document["Resources"] = [
+        {"Name": name, "ConditionKeys": [RESOURCE_TAG], "ARNFormats": [f"arn:${{Partition}}:svc:::{path}"]}
+        for name, path in (("thing", "thing/${ThingName}"), ("thing-part", "thing/${ThingName}/part/${PartId}"),
+                           ("part", "part/${PartId}"), ("box", "box/${BoxId}"), ("lid", "lid/${LidId}"))]
+    document["Resources"][3]["ConditionKeys"] = []
+    actions = {action["Name"]: action for action in document["Actions"]}
+    actions["TagResource"]["Resources"] = [{"Name": "thing"}, {"Name": "part"}, {"Name": "box"},
+                                           {"Name": "lid", "ConditionKeys": [RESOURCE_TAG]}]
+    for name in ("CreateThing", "PutThing", "CopyThing", "CopyThingToRegion", "DeleteThing"):
+        actions[name]["Resources"] = [{"Name": "thing"}]
+    # An own action acting on another type alone says nothing of the one it makes, which the tagging action takes.
+    actions["CreatePart"]["Resources"] = [{"Name": "thing"}]
+    # The key isn't the box's, and the own action takes other keys on the lid.
+    actions["CreateBox"]["Resources"] = [{"Name": "box"}]
+    actions["CreateLid"]["Resources"] = [{"Name": "lid", "ConditionKeys": ["svc:Colour"]}]
+    thing = {"own": ["thing"], "tagged": ["thing"]}
+    assert made_in(document) == {"svc:CreateThing": thing, "svc:PutThing": {**thing, "mayExist": True},
+                                 "svc:CopyThing": {**thing, "namesExisting": True},
+                                 "svc:CopyThingToRegion": {**thing, "namesExisting": True},
+                                 "svc:CreateThingV2": {"tagged": ["thing"]}, "svc:CreatePart": {"tagged": ["part"]}}
+    # Its own action taking none of the request's tags, the reference doesn't say that it reads them.
+    actions["CreateThing"]["ActionConditionKeys"] = []
+    assert made_in(document)["svc:CreateThing"] == {"tagged": ["thing"]}
+
+
+def test_a_create_checked_on_a_resource_there_already_says_so():
+    """`namesExisting` stands wherever a create without a mark for what it makes in each request is checked on a
+    resource of that type by an ARN or a member naming another, as the request-resources table has it."""
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    resources = json.loads(resources_module.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    existing = set()
+    for operation, entry in operations.items():
+        checked = resources.get(operation, [])
+        rows = checked if isinstance(checked, list) else checked["resources"]
+        name = operation.split(":")[1]
+        if "made" not in entry or r.EXISTING_RE.match(name) or r.COPYING_RE.match(name) \
+                or any(row.get("made") and not row.get("when") for row in rows):
+            continue
+        if isinstance(checked, dict) and checked.get("makes"):
+            continue
+        kinds = {*entry["made"].get("own", []), *entry["made"].get("tagged", [])}
+        for row in rows:
+            named = [row["arn"]] if "arn" in row else [str(member) for member in row.get("fill", {}).values()]
+            if kinds & set(row.get("types") or [row.get("type")]) and (
+                    "arn" in row or any(re.search(r"(^|\.)(Source|Parent|Existing|Original)", name) for name in named)):
+                existing.update((operation, name) for name in named if name in r.NAMING_EXISTING.get(operation, name))
+    assert existing == set(r.NAMING_EXISTING.items())
+    assert all(operations[operation]["made"]["namesExisting"] is True for operation in r.NAMING_EXISTING)
+
+
+def test_a_document_s_made_types_are_ones_its_actions_take_the_tags_of(corrections):
+    def problems(operation: str, made: object, **fields) -> list[str]:
+        document = good_document()
+        document["operations"][operation].update(made=made, **fields)
+        return [problem for problem in r.validate(document) if problem.startswith(f"{operation} makes")]
+
+    assert problems("svc:A", {"own": ["thing"], "tagged": ["part", "thing"], "mayExist": True}) == []
+    assert problems("svc:D", {"tagged": ["thing"], "namesExisting": True}) == []
+    assert problems("svc:E", {"own": ["thing"]}) == []
+    for operation, made in (("svc:A", {}), ("svc:A", {"mayExist": True}), ("svc:A", {"own": []}), ("svc:A", ["thing"]),
+                            ("svc:A", {"own": ["thing", "part"]}), ("svc:A", {"own": ["thing"], "mayExist": False}),
+                            ("svc:A", {"own": ["thing"], "namesExisting": "yes"}),
+                            ("svc:A", {"own": ["thing"], "other": ["part"]}), ("svc:D", {"own": ["thing"]}),
+                            ("svc:E", {"tagged": ["thing"]}), ("svc:C", {"tagged": ["thing"]})):
+        assert problems(operation, made), (operation, made)
+    assert problems("svc:A", {"own": ["thing"]}, requestTagNames={"tag": "svc:RequestTag/", "keys": "svc:TagKeys"})
+
+
+def test_verify_fails_where_the_reference_gives_other_made_types(corrections):
+    document = good_document()
+    document["operations"]["svc:D"]["made"] = {"tagged": ["thing"]}
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"],
+                            **({"made": entry["made"]} if "made" in entry else {})}
+                for operation, entry in document["operations"].items()}
+    # An operation whose tags the file doesn't read says nothing of what it makes with them.
+    upstream["svc:C"]["made"] = {"tagged": ["thing"]}
+    assert r.verify_against(document, upstream) == ([], [])
+    del upstream["svc:D"]["made"]
+    untrue, _added = r.verify_against(document, upstream)
+    assert untrue == ["AWS's actions for svc:D take the tags of what it makes on none of its types, not on "
+                      "{'tagged': ['thing']}"]
 
 
 def test_an_entry_carries_the_shared_keys_and_check_reads_them_back(corrections):

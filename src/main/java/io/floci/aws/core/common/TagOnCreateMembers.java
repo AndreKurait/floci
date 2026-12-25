@@ -150,13 +150,31 @@ final class TagOnCreateMembers {
      * makes. {@code requestTagTypes} gives each resource type the operation's own action is checked on the keys for a
      * request's tags it takes there, of {@link RequestTagNames#AWS}, where they differ: both on the subnet
      * {@code ec2:CreateSubnet} makes, none on the VPC it is made in. Empty where it takes the same on every resource.
+     * {@code made} is what it makes that has the request's tags as its own, {@link Made#NONE} where that is nothing.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  List<String> ownTagKeys, RequestTagNames requestTagNames, boolean anyResource,
                  boolean anyTagging, boolean onOperation, List<Member> members,
                  List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys,
                  CheckedAs checkedAs, List<String> madeTagKeys, TaggedOn taggedOn,
-                 Map<String, Set<String>> requestTagTypes) {
+                 Map<String, Set<String>> requestTagTypes, Made made) {
+    }
+
+    /**
+     * The resource types an operation makes that have the request's tags as their own ({@code aws:ResourceTag/<key>})
+     * while AWS decides on the request: {@code own} where its own action is checked on one, {@code tagged} where its
+     * tagging actions are. A resource checked may be there already, with the tags it has: with {@code mayExist} any,
+     * as {@code cloudwatch:PutMetricAlarm} creates an alarm or updates one, and with {@code namesExisting} one the
+     * request doesn't say it makes, as a copy names what it copies.
+     */
+    record Made(Set<String> own, Set<String> tagged, boolean mayExist, boolean namesExisting) {
+
+        static final Made NONE = new Made(Set.of(), Set.of(), false, false);
+
+        /** Whether a resource of a request that says it makes {@code created} may be there already. */
+        boolean mayExist(List<String> created) {
+            return mayExist || namesExisting && created.isEmpty();
+        }
     }
 
     /**
@@ -303,6 +321,31 @@ final class TagOnCreateMembers {
         return Map.copyOf(found);
     }
 
+    /**
+     * What an entry makes that has the request's tags as its own ({@code made}). Rejected where it names no resource
+     * type, for an own action taking no tags of the request, and beside the fields saying more exactly where an
+     * operation's tags are.
+     */
+    private static Made made(String operation, JsonNode entry, boolean requestTags) {
+        JsonNode made = entry.path("made");
+        if (made.isMissingNode()) {
+            return Made.NONE;
+        }
+        Made found = new Made(names(made.path("own")), names(made.path("tagged")),
+                JsonNodes.asBoolean(made.path("mayExist"), false),
+                JsonNodes.asBoolean(made.path("namesExisting"), false));
+        if (found.own().isEmpty() && found.tagged().isEmpty() || !requestTags && !found.own().isEmpty()
+                || entry.has("madeTagKeys") || entry.has("taggedOn") || entry.has("requestTagNames")) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + operation + " make " + made
+                    + ", not the resource types that have the tags it reads as their own");
+        }
+        return found;
+    }
+
+    private static Set<String> names(JsonNode list) {
+        return Set.copyOf(list.valueStream().map(JsonNodes::asText).toList());
+    }
+
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
         JsonNode operations = document.path("operations");
@@ -344,7 +387,8 @@ final class TagOnCreateMembers {
                         checkedAs(operation.getKey(), entry, requestTags),
                         requestTagKeys(operation.getKey(), entry.path("madeTagKeys"), requestTags),
                         taggedOn(operation.getKey(), entry),
-                        requestTagTypes(operation.getKey(), entry.path("requestTagTypes"), requestTags)));
+                        requestTagTypes(operation.getKey(), entry.path("requestTagTypes"), requestTags),
+                        made(operation.getKey(), entry, requestTags)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
@@ -353,7 +397,7 @@ final class TagOnCreateMembers {
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys")),
-                        checkedAs(operation.getKey(), entry, true), List.of(), null, Map.of()));
+                        checkedAs(operation.getKey(), entry, true), List.of(), null, Map.of(), Made.NONE));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }

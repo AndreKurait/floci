@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,6 +70,19 @@ class SqsTagCommitTest {
 
     private Map<String, String> held() {
         return queues.scan(key -> true).getFirst().getTags();
+    }
+
+    @Test
+    void aQueueIsHeldWithTagsAndWithout() {
+        service.createQueue("plain", Map.of(), Map.of(), REGION);
+        String plain = ARN.replace("tagged", "plain");
+        for (String held : List.of(ARN, plain)) {
+            assertEquals(Optional.of(true), iam.holds(held));
+        }
+        for (String absent : List.of(ARN.replace("tagged", "absent"), plain.replace(REGION, "eu-central-1"))) {
+            assertEquals(Optional.of(false), iam.holds(absent));
+        }
+        assertEquals(Optional.empty(), iam.holds("arn:aws:sns:us-east-1:000000000000:plain"));
     }
 
     @ParameterizedTest

@@ -12,6 +12,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
@@ -26,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -784,7 +786,7 @@ class TagOnCreateTest {
                                 List.of(volumeTags)),
                         new TagOnCreate.OwnCheck(List.of(image), List.of())),
                 TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
-                        List.of(image, instance), List.of(instance), List.of()));
+                        List.of(image, instance), List.of(instance), List.of(), NEW));
         // The volume and the network interface a launch makes have no tags where it gives them none.
         Tagging instanceOnly = TagOnCreate.of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1"
                 + "&TagSpecification.1.ResourceType=instance&TagSpecification.1.Tag.1.Key=team"
@@ -797,13 +799,13 @@ class TagOnCreateTest {
                         new TagOnCreate.OwnCheck(List.of(image), List.of()),
                         new TagOnCreate.OwnCheck(List.of(existing), List.of(instanceTags))),
                 TagOnCreate.ownChecks(instanceOnly, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
-                        List.of(image, instance, existing, made, volume), List.of(instance), List.of()));
+                        List.of(image, instance, existing, made, volume), List.of(instance), List.of(), NEW));
         // A request whose tags name no resource type is checked with each set on every resource.
         Tagging queue = TagOnCreate.of("sqs:TagQueue", form("Action=TagQueue&QueueUrl=u&Tag.1.Key=team"
                 + "&Tag.1.Value=blue")).orElseThrow();
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("q"), List.of(instanceTags))),
                 TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q"),
-                        List.of(), List.of()));
+                        List.of(), List.of(), NEW));
     }
 
     /**
@@ -864,17 +866,17 @@ class TagOnCreateTest {
                         new TagOnCreate.OwnCheck(List.of(stored), List.of(oldTags, setTags)),
                         new TagOnCreate.OwnCheck(List.of(offer), List.of(setTags))),
                 TagOnCreate.ownChecks(tagging, "aws-marketplace:StartChangeSet", "aws", "us-east-1", "123456789012",
-                        List.of(product, changeSet, stored, offer), List.of(changeSet), entries));
+                        List.of(product, changeSet, stored, offer), List.of(changeSet), entries, NEW));
         assertEquals(List.of(new TagOnCreate.TagCheck(List.of(changeSet), own(setTags, "set")),
                         new TagOnCreate.TagCheck(List.of(product), own(newTags, "new")),
                         new TagOnCreate.TagCheck(List.of(stored), oldTags)),
                 TagOnCreate.checks(tagging, "aws-marketplace:StartChangeSet", "aws-marketplace:TagResource",
                         tagging.checked(), List.of(changeSet), List.of(product, changeSet, stored, offer), entries, "aws",
-                        "us-east-1", "123456789012"));
+                        "us-east-1", "123456789012", NEW));
         // An entity read as no entry's has none of the request's tags as its own.
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(product), List.of(setTags, newTags, oldTags))),
                 TagOnCreate.ownChecks(tagging, "aws-marketplace:StartChangeSet", "aws", "us-east-1", "123456789012",
-                        List.of(product), List.of(changeSet), List.of()));
+                        List.of(product), List.of(changeSet), List.of(), NEW));
     }
 
     /** {@code context} on a resource made with the tag {@code team} of the value. */
@@ -903,7 +905,7 @@ class TagOnCreateTest {
                         new TagOnCreate.OwnCheck(List.of(instance), List.of()),
                         new TagOnCreate.OwnCheck(List.of(subnet), List.of())),
                 TagOnCreate.ownChecks(tagging, "ec2:CreateFleet", "aws", "us-east-1", "123456789012",
-                        List.of(fleet, subnet, instance), List.of(fleet, instance), List.of()));
+                        List.of(fleet, subnet, instance), List.of(fleet, instance), List.of(), NEW));
     }
 
     /**
@@ -913,38 +915,37 @@ class TagOnCreateTest {
      */
     @Test
     void aResourceWhoseTypeTakesNoRequestTagsIsCheckedWithout() {
-        Map<String, List<String>> tags = Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"));
         String subnet = "arn:aws:ec2:us-east-1:123456789012:subnet/*";
         String vpc = "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-1";
         Tagging ofSubnet = TagOnCreate.of("ec2:CreateSubnet", form("Action=CreateSubnet&VpcId=vpc-1"
                 + "&TagSpecification.1.ResourceType=subnet&TagSpecification.1.Tag.1.Key=team"
                 + "&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
-        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(subnet), List.of(tags)),
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(subnet), List.of(REQUEST_TAGS)),
                         new TagOnCreate.OwnCheck(List.of(vpc), List.of())),
                 TagOnCreate.ownChecks(ofSubnet, "ec2:CreateSubnet", "aws", "us-east-1", "123456789012",
-                        List.of(vpc, subnet), List.of(subnet), List.of()));
+                        List.of(vpc, subnet), List.of(subnet), List.of(), NEW));
 
         String cluster = "arn:aws-cn:elasticache:cn-north-1:123456789012:cluster:c";
         String group = "arn:aws-cn:elasticache:cn-north-1:210987654321:replicationgroup:g";
         Tagging ofCluster = TagOnCreate.of("elasticache:CreateCacheCluster", form("Action=CreateCacheCluster"
                 + "&CacheClusterId=c&ReplicationGroupId=g&Tags.Tag.1.Key=team&Tags.Tag.1.Value=blue")).orElseThrow();
-        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(cluster), List.of(tags)),
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(cluster), List.of(OWN_TAGS)),
                         new TagOnCreate.OwnCheck(List.of(group), List.of())),
                 TagOnCreate.ownChecks(ofCluster, "elasticache:CreateCacheCluster", "aws-cn", "cn-north-1",
-                        "123456789012", List.of(cluster, group), List.of(cluster), List.of()));
+                        "123456789012", List.of(cluster, group), List.of(cluster), List.of(), NEW));
 
         String share = "arn:aws:ram:us-east-1:123456789012:resource-share/*";
         String permission = "arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet";
         Tagging ofShare = TagOnCreate.of("ram:CreateResourceShare",
                 json("{\"name\":\"s\",\"tags\":[{\"key\":\"team\",\"value\":\"blue\"}]}")).orElseThrow();
-        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(share), List.of(tags)),
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(share), List.of(REQUEST_TAGS)),
                         new TagOnCreate.OwnCheck(List.of(permission), List.of(Map.of("aws:TagKeys", List.of("team"))))),
                 TagOnCreate.ownChecks(ofShare, "ram:CreateResourceShare", "aws", "us-east-1", "123456789012",
-                        List.of(share, permission), List.of(share), List.of()));
-        // A resource of no type the action is checked on may take them or not, so it is checked both ways.
-        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("*"), List.of(tags, Map.of()))),
+                        List.of(share, permission), List.of(share), List.of(), NEW));
+        // A resource of no type the action is checked on may take them or not, and be the cluster made or not.
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("*"), List.of(REQUEST_TAGS, Map.of(), OWN_TAGS))),
                 TagOnCreate.ownChecks(ofCluster, "elasticache:CreateCacheCluster", "aws", "us-east-1", "123456789012",
-                        List.of("*"), List.of(), List.of()));
+                        List.of("*"), List.of(), List.of(), NEW));
     }
 
     /**
@@ -956,10 +957,9 @@ class TagOnCreateTest {
         String model = "arn:aws:comprehend:us-east-1:123456789012:document-classifier/c";
         Tagging tagging = TagOnCreate.of("comprehend:CreateEndpoint", json("{\"EndpointName\":\"e\",\"ModelArn\":\""
                 + model + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
-        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(model), List.of(Map.of("aws:RequestTag/team",
-                        List.of("blue"), "aws:TagKeys", List.of("team"))))),
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(model), List.of(REQUEST_TAGS))),
                 TagOnCreate.ownChecks(tagging, "comprehend:CreateEndpoint", "aws", "us-east-1", "123456789012",
-                        List.of(model), List.of(), List.of()));
+                        List.of(model), List.of(), List.of(), NEW));
     }
 
     /**
@@ -983,6 +983,129 @@ class TagOnCreateTest {
             }
         });
         assertEquals(Set.of("comprehend:CreateEndpoint"), without);
+    }
+
+    /**
+     * What a create makes has its tags as its own too, for its own action and its tagging actions, where the Service
+     * Reference gives them {@code aws:ResourceTag} on that type. What is there already doesn't: the Cloud Map namespace
+     * a service is made in.
+     */
+    @Test
+    void whatACreateMakesHasItsTagsAsItsOwn() {
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:m";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(machine), List.of(OWN_TAGS))),
+                ownChecks("states:CreateStateMachine", List.of(machine), List.of()));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(machine), OWN_TAGS)),
+                tagChecks("states:CreateStateMachine", "states:TagResource", List.of(machine), List.of()));
+
+        String namespace = "arn:aws:servicediscovery:us-east-1:123456789012:namespace/ns-1";
+        String service = "arn:aws:servicediscovery:us-east-1:123456789012:service/*";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(namespace), List.of(REQUEST_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(service), List.of(OWN_TAGS))),
+                ownChecks("servicediscovery:CreateService", List.of(namespace, service), List.of(service)));
+        // KMS's CreateKey acts on no resource type, and its tagging action on the key it makes.
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("*"), List.of(REQUEST_TAGS))),
+                ownChecks("kms:CreateKey", List.of("*"), List.of()));
+        String key = "arn:aws:kms:us-east-1:123456789012:key/*";
+        for (String tagged : List.of(key, "*")) {
+            assertEquals(List.of(new TagOnCreate.TagCheck(List.of(tagged), OWN_TAGS)),
+                    tagChecks("kms:CreateKey", "kms:TagResource", List.of("*"), "*".equals(tagged) ? List.of()
+                            : List.of(tagged)));
+        }
+    }
+
+    /**
+     * One the service holds has the tags it holds of it alone, though a create names it, as one made again does, or a
+     * PutMetricAlarm. Where the service can't tell, it is checked with the request's tags as its own and without. The
+     * wildcard of an id the service will give stands for nothing there already.
+     */
+    @ParameterizedTest
+    @CsvSource({"states:CreateStateMachine, states:TagResource, arn:aws:states:us-east-1:123456789012:stateMachine:m",
+            "cloudwatch:PutMetricAlarm, cloudwatch:TagResource, arn:aws:cloudwatch:us-east-1:123456789012:alarm:a"})
+    void aResourceThereAlreadyHasNoneOfTheTagsOfTheRequest(String operation, String tagging, String resource) {
+        Map<Function<String, Optional<Boolean>>, List<Map<String, List<String>>>> expected = Map.of(
+                NEW, List.of(OWN_TAGS), each -> Optional.of(resource.equals(each)), List.of(REQUEST_TAGS),
+                CANNOT_TELL, List.of(REQUEST_TAGS, OWN_TAGS));
+        expected.forEach((held, contexts) -> {
+            for (List<String> created : List.of(List.<String>of(), List.of(resource))) {
+                assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(resource), contexts)),
+                        ownChecks(operation, List.of(resource), created, held));
+                assertEquals(contexts.stream().map(context -> new TagOnCreate.TagCheck(List.of(resource), context))
+                        .toList(), tagChecks(operation, tagging, List.of(resource), created, held));
+            }
+        });
+        String key = "arn:aws:kms:us-east-1:123456789012:key/*";
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(key), OWN_TAGS)),
+                tagChecks("kms:CreateKey", "kms:TagResource", List.of("*"), List.of(key), CANNOT_TELL));
+    }
+
+    /**
+     * One that isn't told from what the request makes is checked with the request's tags as its own and without: the
+     * snapshot a copy is made of, one of several resources of the type made, and {@code *} for the own action, which
+     * may stand for either.
+     */
+    @Test
+    void aResourceNotToldFromWhatIsMadeIsCheckedWithTheTagsAsItsOwnAndWithout() {
+        List<Map<String, List<String>>> either = List.of(REQUEST_TAGS, OWN_TAGS);
+        String snapshot = "arn:aws:elasticache:us-east-1:123456789012:snapshot:source";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(snapshot), either)),
+                ownChecks("elasticache:CopySnapshot", List.of(snapshot), List.of()));
+
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(machine + "a", machine + "b"), either)),
+                ownChecks("states:CreateStateMachine", List.of(machine + "a", machine + "b"), List.of()));
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("*"), either)),
+                ownChecks("states:CreateStateMachine", List.of("*"), List.of()));
+    }
+
+    /** EC2's creates are listed without {@code aws:ResourceTag}, and a new bucket's tags don't count before ABAC. */
+    @ParameterizedTest
+    @CsvSource({"ec2:CreateVpc, ec2:CreateTags, arn:aws:ec2:us-east-1:123456789012:vpc/*",
+            "s3:CreateBucket, s3:TagResource, arn:aws:s3:::b"})
+    void whatIsMadeWithoutItsTagsAsItsOwnIsCheckedWithTheRequestsAlone(String operation, String action,
+                                                                       String resource) {
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(resource), List.of(REQUEST_TAGS))),
+                ownChecks(operation, List.of(resource), List.of()));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(resource), REQUEST_TAGS)),
+                tagChecks(operation, action, List.of(resource), List.of()));
+    }
+
+    private static final Map<String, List<String>> REQUEST_TAGS =
+            Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"));
+    /** A service that holds none of the resources asked about, and one that can't tell. */
+    private static final Function<String, Optional<Boolean>> NEW = resource -> Optional.of(false);
+    private static final Function<String, Optional<Boolean>> CANNOT_TELL = resource -> Optional.empty();
+    private static final Map<String, List<String>> OWN_TAGS = Map.of("aws:RequestTag/team", List.of("blue"),
+            "aws:TagKeys", List.of("team"), "aws:ResourceTag/team", List.of("blue"));
+
+    private static List<TagOnCreate.OwnCheck> ownChecks(String operation, List<String> resources,
+                                                        List<String> created) {
+        return ownChecks(operation, resources, created, NEW);
+    }
+
+    private static List<TagOnCreate.OwnCheck> ownChecks(String operation, List<String> resources,
+                                                        List<String> created,
+                                                        Function<String, Optional<Boolean>> held) {
+        return TagOnCreate.ownChecks(blueTeam(), operation, "aws", "us-east-1", "123456789012", resources, created,
+                List.of(), held);
+    }
+
+    private static List<TagOnCreate.TagCheck> tagChecks(String operation, String action, List<String> resources,
+                                                        List<String> created) {
+        return tagChecks(operation, action, resources, created, NEW);
+    }
+
+    private static List<TagOnCreate.TagCheck> tagChecks(String operation, String action, List<String> resources,
+                                                        List<String> created,
+                                                        Function<String, Optional<Boolean>> held) {
+        return TagOnCreate.checks(blueTeam(), operation, action, blueTeam().sets(), created, resources, List.of(),
+                "aws", "us-east-1", "123456789012", held);
+    }
+
+    /** The tag {@code team=blue}, as a request sends it. */
+    private static Tagging blueTeam() {
+        return TagOnCreate.of("states:CreateStateMachine",
+                json("{\"name\":\"m\",\"tags\":[{\"key\":\"team\",\"value\":\"blue\"}]}")).orElseThrow();
     }
 
     /** A Logs create or tag call carries the tags it asks to attach, and an untag call the keys it asks to remove. */

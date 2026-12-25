@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,6 +52,22 @@ class StepFunctionsStoredTagsTest {
                 mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class),
                 mock(KmsService.class),
                 mock(StepFunctionsKeyAuthorizer.class), Clock.systemUTC());
+    }
+
+    /** A state machine and an activity are there tagged or not; of an untagged version and an alias nothing says. */
+    @Test
+    void aStateMachineAndAnActivityAreHeldWithTagsAndWithout() {
+        String machine = service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION, Map.of())
+                .getStateMachineArn();
+        String activity = service.createActivity("work", REGION, Map.of()).getActivityArn();
+        for (String held : List.of(machine, activity)) {
+            assertEquals(Optional.of(true), service.holds(held));
+            assertEquals(Optional.of(false), service.holds(held + "-absent"));
+            assertEquals(Optional.of(false), service.holds(held.replace(ACCOUNT, "111111111111")));
+        }
+        for (String other : List.of(machine + ":live", machine + ":7", "arn:aws:sqs:us-east-1:000000000000:orders")) {
+            assertEquals(Optional.empty(), service.holds(other));
+        }
     }
 
     @Test

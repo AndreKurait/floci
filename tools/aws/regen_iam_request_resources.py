@@ -5809,9 +5809,8 @@ def minted_subject(name: str, formats: dict[str, str], models: dict[str, dict]) 
     return None
 
 
-def _with_made(resources: list[dict], subject: str, formats: dict[str, str], roles: frozenset[str]) -> list[dict]:
-    """`with_made` for the operation's subject, what its name gives past its verb; the resources themselves where none
-    or all of them are made."""
+def created_kind(subject: str, formats: dict[str, str]) -> Callable[[str], bool]:
+    """Whether a create whose name gives `subject` past its verb makes a type of `formats`, as `with_made` says."""
     created = stem(subject)
     # A type's whole name says what it is before its stem does, which drops a trailing word: SageMaker's CreateEndpoint
     # makes an `endpoint`, not the `endpoint-config` whose stem is `endpoint` too.
@@ -5829,6 +5828,14 @@ def _with_made(resources: list[dict], subject: str, formats: dict[str, str], rol
                      if variable not in KNOWN_VARIABLES]
         return (related(created, stem(kind)) or (word is not None and related(created, stem(word.group(1))))
                 or len(variables) == 1 and stem(variables[0]) == created)
+
+    return is_created
+
+
+def _with_made(resources: list[dict], subject: str, formats: dict[str, str], roles: frozenset[str]) -> list[dict]:
+    """`with_made` for the operation's subject, what its name gives past its verb; the resources themselves where none
+    or all of them are made."""
+    is_created = created_kind(subject, formats)
 
     def makes(resource: dict) -> bool:
         if "default" in resource or "through" in resource or "arn" in resource and resource["arn"] not in roles:

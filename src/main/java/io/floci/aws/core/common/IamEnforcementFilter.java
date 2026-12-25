@@ -850,7 +850,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                     requestPartition(), region, accountId,
                                     IamActionRegistry.pathLabels(credentialScope, ctx)),
                             entryResources(tagging, credentialScope, resolvedOperation.operation(), ctx, region,
-                                    accountId)))
+                                    accountId), conditionContextResolver::held))
                     .orElse(List.of(new TagOnCreate.OwnCheck(granted, List.of())));
             for (TagOnCreate.OwnCheck check : ownChecks) {
                 if (abortIfDenied(ctx, caller, principal, action, credentialScope, check.resources(),
@@ -1751,7 +1751,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<String> accountKeys = RequestConditionKeys.callerAccountKeys(action);
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 entryResources(tagging, credentialScope, operation, ctx, region, accountId), requestPartition(),
-                region, accountId)) {
+                region, accountId, conditionContextResolver::held)) {
             Map<String, List<String>> context = new HashMap<>(check.context());
             if ("s3".equals(credentialScope) && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx)) {
                 context.putAll(S3SignatureConditions.request(ctx.getHeaderString("Authorization"),

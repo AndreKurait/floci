@@ -72,15 +72,24 @@ public class SqsStoredResourceArns implements StoredResourceArns {
      */
     @Override
     public Map<String, String> storedTags(String arn) {
+        return queue(arn).map(queue -> StoredResourceArns.withEmptyValues(
+                sqs.queueTagsInAccount(queue.accountId(), queue.region(), queue.resource()))).orElse(Map.of());
+    }
+
+    /** Whether the queue {@code arn} names is there, tagged or not, as {@link #storedTags} reads it. */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        return queue(arn).map(queue -> sqs.holdsQueueInAccount(queue.accountId(), queue.region(), queue.resource()));
+    }
+
+    /** The parts of {@code arn} where it is one {@link #find} gives a queue. */
+    private static Optional<AwsArnUtils.Arn> queue(String arn) {
         if (!AwsArnUtils.isArnFor(arn, NAMESPACE)) {
-            return Map.of();
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = parsed.accountId();
-        if (account.isBlank() || parsed.region().isBlank()
-                || !arn.equals(AwsArnUtils.Arn.of(NAMESPACE, parsed.region(), account, parsed.resource()).toString())) {
-            return Map.of();
-        }
-        return StoredResourceArns.withEmptyValues(sqs.queueTagsInAccount(account, parsed.region(), parsed.resource()));
+        return Optional.of(parsed).filter(queue -> !queue.accountId().isBlank() && !queue.region().isBlank()
+                && arn.equals(AwsArnUtils.Arn.of(NAMESPACE, queue.region(), queue.accountId(), queue.resource())
+                        .toString()));
     }
 }

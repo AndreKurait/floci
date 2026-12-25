@@ -46,6 +46,26 @@ class CloudFormationTagSpecificationIamIntegrationTest extends CloudFormationEnf
                 "guardduty:CreateDetector", "guardduty:TagResource", "guardduty:UntagResource");
     }
 
+    /** A stack's queue is checked with the tags of its template as its own, as one made with a request is. */
+    @Test
+    void aQueueIsMadeWithTheTagsOfItsTemplateAsItsOwn() {
+        String queue = resource("AWS::SQS::Queue", "\"QueueName\": \"own-tags-" + suffix + "\", \"Tags\": [" + TAG
+                + "]");
+        String others = allow("sqs:TagQueue", "sqs:GetQueueUrl", "sqs:GetQueueAttributes", "sqs:ListQueueTags");
+        assertCreateRefused(caller(STACKS_ONLY, others, allow("sqs:CreateQueue"), makingFor("Deny", "red")), queue,
+                "sqs:CreateQueue", "");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, others, makingFor("Allow", "blue")), queue, "sqs:CreateQueue", "");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, others, makingFor("Allow", "red")), queue, "CREATE_COMPLETE");
+    }
+
+    /** {@code effect} for making a queue tagged with the {@code team}. */
+    private static String makingFor(String effect, String team) {
+        return "{\"Effect\": \"" + effect + "\", \"Action\": \"sqs:CreateQueue\", \"Resource\": \"*\", \"Condition\": "
+                + "{\"StringEquals\": {\"aws:ResourceTag/team\": \"" + team + "\"}}}";
+    }
+
     private void tagsAreAskedFor(String untagged, String tagged, String create, String tag, String untag) {
         assertCreateRefused(caller(STACKS_ONLY, allow(create)), tagged, tag, "");
         deleteStack(root);
