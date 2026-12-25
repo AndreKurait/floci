@@ -1716,6 +1716,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
+    /** Writes the policies. When one fails, the namespaces that have all of theirs count as routed all the same. */
     private void write(List<EndpointPolicy> policies, BooleanSupplier overtaken, Set<String> unfinished) {
         Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
         for (EndpointPolicy policy : policies) {
@@ -1742,10 +1743,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 }
                 unfinished.remove(endpoint.helper);
             }
+            batch.forEach(policy -> policy.endpoint().applied = policy.script());
         }).toList(), routeWriteConcurrency());
-        for (EndpointPolicy policy : policies) {
-            policy.endpoint().applied = policy.script();
-        }
     }
 
     /**
@@ -2514,6 +2513,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** Closes the namespace, or stops one that cannot be closed; {@code open} receives it if neither works. */
     private void quarantine(String helper, boolean nat, Map<String, RuntimeException> open) {
+        // The guard also closes the interfaces of this namespace that had their routes.
+        endpoints.values().stream().filter(endpoint -> helper.equals(endpoint.helper))
+                .forEach(endpoint -> endpoint.applied = null);
         try {
             run(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
         } catch (RuntimeException guardFailure) {
