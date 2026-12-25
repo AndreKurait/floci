@@ -137,6 +137,18 @@ class RequestConstraintCheckTest {
     }
 
     @Test
+    void theNamedMembersAreCheckedAloneWithTheirRequirement() {
+        for (String without : List.of("{}", "{\"name\":null}")) {
+            assertEquals("required Put.name", assertThrows(AwsException.class,
+                    () -> CHECK.check("Put", List.of("kind", "name"), json(without))).getMessage());
+        }
+        assertEquals("bounds Put.name string 2..5 1", assertThrows(AwsException.class,
+                () -> CHECK.check("Put", List.of("name"), json("{\"name\":\"a\",\"kind\":\"C\"}"))).getMessage());
+        assertDoesNotThrow(() -> CHECK.check("Put", List.of("kind"), json("{}")));
+        assertDoesNotThrow(() -> CHECK.check("Put", List.of("name"), json("{\"name\":\"ab\",\"kind\":\"C\"}")));
+    }
+
+    @Test
     void aBlobIsItsBytesMeasuredInBytes() {
         ObjectNode request = MAPPER.createObjectNode().put("name", "abc");
 

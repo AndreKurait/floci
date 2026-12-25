@@ -102,7 +102,7 @@ public class S3VectorsService implements StoredResourceArns {
 
     public VectorBucket createVectorBucket(String bucketName, Object encryptionConfiguration,
                                           Map<String, String> tags, String region) {
-        requireValidName(bucketName, "vectorBucketName", "Invalid vector bucket name");
+        requireValidName(bucketName, "CreateVectorBucket", "vectorBucketName", "Invalid vector bucket name");
         validateTags(tags);
         synchronized (lockFor(bucketName, region)) {
             String key = buildStorageKey(region, bucketName);
@@ -293,17 +293,10 @@ public class S3VectorsService implements StoredResourceArns {
     /**
      * Refuses, on create, a name S3 Vectors refuses (measured on AWS): one of fewer than 3 or more than 63 characters
      * with its length message, any other outside its naming rules with {@code invalidMessage}, "Invalid vector bucket
-     * name" or "Invalid index name". A name left out is taken as before.
+     * name" or "Invalid index name". A name left out is refused as the required member it is.
      */
-    private static void requireValidName(String name, String member, String invalidMessage) {
-        if (name == null) {
-            return;
-        }
-        if (!hasValidLength(name)) {
-            throw new AwsException("ValidationException", "1 validation error detected. Value with length "
-                    + name.length() + " at '/" + member
-                    + "' failed to satisfy constraint: Member must have length between 3 and 63, inclusive", 400);
-        }
+    private static void requireValidName(String name, String operation, String member, String invalidMessage) {
+        S3VectorsRequestShapes.checkName(operation, member, name);
         if (!followsNamingRules(name)) {
             throw new AwsException("ValidationException", invalidMessage, 400);
         }
@@ -410,7 +403,7 @@ public class S3VectorsService implements StoredResourceArns {
     public VectorIndex createIndex(String bucketName, String indexName, int dimension, String dataType,
                                    String distanceMetric, List<String> nonFilterableMetadataKeys,
                                    Object encryptionConfiguration, Map<String, String> tags, String region) {
-        requireValidName(indexName, "indexName", "Invalid index name");
+        requireValidName(indexName, "CreateIndex", "indexName", "Invalid index name");
         validateTags(tags);
         if (dimension < 1 || dimension > 4096) {
             throw new AwsException("ValidationException", "Dimension must be between 1 and 4096.", 400);

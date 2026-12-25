@@ -310,6 +310,23 @@ public final class RequestConstraintCheck {
         checkValue(shape, value, operation + "." + member);
     }
 
+    /**
+     * Checks {@code operation}'s top-level {@code members} in the order given: a required one that {@code request}
+     * leaves out or gives as null, and what a given one's value breaks. The rest of the request is not checked.
+     */
+    public void check(String operation, List<String> members, JsonNode request) {
+        JsonNode input = model.path("shapes").path(JsonNodes.asText(model.path("operations").path(operation)));
+        Set<String> required = new HashSet<>();
+        input.path("required").forEach(name -> required.add(JsonNodes.asText(name)));
+        for (String member : members) {
+            if (request.hasNonNull(member)) {
+                checkMember(operation, member, request.get(member));
+            } else if (required.contains(member)) {
+                throw messages.required(operation + "." + member);
+            }
+        }
+    }
+
     /** Checks a modeled request list's count without validating its members as one batch error. */
     public void checkListSize(String operation, String member, int size) {
         String input = JsonNodes.asText(model.path("operations").path(operation));
