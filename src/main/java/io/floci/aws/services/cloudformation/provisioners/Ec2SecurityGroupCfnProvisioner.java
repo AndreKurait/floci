@@ -485,7 +485,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             ec2Service.revokeSecurityGroupIngress(region, groupId, List.of(perm));
         }
         for (IpPermission perm : missing(permissions(ingress.path("revoked")), current.getIpPermissions(), peerGroupId)) {
-            ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm));
+            authorizeAgain(groupId, perm, rule -> ec2Service.authorizeSecurityGroupIngress(region, groupId, rule));
         }
         JsonNode egress = prior.path("egress");
         for (IpPermission perm : permissions(egress.path("authorized"))) {
@@ -493,13 +493,28 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         for (IpPermission perm : missing(permissions(egress.path("revoked")), current.getIpPermissionsEgress(),
                 peerGroupId)) {
-            ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
+            authorizeAgain(groupId, perm, rule -> ec2Service.authorizeSecurityGroupEgress(region, groupId, rule));
         }
         describeRules(region, groupId, permissions(ingress.path("described")), permissions(egress.path("described")));
         restoreRuleKeys(r, INGRESS_RULES_ATTR, ingress);
         restoreRuleKeys(r, EGRESS_RULES_ATTR, egress);
         Ec2Tags.restoreOwned(ec2Service, region, groupId, r, TAG_KEYS_ATTR, prior);
         r.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
+    }
+
+    /**
+     * Puts back a rule that the update revoked. An earlier Floci took rules that AWS refuses, such as one for TCP
+     * without ports. EC2 refuses them now, and with them the group could never be put back, so such a rule stays out.
+     */
+    private static void authorizeAgain(String groupId, IpPermission rule, Consumer<List<IpPermission>> authorize) {
+        try {
+            authorize.accept(List.of(rule));
+        } catch (AwsException e) {
+            if (!"InvalidParameterValue".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.warnv("Security group {0} is put back without a rule that EC2 refuses: {1}", groupId, e.getMessage());
+        }
     }
 
     private static List<IpPermission> permissions(JsonNode saved) {

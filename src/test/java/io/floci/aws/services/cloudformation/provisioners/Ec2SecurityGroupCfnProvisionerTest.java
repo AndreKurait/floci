@@ -29,6 +29,8 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -742,6 +744,47 @@ class Ec2SecurityGroupCfnProvisionerTest {
         verify(ec2, times(2)).createTags(eq("us-east-1"), eq(List.of("sg-1")), argThat(tags("team")));
         verify(ec2, never()).deleteTags(anyString(), anyList(), argThat(tags("external")));
         assertEquals(recordsBefore, r.getAttributes(), "the rule and tag records are the first deployment's again");
+    }
+
+    /** An earlier Floci took rules that EC2 refuses now. */
+    @Test
+    void aRollbackLeavesOutARuleThatEc2Refuses() throws Exception {
+        StackResource r = createdWeb();
+        Map<String, String> recordsBefore = new HashMap<>(r.getAttributes());
+        updateWithoutPort443(r);
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), argThat(port(443)))).thenThrow(
+                new AwsException("InvalidParameterValue", "Invalid value for portRange.", 400));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).revokeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), argThat(port(8080)));
+        verify(ec2, times(2)).createTags(eq("us-east-1"), eq(List.of("sg-1")), argThat(tags("team")));
+        assertEquals(recordsBefore, r.getAttributes());
+    }
+
+    @Test
+    void aRollbackThatCannotPutARuleBackFailsAndCanBeRepeated() throws Exception {
+        StackResource r = createdWeb();
+        updateWithoutPort443(r);
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), argThat(port(443)))).thenThrow(
+                new AwsException("RulesPerSecurityGroupLimitExceeded", "Too many rules", 400)).thenReturn(List.of());
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        assertNotNull(r.getAttributes().get(Ec2SecurityGroupCfnProvisioner.UPDATE_SNAPSHOT_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertNull(r.getAttributes().get(Ec2SecurityGroupCfnProvisioner.UPDATE_SNAPSHOT_ATTR));
+    }
+
+    private void updateWithoutPort443(StackResource r) throws Exception {
+        SecurityGroup afterUpdate = group("sg-1", "web", "web tier", "vpc-1");
+        afterUpdate.getIpPermissions().add(tcp(80, "0.0.0.0/0"));
+        afterUpdate.getIpPermissions().add(tcp(8080, "0.0.0.0/0"));
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(webBeforeUpdate()), List.of(afterUpdate));
+        when(ec2.describeTags(eq("us-east-1"), any())).thenReturn(List.of(tagEntry("sg-1", "team", "core")),
+                List.of(tagEntry("sg-1", "team", "core")), List.of(tagEntry("sg-1", "owner", "platform")));
+        provisioner.provision(r, props(WEB_80_8080), ctx("sg-1"));
     }
 
     @Test
