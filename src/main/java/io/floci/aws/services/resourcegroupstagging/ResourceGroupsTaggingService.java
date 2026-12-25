@@ -487,6 +487,10 @@ public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTag
 
     private static void rejectOtherRegion(List<String> resourceArns, String region, String operation) {
         for (String arn : resourceArns) {
+            if (!AwsArnUtils.isArn(arn)) {
+                throw new AwsException("InvalidParameterException",
+                        arn + " is not a valid AmazonResourceName (ARN)", 400);
+            }
             String arnRegion = AwsArnUtils.regionOrDefault(arn, "");
             if (!arnRegion.isEmpty() && !arnRegion.equals(region)) {
                 throw new AwsException("InvalidParameterException", "Region in the ARN " + arn

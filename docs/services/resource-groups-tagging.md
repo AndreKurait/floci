@@ -10,7 +10,9 @@ centralized tag discovery across AWS-shaped ARNs. `GetResources`, `GetTagKeys`
 and `GetTagValues` list both the tags written through this API and the tags
 each resource's own service holds, so a queue created with `CreateQueue` tags
 is found without a separate `TagResources` call. Any other ARN is accepted as
-well, and its tags are kept in the tagging store.
+well, and its tags are kept in the tagging store. A value that is no ARN is
+refused with `InvalidParameterException`,
+`<value> is not a valid AmazonResourceName (ARN)`.
 
 ## Supported Operations
 
