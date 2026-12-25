@@ -12677,6 +12677,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public PaginatedResult<DhcpOptions> describeDhcpOptions(String region, List<String> ids,
             List<Map.Entry<String, List<String>>> filters, int maxResults, String nextToken) {
+        return describeDhcpOptions(region, ids, filters, maxResults, nextToken, List.of());
+    }
+
+    private PaginatedResult<DhcpOptions> describeDhcpOptions(String region, List<String> ids,
+            List<Map.Entry<String, List<String>>> filters, int maxResults, String nextToken,
+            List<DhcpOptions> shared) {
         ensureDefaultResources(region);
         requireSupportedFilters(filterNames(filters), Set.of("dhcp-options-id", "owner-id", "key", "value",
                 "tag-key", "tag-value"));
@@ -12689,9 +12695,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         String afterId = decodeDhcpOptionsToken(nextToken);
         List<DhcpOptions> all = new ArrayList<>(dhcpOptions.scan(k -> k.startsWith(region + "::")));
+        all.addAll(shared);
         all.sort(Comparator.comparing(DhcpOptions::getDhcpOptionsId));
         for (String id : ids) {
-            getRequiredDhcpOptions(region, id);
+            if (shared.stream().noneMatch(options -> id.equals(options.getDhcpOptionsId()))) {
+                getRequiredDhcpOptions(region, id);
+            }
         }
         List<DhcpOptions> matching = all.stream()
                 .filter(options -> ids.isEmpty() || ids.contains(options.getDhcpOptionsId()))
@@ -30463,6 +30472,146 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .ifPresent(vpc -> byOwnerAndId.put(owner + "/" + vpcId, participantView(vpc, owner)));
         }
         return new ArrayList<>(byOwnerAndId.values());
+    }
+
+    /**
+     * DescribeRouteTables as the handler answers it: the caller's own route tables, then the owner's route tables of
+     * each VPC shared with the caller ({@link #sharedVpcs}), each with the owner's account and no tags, which the
+     * owner does not share. The routes of a shared table read as the owner's account sees them. Reads only; nothing
+     * else on a table of the owner is open to a participant.
+     */
+    List<RouteTable> describeRouteTablesWithOwners(String region, List<String> ids,
+                                                   List<Map.Entry<String, List<String>>> filters) {
+        List<RouteTable> own = describeRouteTables(region, ids, filters);
+        List<Vpc> shared = sharedVpcs(region);
+        if (shared.isEmpty()) {
+            return own;
+        }
+        String caller = callerAccountId();
+        List<RouteTable> all = new ArrayList<>(own);
+        for (Vpc vpc : shared) {
+            String owner = vpc.getOwnerId();
+            for (RouteTable table : describeRouteTables(owner, region, List.of(), List.of())) {
+                String id = table.getRouteTableId();
+                if (!vpc.getVpcId().equals(table.getVpcId()) || !ids.isEmpty() && !ids.contains(id)
+                        || AccountAwareStorageBackend.readInAccount(routeTables, caller, key(region, id)).isPresent()) {
+                    continue;
+                }
+                RouteTable view = REPLAY_MAPPER.convertValue(table, RouteTable.class);
+                view.setOwnerId(owner);
+                view.setTags(new ArrayList<>());
+                if (matchesFilters(view, filters, region)) {
+                    all.add(view);
+                }
+            }
+        }
+        return all;
+    }
+
+    /**
+     * DescribeNetworkAcls as the handler answers it: the caller's own, then the owner's network ACLs of each VPC
+     * shared with the caller, each with the owner's account and no tags. Reads only.
+     */
+    List<NetworkAcl> describeNetworkAclsWithOwners(String region, List<String> ids,
+                                                   List<Map.Entry<String, List<String>>> filters) {
+        List<NetworkAcl> own = describeNetworkAcls(region, ids, filters);
+        List<Vpc> shared = sharedVpcs(region);
+        if (shared.isEmpty()) {
+            return own;
+        }
+        String caller = callerAccountId();
+        List<NetworkAcl> all = new ArrayList<>(own);
+        for (Vpc vpc : shared) {
+            String owner = vpc.getOwnerId();
+            for (NetworkAcl acl : AccountAwareStorageBackend.scanInAccount(networkAcls, owner,
+                    storeKey -> storeKey.startsWith(region + "::"))) {
+                String id = acl.getNetworkAclId();
+                if (!region.equals(acl.getRegion()) || !vpc.getVpcId().equals(acl.getVpcId())
+                        || !ids.isEmpty() && !ids.contains(id)
+                        || AccountAwareStorageBackend.readInAccount(networkAcls, caller, key(region, id)).isPresent()) {
+                    continue;
+                }
+                NetworkAcl view = REPLAY_MAPPER.convertValue(acl, NetworkAcl.class);
+                view.setOwnerId(owner);
+                view.setTags(new ArrayList<>());
+                if (matchesFilters(view, filters, region)) {
+                    all.add(view);
+                }
+            }
+        }
+        return all;
+    }
+
+    /**
+     * DescribeInternetGateways as the handler answers it: the caller's own, then the owner's internet gateways
+     * attached to a VPC shared with the caller, each with the owner's account and no tags. An ID that names such a
+     * gateway is found, not refused; egress-only gateways stay the owner's. Reads only.
+     */
+    List<InternetGateway> describeInternetGatewaysWithOwners(String region, List<String> ids,
+                                                             List<Map.Entry<String, List<String>>> filters) {
+        List<Vpc> shared = sharedVpcs(region);
+        if (shared.isEmpty()) {
+            return describeInternetGateways(region, ids, filters);
+        }
+        String caller = callerAccountId();
+        Map<String, InternetGateway> sharedById = new LinkedHashMap<>();
+        for (Vpc vpc : shared) {
+            String owner = vpc.getOwnerId();
+            for (InternetGateway igw : AccountAwareStorageBackend.scanInAccount(internetGateways, owner,
+                    storeKey -> storeKey.startsWith(region + "::"))) {
+                String id = igw.getInternetGatewayId();
+                if (!region.equals(igw.getRegion())
+                        || igw.getAttachments().stream().noneMatch(a -> vpc.getVpcId().equals(a.getVpcId()))
+                        || AccountAwareStorageBackend.readInAccount(internetGateways, caller, key(region, id))
+                                .isPresent()) {
+                    continue;
+                }
+                InternetGateway view = REPLAY_MAPPER.convertValue(igw, InternetGateway.class);
+                view.setOwnerId(owner);
+                view.setTags(new ArrayList<>());
+                sharedById.putIfAbsent(id, view);
+            }
+        }
+        List<String> ownIds = ids.stream().filter(id -> !sharedById.containsKey(id)).toList();
+        List<InternetGateway> all = new ArrayList<>();
+        if (ids.isEmpty() || !ownIds.isEmpty()) {
+            all.addAll(describeInternetGateways(region, ownIds, filters));
+        } else {
+            requireSupportedFilters(filterNames(filters), DESCRIBE_INTERNET_GATEWAYS_FILTER_NAMES);
+        }
+        for (InternetGateway view : sharedById.values()) {
+            if ((ids.isEmpty() || ids.contains(view.getInternetGatewayId())) && matchesFilters(view, filters, region)) {
+                all.add(view);
+            }
+        }
+        return all;
+    }
+
+    /**
+     * DescribeDhcpOptions as the handler answers it: the caller's own, then the owner's DHCP option sets that a VPC
+     * shared with the caller uses, each with the owner's account. An ID that names such a set is found, not refused.
+     * A set the caller stores under the same ID, as every account does {@code dopt-default}, is the caller's own.
+     */
+    PaginatedResult<DhcpOptions> describeDhcpOptionsWithOwners(String region, List<String> ids,
+            List<Map.Entry<String, List<String>>> filters, int maxResults, String nextToken) {
+        ensureDefaultResources(region);
+        String caller = callerAccountId();
+        Map<String, DhcpOptions> sharedById = new LinkedHashMap<>();
+        for (Vpc vpc : sharedVpcs(region)) {
+            String optionsId = vpc.getDhcpOptionsId();
+            if (optionsId == null || sharedById.containsKey(optionsId)
+                    || AccountAwareStorageBackend.readInAccount(dhcpOptions, caller, key(region, optionsId))
+                            .isPresent()) {
+                continue;
+            }
+            AccountAwareStorageBackend.readInAccount(dhcpOptions, vpc.getOwnerId(), key(region, optionsId))
+                    .ifPresent(options -> {
+                        DhcpOptions view = REPLAY_MAPPER.convertValue(options, DhcpOptions.class);
+                        view.setOwnerId(vpc.getOwnerId());
+                        sharedById.put(optionsId, view);
+                    });
+        }
+        return describeDhcpOptions(region, ids, filters, maxResults, nextToken, List.copyOf(sharedById.values()));
     }
 
     /**

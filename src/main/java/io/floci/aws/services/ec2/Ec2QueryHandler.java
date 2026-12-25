@@ -2280,8 +2280,8 @@ public class Ec2QueryHandler {
         if (p.containsKey("MaxResults") && maxResults == 0) {
             throw new AwsException("InvalidMaxResults", "MaxResults must be between 5 and 1000", 400);
         }
-        PaginatedResult<DhcpOptions> result = service.describeDhcpOptions(region, getList(p, "DhcpOptionsId"),
-                getFiltersList(p), maxResults, p.getFirst("NextToken"));
+        PaginatedResult<DhcpOptions> result = service.describeDhcpOptionsWithOwners(region,
+                getList(p, "DhcpOptionsId"), getFiltersList(p), maxResults, p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeDhcpOptionsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5494,7 +5494,7 @@ public class Ec2QueryHandler {
         checkDryRun(p);
         List<String> ids = getList(p, "InternetGatewayId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<InternetGateway> igws = service.describeInternetGateways(region, ids, filters);
+        List<InternetGateway> igws = service.describeInternetGatewaysWithOwners(region, ids, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInternetGatewaysResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5542,7 +5542,7 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "RouteTableId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         checkDryRun(p);
-        List<RouteTable> rts = service.describeRouteTables(region, ids, filters);
+        List<RouteTable> rts = service.describeRouteTablesWithOwners(region, ids, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRouteTablesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5796,7 +5796,7 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "NetworkAclId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         checkDryRun(p);
-        List<NetworkAcl> acls = service.describeNetworkAcls(region, ids, filters);
+        List<NetworkAcl> acls = service.describeNetworkAclsWithOwners(region, ids, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeNetworkAclsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

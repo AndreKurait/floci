@@ -1593,9 +1593,13 @@ share, with sharing enabled) is [usable by that account](https://docs.aws.amazon
 A subnet of a default VPC is never shared.
 
 - **Describe:** `DescribeSubnets` and `DescribeVpcs` list the shared subnet and its VPC next to the account's own, with
-  the owner's account as `OwnerId` and the owner's ARN. Tags are not shared and read empty. Nothing else of the VPC is
-  shared: route tables, network ACLs, internet gateways, endpoints and the rest are described in the owner's account
-  only.
+  the owner's account as `OwnerId` and the owner's ARN. Tags are not shared and read empty. `DescribeRouteTables`,
+  `DescribeNetworkAcls`, `DescribeInternetGateways` and `DescribeDhcpOptions` list, next to the account's own, the
+  owner's route tables and network ACLs of the shared VPC, the internet gateway attached to it and the DHCP option set
+  it uses (also by ID), each with the owner's account as `OwnerId` and no tags; the routes of a table read as the owner
+  sees them. These are reads: a change to one, such as `CreateRoute` or `DeleteNetworkAcl`, is answered as for an ID
+  the account has none of. They stop being listed once the share has ended. Egress-only and NAT gateways, endpoints
+  and the rest of the VPC are described in the owner's account only.
 - **Launch:** `RunInstances` takes the shared subnet, with the participant's own security groups in that VPC (a
   participant makes them with `CreateSecurityGroup` and the shared VPC's ID). The instance, its network interface and
   its groups belong to the participant; the subnet's addresses are shared, so an address another account holds is not
@@ -1647,8 +1651,7 @@ A subnet of a default VPC is never shared.
   `ec2:Subnet` and `ec2:Vpc` keys of what a launch uses or makes (the interface, and the group in the shared VPC) hold
   the owner's ARNs. The keys of the shared VPC itself, such as `ec2:ResourceTag/<key>` and `ec2:Vpc`, are read in the
   owner's account. A Deny written with the owner's ARN is met, and an Allow needs it.
-- **Not done yet:** a participant describing the route tables, network ACLs, internet gateway and DHCP options of a
-  shared VPC; a container started for an instance is not attached to the owner's Docker
+- **Not done yet:** a container started for an instance is not attached to the owner's Docker
   network, and with security groups enforced it does not start, and the same holds, by reading the code and not by a
   run, for a participant's Lambda function and load balancer when VPC networks are enabled (an invoke of the function
   fails, the load balancer ends `failed`); automatic IPv6 addresses in a shared subnet; fleets, EFS, EKS, Client VPN
