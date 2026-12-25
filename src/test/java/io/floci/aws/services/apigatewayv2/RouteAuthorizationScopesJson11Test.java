@@ -43,13 +43,27 @@ class RouteAuthorizationScopesJson11Test {
                 .then().statusCode(201)
                 .extract().path("ApiId");
 
+        String authorizerId = given()
+                .contentType(AMZ_JSON)
+                .header("X-Amz-Target", TARGET_PREFIX + "CreateAuthorizer")
+                .header("Authorization", AUTH_HEADER)
+                .body("""
+                        {"ApiId":"%s","AuthorizerType":"JWT","Name":"scopes-json11-jwt",
+                         "IdentitySource":["$request.header.Authorization"],
+                         "JwtConfiguration":{"Issuer":"https://example.com","Audience":["api"]}}
+                        """.formatted(apiId))
+                .when().post("/")
+                .then().statusCode(201)
+                .extract().path("AuthorizerId");
+
         String routeId = given()
                 .contentType(AMZ_JSON)
                 .header("X-Amz-Target", TARGET_PREFIX + "CreateRoute")
                 .header("Authorization", AUTH_HEADER)
                 .body("""
-                        {"ApiId":"%s","RouteKey":"GET /scoped","AuthorizationType":"JWT","AuthorizationScopes":["orders/read","orders/write"]}
-                        """.formatted(apiId))
+                        {"ApiId":"%s","RouteKey":"GET /scoped","AuthorizationType":"JWT","AuthorizerId":"%s",
+                         "AuthorizationScopes":["orders/read","orders/write"]}
+                        """.formatted(apiId, authorizerId))
                 .when().post("/")
                 .then().statusCode(201)
                 .body("AuthorizationScopes", contains("orders/read", "orders/write"))

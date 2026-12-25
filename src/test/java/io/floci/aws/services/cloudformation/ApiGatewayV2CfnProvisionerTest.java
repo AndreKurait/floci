@@ -242,6 +242,26 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void routeDeleteRemovesTheRouteFromItsApiAndToleratesOnlyOneAlreadyGone() {
+        StackResource route = new StackResource();
+        route.setResourceType("AWS::ApiGatewayV2::Route");
+        route.setPhysicalId("route-1");
+        route.getAttributes().put("ApiId", API_ID);
+
+        provisioner.delete(route, REGION);
+
+        verify(apiGatewayV2Service).deleteRoute(REGION, API_ID, "route-1");
+
+        doThrow(new AwsException("NotFoundException", "Invalid Route identifier specified", 404))
+                .when(apiGatewayV2Service).deleteRoute(REGION, API_ID, "route-1");
+        assertDoesNotThrow(() -> provisioner.delete(route, REGION));
+
+        AwsException throttled = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
+        doThrow(throttled).when(apiGatewayV2Service).deleteRoute(REGION, API_ID, "route-1");
+        assertSame(throttled, assertThrows(AwsException.class, () -> provisioner.delete(route, REGION)));
+    }
+
+    @Test
     void restoresExistingRouteWhenReplacementCleanupKeepsAConflictingRoute() throws Exception {
         Route oldRoute = route("old-route", "GET /same");
         Route replacementRoute = route("replacement-route", "GET /same");

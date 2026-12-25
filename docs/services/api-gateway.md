@@ -1387,6 +1387,19 @@ Routes carrying `authorizationType: AWS_IAM`: including those an OpenAPI import 
 `awsSigv4` security scheme: require a signed caller; see
 [IAM Authorization](#iam-authorization).
 
+CreateRoute and UpdateRoute refuse a `JWT` route that names no `JWT` authorizer of its API and a
+`CUSTOM` route that names no authorizer of its API, with `400` `BadRequestException`, and store
+nothing. A route stored by an earlier version that names none answers every request with `500`, and so
+does a `CUSTOM` route whose authorizer is not a Lambda `REQUEST` one. A `CUSTOM` `$connect` route of a
+WebSocket API in either state refuses the upgrade with `500`.
+
+A `JWT` route of a WebSocket API is refused the same way, since only an HTTP API has that type: CreateRoute
+and UpdateRoute answer `400` `BadRequestException`, and a `$connect` route stored as `JWT` refuses the
+upgrade with `500`.
+
+DeleteAuthorizer answers `409` `ConflictException` while a route of the API names the authorizer, and
+deletes nothing.
+
 Lambda authorizer policies are evaluated the same way for REST APIs, HTTP APIs (payload
 formats 1.0 and 2.0) and WebSocket `$connect` routes, against the request's execute-api ARN.
 An invocation requires a matching `execute-api:Invoke` Allow; a matching Deny takes

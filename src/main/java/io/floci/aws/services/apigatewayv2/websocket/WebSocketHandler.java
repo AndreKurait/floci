@@ -364,17 +364,24 @@ public class WebSocketHandler {
     }
 
     /**
-     * Run the {@code $connect} route, if the API has one with an integration, through its Lambda REQUEST authorizer
-     * where it names one, and complete the upgrade.
+     * Run the {@code $connect} route, if the API has one, through its Lambda REQUEST authorizer where it is
+     * {@code CUSTOM}, and complete the upgrade, after the route's integration when it has one. A {@code CUSTOM} route
+     * whose authorizer is missing or not a {@code REQUEST} one refuses the connection with {@code 500}, and so does
+     * a {@code JWT} route, a type only an HTTP API has.
      */
-    private void connect(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
-                         RequestConnection upgrade, Map<String, String> stageVariables) {
+    void connect(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
+                 RequestConnection upgrade, Map<String, String> stageVariables) {
         String apiId = connection.getApiId();
-        if (connectRoute != null && connectRoute.getTarget() != null) {
-            // Check if the $connect route has a Lambda REQUEST authorizer configured
-            if ("CUSTOM".equals(connectRoute.getAuthorizationType())
-                    && connectRoute.getAuthorizerId() != null
-                    && !connectRoute.getAuthorizerId().isEmpty()) {
+        if (connectRoute != null) {
+            if ("JWT".equalsIgnoreCase(connectRoute.getAuthorizationType())) {
+                // A WebSocket route has no JWT authorization and nothing here would check a token: refuse, don't open
+                LOG.warnv("$connect route of WebSocket API {0} is JWT, an authorization type a WebSocket route does "
+                        + "not have; refusing the connection", apiId);
+                ctx.response().setStatusCode(500).end();
+                return;
+            }
+            // A CUSTOM route goes through its authorizer, which refuses the connection when it names none
+            if ("CUSTOM".equalsIgnoreCase(connectRoute.getAuthorizationType())) {
 
                 // Build headers and query params from the upgrade request (needed for both authorizer and integration)
                 Map<String, List<String>> headers = extractHeaders(ctx);
@@ -393,6 +400,10 @@ public class WebSocketHandler {
                     }
                     // Authorizer allowed — the connection keeps what it returned for every later event
                     connection.setAuthorizer(authResult.authorizer());
+                    if (connectRoute.getTarget() == null) {
+                        completeUpgrade(ctx, connection);
+                        return;
+                    }
                     proceedWithConnectIntegration(ctx, connectRoute, connection, finalStageVariables,
                             headers, queryParams, authResult.integrationLatency());
                 }).onFailure(e -> {
@@ -400,6 +411,9 @@ public class WebSocketHandler {
                             apiId, e.getMessage());
                     ctx.response().setStatusCode(500).end();
                 });
+            } else if (connectRoute.getTarget() == null) {
+                // No authorizer and no integration
+                completeUpgrade(ctx, connection);
             } else {
                 // No authorizer configured — proceed directly with $connect integration
                 Map<String, List<String>> headers = extractHeaders(ctx);

@@ -83,7 +83,7 @@ class ApiGatewayV2DeleteApiCascadeTest {
 
     // ──────────────────────────── creation helpers ────────────────────────────
 
-    private static String createApi(String name) {
+    static String createApi(String name) {
         return createApi(name, "HTTP");
     }
 

@@ -101,17 +101,20 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 // authorizer id (the physical id), which the id-only delete path cannot supply.
                 String apiId = resource.getAttributes().get("ApiId");
                 if (apiId != null && !apiId.isBlank()) {
-                    try {
-                        apiGatewayV2Service.deleteAuthorizer(region, apiId, resource.getPhysicalId());
-                    } catch (RuntimeException e) {
-                        LOG.debugv("Error deleting authorizer {0}: {1}",
-                                resource.getPhysicalId(), e.getMessage());
-                    }
+                    deleteAuthorizerIfPresent(region, apiId, resource.getPhysicalId());
+                }
+            }
+            case ROUTE -> {
+                // The route goes before the authorizer it names, which DeleteAuthorizer refuses to delete while a
+                // route uses it: a stack that keeps its Api, or whose Api is outside it, still removes both.
+                String apiId = resource.getAttributes().get("ApiId");
+                if (apiId != null && !apiId.isBlank()) {
+                    deleteRouteIfPresent(region, apiId, resource.getPhysicalId());
                 }
             }
             case VPC_LINK -> delete(VPC_LINK, resource.getPhysicalId(), region);
             default -> {
-                // Route, Integration, Stage and Deployment are removed when their Api is deleted.
+                // Integration, Stage and Deployment are removed when their Api is deleted.
             }
         }
     }
@@ -962,6 +965,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(route.getRouteId());
         r.getAttributes().put("RouteId", route.getRouteId());
+        r.getAttributes().put("ApiId", apiId);
     }
 
     // ── Integration ──────────────────────────────────────────────────────────

@@ -443,7 +443,16 @@ public class ApiGatewayV2Service {
     }
 
     public void deleteAuthorizer(String region, String apiId, String authorizerId) {
-        getAuthorizer(region, apiId, authorizerId);
+        Authorizer authorizer = getAuthorizer(region, apiId, authorizerId);
+        String referencedBy = getRoutes(region, apiId).stream()
+                .filter(route -> authorizerId.equals(route.getAuthorizerId()))
+                .map(route -> String.valueOf(route.getRouteKey()))
+                .min(String::compareTo)
+                .orElse(null);
+        if (referencedBy != null) {
+            throw new AwsException("ConflictException", "Cannot delete authorizer '" + authorizer.getName()
+                    + "', is referenced in route: " + referencedBy, 409);
+        }
         authorizerStore.delete(authorizerKey(region, apiId, authorizerId));
     }
 
@@ -550,14 +559,18 @@ public class ApiGatewayV2Service {
     // ──────────────────────────── Route CRUD ────────────────────────────
 
     public Route createRoute(String region, String apiId, Map<String, Object> request) {
-        getApi(region, apiId);
+        Api api = getApi(region, apiId);
         String requestedRouteKey = (String) request.get("routeKey");
         ensureRouteKeyAvailable(region, apiId, requestedRouteKey, null);
+        String authorizationType = (String) request.getOrDefault("authorizationType", "NONE");
+        String authorizerId = (String) request.get("authorizerId");
+        requireAuthorizationTypeOfProtocol(api, authorizationType);
+        requireAuthorizerThatDecides(region, apiId, authorizationType, authorizerId);
         Route route = new Route();
         route.setRouteId(shortId(8));
         route.setRouteKey(requestedRouteKey);
-        route.setAuthorizationType((String) request.getOrDefault("authorizationType", "NONE"));
-        route.setAuthorizerId((String) request.get("authorizerId"));
+        route.setAuthorizationType(authorizationType);
+        route.setAuthorizerId(authorizerId);
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
@@ -624,6 +637,14 @@ public class ApiGatewayV2Service {
     public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
         Route route = getRoute(region, apiId, routeId);
 
+        if (request.get("authorizationType") != null || request.get("authorizerId") != null) {
+            String authorizationType = request.get("authorizationType") != null
+                    ? (String) request.get("authorizationType") : route.getAuthorizationType();
+            requireAuthorizationTypeOfProtocol(getApi(region, apiId), authorizationType);
+            requireAuthorizerThatDecides(region, apiId, authorizationType,
+                    request.get("authorizerId") != null
+                            ? (String) request.get("authorizerId") : route.getAuthorizerId());
+        }
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
             String requestedRouteKey = (String) request.get("routeKey");
             ensureRouteKeyAvailable(region, apiId, requestedRouteKey, routeId);
@@ -673,6 +694,39 @@ public class ApiGatewayV2Service {
         if (duplicate) {
             throw new AwsException("ConflictException",
                     "Route with key '" + requestedRouteKey + "' already exists", 409);
+        }
+    }
+
+    /**
+     * {@code JWT} is an authorization type of an HTTP API's routes only: AWS refuses it on a route of a WebSocket API.
+     */
+    private static void requireAuthorizationTypeOfProtocol(Api api, String authorizationType) {
+        if ("WEBSOCKET".equals(api.getProtocolType()) && "JWT".equalsIgnoreCase(authorizationType)) {
+            throw new AwsException("BadRequestException",
+                    "Currently, JWT authorization type is restricted to APIs with a protocol type of HTTP", 400);
+        }
+    }
+
+    /**
+     * A route that is {@code JWT} or {@code CUSTOM} names an authorizer of its own API, a JWT one for
+     * {@code JWT}: AWS refuses a route that doesn't, and stores none.
+     */
+    private void requireAuthorizerThatDecides(String region, String apiId, String authorizationType,
+                                              String authorizerId) {
+        boolean jwt = "JWT".equalsIgnoreCase(authorizationType);
+        if (!jwt && !"CUSTOM".equalsIgnoreCase(authorizationType)) {
+            return;
+        }
+        Authorizer authorizer = authorizerId == null ? null
+                : authorizerStore.get(authorizerKey(region, apiId, authorizerId)).orElse(null);
+        if (jwt && (authorizer == null || !"JWT".equalsIgnoreCase(authorizer.getAuthorizerType()))) {
+            throw new AwsException("BadRequestException", "Invalid authorizer ID specified. "
+                    + "Setting the authorization type to JWT requires a valid JWT authorizer.", 400);
+        }
+        if (!jwt && authorizer == null) {
+            throw new AwsException("BadRequestException", "Invalid authorizer ID specified. "
+                    + "Setting the authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.",
+                    400);
         }
     }
 

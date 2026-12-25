@@ -11,9 +11,11 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -65,6 +67,48 @@ class WebSocketAuthorizerPolicyTest {
                   "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]
                 """;
         assertPolicy(statements, expectedStatus, "127.0.0.1", secureTransport);
+    }
+
+    /** An authorizer that is not a REQUEST one decides nothing for a WebSocket API: the connection is refused. */
+    @Test
+    void anAuthorizerThatIsNotARequestOneRefusesTheConnection() {
+        ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
+        LambdaService lambda = mock(LambdaService.class);
+        Authorizer authorizer = new Authorizer();
+        authorizer.setAuthorizerType("JWT");
+        when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
+
+        WebSocketAuthorizerService.AuthorizerResult result = connect(gateway, lambda, "auth");
+
+        assertFalse(result.allowed());
+        assertEquals(500, result.statusCode());
+        verifyNoInteractions(lambda);
+    }
+
+    /** A route that names no authorizer cannot be decided by one: the connection is refused. */
+    @ParameterizedTest
+    @NullAndEmptySource
+    void aRouteWithoutAnAuthorizerIdRefusesTheConnection(String authorizerId) {
+        ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
+        LambdaService lambda = mock(LambdaService.class);
+
+        WebSocketAuthorizerService.AuthorizerResult result = connect(gateway, lambda, authorizerId);
+
+        assertFalse(result.allowed());
+        assertEquals(500, result.statusCode());
+        verifyNoInteractions(gateway, lambda);
+    }
+
+    private WebSocketAuthorizerService.AuthorizerResult connect(ApiGatewayV2Service gateway, LambdaService lambda,
+                                                                String authorizerId) {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        WebSocketProxyEventBuilder builder =
+                new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000"));
+        WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+        return service.invokeAndEvaluate(
+                new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, "127.0.0.1", "agent"),
+                authorizerId, Map.of(), Map.of(), new RequestConnection("127.0.0.1", false, Map.of()), Map.of());
     }
 
     private void assertPolicy(String statements, int expectedStatus, String sourceIp) throws Exception {

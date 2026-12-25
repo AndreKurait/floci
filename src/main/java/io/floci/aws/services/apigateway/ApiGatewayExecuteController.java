@@ -3269,7 +3269,7 @@ public class ApiGatewayExecuteController {
 
         Map<String, String> jwtClaims = null;
         List<String> jwtScopes = null;
-        if ("JWT".equalsIgnoreCase(route.getAuthorizationType()) && route.getAuthorizerId() != null) {
+        if ("JWT".equalsIgnoreCase(route.getAuthorizationType())) {
             JwtAuthorizerResult jwtResult = enforceJwtAuthorizer(region, apiId, route, headers, uriInfo);
             if (jwtResult.errorResponse() != null) return jwtResult.errorResponse();
             jwtClaims = jwtResult.claims();
@@ -3277,7 +3277,7 @@ public class ApiGatewayExecuteController {
         }
 
         ObjectNode lambdaAuthorizerContext = null;
-        if ("CUSTOM".equalsIgnoreCase(route.getAuthorizationType()) && route.getAuthorizerId() != null) {
+        if ("CUSTOM".equalsIgnoreCase(route.getAuthorizationType())) {
             RequestAuthorizerResult requestResult =
                     enforceRequestAuthorizerV2(region, apiId, stageName, route, httpMethod, path,
                             headers, uriInfo, stageVariables);
@@ -3884,7 +3884,10 @@ public class ApiGatewayExecuteController {
         }
 
         if (!"REQUEST".equalsIgnoreCase(authorizer.getAuthorizerType())) {
-            return new RequestAuthorizerResult(null, null); // Not a REQUEST authorizer — skip
+            // One of another type decides nothing, so the request is refused as for a missing authorizer.
+            return new RequestAuthorizerResult(Response.status(500)
+                    .entity(jsonMessage("Authorizer is not a REQUEST authorizer"))
+                    .type(MediaType.APPLICATION_JSON).build(), null);
         }
 
         String payloadFormatVersion = authorizer.getAuthorizerPayloadFormatVersion();

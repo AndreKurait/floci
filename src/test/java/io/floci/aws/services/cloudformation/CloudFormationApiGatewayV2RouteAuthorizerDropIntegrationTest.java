@@ -4,6 +4,7 @@ import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -105,14 +106,14 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
     void authorizationScopesTheTemplateDropsReadBackEmpty() {
         String stackName = "route-scopes-drop-stack";
         stackAction("CreateStack", stackName,
-                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"Authorizer\"},"
+                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"JwtAuthorizer\"},"
                         + "\"AuthorizationScopes\":[\"read\"]", ""));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         assertEquals(List.of("read"), route(apiGatewayV2Service, stack(cloudFormationService, stackName))
                 .getAuthorizationScopes());
 
         stackAction("UpdateStack", stackName,
-                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"Authorizer\"}", ""));
+                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"JwtAuthorizer\"}", ""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         List<String> scopes = route(apiGatewayV2Service, stack(cloudFormationService, stackName))
@@ -267,6 +268,30 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
                 .body("enableSimpleResponses", equalTo(false));
     }
 
+    /**
+     * A stack never deletes a route by itself, only with its API; an update that keeps the API and drops a route
+     * together with the authorizer it names removes both, though DeleteAuthorizer refuses while a route uses it.
+     */
+    @Test
+    void anUpdateThatDropsARouteAndItsAuthorizerRemovesBothAndKeepsTheApi() {
+        String stackName = "route-and-authorizer-drop-stack";
+        stackAction("CreateStack", stackName, template(ROUTE_SETTINGS, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        String apiId = stack(cloudFormationService, stackName).getResources().get("HttpApi").getPhysicalId();
+        assertEquals(1, apiGatewayV2Service.getRoutes(REGION, apiId).size());
+
+        stackAction("UpdateStack", stackName, """
+                {"Resources":{
+                  "HttpApi":{"Type":"AWS::ApiGatewayV2::Api","Properties":{
+                    "Name":"route-authorizer-drop-api","ProtocolType":"HTTP"}}}}
+                """);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertEquals(apiId, stack(cloudFormationService, stackName).getResources().get("HttpApi").getPhysicalId());
+        assertEquals(List.of(), apiGatewayV2Service.getRoutes(REGION, apiId));
+        assertEquals(List.of(), apiGatewayV2Service.getAuthorizers(REGION, apiId));
+    }
+
     private ValidatableResponse getRouteResponse(Stack stack) {
         String apiId = stack.getResources().get("HttpApi").getPhysicalId();
         String routeId = stack.getResources().get("Route").getPhysicalId();
@@ -282,9 +307,35 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
     }
 
     /**
-     * An HTTP API, a REQUEST authorizer and a route, with no container involved. {@code routeSettings}
-     * and {@code authorizerSettings} add properties to the route and the authorizer, as JSON fragments
-     * that start with a comma.
+     * A route made outside the stack that names the stack's authorizer makes DeleteStack fail on the authorizer, as
+     * DeleteAuthorizer refuses it. A second DeleteStack ends the stack.
+     */
+    @Test
+    void aStackDeleteFailsOnAnAuthorizerThatARouteOutsideTheStackUses() {
+        String stackName = "authorizer-in-use-stack";
+        stackAction("CreateStack", stackName, template("", ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        Stack created = stack(cloudFormationService, stackName);
+        String apiId = created.getResources().get("HttpApi").getPhysicalId();
+        String authorizerId = created.getResources().get("Authorizer").getPhysicalId();
+        apiGatewayV2Service.createRoute(REGION, apiId, Map.of("routeKey", "GET /outside",
+                "authorizationType", "CUSTOM", "authorizerId", authorizerId));
+
+        stackAction("DeleteStack", stackName, null);
+        CfnStackWaits.awaitStatus(stackName, "DELETE_FAILED");
+
+        StackResource failed = stack(cloudFormationService, stackName).getResources().get("Authorizer");
+        assertEquals("DELETE_FAILED", failed.getStatus());
+        assertEquals("Cannot delete authorizer 'auth', is referenced in route: GET /outside", failed.getStatusReason());
+
+        stackAction("DeleteStack", stackName, null);
+        CfnStackWaits.awaitStackDeleted(stackName);
+    }
+
+    /**
+     * An HTTP API, a REQUEST authorizer, a JWT authorizer and a route, with no container involved.
+     * {@code routeSettings} and {@code authorizerSettings} add properties to the route and the REQUEST
+     * authorizer, as JSON fragments that start with a comma.
      */
     private static String template(String routeSettings, String authorizerSettings) {
         return """
@@ -295,6 +346,10 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
                   "Authorizer":{"Type":"AWS::ApiGatewayV2::Authorizer","Properties":{
                     "ApiId":{"Ref":"HttpApi"},"Name":"auth","AuthorizerType":"REQUEST",
                     "AuthorizerUri":"%s","AuthorizerPayloadFormatVersion":"2.0"%s}},
+                  "JwtAuthorizer":{"Type":"AWS::ApiGatewayV2::Authorizer","Properties":{
+                    "ApiId":{"Ref":"HttpApi"},"Name":"jwt","AuthorizerType":"JWT",
+                    "IdentitySource":["$request.header.Authorization"],
+                    "JwtConfiguration":{"Audience":["aud"],"Issuer":"https://issuer.example"}}},
                   "Route":{"Type":"AWS::ApiGatewayV2::Route","Properties":{
                     "ApiId":{"Ref":"HttpApi"},"RouteKey":"GET /items"%s}}}}
                 """.formatted(LAMBDA_URI, authorizerSettings, routeSettings);

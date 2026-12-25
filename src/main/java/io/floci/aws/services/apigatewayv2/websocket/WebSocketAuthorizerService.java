@@ -108,14 +108,18 @@ public class WebSocketAuthorizerService {
                                               RequestConnection upgrade, Map<String, String> stageVariables) {
         String region = connection.getRegion();
         String apiId = connection.getApiId();
+        if (authorizerId == null || authorizerId.isEmpty()) {
+            LOG.warnv("The $connect route of API {0} names no authorizer", apiId);
+            return AuthorizerResult.error();
+        }
         // Fetch the authorizer model
         Authorizer authorizer = apiGatewayV2Service.getAuthorizer(region, apiId, authorizerId);
 
         if (!"REQUEST".equals(authorizer.getAuthorizerType())) {
-            // Only REQUEST type authorizers are supported for WebSocket APIs
-            LOG.debugv("Authorizer {0} is not REQUEST type (is {1}), allowing by default",
+            // Only REQUEST type authorizers decide for WebSocket APIs: one of another type refuses the connection
+            LOG.warnv("Authorizer {0} is not REQUEST type (is {1}), refusing the connection",
                     authorizerId, authorizer.getAuthorizerType());
-            return AuthorizerResult.allow(null, 0);
+            return AuthorizerResult.error();
         }
 
         // Validate identity source expressions
