@@ -19,6 +19,7 @@ import tools.jackson.databind.node.BigIntegerNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -122,7 +123,36 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+        if (ctx.changesTagsAlone(r)) {
+            reconcileTags(ctx.priorPhysicalId(), prior.get().getTags(), request, ctx.region());
+            publishBusAttributes(r, service.findEventBus(ctx.priorPhysicalId(), ctx.region()).orElseThrow());
+            return;
+        }
+        keepTags(r, prior.get().getTags(), request, ctx);
         publishBusAttributes(r, service.replaceEventBusSettings(ctx.priorPhysicalId(), request, ctx.region(), checks));
+    }
+
+    /** Gives the resource the request's tags, for an update that changes nothing else and so writes no setting. */
+    private void reconcileTags(String arn, Map<String, String> current, ObjectNode request, String region) {
+        Map<String, String> desired = new LinkedHashMap<>();
+        request.path("Tags").properties().forEach(tag -> desired.put(tag.getKey(), tag.getValue().stringValue(null)));
+        CfnRollback.reconcileTags(current, current.keySet(), desired, dropped -> {
+            ObjectNode untag = MAPPER.createObjectNode().put("ResourceArn", arn);
+            dropped.forEach(untag.putArray("TagKeys")::add);
+            service.untagResource(untag, region);
+        }, changed -> {
+            ObjectNode tag = MAPPER.createObjectNode().put("ResourceArn", arn);
+            changed.forEach(tag.putObject("Tags")::put);
+            service.tagResource(tag, region);
+        });
+    }
+
+    /** Leaves the tags as the resource has them where the update does not change them. */
+    private static void keepTags(StackResource r, Map<String, String> current, ObjectNode request,
+                                 ProvisionContext ctx) {
+        if (ctx.leavesTags(r)) {
+            current.forEach(request.putObject("Tags")::put);
+        }
     }
 
     /**
@@ -157,8 +187,13 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         SubscriberV2 subscriber;
         EventBusV2KeyAuthorizer.Checks checks = busKeys.by(operationCaller.caller(ctx.region()));
         if (prior.isPresent() && sameIdentity(prior.get(), request)) {
-            if (ctx.writes(r.getResourceType(), props)) {
+            if (ctx.changesTagsAlone(r)) {
                 r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+                reconcileTags(ctx.priorPhysicalId(), prior.get().getTags(), request, ctx.region());
+                subscriber = service.findSubscriber(ctx.priorPhysicalId(), ctx.region()).orElseThrow();
+            } else if (ctx.writes(r.getResourceType(), props)) {
+                r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+                keepTags(r, prior.get().getTags(), request, ctx);
                 subscriber = service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region(), checks);
             } else {
                 subscriber = prior.get();

@@ -109,6 +109,7 @@ class EventsCfnProvisionerTest {
         rule.setArn(RULE_ARN);
         when(events.putRule(anyString(), any(), any(), any(), any(), any(), any(), any(), anyString()))
                 .thenReturn(rule);
+        when(events.describeRule(anyString(), any(), anyString())).thenReturn(rule);
     }
 
     private ObjectNode target(String id, String arn) {

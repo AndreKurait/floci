@@ -258,18 +258,18 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         boolean replaced = ctx.isUpdate() && !sameRuleBackend(physicalId, priorPhysicalId);
         boolean replacementPreexisting = replaced && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
-        boolean settled = !replaced && !ctx.writes(r.getResourceType(), props)
-                && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
-        Rule rule = settled ? eventBridgeService.describeRule(ruleName, busName, ctx.region()) : null;
-        if (rule == null && !eventBridgeService.ruleExists(ruleName, busName, ctx.region())) {
+        boolean exists = eventBridgeService.ruleExists(ruleName, busName, ctx.region());
+        if (!exists) {
             ctx.requireCreate(r, props);
         }
-        // CloudFormation makes no call for a rule the update leaves as it is, so its role is not checked again.
-        // A value the template reads from another resource can change with the template unchanged.
-        if (rule == null || !holds(rule, eventPattern, scheduleExpression, state, description, roleArn)) {
-            rule = eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
-                    state, description, roleArn, Map.of(), ctx.region());
-        }
+        // CloudFormation makes no call for what the update leaves: the rule's role is not checked again, and what
+        // was changed outside the stack stays.
+        boolean kept = exists && !replaced;
+        boolean leavesTargets = kept && ctx.leaves(r.getResourceType(), props, "Targets");
+        Rule rule = kept && ctx.leavesAllBut(r.getResourceType(), props, "Targets", "Tags")
+                ? eventBridgeService.describeRule(ruleName, busName, ctx.region())
+                : eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
+                        state, description, roleArn, Map.of(), ctx.region());
         r.setPhysicalId(physicalId);
         r.getAttributes().put("Arn", rule.getArn());
         r.getAttributes().put("RuleName", ruleName);
@@ -292,10 +292,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             if (ctx.isUpdate()) {
                 snapshotTargetsBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity);
             }
-            if (!targets.isEmpty()) {
-                eventBridgeService.putTargets(ruleName, busName, targets, ctx.region());
+            if (!leavesTargets) {
+                if (!targets.isEmpty()) {
+                    eventBridgeService.putTargets(ruleName, busName, targets, ctx.region());
+                }
+                removeStaleTargets(ruleName, busName, targets, ctx.region());
             }
-            removeStaleTargets(ruleName, busName, targets, ctx.region());
         } catch (RuntimeException updateFailure) {
             restoreTargetsAfterFailedUpdate(r, updateFailure);
             throw updateFailure;
@@ -324,15 +326,6 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return digest;
-    }
-
-    private static boolean holds(Rule rule, String eventPattern, String scheduleExpression, RuleState state,
-                                 String description, String roleArn) {
-        return Objects.equals(rule.getEventPattern(), eventPattern)
-                && Objects.equals(rule.getScheduleExpression(), scheduleExpression)
-                && rule.getState() == state
-                && Objects.equals(rule.getDescription(), description)
-                && Objects.equals(rule.getRoleArn(), roleArn);
     }
 
     /**
@@ -671,8 +664,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
                 throw e;
             }
-            validateEventBusMutablePropertiesUnchanged(r, bus, description, policy);
-            updateEventBusInPlace(r, bus, tags, kmsKeyIdentifier, deadLetterConfig, logConfig, ctx.region());
+            validateEventBusMutablePropertiesUnchanged(r, bus, description, policy, props, ctx);
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            updateEventBusInPlace(r, bus, tags, ctx.leavesTags(r),
+                    ctx.leaves(r.getResourceType(), props, "KmsKeyIdentifier") ? null : kmsKeyIdentifier,
+                    ctx.leaves(r.getResourceType(), props, "DeadLetterConfig") ? null : deadLetterConfig,
+                    ctx.leaves(r.getResourceType(), props, "LogConfig") ? null : logConfig, ctx.region());
         }
 
         // Record identity before applying the policy: rollbackCreatedResources skips any resource
@@ -801,9 +798,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void validateEventBusMutablePropertiesUnchanged(
-            StackResource resource, EventBus bus, String requestedDescription, JsonNode requestedPolicy) {
-        if (!Objects.equals(bus.getDescription(), requestedDescription)) {
+            StackResource resource, EventBus bus, String requestedDescription, JsonNode requestedPolicy,
+            JsonNode props, ProvisionContext ctx) {
+        if (!ctx.leaves(resource.getResourceType(), props, "Description")
+                && !Objects.equals(bus.getDescription(), requestedDescription)) {
             throw unsupportedEventBusMutableUpdate();
+        }
+        if (ctx.leaves(resource.getResourceType(), props, "Policy")) {
+            return;
         }
 
         String managedPolicy = resource.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR);
@@ -882,7 +884,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
      * leaves out stays as it is. What this touches is recorded first, so {@link #rollbackUpdate}
      * can put it back.
      */
-    private void updateEventBusInPlace(StackResource r, EventBus bus, Map<String, String> tags,
+    private void updateEventBusInPlace(StackResource r, EventBus bus, Map<String, String> tags, boolean leavesTags,
                                        String kmsKeyIdentifier, String deadLetterConfig, String logConfig,
                                        String region) {
         Set<String> managedKeys = eventBusManagedTagKeys(r);
@@ -898,7 +900,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("logConfig", bus.getLogConfig());
         CfnRollback.putTagSnapshot(snapshot, touchedKeys, bus.getTags());
         r.getAttributes().put(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-        reconcileEventBusTags(bus.getArn(), managedKeys, tags, region);
+        if (!leavesTags) {
+            reconcileEventBusTags(bus.getArn(), managedKeys, tags, region);
+        }
         if (kmsKeyIdentifier != null || deadLetterConfig != null || logConfig != null) {
             eventBridgeService.updateEventBus(bus.getName(), null, kmsKeyIdentifier, deadLetterConfig, logConfig,
                     region);

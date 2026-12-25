@@ -35,6 +35,7 @@ import static io.floci.aws.testing.CfnStackWaits.continueUpdateRollback;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -115,6 +116,36 @@ class CloudFormationEventsV2SubscriberIntegrationTest {
 
             deleteStack(stack);
             assertThrows(ResourceNotFoundException.class, () -> publish(events, busArn, 750));
+        }
+    }
+
+    @Test
+    void anUpdateLeavesTheTagsOrTheSettingsTheTemplateDidNotChange() throws Exception {
+        String template = template("orders-" + suffix(), LARGE);
+        String stack = createStack(template);
+        awaitStatus(stack, "CREATE_COMPLETE");
+        String busArn = output(describeStack(stack), "BusRef");
+
+        try (EventBridgeV2Client events = AwsTestClients.create(EventBridgeV2Client.builder(), "test",
+                Region.US_EAST_1)) {
+            events.tagResource(request -> request.resourceArn(busArn).tags(Map.of("team", "outside")));
+            String described = template.replace("\"RetentionPeriodInDays\":7", "\"RetentionPeriodInDays\":8");
+            assertNotEquals(template, described);
+            updateStack(stack, described);
+            awaitStatus(stack, "UPDATE_COMPLETE");
+            assertEquals(8, events.describeEventBus(request -> request.eventBusArn(busArn)).storageConfiguration()
+                    .retentionPeriodInDays());
+            assertEquals(Map.of("team", "outside"),
+                    events.listTagsForResource(request -> request.resourceArn(busArn)).tags());
+
+            events.updateEventBus(request -> request.eventBusArn(busArn).description("outside"));
+            String tagged = described.replace("\"Value\":\"orders\"", "\"Value\":\"billing\"");
+            assertNotEquals(described, tagged);
+            updateStack(stack, tagged);
+            awaitStatus(stack, "UPDATE_COMPLETE");
+            assertEquals(Map.of("team", "billing"),
+                    events.listTagsForResource(request -> request.resourceArn(busArn)).tags());
+            assertEquals("outside", events.describeEventBus(request -> request.eventBusArn(busArn)).description());
         }
     }
 

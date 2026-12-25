@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudtrail.model.Trail;
+import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.eventbridge.model.DescribeRuleResponse;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.FunctionConfiguration;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
@@ -148,6 +150,39 @@ class CloudFormationUnchangedServiceSettingsIamIntegrationTest extends CloudForm
         assertEquals(outside, settings(lambda, name));
         assertEquals(256, lambda.getFunctionConfiguration(request -> request.functionName(name)).memorySize());
         lambda.close();
+    }
+
+    @Test
+    void aRuleKeepsTheStateAndTargetsThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String queue = "arn:aws:sqs:us-east-1:" + account + ":";
+        String template = resource("AWS::Events::Rule", """
+                "Name":"%s","ScheduleExpression":"rate(1 day)","State":"ENABLED","Description":"first",
+                "Targets":[{"Id":"one","Arn":"%sinside"}]""".formatted(name, queue));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        EventBridgeClient events = AwsTestClients.create(EventBridgeClient.builder(), account, Region.US_EAST_1,
+                baseUri);
+        events.putTargets(request -> request.rule(name).targets(target -> target.id("one").arn(queue + "outside")));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("events:PutRule")), template.replace("\"first\"", "\"second\""),
+                "UPDATE_COMPLETE");
+        assertEquals("second", rule(events, name).description());
+        assertEquals(queue + "outside", target(events, name));
+
+        events.disableRule(request -> request.name(name));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("events:PutTargets", "events:RemoveTargets")),
+                template.replace("\"first\"", "\"second\"").replace("inside", "moved"), "UPDATE_COMPLETE");
+        assertEquals("DISABLED", rule(events, name).stateAsString());
+        assertEquals(queue + "moved", target(events, name));
+        events.close();
+    }
+
+    private static DescribeRuleResponse rule(EventBridgeClient events, String name) {
+        return events.describeRule(request -> request.name(name));
+    }
+
+    private static String target(EventBridgeClient events, String name) {
+        return events.listTargetsByRule(request -> request.rule(name)).targets().getFirst().arn();
     }
 
     private String accountPolicy(String action) {
