@@ -849,17 +849,17 @@ class Ec2SecurityGroupPublicationRaceTest {
 
         service.modifySecurityGroupRules(region, group, List.of(
                 Map.of("SecurityGroupRuleId", ingress, "Description", "web")));
-        verify(manager, never()).refreshSecurityGroups(any(), any(), any(), any());
+        verify(manager, never()).refreshSecurityGroups(any(), any(), any());
         verify(ports, never()).reconcile(any(), any());
 
         service.modifySecurityGroupRules(region, group, List.of(Map.of("SecurityGroupRuleId", egress,
                 "IpProtocol", "tcp", "FromPort", "443", "ToPort", "443", "CidrIpv4", "10.0.0.0/8")));
-        verify(manager).refreshSecurityGroups(any(), eq(region), any(), any());
+        verify(manager).refreshSecurityGroups(any(), eq(region), any());
         verify(ports, never()).reconcile(any(), any());
 
         service.modifySecurityGroupRules(region, group, List.of(Map.of("SecurityGroupRuleId", ingress,
                 "IpProtocol", "tcp", "FromPort", "443", "ToPort", "443", "CidrIpv4", "0.0.0.0/0")));
-        verify(manager, times(2)).refreshSecurityGroups(any(), eq(region), any(), any());
+        verify(manager, times(2)).refreshSecurityGroups(any(), eq(region), any());
         verify(ports).reconcile(argThat(reconciled -> instance.getInstanceId().equals(reconciled.getInstanceId())),
                 eq(new Ec2PortForwardManager.DesiredPorts(Map.of(443, PublishedPortFamily.IPV4))));
     }
