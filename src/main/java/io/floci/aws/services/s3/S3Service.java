@@ -52,6 +52,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.iam.ResourcePolicyScope;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
@@ -8950,7 +8951,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (resolveBucketEntry(bucketName).isEmpty()) {
             throw noSuchBucket();
         }
-        S3BucketPolicyValidator.validate(policy);
+        S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
+                S3ResourceArns.bucket(bucketPartition(bucketName), bucketName)), this::holdsPrincipal);
         if (S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy) && S3BlockPublicAccessRefusals.refuses(
                 "PutBucketPolicy", resourceBlockPublicAccess(bucketName), accessPointBlockPublicAccess(bucketName),
                 S3BlockPublicAccessSettings.NONE)) {
@@ -8962,6 +8964,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             bucket.setPolicy(policy);
             return () -> bucket.setPolicy(previous);
         });
+    }
+
+    /** Whether IAM holds the role or user {@code arn} names, under the path it names; none without IAM. */
+    boolean holdsPrincipal(String arn) {
+        return iamService != null && iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT;
     }
 
     private AwsException publicPolicyBlocked(String bucketName, String callerAccessKeyId) {
