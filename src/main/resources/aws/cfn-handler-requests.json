@@ -27873,6 +27873,10 @@
           {
             "action": "network-firewall:CreateRuleGroup",
             "call": "network-firewall:CreateRuleGroup",
+            "members": {
+              "RuleGroupName": "RuleGroupName",
+              "Type": "Type"
+            },
             "requestTags": true
           }
         ],
