@@ -7,6 +7,7 @@ import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.ZipEntryStreams;
@@ -86,6 +87,8 @@ import java.util.zip.CRC32;
 @ApplicationScoped
 public class CodePipelineService implements StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(CodePipelineService.class);
+    private static final RequiredMembers REQUIRED = new RequiredMembers("codepipeline", "ValidationException",
+            SmithyValidationErrors.Violations.WITHOUT_VALUES, true);
     private static final String DEFAULT_EXECUTION_MODE = "SUPERSEDED";
     /** What a custom action type's ARN resource starts with, its Owner/Category/Provider/Version following. */
     private static final String ACTION_TYPE_RESOURCE = CodePipelineResourceType.ACTION_TYPE.prefix();
@@ -1374,6 +1377,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private ObjectNode createCustomActionType(JsonNode request, String region, String account) {
+        REQUIRED.check("CreateCustomActionType", request::hasNonNull);
         String id = actionTypeId(JsonNodes.asText(request.path("category")), "Custom",
                 JsonNodes.asText(request.path("provider")), JsonNodes.asText(request.path("version")));
         String key = itemKey(region, "action", id);
@@ -1527,6 +1531,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private ObjectNode putActionRevision(JsonNode request) {
+        REQUIRED.check("PutActionRevision", request::hasNonNull);
         ObjectNode response = mapper.createObjectNode();
         response.put("newRevision", true);
         response.put("pipelineExecutionId", UUID.randomUUID().toString());

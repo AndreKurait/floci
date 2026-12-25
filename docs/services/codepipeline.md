@@ -18,6 +18,9 @@ The complete CodePipeline 2015-07-09 API surface is routed:
 Pipeline definitions, executions, custom action types, jobs, webhooks, tags, and transition
 state use Floci's configured storage backend.
 
+`CreateCustomActionType` and `PutActionRevision` answer a request without a member they require, or with a null one,
+with `ValidationException`, naming every such member.
+
 ## Execution
 
 Stages execute in declaration order. Actions with the same `runOrder` execute in parallel.
