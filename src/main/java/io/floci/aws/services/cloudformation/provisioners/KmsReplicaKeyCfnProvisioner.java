@@ -29,7 +29,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::KMS::ReplicaKey";
     private static final String SNAPSHOT_ATTR = "__FlociKmsReplicaKeyUpdateSnapshot";
     private static final String TAG_KEYS_ATTR = "__FlociKmsReplicaKeyTagKeys";
-    private static final String PENDING_WINDOW_ATTR = "__FlociKmsReplicaKeyPendingWindow";
+    static final String PENDING_WINDOW_ATTR = "__FlociKmsReplicaKeyPendingWindow";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final KmsService kms;

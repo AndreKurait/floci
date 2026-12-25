@@ -9,6 +9,7 @@ import io.floci.aws.services.kms.KmsService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -185,16 +186,48 @@ class ReplacementCleanupTest {
         assertFalse(ReplacementCleanup.hasReplacement(r));
     }
 
-    @Test
-    void rollingBackAReplacedEcrRepositoryPutsItsEmptyOnDeleteBack() {
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+        AthenaCfnProvisioner.RECURSIVE_DELETE_ATTR,
+        CfnPassedRoles.PASSED_ROLES_ATTR,
+        CfnRollback.ECR_EMPTY_ON_DELETE_ATTR,
+        DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR,
+        DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR,
+        DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR,
+        Ec2NetworkCfnProvisioner.EIP_ASSOCIATED_ATTR,
+        Ec2SecurityGroupCfnProvisioner.EGRESS_RULES_ATTR,
+        Ec2SecurityGroupCfnProvisioner.INGRESS_RULES_ATTR,
+        ElastiCacheServerlessCfnProvisioner.CREATE_ONLY_ATTR,
+        ElbClassicCfnPolicies.MANAGED,
+        EmrCfnProvisioner.CLUSTER_APPLIED_ATTR,
+        EmrCfnProvisioner.CLUSTER_SHAPE_ATTR,
+        IamAccessKeyCfnProvisioner.SERIAL_ATTR,
+        KmsReplicaKeyCfnProvisioner.PENDING_WINDOW_ATTR,
+        RedshiftServerlessCfnProvisioner.FINAL_SNAPSHOT_ATTR,
+        RedshiftServerlessCfnProvisioner.RESTORED_FROM_ATTR,
+        TransferCfnProvisioner.TEMPLATE_SSH_KEYS
+    })
+    void rollingBackAReplacementPutsTheRecordOfTheFormerEntityBack(String record) {
         StackResource r = resource("app-new");
-        r.getAttributes().put(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, "true");
-        ReplacementCleanup.record(r, update("app-old"), Map.of(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, "false"));
+        r.getAttributes().put(record, "of the replacement");
+        ReplacementCleanup.record(r, update("app-old"), Map.of(record, "of the former"));
 
         assertTrue(ReplacementCleanup.rollback(r, (type, id, region) -> { }));
 
         assertEquals("app-old", r.getPhysicalId());
-        assertEquals("false", r.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR));
+        assertEquals("of the former", r.getAttributes().get(record));
+    }
+
+    /** A former entity the stack gave nothing has no record, and does not get the replacement's. */
+    @Test
+    void rollingBackAReplacementLeavesNoRecordWhereTheFormerEntityHadNone() {
+        StackResource r = resource("sg-new");
+        r.getAttributes().put(Ec2SecurityGroupCfnProvisioner.INGRESS_RULES_ATTR, "of the replacement");
+        ReplacementCleanup.record(r, update("sg-old"), Map.of());
+
+        assertTrue(ReplacementCleanup.rollback(r, (type, id, region) -> { }));
+
+        assertNull(r.getAttributes().get(Ec2SecurityGroupCfnProvisioner.INGRESS_RULES_ATTR));
     }
 
     private static ProvisionContext stubUpdate() {

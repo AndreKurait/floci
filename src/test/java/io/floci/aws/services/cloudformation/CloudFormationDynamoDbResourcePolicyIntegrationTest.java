@@ -225,6 +225,31 @@ class CloudFormationDynamoDbResourcePolicyIntegrationTest {
         }
     }
 
+    /** Another TableName replaces the table, and the one that is back is known to have the document it was given. */
+    @Test
+    void aTableThatIsBackAfterAFailedReplacementKeepsAPolicyChangedOutsideTheStack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-policy-back-" + suffix;
+        String table = "policy-back-table-" + suffix;
+        String first = POLICY.formatted("First", table);
+
+        try {
+            deploy("CreateStack", stack, TEMPLATE.formatted(table, first + TAGS.formatted("dev"), ""),
+                    "CREATE_COMPLETE");
+            deploy("UpdateStack", stack, TEMPLATE.formatted(table + "-new", POLICY.formatted("Second", table),
+                    FAILING_RESOURCE.formatted(suffix)), "UPDATE_ROLLBACK_COMPLETE");
+            putResourcePolicy(table, "Outside");
+
+            deploy("UpdateStack", stack, TEMPLATE.formatted(table, first + TAGS.formatted("prod"), ""),
+                    "UPDATE_COMPLETE");
+            getResourcePolicy(table)
+                .statusCode(200)
+                .body("Policy", containsString("\"Sid\":\"Outside\""));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
     private static final String GLOBAL_TEMPLATE = """
             {
               "Resources": {

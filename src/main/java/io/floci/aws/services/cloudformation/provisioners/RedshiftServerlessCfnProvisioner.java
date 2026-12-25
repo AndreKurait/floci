@@ -66,10 +66,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     private static final List<String> UNSUPPORTED_WORKGROUP_PROPERTIES = List.of("RecoveryPointId");
 
     /** The final snapshot a namespace takes when it is deleted, kept for the delete, which only has the resource. */
-    private static final String FINAL_SNAPSHOT_ATTR = "__FlociRedshiftServerlessFinalSnapshot";
+    static final String FINAL_SNAPSHOT_ATTR = "__FlociRedshiftServerlessFinalSnapshot";
 
     /** The snapshot the workgroup's namespace was last restored from, which an update compares the template's with. */
-    private static final String RESTORED_FROM_ATTR = "__FlociRedshiftServerlessRestoredFrom";
+    static final String RESTORED_FROM_ATTR = "__FlociRedshiftServerlessRestoredFrom";
 
     private final RedshiftServerlessService service;
     private final CfnOperationCaller operationCaller;

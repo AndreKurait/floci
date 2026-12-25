@@ -353,8 +353,8 @@ public class CfnResourceDispatcher {
                 resource.getAttributes().remove(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR);
                 // An engine row of replacement-policy.tsv: the dispatcher records the replacement, with the
                 // attributes from before the update. A type moves to engine only when its provisioner
-                // changed nothing but __Floci keys before its own snapshot; ReplacementCleanup restores
-                // none of those except __FlociUses* and *TagKeys.
+                // changed nothing but __Floci keys before its own snapshot; of those ReplacementCleanup
+                // restores __FlociUses*, *TagKeys and the records it names, from before the update.
                 if (engineRecords) {
                     ReplacementCleanup.record(resource, ctx, existingAttributes,
                             !existingPhysicalId.equals(resource.getPhysicalId()),

@@ -92,6 +92,25 @@ class CloudFormationSecurityGroupUpdateRollbackIntegrationTest {
         assertEquals(Map.of("external", "preserve"), tags(groupId));
     }
 
+    /** Another GroupDescription replaces the group, and the one that is back has the rules the stack gave it. */
+    @Test
+    void aGroupThatIsBackAfterAFailedReplacementLosesTheRulesALaterUpdateDrops() {
+        cfn.createStack(request -> request.stackName(stackName).templateBody(template(ORIGINAL, "")));
+        stackCreated = true;
+        String groupId = CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE").outputs().getFirst()
+                .outputValue();
+        String replacing = template(CHANGED, failingResource()).replace("\"rollback\"", "\"replacement\"");
+
+        cfn.updateStack(request -> request.stackName(stackName).templateBody(replacing));
+        assertEquals(groupId, CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE").outputs()
+                .getFirst().outputValue());
+        assertEquals(Set.of(80, 443), ingressPorts(groupId));
+
+        cfn.updateStack(request -> request.stackName(stackName).templateBody(template("\"Tags\": []", "")));
+        CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
+        assertEquals(Set.of(), ingressPorts(groupId));
+    }
+
     @Test
     void aFullGroupCanReplaceAnInlineRuleAndRollBackAtTheQuota() {
         cfn.createStack(request -> request.stackName(stackName)
