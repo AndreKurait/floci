@@ -252,7 +252,8 @@ class IamRoleCfnProvisionerTest {
         StackResource r = resource();
         r.setPhysicalId("app-role");
         r.getAttributes().put("RoleId", "AROAold");
-        stubCreate("new-role");
+        IamRole created = stubCreate("new-role");
+        when(iam.getRole("new-role")).thenReturn(created);
         doThrow(new AwsException("NoSuchEntity", "no such policy", 404)).when(iam)
                 .attachRolePolicy("new-role", "arn:aws:iam::aws:policy/None");
         doThrow(new AwsException("ServiceFailure", "try again", 500)).when(iam).deleteRole("new-role");
