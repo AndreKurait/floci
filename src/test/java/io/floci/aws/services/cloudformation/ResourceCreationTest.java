@@ -103,6 +103,22 @@ class ResourceCreationTest {
     }
 
     @Test
+    void aFailureOnItsOwnStopsOnlyWhatDependsOnIt() {
+        ResourceCreation<String> creation = creation(List.of("bad", "afterBad", "good", "worse", "afterGood"),
+                Map.of("afterBad", Set.of("bad"), "afterGood", Set.of("good")), 1).failingAlone(true);
+
+        List<String> failed = creation.run(id -> {
+            events.add(id);
+            return id.startsWith("bad") || id.equals("worse") ? id + " failed" : null;
+        });
+
+        assertEquals(List.of("bad", "good", "worse", "afterGood"), events);
+        assertEquals(List.of("bad failed", "worse failed"), failed);
+        assertEquals(0, failures.get());
+        assertFalse(creation.anyFailed());
+    }
+
+    @Test
     void afterAFailureNothingStartsAndWhatHasStartedEndsFirst() {
         CountDownLatch creating = new CountDownLatch(1);
         CountDownLatch cancelled = new CountDownLatch(1);

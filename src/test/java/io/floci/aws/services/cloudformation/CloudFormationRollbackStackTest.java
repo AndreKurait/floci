@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
 
-/** Where a RollbackStack ends that fails or has nothing to go back to. */
+/** What an update that is not undone leaves, and where a RollbackStack ends that fails or has nothing to go back to. */
 class CloudFormationRollbackStackTest {
 
     private static final String ACCOUNT = "000000000000";
@@ -117,6 +117,26 @@ class CloudFormationRollbackStackTest {
         assertRolledBack(stack, force ? "One or more resources were skipped during UpdateRollback." : null);
         assertEquals(List.of(), provisioned);
         assertEquals("Resource skipped during UpdateRollback", stack.getResources().get("Second").getStatusReason());
+    }
+
+    @Test
+    void aFailureStopsOnlyWhatDependsOnIt() throws Exception {
+        String template = template("First", "Second") + template("Other", "Last").replace("Resources:\n", "");
+        create(template);
+        Stack stack = service.describeStacks(STACK, REGION).getFirst();
+        provisioned.clear();
+        failing.add("First");
+
+        update(template.replace("DelaySeconds: 1", "DelaySeconds: 2"));
+
+        assertEquals("UPDATE_FAILED", stack.getStatus());
+        assertEquals("The following resource(s) failed to update: [First].", stack.getStatusReason());
+        assertEquals(List.of("First", "Last", "Other"), provisioned.stream().sorted().toList());
+        provisioned.clear();
+        failing.clear();
+        update(template.replace("DelaySeconds: 1", "DelaySeconds: 2"));
+        assertEquals("UPDATE_COMPLETE", stack.getStatus());
+        assertEquals(List.of("First", "Second"), provisioned);
     }
 
     @Test

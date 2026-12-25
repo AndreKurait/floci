@@ -4850,7 +4850,7 @@ public class CloudFormationService implements ResourceProvider {
                     return dispatcher.isCustomResourceType(JsonNodes.asText(resource.path("Type")))
                             ? resource.path("Properties").path("ServiceToken").toString() : null;
                 };
-                ResourceCreation<StackResource> creation = new ResourceCreation<>(sortedLogicalIds,
+                ResourceCreation<StackResource> creation = new ResourceCreation<StackResource>(sortedLogicalIds,
                         creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
                         customFunction,
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
@@ -4858,7 +4858,8 @@ public class CloudFormationService implements ResourceProvider {
                         () -> waitConditionSignals.cancel(stack.getStackId()),
                         worker -> Thread.ofVirtual().name("cloudformation-resource").start(worker),
                         work -> CloudFormationExecutionScope.call(identity,
-                                () -> RequestScopes.callAs(accountId, region, work)));
+                                () -> RequestScopes.callAs(accountId, region, work)))
+                        .failingAlone(stack.isDisableRollback());
                 // Provisions one resource, and answers it when that failed. It does so for several at once, which share
                 // what is guarded by physicalIds.
                 Function<String, StackResource> provision = logicalId -> {
@@ -5131,7 +5132,7 @@ public class CloudFormationService implements ResourceProvider {
                             changed = failure == null;
                             return failure;
                         } finally {
-                            if (!changed) {
+                            if (!changed && !stack.isDisableRollback()) {
                                 changeFailed.set(true);
                             }
                         }

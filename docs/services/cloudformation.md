@@ -3450,7 +3450,8 @@ The stack of a stack instance is created with `DELETE`, as on AWS.
 `UpdateStack` and `ExecuteChangeSet` with `DisableRollback=true`
 [keep what an update that fails did](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html):
 
-- A resource the update changed or created before the failure stays that way.
+- A resource the update changed or created stays that way. A failure stops only the resources that depend on the one
+  that failed, here and in a create with `DisableRollback`.
 - A resource that failed is put back as it was, and is `UPDATE_FAILED` with the reason. One that cannot be put back,
   as where the caller may not, keeps what the update changed. The next operation undoes that before anything else, and
   needs the right to. Where Floci cannot tell whether a failed resource is as it was, the next update writes all its
