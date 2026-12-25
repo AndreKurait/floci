@@ -1,0 +1,197 @@
+package io.floci.aws.services.cloudwatch.metrics;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.Datapoint;
+import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
+import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Datapoints of a metric in one hour share an entry once they are five minutes old, and no answer changes by it. */
+class CloudWatchJoinedDatapointsTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "111122223333";
+    private static final List<Dimension> DIMENSIONS = List.of(new Dimension("Service", "orders"));
+    private static final List<String> STATISTICS =
+            List.of("SampleCount", "Average", "Sum", "Minimum", "Maximum", "p0", "p50", "p99.5", "p100");
+
+    // It starts at the full hour.
+    private final MutableClock clock = new MutableClock();
+    private final StorageBackend<String, MetricDatum> store = new InMemoryStorage<>();
+    private final CloudWatchMetricsService service = service(store);
+
+    /** Three hours of single values, batches with counts and statistic sets, one a second at most, in two units. */
+    @Test
+    void everyPeriodStatisticAndPercentileStaysWhatItWas() {
+        Random random = new Random(20261225);
+        Instant start = clock.instant();
+        clock.advance(Duration.ofHours(3));
+        for (int offset : random.ints(0, 10_800).distinct().limit(1_500).toArray()) {
+            long second = start.getEpochSecond() + offset;
+            String unit = random.nextInt(10) == 0 ? "Seconds" : "Milliseconds";
+            put("Latency", unit, second, random.nextBoolean() ? value(random) : batch(random));
+            put("Size", "Bytes", second, random.nextInt(4) == 0 ? statisticSet(random) : value(random));
+        }
+        Map<String, List<Datapoint>> before = answers(start);
+        long settled = clock.instant().minus(Duration.ofMinutes(5)).getEpochSecond();
+        long youngest = store.scan(key -> true).stream().filter(datum -> datum.getTimestamp() >= settled).count();
+
+        service.joinSettledDatapoints();
+
+        // For each hour two units of one metric and the one of the other, and those of the last five minutes.
+        assertTrue(youngest > 0);
+        assertEquals(9 + youngest, store.keys().size());
+        assertEquals(before, answers(start));
+
+        clock.advance(Duration.ofMinutes(6));
+        service.joinSettledDatapoints();
+        assertEquals(9, store.keys().size());
+        assertEquals(before, answers(start));
+    }
+
+    /** Those of the two metrics for periods from a second to three hours, over all of the time and over a part of it. */
+    private Map<String, List<Datapoint>> answers(Instant start) {
+        Map<String, List<Datapoint>> answers = new LinkedHashMap<>();
+        for (String metric : List.of("Latency", "Size")) {
+            for (int period : new int[] {1, 10, 60, 300, 3_600, 10_800}) {
+                for (String unit : new String[] {null, "Milliseconds"}) {
+                    for (long[] part : new long[][] {{0, 10_800}, {1_033, 9_001}, {3_599, 3_600}, {7_230, 7_231}}) {
+                        List<Datapoint> points = service.getMetricStatistics("Shop", metric, DIMENSIONS,
+                                start.plusSeconds(part[0]), start.plusSeconds(part[1]), period, STATISTICS, unit,
+                                REGION);
+                        answers.put(metric + " " + period + " " + unit + " " + part[0], points);
+                    }
+                }
+            }
+        }
+        assertFalse(answers.values().stream().allMatch(List::isEmpty));
+        return answers;
+    }
+
+    @Test
+    void laterDatapointsOfTheHourJoinTheSameEntry() {
+        service.joins = Runnable::run;
+        long start = clock.instant().getEpochSecond();
+        for (int minute = 0; minute < 60; minute++) {
+            put("Orders", "Count", 0, MetricDatum.of("", "", minute, List.of(), 0));
+            clock.advance(Duration.ofMinutes(1));
+        }
+
+        // Writes alone keep it at one entry, and one each for what came since the last time.
+        assertTrue(store.keys().size() <= 11, store.keys().size() + " entries");
+        Datapoint hour = service.getMetricStatistics("Shop", "Orders", DIMENSIONS, Instant.ofEpochSecond(start),
+                clock.instant(), 3_600, List.of("Sum"), null, REGION).getFirst();
+        assertEquals(60, hour.sampleCount());
+        assertEquals(59 * 60 / 2, hour.sum());
+    }
+
+    @Test
+    void aRepeatedPublicationReplacesItsDatapointWhileThatIsYoung() {
+        MetricDatum datum = MetricDatum.of("Orders", "Count", 5, DIMENSIONS, clock.instant().getEpochSecond());
+        service.publishMetricForAccount(ACCOUNT, "Shop", datum, REGION, "first");
+        service.publishMetricForAccount(ACCOUNT, "Shop", datum, REGION, "second");
+        service.joinSettledDatapoints();
+        service.publishMetricForAccount(ACCOUNT, "Shop", datum, REGION, "first");
+
+        assertEquals(2, store.keys().size());
+    }
+
+    @Test
+    void anEntryIsTheSameAfterItWasWrittenAndRead() throws Exception {
+        Random random = new Random(1);
+        List<MetricDatum> datums = new ArrayList<>();
+        for (int second = 0; second < 50; second++) {
+            MetricDatum datum = second % 2 == 0 ? statisticSet(random) : batch(random);
+            datum.setTimestamp(1_000 + second);
+            datums.add(datum);
+        }
+        MetricDatum joined = MetricValues.joined(datums);
+
+        MetricDatum read = JacksonConfig.jsonMapper().readValue(
+                JacksonConfig.jsonMapper().writeValueAsString(joined), MetricDatum.class);
+
+        assertEquals(statistics(datums), statistics(List.of(joined)));
+        assertEquals(statistics(datums), statistics(List.of(read)));
+    }
+
+    private static List<List<Double>> statistics(List<MetricDatum> datums) {
+        return datums.stream().flatMap(MetricValues::expand).map(sample -> List.of((double) sample.getTimestamp(),
+                sample.getSampleCount(), sample.getSum(), sample.getMinimum(), sample.getMaximum())).toList();
+    }
+
+    @Test
+    void eachAccountHasItsOwnEntryAndAResetLeavesNothingToJoin() {
+        AccountAwareStorageBackend<MetricDatum> accounts = AccountAwareStorageBackend.inMemory("000000000000");
+        CloudWatchMetricsService shared = service(accounts);
+        long now = clock.instant().getEpochSecond();
+        for (String account : List.of(ACCOUNT, "444455556666")) {
+            for (int second = 0; second < 3; second++) {
+                shared.putMetricDataForAccount(account, "Shop",
+                        List.of(MetricDatum.of("Orders", "Count", 1, DIMENSIONS, now + second)), REGION);
+            }
+        }
+        clock.advance(Duration.ofMinutes(6));
+        shared.joinSettledDatapoints();
+        assertEquals(1, accounts.keysForAccount(ACCOUNT).size());
+        assertEquals(1, accounts.keysForAccount("444455556666").size());
+
+        shared.putMetricDataForAccount(ACCOUNT, "Shop",
+                List.of(MetricDatum.of("Orders", "Count", 1, DIMENSIONS, now)), REGION);
+        shared.beforeReset();
+        shared.joinSettledDatapoints();
+        assertEquals(2, accounts.keysForAccount(ACCOUNT).size());
+    }
+
+    private CloudWatchMetricsService service(StorageBackend<String, MetricDatum> metrics) {
+        CloudWatchMetricsService made = new CloudWatchMetricsService(metrics, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), null, clock);
+        made.buildMetricKeyIndex();
+        return made;
+    }
+
+    /** The statistics of {@code datum} as a datapoint of this metric, now for second 0. */
+    private void put(String metric, String unit, long second, MetricDatum datum) {
+        datum.setMetricName(metric);
+        datum.setUnit(unit);
+        datum.setTimestamp(second);
+        datum.setDimensions(DIMENSIONS);
+        service.putVendedMetricData(null, "Shop", List.of(datum), REGION, null);
+    }
+
+    // Whole numbers, whose sums do not depend on their order.
+    private static MetricDatum value(Random random) {
+        return MetricDatum.of("", "", random.nextInt(1_000), List.of(), 0);
+    }
+
+    private static MetricDatum batch(Random random) {
+        List<Double> values = List.of((double) random.nextInt(1_000), (double) random.nextInt(1_000), 500.0);
+        List<Double> counts = List.of(0.0, (double) random.nextInt(5), 2.0);
+        return MetricValues.normalize(new MetricDatum(), "", values, counts, false).getFirst();
+    }
+
+    private static MetricDatum statisticSet(Random random) {
+        MetricDatum datum = new MetricDatum();
+        datum.setSampleCount(4);
+        datum.setMinimum(random.nextInt(10));
+        datum.setMaximum(100 + random.nextInt(10));
+        datum.setSum(200 + random.nextInt(10));
+        return datum;
+    }
+}

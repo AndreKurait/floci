@@ -474,7 +474,8 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_ENABLED` | `true` | Enable the CloudWatch Metrics service |
-| `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` | `100000` | Maximum datapoints retained per account in each namespace Floci publishes itself (`AWS/SQS`, `AWS/Redshift`) and in each that [log events declare metrics for](../services/cloudwatch.md#embedded-metric-format); oldest datapoints are dropped first, and `0` keeps them all. Datapoints in other namespaces are not affected |
+| `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` | `100000` | Maximum entries of the [metric store](../services/cloudwatch.md#metric-storage) per account in each namespace Floci publishes itself (`AWS/SQS`, `AWS/Redshift`) and in each that [log events declare metrics for](../services/cloudwatch.md#embedded-metric-format). An entry is a datapoint, or after five minutes the datapoints of a metric in an hour. The oldest are dropped first, and `0` keeps them all. Other namespaces are not affected |
+| `FLOCI_SERVICES_CLOUDWATCHMETRICS_PACK_WEIGHTED_VALUES` | `true` | Store a datapoint that a client sends with several `Values` as one entry. With `false`, each value is an entry of its own, which takes many times the memory. The answers are the same |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX` | _(none)_ | Prefix of the IAM condition keys that say which metric a request is about. See [Condition keys of a metric](../services/cloudwatch.md#condition-keys-of-a-metric) |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS` | _(none)_ | Comma-separated schema names other than `CloudWatchLogRule` whose Contributor Insights rules Floci stores without evaluating them. See [Contributor Insights](../services/cloudwatch.md#contributor-insights) |
 

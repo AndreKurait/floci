@@ -24,8 +24,14 @@ public class MetricDatum {
     private double minimum;
     private double maximum;
     private String unit;
+    /** The samples of a record that holds several: the value of each, or a statistic set's minimum, and its count. */
     private double[] sampleValues;
     private double[] sampleWeights;
+    /** The seconds from {@code timestamp} to each sample. Null when all were taken then. */
+    private int[] sampleOffsets;
+    /** The sum and the maximum of each sample. Null when none is a statistic set: both follow from its value then. */
+    private double[] sampleSums;
+    private double[] sampleMaxima;
 
     public MetricDatum() {}
 
@@ -84,6 +90,18 @@ public class MetricDatum {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public double[] getSampleWeights() { return sampleWeights == null ? null : sampleWeights.clone(); }
     public void setSampleWeights(double[] weights) { sampleWeights = weights == null ? null : weights.clone(); }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public int[] getSampleOffsets() { return sampleOffsets == null ? null : sampleOffsets.clone(); }
+    public void setSampleOffsets(int[] offsets) { sampleOffsets = offsets == null ? null : offsets.clone(); }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public double[] getSampleSums() { return sampleSums == null ? null : sampleSums.clone(); }
+    public void setSampleSums(double[] sums) { sampleSums = sums == null ? null : sums.clone(); }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public double[] getSampleMaxima() { return sampleMaxima == null ? null : sampleMaxima.clone(); }
+    public void setSampleMaxima(double[] maxima) { sampleMaxima = maxima == null ? null : maxima.clone(); }
 
     @JsonIgnore
     public boolean hasPackedSamples() { return sampleValues != null || sampleWeights != null; }

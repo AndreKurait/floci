@@ -609,7 +609,8 @@ and containers whose output Floci sends to CloudWatch Logs.
   for CloudWatch writes histograms and summaries that way.
 - An unknown unit counts as `None`. `StorageResolution` changes nothing, as Floci keeps each sample with its own second.
 - A service can log metrics at every call, so each namespace keeps at most
-  `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` samples for each account. The oldest go first.
+  `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` [entries](#metric-storage) for each account. The oldest go
+  first.
 - AWS counts events that it cannot read in `EMFValidationErrors` and `EMFParsingErrors` of `AWS/Logs`. Floci has neither.
 
 ### Logs Insights {#logs-insights}
@@ -1052,22 +1053,26 @@ rejected with `ValidationError`.
 
 ### Metric storage {#metric-storage}
 
-Every datapoint is one entry in the metric store, which is held in memory and written out as a
-whole: about 500 bytes of JSON each in `cwmetrics.json`. Services that publish their own metrics
-fill it without a `PutMetricData` call: an active SQS queue adds 8 to 11 datapoints a minute.
+The metric store is held in memory and written out as a whole, to `cwmetrics.json`. A datapoint is
+an entry of its own for its first five minutes. That takes more than a kilobyte of memory, nearly all
+of it for its names. After that, the datapoints of a metric that lie in the same hour and have the same
+unit share one entry, with the second and the statistics of each, which takes about 20 bytes for a value.
+Nothing is lost by it: every period, statistic and percentile gives the same answer as before.
 
-Floci therefore keeps at most 100,000 datapoints per account in each namespace it publishes
-itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA` and `AWS/MWAA`
-(`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
+Services that publish their own metrics fill the store without a `PutMetricData` call: an active SQS
+queue adds 8 to 11 datapoints a minute. Floci therefore keeps at most 100,000 entries per account in
+each namespace it publishes itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA` and
+`AWS/MWAA` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
-datapoints there, by datapoint timestamp and whichever metrics they belong to, until nine tenths
+entries there, by their first timestamp and whichever metrics they belong to, until nine tenths
 of the ceiling are left. A store loaded from disk above the ceiling is cut back the same way a
-minute after startup. With the default, 50 active queues keep about four hours of history; raise
-the ceiling to keep more, up to the 15 days those datapoints are kept for, or set it to `0` to
-keep them all.
+minute after startup. Raise the ceiling to keep more, up to the 15 days those datapoints are kept for,
+or set it to `0` to keep them all.
 
 Datapoints in any other namespace are never dropped for the ceiling, so what a client writes with
 `PutMetricData` under its own namespace stays.
+
+An older Floci that reads such a store takes all datapoints of an entry for ones of its first second.
 
 ### PromQL {#promql}
 
@@ -1363,15 +1368,15 @@ including an all-zero batch. Explicit statistic sets with zero sample count and 
 sets rather than becoming scalar samples. A `StatisticValues` set sent with `Values`, as the CloudWatch
 agent publishes a distribution, is accepted: the weighted samples are stored and the set, which
 summarizes them, is not counted again. `Value` with `Values` is rejected.
-Both arrays must have matching lengths and contain at most 150 entries. By default, each distinct value becomes
-one existing statistic set with equal minimum and maximum; large occurrence counts are not expanded
+Both arrays must have matching lengths and contain at most 150 entries. A batch is one record in the store, with
+each distinct value and its count; large occurrence counts are not expanded
 into individual samples. Malformed weighted data rejects the request before any of its samples are
 published. See the [MetricDatum contract](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_MetricDatum.html).
 
-Set `FLOCI_SERVICES_CLOUDWATCHMETRICS_PACK_WEIGHTED_VALUES=true`
-(`floci.services.cloudwatchmetrics.pack-weighted-values`, default `false`) to store a multi-value
-batch in one record and reduce its retained memory. Queries preserve the per-value distribution.
-Scalar metrics and single-value batches keep the existing record format.
+Set `FLOCI_SERVICES_CLOUDWATCHMETRICS_PACK_WEIGHTED_VALUES=false`
+(`floci.services.cloudwatchmetrics.pack-weighted-values`, default `true`) to store a record for each value of a
+batch instead, which takes many times the memory. Queries give the same answers either way.
+Scalar metrics and single-value batches have the same record format with both.
 
 What Floci publishes itself is always packed: the latencies in `AWS/Lambda`, `AWS/ApiGateway`, `AWS/States` and
 `AWS/S3` keep the value of each call, so they have percentiles as on AWS. When a metric has more than 150 different

@@ -966,7 +966,7 @@ floci:
     cloudwatchmetrics:
       enabled: true
       max-stored-datapoints: 100000
-      pack-weighted-values: false
+      pack-weighted-values: true
       # stored-insight-rule-schemas:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS - schema names other than CloudWatchLogRule that PutInsightRule accepts, stored but never evaluated, comma-separated
       # metric-condition-key-prefix:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX - gives IAM policies the keys PREFIX:namespace, PREFIX:metricname, PREFIX:dimensions and PREFIX:dimension/NAME of the metric a request is about
     paymentcryptography:

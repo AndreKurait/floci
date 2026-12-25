@@ -2,13 +2,39 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MetricKeyIndexTest {
+
+    @Test
+    void eachHourOfASeriesWithSeveralKeysIsHandedOverOnItsOwn() {
+        MetricKeyIndex index = new MetricKeyIndex();
+        String series = "us-east-1::MyApp::Orders::::";
+        for (int timestamp : new int[] {3_599, 3_600, 7_100, 7_199, 7_200, 7_300, 7_400}) {
+            index.add("111122223333", key(series, timestamp, "a"));
+        }
+        index.add("111122223333", key("us-east-1::MyApp::Refunds::::", 3_700, "a"));
+        List<List<String>> hours = new ArrayList<>();
+
+        index.eachHourWithSeveral(7_400, (account, keys) -> {
+            assertEquals("111122223333", account);
+            hours.add(keys);
+        });
+
+        assertEquals(List.of(List.of(key(series, 3_600, "a"), key(series, 7_100, "a"), key(series, 7_199, "a")),
+                List.of(key(series, 7_200, "a"), key(series, 7_300, "a"))), hours);
+        assertTrue(index.contains("111122223333", key(series, 7_300, "a")));
+        index.remove("111122223333", key(series, 7_300, "a"));
+        index.remove("444455556666", key(series, 7_300, "a"));
+        assertFalse(index.contains("111122223333", key(series, 7_300, "a")));
+    }
 
     private static final String ACCOUNT = "000000000000";
     private static final String SERIES = "us-east-1::AWS/SQS::NumberOfMessagesSent::QueueName=orders::";

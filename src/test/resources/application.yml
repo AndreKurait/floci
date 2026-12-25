@@ -356,7 +356,7 @@ floci:
       max-events-per-query: 10000
     cloudwatchmetrics:
       enabled: true
-      pack-weighted-values: false
+      pack-weighted-values: true
       stored-insight-rule-schemas: ExampleServiceRule
     paymentcryptography:
       enabled: true

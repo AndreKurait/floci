@@ -3465,18 +3465,24 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
 
         /**
-         * Upper bound on the datapoints kept per account in each namespace a service publishes by
+         * Upper bound on the entries kept per account in each namespace a service publishes by
          * itself, such as AWS/SQS, or that log events declare metrics for in the embedded metric
-         * format. Every datapoint is its own entry in a store that is held in memory
-         * and written out whole, and those services add some for each resource every minute, so
-         * without a bound the store outgrows the heap long before the 15 days AWS keeps one-minute
-         * data. Oldest datapoints are dropped first once exceeded; 0 or less keeps them all. Other
+         * format. An entry is a datapoint, or after five minutes all datapoints of a metric in an hour.
+         * They are held in memory and written out whole, and those services add some for each resource
+         * every minute, so without a bound the store could outgrow the heap before the 15 days AWS keeps
+         * one-minute data. The oldest are dropped first once exceeded; 0 or less keeps them all. Other
          * namespaces, where only a client's PutMetricData writes, are never cut back.
          */
         @WithDefault("100000")
         int maxStoredDatapoints();
 
-        @WithDefault("false")
+        /**
+         * Whether a datapoint that a client sends with several {@code Values} is one entry in the store, as those that
+         * Floci publishes are, and not one for each value. Statistics and percentiles are the same.
+         *
+         * Env var: FLOCI_SERVICES_CLOUDWATCHMETRICS_PACK_WEIGHTED_VALUES
+         */
+        @WithDefault("true")
         boolean packWeightedValues();
 
         /**

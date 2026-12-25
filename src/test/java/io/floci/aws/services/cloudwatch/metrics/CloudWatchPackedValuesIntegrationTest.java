@@ -3,8 +3,6 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -27,17 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A weighted batch sent by the SDK keeps its statistics while the service stores it packed in one record. */
 @QuarkusTest
-@TestProfile(CloudWatchPackedValuesIntegrationTest.PackedProfile.class)
 class CloudWatchPackedValuesIntegrationTest {
     @Inject
     EmulatorConfig config;
-
-    public static class PackedProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.cloudwatchmetrics.pack-weighted-values", "true");
-        }
-    }
 
     @Test
     void sdkWeightedBatchRetainsStatisticsWithPackingEnabled() {
