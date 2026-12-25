@@ -1055,6 +1055,8 @@ Notes and limitations:
 
 `UserData` must be base64-encoded in the request (matching the AWS wire format). Floci decodes it, copies the script into `/var/lib/user-data.sh` inside the container, and executes the script directly after SSH key injection so the script shebang selects the interpreter. Its stdout and stderr are appended to `/var/log/cloud-init-output.log` in the guest, as cloud-init does, while Floci keeps the last 2048 bytes for its own log line. If the guest cannot create that file (no `tee`, or `/var/log` is not writable), the script still runs and its output stays in Floci's log.
 
+The `UserData` of a stack's `AWS::EC2::Instance` is [base64-encoded text](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html) too, which a template makes with `Fn::Base64`. Plain text fails the instance with `InvalidParameterValue`, as it does a launch.
+
 User data that gives the ECS agent a cluster (`ECS_CLUSTER`) makes the instance a container instance of that cluster,
 see [EC2 instances as container instances](./ecs.md#ec2-instances-as-container-instances).
 

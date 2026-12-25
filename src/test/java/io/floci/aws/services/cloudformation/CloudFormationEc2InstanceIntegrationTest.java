@@ -365,12 +365,12 @@ class CloudFormationEc2InstanceIntegrationTest {
                 }
                 """;
         try {
-            cfn("CreateStack", stackName, template.formatted("first boot", firstProfile));
+            cfn("CreateStack", stackName, template.formatted("Zmlyc3QgYm9vdA==", firstProfile));
             String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
             assertUserData(instanceId, "Zmlyc3QgYm9vdA==");
             assertInstanceProfile(instanceId, firstArn);
 
-            cfn("UpdateStack", stackName, template.formatted("second boot", secondProfile));
+            cfn("UpdateStack", stackName, template.formatted("c2Vjb25kIGJvb3Q=", secondProfile));
             String updateXml = describeStacks(stackName, "UPDATE_COMPLETE");
 
             // Both properties are mutable: the same instance carries the new values.
@@ -408,8 +408,9 @@ class CloudFormationEc2InstanceIntegrationTest {
                   }
                 }
                 """;
-        String withUserData = ", \"UserData\": \"first boot\"";
-        String noValue = ", \"UserData\": {\"Fn::If\": [\"Off\", {\"Ref\": \"AWS::NoValue\"}, \"first boot\"]}";
+        String withUserData = ", \"UserData\": {\"Fn::Base64\": \"first boot\"}";
+        String noValue = ", \"UserData\": {\"Fn::If\": [\"Off\", {\"Ref\": \"AWS::NoValue\"},"
+                + " {\"Fn::Base64\": \"first boot\"}]}";
         try {
             cfn("CreateStack", stackName, template.formatted(withUserData));
             String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
@@ -435,6 +436,22 @@ class CloudFormationEc2InstanceIntegrationTest {
     }
 
     @Test
+    void userDataThatIsNotBase64FailsTheInstance() {
+        String stackName = "cfn-ec2-userdata-plain-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cfn("CreateStack", stackName, """
+                    {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                      "ImageId": "ami-12345678", "UserData": "#!/bin/bash\\necho first"}}}}
+                    """);
+            describeStacks(stackName, "ROLLBACK_COMPLETE");
+            assertTrue(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH)
+                    .contains("UserData is not valid base64 content."));
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    @Test
     void userDataSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() {
         String stackName = "cfn-ec2-userdata-outside-" + Long.toString(System.nanoTime(), 36);
         String template = """
@@ -454,7 +471,7 @@ class CloudFormationEc2InstanceIntegrationTest {
             cfn("CreateStack", stackName, template.formatted("t3.micro"));
             String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
             ec2.stopInstances(REGION, List.of(instanceId));
-            ec2.modifyInstanceUserData(REGION, instanceId, "outside");
+            ec2.modifyInstanceUserData(REGION, instanceId, "outside", "b3V0c2lkZQ==");
             ec2.startInstances(REGION, List.of(instanceId));
             assertUserData(instanceId, "b3V0c2lkZQ==");
 

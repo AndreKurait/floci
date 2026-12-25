@@ -336,7 +336,7 @@ class Ec2InstanceCfnProvisionerTest {
         stubLaunch(instance);
 
         provisioner.provision(resource("Server"), props("""
-                {"ImageId": "ami-1", "SubnetId": "subnet-1", "UserData": "boot",
+                {"ImageId": "ami-1", "SubnetId": "subnet-1", "UserData": "Ym9vdA==",
                  "PrivateIpAddress": "10.0.1.50"}
                 """), ctx());
 
@@ -558,12 +558,12 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setState(InstanceState.running());
         StackResource r = resource("Server");
 
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"UserData\": \"new\"}"), ctx("i-1"));
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"), ctx("i-1"));
 
         assertEquals("i-1", r.getPhysicalId());
         InOrder order = inOrder(ec2);
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new");
+        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new", "bmV3");
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).awaitContainerLaunch(i1);
     }
@@ -574,11 +574,25 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setUserData("same");
         i1.setState(InstanceState.running());
 
-        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"same\"}"),
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"c2FtZQ==\"}"),
                 ctx("i-1"));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
+    }
+
+    /** As stacks made before the property was decoded hold it: an update of something else restarts no instance. */
+    @Test
+    void userDataStoredAsItsEncodedTextIsLeftUntilThePropertyChanges() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setUserData("c2FtZQ==");
+        i1.setState(InstanceState.running());
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"c2FtZQ==\"}"),
+                ctx("i-1"));
+
+        verify(ec2, never()).stopInstances(anyString(), anyList());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -589,12 +603,12 @@ class Ec2InstanceCfnProvisionerTest {
         StackResource r = resource("Server");
 
         provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"old\"}")));
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"b2xk\"}")));
 
         assertEquals("i-1", r.getPhysicalId());
         InOrder order = inOrder(ec2);
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", (String) null);
+        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", null, null);
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).awaitContainerLaunch(i1);
     }
@@ -606,9 +620,9 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setState(InstanceState.stopped());
 
         provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"old\"}")));
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"b2xk\"}")));
 
-        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", (String) null);
+        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", null, null);
         verify(ec2, never()).stopInstances(anyString(), anyList());
         verify(ec2, never()).startInstances(anyString(), anyList());
     }
@@ -623,7 +637,7 @@ class Ec2InstanceCfnProvisionerTest {
                 ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
         verify(ec2, never()).startInstances(anyString(), anyList());
     }
 
@@ -636,7 +650,7 @@ class Ec2InstanceCfnProvisionerTest {
                 ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -645,10 +659,10 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setState(InstanceState.running());
 
         provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"old\"}")));
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"b2xk\"}")));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -1166,10 +1180,10 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setUserData("old");
         i1.setState(InstanceState.stopped());
 
-        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"new\"}"),
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"),
                 ctx("i-1"));
 
-        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new");
+        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new", "bmV3");
         verify(ec2, never()).stopInstances(anyString(), anyList());
         verify(ec2, never()).startInstances(anyString(), anyList());
     }
@@ -2404,7 +2418,7 @@ class Ec2InstanceCfnProvisionerTest {
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
                 {"ImageId": "ami-1", "InstanceType": "t3.small",
-                 "SecurityGroupIds": ["sg-new"], "UserData": "changed",
+                 "SecurityGroupIds": ["sg-new"], "UserData": "Y2hhbmdlZA==",
                  "Tags": [{"Key": "AWS:reserved", "Value": "invalid"}]}
                 """), ctx("i-1")));
 

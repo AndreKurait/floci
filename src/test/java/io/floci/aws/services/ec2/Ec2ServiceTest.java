@@ -9082,7 +9082,8 @@ class Ec2ServiceTest {
         Ec2Service service = mockedVpcNetworkService(Map.of("ec2-instances.json", store), mock(VpcNetworkManager.class));
         service.ensureDefaultResources("us-east-1");
         Runnable change = switch (mutation) {
-            case "userData" -> () -> service.modifyInstanceUserData("us-east-1", instance.getInstanceId(), "updated");
+            case "userData" -> () -> service.modifyInstanceUserData("us-east-1", instance.getInstanceId(), "updated",
+                    "dXBkYXRlZA==");
             case "attribute" -> () -> service.modifyInstanceAttribute("us-east-1", instance.getInstanceId(),
                     "ebsOptimized", "true");
             case "groups" -> () -> service.modifyInstanceGroups("us-east-1", instance.getInstanceId(), List.of());

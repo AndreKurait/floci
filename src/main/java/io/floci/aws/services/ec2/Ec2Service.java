@@ -11288,11 +11288,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * new data is what its next boot reads. Both forms are stored, as RunInstances does, so
      * DescribeInstanceAttribute echoes the exact base64 the caller sent.
      */
-    public void modifyInstanceUserData(String region, String instanceId, String userData) {
-        modifyInstanceUserData(region, instanceId, userData, userData == null ? null
-                : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8)));
-    }
-
     public void modifyInstanceUserData(String region, String instanceId, String userData, String encodedUserData) {
         operationAdmission.call(() -> {
             modifyInstanceUserDataAdmitted(region, instanceId, userData, encodedUserData);

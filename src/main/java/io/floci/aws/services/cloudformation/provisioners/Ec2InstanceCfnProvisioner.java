@@ -16,6 +16,7 @@ import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2QueryHandler;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -35,10 +36,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -221,7 +220,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Ec2InstanceLaunchSettings declaredSettings = declaredLaunchSettings(ctx, props, engine);
         Map<String, String> declaredCreateOnly = declaredCreateOnly(privateIpAddress, availabilityZone,
                 availabilityZoneId, ipv6AddressCount, ipv6Addresses, declaredSettings);
-        String userData = ctx.resolveOptional(props, "UserData");
+        // "You must provide base64-encoded text."
+        String encodedUserData = declaredText(ctx.resolveOptional(props, "UserData"));
+        String userData = Ec2UserDataDecoder.decode(encodedUserData);
         // The property names a profile; it is resolved to the ARN here, at provision time, as the
         // RunInstances handler resolves IamInstanceProfile.Name, so an unknown name fails the resource.
         // Without it the launch template's profile applies, as RunInstances falls back to the
@@ -268,8 +269,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
-            boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds,
-                    userData, dropped.contains("UserData"));
+            boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds);
+            if (userDataChanges(prior, userData, encodedUserData, ctx.changes(INSTANCE, props).kindOf("UserData"))) {
+                rewriteUserData(region, prior, userData, encodedUserData);
+                otherChange = true;
+            }
             otherChange |= reconcileInstanceSettings(region, prior, monitoring, sourceDestCheck, ebsOptimized,
                     shutdownBehavior, dropped);
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
@@ -325,8 +329,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // The options a template cannot set keep the defaults the shorter runInstances overloads
         // give them. A replacement that keeps its PrivateIpAddress fails with InvalidIPAddress.InUse
         // while the prior instance still holds it, as on AWS, which creates the replacement first.
-        String encodedUserData = userData == null ? null
-                : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
         List<LaunchTemplateData.BlockDeviceMapping> mappings = blockDeviceMappings(props, engine, ltData);
         MultivaluedMap<String, String> request = Ec2CfnLaunchRequest.of(
                 property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
@@ -593,19 +595,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Applies the mutable properties CloudFormation allows to change without replacing the instance,
      * through the same Ec2Service calls the API actions use: a changed InstanceType is resized in
-     * place, a changed SecurityGroupIds set is reattached, a changed UserData is rewritten the way
-     * ModifyInstanceAttribute requires it (the instance stopped first and started again after, the
-     * "some interruptions" the property is documented with). Only a declared SecurityGroupIds or
-     * UserData is reconciled, so a template that omits them does not strip what the instance already
-     * has (it may have been set outside the stack); UserData the previous template declared and this
-     * one drops is cleared. Returns whether it changed anything, which a stack rollback has no way to
-     * put back here. The IamInstanceProfile and then the MetadataOptions are applied after it, as
+     * place, a changed SecurityGroupIds set is reattached. Only a declared SecurityGroupIds is
+     * reconciled, so a template that omits it does not strip what the instance already has (it may have
+     * been set outside the stack). Returns whether it changed anything, which a stack rollback has no
+     * way to put back here. The IamInstanceProfile and then the MetadataOptions are applied after it, as
      * their "No interruption" updates allow, by the caller, which keeps what they replace for
      * {@link #rollbackUpdate}.
      */
     private boolean reconcileMutableProperties(String region, Instance prior, String instanceType,
-                                               List<String> securityGroupIds, String userData,
-                                               boolean userDataDropped) {
+                                               List<String> securityGroupIds) {
         boolean changed = false;
         if (instanceType != null && !instanceType.isBlank()
                 && !instanceType.equals(prior.getInstanceType())) {
@@ -616,14 +614,21 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             ec2Service.modifyInstanceGroups(region, prior.getInstanceId(), securityGroupIds);
             changed = true;
         }
-        if (userData != null && !userData.equals(prior.getUserData())) {
-            rewriteUserData(region, prior, userData);
-            changed = true;
-        } else if (userData == null && userDataDropped && prior.getUserData() != null) {
-            rewriteUserData(region, prior, null);
-            changed = true;
-        }
         return changed;
+    }
+
+    /**
+     * Whether the instance gets other user data. What the template never declared stays, as it may have been set
+     * outside the stack; what it no longer declares is cleared. An instance launched while the encoded text was taken
+     * for the user data itself keeps it until the property changes, as a rewrite restarts it.
+     */
+    private static boolean userDataChanges(Instance prior, String userData, String encodedUserData,
+                                           PropertyChanges.Kind change) {
+        if (encodedUserData == null) {
+            return prior.getUserData() != null
+                    && (change == PropertyChanges.Kind.DROPPED || change == PropertyChanges.Kind.CHANGED);
+        }
+        return !userData.equals(prior.getUserData()) && !encodedUserData.equals(prior.getUserData());
     }
 
     /**
@@ -694,13 +699,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * rewrite and started again after it, as CloudFormation's "some interruptions" update does; an
      * instance that was already stopped is left stopped.
      */
-    private void rewriteUserData(String region, Instance prior, String userData) {
+    private void rewriteUserData(String region, Instance prior, String userData, String encodedUserData) {
         String instanceId = prior.getInstanceId();
         boolean wasStopped = prior.getState() != null && "stopped".equals(prior.getState().getName());
         if (!wasStopped) {
             ec2Service.stopInstances(region, List.of(instanceId));
         }
-        ec2Service.modifyInstanceUserData(region, instanceId, userData);
+        ec2Service.modifyInstanceUserData(region, instanceId, userData, encodedUserData);
         if (!wasStopped) {
             ec2Service.startInstances(region, List.of(instanceId));
             Instance started = findInstance(region, instanceId);
