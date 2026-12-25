@@ -910,6 +910,11 @@ public final class RequestResources {
             }
 
             @Override
+            public Optional<String> shared(String arn) {
+                return stored.shared(arn);
+            }
+
+            @Override
             public boolean reachedInItsAccount(String arn, String accountId) {
                 return stored.reachedInItsAccount(arn, accountId);
             }
@@ -3321,7 +3326,8 @@ public final class RequestResources {
      * ({@link StoredResourceArns#spelled}). A type whose service follows its name with an id it mints has
      * that id open when the service stores none, one whose service follows it with characters it mints those
      * characters open (a secret's {@code -??????}, as a create names the secret it makes), and any other type's is
-     * as rendered.
+     * as rendered. A name the caller's account holds nothing under is that of the resource another account shares with
+     * it, in that account ({@link StoredResourceArns#shared}).
      */
     private static String withId(String operation, String rendered, RequestResourceMembers.ArnFormat format,
                                  String type, Map<String, String> filling, StoredResourceArns stored, String region) {
@@ -3343,6 +3349,10 @@ public final class RequestResources {
             Optional<String> resolved = resolved(format, arn, stored);
             if (resolved.isPresent()) {
                 return resolved.get();
+            }
+            Optional<String> shared = stored.shared(arn);
+            if (shared.isPresent()) {
+                return shared.get();
             }
         }
         if (format.minted()) {

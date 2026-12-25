@@ -68,6 +68,8 @@ class ResourcePolicyRequirementsTest {
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("account:GetRegionOptStatus", member));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("account:EnableRegion", member));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ssm:CreateAssociation", document));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ec2:AllocateIpamPoolCidr",
+                "arn:aws:ec2::111122223333:ipam-pool/ipam-pool-0a1b"));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ram:AcceptResourceShareInvitation", invitation));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("redshift:RestoreFromClusterSnapshot", snapshot));
         assertTrue(ResourcePolicyRequirements.givenByNoPolicy("organizations:AcceptHandshake", handshake));

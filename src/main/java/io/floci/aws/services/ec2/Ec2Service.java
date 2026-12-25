@@ -209,6 +209,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -29605,6 +29606,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "vpc" -> vpcs;
             default -> null;
         };
+    }
+
+    /**
+     * The ARN of the resource of {@code type} under {@code id} that another account owns and shares with
+     * {@code accountId} through AWS RAM ({@link #sharedArn}); empty for a type {@link #heldStore} has none of.
+     */
+    Optional<String> sharedResourceArn(String accountId, String region, String type, String id) {
+        StorageBackend<String, ?> store = heldStore(type);
+        return store == null ? Optional.empty() : sharedArn(store, accountId, region, key(region, id),
+                owner -> AwsArnUtils.Arn.of("ec2", region, owner, type + "/" + id).toString());
+    }
+
+    /**
+     * The ARN, by its owner's account, of what another account stores under {@code key} and shares with
+     * {@code accountId}, which a request of that account naming its ID acts on. The owner is the account storing it,
+     * never one only a share names, as RAM takes any ARN. Empty where {@code accountId} stores one under that key
+     * itself, or none is shared. Reads only.
+     */
+    // Qualified because IPAM's stores are of the core contract, which this file's own extends.
+    <V> Optional<String> sharedArn(io.floci.core.storage.StorageBackend<String, V> store, String accountId,
+                                   String region, String key, UnaryOperator<String> arnOfOwner) {
+        if (ramService == null || AccountAwareStorageBackend.readInAccount(store, accountId, key).isPresent()) {
+            return Optional.empty();
+        }
+        return entryInAnyAccount(store, accountId, key, held -> true)
+                .map(entry -> arnOfOwner.apply(entry.accountId()))
+                .filter(arn -> ramService.isResourceSharedWithAccount(arn, accountId, region));
     }
 
     /**

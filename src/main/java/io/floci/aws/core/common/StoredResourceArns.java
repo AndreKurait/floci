@@ -147,6 +147,15 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The ARN of the resource of another account that a request naming {@code arn} acts on, {@code arn} being the one
+     * its name has in the caller's account: one its owner shares with that account through AWS RAM, where the account
+     * holds none of that name itself. Empty when the request acts on none but the caller's.
+     */
+    default Optional<String> shared(String arn) {
+        return Optional.empty();
+    }
+
+    /**
      * The ARN with the name in it spelled as the service stores it, for a service that finds a resource by any
      * spelling of its name (Glue's databases, tables and functions, in lower case); empty when the ARN is as given.
      * Unlike {@link #resolveStoredArn}, it says nothing about whose resource the ARN names, so one of another account

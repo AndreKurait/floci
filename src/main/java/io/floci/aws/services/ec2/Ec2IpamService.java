@@ -1586,6 +1586,14 @@ public class Ec2IpamService {
         throw poolNotFound(ipamPoolId);
     }
 
+    /** The ARN of another account's pool that is shared with {@code accountId} ({@link Ec2Service#sharedArn}). */
+    Optional<String> sharedPoolArn(String accountId, String ipamPoolId) {
+        return allPools().stream().filter(pool -> ipamPoolId.equals(pool.getIpamPoolId())).findFirst()
+                .flatMap(pool -> ec2.sharedArn(pools, accountId, pool.getRegion(), key(pool.getRegion(), ipamPoolId),
+                        owner -> AwsArnUtils.Arn.global(AwsRegions.partitionFor(pool.getRegion()), "ec2", owner,
+                                Ec2ResourceType.IPAM_POOL.prefix() + ipamPoolId).toString()));
+    }
+
     private List<IpamPool> allPools() {
         if (pools instanceof AccountAwareStorageBackend<?> rawAccountAware) {
             @SuppressWarnings("unchecked")

@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -31,7 +32,7 @@ import java.util.stream.Stream;
 /**
  * Resolves EC2 names, key pair ids, attachments, and IAM instance profile and network ACL associations, the VPC a
  * request reaches through the peering connection it names and the resources it reaches through another association,
- * and reads the tags of the resource an ARN names.
+ * finds the resources other accounts share with the caller, and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLookup {
@@ -40,6 +41,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
 
     private final Ec2Service ec2;
     private final RegionResolver regionResolver;
+    // Null on the hand-built ones, which read no pools.
+    @Inject
+    Instance<Ec2IpamService> ipams;
 
     @Inject
     public Ec2StoredResourceArns(Ec2Service ec2, RegionResolver regionResolver) {
@@ -86,6 +90,28 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             tags.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue());
         }
         return tags;
+    }
+
+    @Override
+    public Optional<String> shared(String arn) {
+        AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
+        String[] parts = named.resource().split("/", 2);
+        if (parts.length != 2 || named.accountId().isEmpty()) {
+            return Optional.empty();
+        }
+        if (Ec2ResourceType.IPAM_POOL.stem().equals(parts[0])) {
+            return ipams == null || !ipams.isResolvable() ? Optional.empty()
+                    : ipams.get().sharedPoolArn(named.accountId(), parts[1]);
+        }
+        return ec2.sharedResourceArn(named.accountId(), named.region(), parts[0], parts[1]);
+    }
+
+    /** Only what its owner shares: any other resource of another account stays that account's to allow. */
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
+        return shared(new AwsArnUtils.Arn(named.partition(), named.service(), named.region(), accountId,
+                named.resource()).toString()).filter(arn::equals).isPresent();
     }
 
     /** By the prefix of the id; a key pair's ARN ends in its name, which the caller's key pair of that id gives. */

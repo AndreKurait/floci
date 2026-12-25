@@ -4807,15 +4807,22 @@ public class IamConditionContextResolver {
             // store holds yet, from its request (placementGroupConditionContext), so neither is cleared here.
             return context;
         }
-        Map<String, RequestResourceMembers.ResourceKey> keys = callerResource ? ec2ResourceKeys(parts[0]) : Map.of();
+        // A resource another account shares with the caller has its keys too, read in its owner's account.
+        boolean shared = !callerResource && storedResourceArns("ec2").stream()
+                .anyMatch(reader -> reader.reachedInItsAccount(resource, accountId));
+        Map<String, RequestResourceMembers.ResourceKey> keys = callerResource || shared
+                ? ec2ResourceKeys(parts[0]) : Map.of();
         if (prefixes.isEmpty() && keys.isEmpty()) {
             return context;
         }
         Map<String, List<String>> result = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
         result.keySet().removeIf(key -> prefixes.stream().anyMatch(key::startsWith) || keys.containsKey(key));
         if (!keys.isEmpty()) {
-            putResourceKeys(result, region, action, parts[0],
-                    ec2Service.get().heldResources(region, parts[0], List.of(parts[1])).get(parts[1]));
+            inArnScope(resource, () -> {
+                putResourceKeys(result, resourceRegion, action, parts[0], ec2Service.get()
+                        .heldResources(resourceRegion, parts[0], List.of(parts[1])).get(parts[1]));
+                return result;
+            });
         }
         return result;
     }

@@ -52,7 +52,7 @@ def service_row(name: str, policies: str = NO) -> str:
 
 SERVICES_PAGE = ('<h1>AWS services that work with IAM</h1><table><thead><tr><th>Service</th><th>Actions</th>'
                  '<th>Resource-level permissions</th><th>Resource-based policies</th><th>ABAC</th></tr></thead>'
-                 + service_row("AWS Account Management")
+                 + service_row("Amazon Elastic Compute Cloud (Amazon EC2)") + service_row("AWS Account Management")
                  + service_row("AWS Resource Access Manager (AWS RAM)") + service_row("AWS Resource Explorer")
                  + service_row("AWS Signer") + service_row("Amazon S3", YES) + '</table>')
 
@@ -116,6 +116,7 @@ FORMATS = {
                                              "o-${OrganizationId}/${MemberAccountId}"},
         "aps": {"workspace": "arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"},
         "dsql": {"Cluster": "arn:${Partition}:dsql:${Region}:${Account}:cluster/${Identifier}"},
+        "ec2": {"ipam-pool": "arn:${Partition}:ec2::${Account}:ipam-pool/${IpamPoolId}"},
         "kms": {"key": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"},
         "organizations": {"handshake": "arn:${Partition}:organizations::${Account}:handshake/${HandshakeId}"},
         "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
@@ -212,7 +213,8 @@ def test_a_type_the_service_reference_gives_no_arn_format_is_refused():
 
 def test_each_service_whose_page_or_row_says_it_takes_no_resource_based_policy_is_unsupported():
     unsupported = {entry["namespace"]: entry for entry in built()["unsupported"]}
-    assert list(unsupported) == ["account", "ram", "redshift", "ssm"]
+    assert list(unsupported) == ["account", "ec2", "ram", "redshift", "ssm"]
+    assert unsupported["ec2"]["row"] == "Amazon Elastic Compute Cloud (Amazon EC2)"
     assert unsupported["account"] == {"namespace": "account", "page": f.SERVICES_TABLE,
                                       "row": "AWS Account Management", "column": "Resource-based policies",
                                       "value": "No"}
