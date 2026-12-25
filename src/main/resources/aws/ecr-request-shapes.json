@@ -26,7 +26,23 @@
     "DescribeRepositoryCreationTemplates": "DescribeRepositoryCreationTemplatesRequest",
     "DeleteRepositoryCreationTemplate": "DeleteRepositoryCreationTemplateRequest",
     "ListImages": "ListImagesRequest",
-    "DescribeImages": "DescribeImagesRequest"
+    "DescribeImages": "DescribeImagesRequest",
+    "DeleteRepository": "DeleteRepositoryRequest",
+    "PutImageScanningConfiguration": "PutImageScanningConfigurationRequest",
+    "SetRepositoryPolicy": "SetRepositoryPolicyRequest",
+    "GetRepositoryPolicy": "GetRepositoryPolicyRequest",
+    "DeleteRepositoryPolicy": "DeleteRepositoryPolicyRequest",
+    "PutLifecyclePolicy": "PutLifecyclePolicyRequest",
+    "GetLifecyclePolicy": "GetLifecyclePolicyRequest",
+    "DeleteLifecyclePolicy": "DeleteLifecyclePolicyRequest",
+    "PutImage": "PutImageRequest",
+    "BatchGetImage": "BatchGetImageRequest",
+    "BatchDeleteImage": "BatchDeleteImageRequest",
+    "BatchCheckLayerAvailability": "BatchCheckLayerAvailabilityRequest",
+    "GetDownloadUrlForLayer": "GetDownloadUrlForLayerRequest",
+    "InitiateLayerUpload": "InitiateLayerUploadRequest",
+    "UploadLayerPart": "UploadLayerPartRequest",
+    "CompleteLayerUpload": "CompleteLayerUploadRequest"
   },
   "shapes": {
     "AccountSettingName": {
@@ -37,6 +53,43 @@
     "AccountSettingValue": {
       "type": "string"
     },
+    "BatchCheckLayerAvailabilityRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "layerDigests"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "layerDigests": "BatchedOperationLayerDigestList"
+      }
+    },
+    "BatchDeleteImageRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "imageIds"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "imageIds": "ImageIdentifierList"
+      }
+    },
+    "BatchGetImageRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "imageIds"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "imageIds": "ImageIdentifierList",
+        "acceptedMediaTypes": "MediaTypeList"
+      }
+    },
     "BatchGetRepositoryScanningConfigurationRequest": {
       "type": "structure",
       "required": [
@@ -44,6 +97,31 @@
       ],
       "members": {
         "repositoryNames": "ScanningConfigurationRepositoryNameList"
+      }
+    },
+    "BatchedOperationLayerDigest": {
+      "type": "string",
+      "min": 0,
+      "max": 1000
+    },
+    "BatchedOperationLayerDigestList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "BatchedOperationLayerDigest"
+    },
+    "CompleteLayerUploadRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "uploadId",
+        "layerDigests"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "uploadId": "UploadId",
+        "layerDigests": "LayerDigestList"
       }
     },
     "CreateRepositoryCreationTemplateRequest": {
@@ -84,6 +162,16 @@
       "type": "string",
       "max": 2048
     },
+    "DeleteLifecyclePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName"
+      }
+    },
     "DeleteRegistryPolicyRequest": {
       "type": "structure",
       "members": {}
@@ -107,6 +195,27 @@
       ],
       "members": {
         "prefix": "Prefix"
+      }
+    },
+    "DeleteRepositoryPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName"
+      }
+    },
+    "DeleteRepositoryRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "force": "ForceFlag"
       }
     },
     "DeregisterPullTimeUpdateExclusionRequest": {
@@ -179,6 +288,9 @@
         "KMS_DSSE"
       ]
     },
+    "ForceFlag": {
+      "type": "boolean"
+    },
     "GetAccountSettingRequest": {
       "type": "structure",
       "required": [
@@ -186,6 +298,18 @@
       ],
       "members": {
         "name": "AccountSettingName"
+      }
+    },
+    "GetDownloadUrlForLayerRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "layerDigest"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "layerDigest": "LayerDigest"
       }
     },
     "GetLifecyclePolicyPreviewRequest": {
@@ -202,6 +326,16 @@
         "filter": "LifecyclePolicyPreviewFilter"
       }
     },
+    "GetLifecyclePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName"
+      }
+    },
     "GetRegistryPolicyRequest": {
       "type": "structure",
       "members": {}
@@ -209,6 +343,16 @@
     "GetRegistryScanningConfigurationRequest": {
       "type": "structure",
       "members": {}
+    },
+    "GetRepositoryPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName"
+      }
     },
     "ImageDigest": {
       "type": "string"
@@ -225,6 +369,11 @@
       "min": 1,
       "max": 100,
       "member": "ImageIdentifier"
+    },
+    "ImageManifest": {
+      "type": "string",
+      "min": 1,
+      "max": 4194304
     },
     "ImageScanningConfiguration": {
       "type": "structure",
@@ -284,6 +433,16 @@
       "max": 5,
       "member": "ImageTagMutabilityExclusionFilter"
     },
+    "InitiateLayerUploadRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName"
+      }
+    },
     "KmsKey": {
       "type": "string",
       "min": 1,
@@ -294,6 +453,21 @@
       "min": 0,
       "max": 2048,
       "pattern": "^$|arn:aws[a-z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key\\/[a-z0-9-]+"
+    },
+    "LayerDigest": {
+      "type": "string",
+      "pattern": "[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+"
+    },
+    "LayerDigestList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "LayerDigest"
+    },
+    "LayerPartBlob": {
+      "type": "blob",
+      "min": 0,
+      "max": 20971520
     },
     "LifecyclePolicyPreviewFilter": {
       "type": "structure",
@@ -348,8 +522,21 @@
       "min": 1,
       "max": 1000
     },
+    "MediaType": {
+      "type": "string"
+    },
+    "MediaTypeList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "MediaType"
+    },
     "NextToken": {
       "type": "string"
+    },
+    "PartSize": {
+      "type": "long",
+      "min": 0
     },
     "Prefix": {
       "type": "string",
@@ -377,6 +564,33 @@
         "value": "AccountSettingValue"
       }
     },
+    "PutImageRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "imageManifest"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "imageManifest": "ImageManifest",
+        "imageManifestMediaType": "MediaType",
+        "imageTag": "ImageTag",
+        "imageDigest": "ImageDigest"
+      }
+    },
+    "PutImageScanningConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "imageScanningConfiguration"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "imageScanningConfiguration": "ImageScanningConfiguration"
+      }
+    },
     "PutImageTagMutabilityRequest": {
       "type": "structure",
       "required": [
@@ -388,6 +602,18 @@
         "repositoryName": "RepositoryName",
         "imageTagMutability": "ImageTagMutability",
         "imageTagMutabilityExclusionFilters": "ImageTagMutabilityExclusionFilters"
+      }
+    },
+    "PutLifecyclePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "lifecyclePolicyText"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "lifecyclePolicyText": "LifecyclePolicyText"
       }
     },
     "PutRegistryPolicyRequest": {
@@ -608,6 +834,19 @@
       "max": 255,
       "pattern": "^[a-z0-9*](?:[._\\-/a-z0-9*]?[a-z0-9*]+)*$"
     },
+    "SetRepositoryPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "policyText"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "policyText": "RepositoryPolicyText",
+        "force": "ForceFlag"
+      }
+    },
     "StartLifecyclePolicyPreviewRequest": {
       "type": "structure",
       "required": [
@@ -664,6 +903,28 @@
         "lifecyclePolicy": "LifecyclePolicyTextForRepositoryCreationTemplate",
         "appliedFor": "RCTAppliedForList",
         "customRoleArn": "CustomRoleArn"
+      }
+    },
+    "UploadId": {
+      "type": "string",
+      "pattern": "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    },
+    "UploadLayerPartRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "uploadId",
+        "partFirstByte",
+        "partLastByte",
+        "layerPartBlob"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "uploadId": "UploadId",
+        "partFirstByte": "PartSize",
+        "partLastByte": "PartSize",
+        "layerPartBlob": "LayerPartBlob"
       }
     }
   }
