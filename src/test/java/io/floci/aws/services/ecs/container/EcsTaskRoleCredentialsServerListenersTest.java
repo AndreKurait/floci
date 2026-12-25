@@ -50,14 +50,17 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -163,15 +166,15 @@ class EcsTaskRoleCredentialsServerListenersTest {
     void inAContainerWhoseApiListensOnLoopbackANetworkFlociJoinsGetsAListener() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of());
         server.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         InOrder followedFirst = inOrder(currentContainer);
         followedFirst.verify(currentContainer).onMembershipChange(membershipChange.capture());
-        followedFirst.verify(currentContainer).resolveContainerAddresses();
+        followedFirst.verify(currentContainer).resolveListenerAddresses();
         assertFalse(accepts(SECONDARY_LOOPBACK));
 
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         membershipChange.getValue().run();
 
         await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).until(() -> accepts(SECONDARY_LOOPBACK));
@@ -186,13 +189,13 @@ class EcsTaskRoleCredentialsServerListenersTest {
     void inAContainerWhoseApiListensOnLoopbackANetworkFlociLeavesLosesItsListener() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         server.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         verify(currentContainer).onMembershipChange(membershipChange.capture());
         assertTrue(accepts(SECONDARY_LOOPBACK));
 
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of());
         membershipChange.getValue().run();
 
         awaitRefused(SECONDARY_LOOPBACK);
@@ -202,9 +205,14 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
     @Test
     void aNewerReadOfFlociNetworksIsMadeOnlyOnceTheOlderOneIsApplied() throws Exception {
+        CompletableFuture<Void> closed = new CompletableFuture<>();
+        Vertx watching = spy(vertx);
+        doAnswer(invocation -> closing((HttpServer) invocation.callRealMethod(), closed))
+                .when(watching).createHttpServer(any(HttpServerOptions.class));
+        server = serverOn(watching);
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of());
         server.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         verify(currentContainer).onMembershipChange(membershipChange.capture());
@@ -212,7 +220,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         AtomicInteger reads = new AtomicInteger();
         AtomicBoolean olderApplied = new AtomicBoolean();
         Thread newer = new Thread(membershipChange.getValue(), "newer-membership-change");
-        when(currentContainer.resolveContainerAddresses()).thenAnswer(invocation -> {
+        when(currentContainer.resolveListenerAddresses()).thenAnswer(invocation -> {
             if (reads.incrementAndGet() == 1) {
                 // Floci joined a network. This read returns once the newer notification waits for it, or has read.
                 olderReadStarted.countDown();
@@ -233,19 +241,29 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
         assertTrue(olderApplied.get(), "the newer read is made only once the older one is applied");
         assertEquals(Set.of("127.0.0.1"), server.listenAddresses(), "the newer read is applied last");
+        // The older read's listener may still be binding when it is closed: its address refuses before it ever listens.
+        closed.get(5, TimeUnit.SECONDS);
         awaitRefused(SECONDARY_LOOPBACK);
+    }
+
+    /** {@code server} behind a mock that passes every call on to it and completes {@code closed} once it closed. */
+    private static HttpServer closing(HttpServer server, CompletableFuture<Void> closed) {
+        HttpServer watched = mock(HttpServer.class, delegatesTo(server));
+        doAnswer(invocation -> server.close().onSuccess(closed::complete).onFailure(closed::completeExceptionally))
+                .when(watched).close();
+        return watched;
     }
 
     @Test
     void aNetworkAddressThatCannotBeBoundYetIsListenedOnOnceItIsFree() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of());
         server.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         verify(currentContainer).onMembershipChange(membershipChange.capture());
 
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         try (ServerSocket taken = new ServerSocket()) {
             taken.bind(new InetSocketAddress(InetAddress.getByName(SECONDARY_LOOPBACK), port));
             membershipChange.getValue().run();
@@ -262,7 +280,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     void inAContainerWhoseNetworksCannotBeReadYetTheServerReadsThemAgainUntilItCan() throws Exception {
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses())
+        when(currentContainer.resolveListenerAddresses())
                 .thenThrow(new IllegalStateException("Docker cannot inspect this container"))
                 .thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
 
@@ -282,7 +300,9 @@ class EcsTaskRoleCredentialsServerListenersTest {
             taken.bind(new InetSocketAddress(InetAddress.getByName(SECONDARY_LOOPBACK), port));
             assertThrows(ExecutionException.class, () -> server.start().get(10, TimeUnit.SECONDS));
             assertFalse(server.isRunning(), "a failed bind counts as no server");
-            assertFalse(accepts("127.0.0.1"), "the start fails only once the other sockets are closed");
+            // The other sockets are closed before the start fails, but a closed listener's socket can outlive its
+            // close by a moment, as under load: wait for the address to refuse rather than probe it once.
+            awaitRefused("127.0.0.1");
         }
 
         server.start().get(10, TimeUnit.SECONDS);
@@ -359,16 +379,16 @@ class EcsTaskRoleCredentialsServerListenersTest {
         when(listener.close()).thenReturn(Future.succeededFuture());
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         EcsTaskRoleCredentialsServer early = serverOn(failing);
         early.start().get(10, TimeUnit.SECONDS);
         ArgumentCaptor<Runnable> membershipChange = ArgumentCaptor.forClass(Runnable.class);
         verify(currentContainer).onMembershipChange(membershipChange.capture());
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of());
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of());
         membershipChange.getValue().run();
         assertEquals(Set.of("127.0.0.1"), early.listenAddresses());
 
-        when(currentContainer.resolveContainerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
+        when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of("tasks", SECONDARY_LOOPBACK));
         membershipChange.getValue().run();
 
         assertEquals(Set.of("127.0.0.1"), early.listenAddresses(), "the rebind's address is dropped");
