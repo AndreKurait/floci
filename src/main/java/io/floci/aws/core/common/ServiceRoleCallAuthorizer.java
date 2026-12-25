@@ -64,7 +64,7 @@ public class ServiceRoleCallAuthorizer {
         this.iam = iam;
         this.trust = trust;
         this.evaluator = evaluator;
-        this.providers = providers;
+        this.providers = BeansOnce.of(providers);
         this.scpProvider = scpProvider;
         this.conditions = conditions;
     }
