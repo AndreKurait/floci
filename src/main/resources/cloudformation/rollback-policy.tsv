@@ -124,6 +124,7 @@ AWS::CloudFront::OriginRequestPolicy	replay
 AWS::CloudFront::PublicKey	replay
 AWS::CloudFront::RealtimeLogConfig	own
 AWS::CloudFront::ResponseHeadersPolicy	replay
+AWS::CloudFront::VpcOrigin	own
 AWS::CloudTrail::Trail	none:the update keeps a property the template drops
 AWS::CloudWatch::Alarm	replay
 AWS::CloudWatch::AnomalyDetector	own

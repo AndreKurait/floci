@@ -6520,6 +6520,56 @@
         ]
       }
     },
+    "AWS::CloudFront::VpcOrigin": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cloudfront:CreateVpcOrigin",
+            "call": "cloudfront:CreateVpcOrigin",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "cloudfront:UpdateVpcOrigin",
+            "call": "cloudfront:UpdateVpcOrigin",
+            "members": {
+              "Id": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cloudfront:DeleteVpcOrigin",
+            "call": "cloudfront:DeleteVpcOrigin",
+            "members": {
+              "Id": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "cloudfront:TagResource",
+            "call": "cloudfront:TagResource",
+            "members": {
+              "Resource": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "cloudfront:UntagResource",
+            "call": "cloudfront:UntagResource",
+            "members": {
+              "Resource": "Arn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::CloudTrail::Trail": {
       "identifier": [
         "TrailName"

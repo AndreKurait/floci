@@ -863,6 +863,10 @@ viewer field encryption and profile-reference deletion constraints are outside t
   They are stored as the API stores them (see [Stored configurations](#stored-configurations)). Whoever runs the
   stack operation needs `iam:PassRole` on the role of a real-time log configuration. A store, a log configuration
   or a distribution's subscription that is already there is not taken over: the create fails.
+- A stack creates [VPC origins](#vpc-origins) with
+  [`AWS::CloudFront::VpcOrigin`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-vpcorigin.html),
+  and an origin of its distribution names one in `VpcOriginConfig`. While a distribution has the VPC origin, an update
+  changes its tags, and fails when it changes anything else.
 - Up to 20 custom response headers policies can be created, and one policy can be associated with
   up to 100 distributions.
 - The five AWS managed response headers policy IDs are available and can be selected with

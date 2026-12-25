@@ -353,6 +353,7 @@ notes:
   AWS::CloudFront::KeyValueStore: '`Ref` returns the name; `ImportSource` is read once, on the create, and needs `s3:GetObject` and `s3:GetBucketLocation`; a change of it fails'
   AWS::CloudFront::MonitoringSubscription: '`Ref` returns the distribution''s ID; it fails when the distribution has one already; Floci publishes no additional metrics'
   AWS::CloudFront::RealtimeLogConfig: '`Ref` returns the ARN; Floci sends no real-time logs'
+  AWS::CloudFront::VpcOrigin: '`Ref` returns the ID; one that a distribution has cannot be updated or deleted'
   AWS::IdentityStore::Group: '`Ref` returns `<group ID>|<identity store ID>`; an update leaves an attribute that the template drops'
   AWS::IdentityStore::GroupMembership: '`Ref` returns `<membership ID>|<identity store ID>`'
   AWS::IdentityStore::User: '`Ref` returns the ARN; an update leaves an attribute that the template drops'

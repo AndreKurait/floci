@@ -487,6 +487,7 @@
     "Name"
   ],
   "AWS::CloudFront::ResponseHeadersPolicy": [],
+  "AWS::CloudFront::VpcOrigin": [],
   "AWS::CloudTrail::Trail": [
     "TrailName"
   ],

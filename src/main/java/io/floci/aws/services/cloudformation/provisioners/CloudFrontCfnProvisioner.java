@@ -913,6 +913,11 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                 }
                 JsonNode s3 = node.path("S3OriginConfig");
                 JsonNode custom = node.path("CustomOriginConfig");
+                JsonNode vpc = node.path("VpcOriginConfig");
+                boolean inVpc = !vpc.isMissingNode() && !vpc.isNull();
+                if (inVpc) {
+                    origin.setVpcOriginConfig(cfnVpcOrigin(vpc, engine));
+                }
                 if (!custom.isMissingNode() && !custom.isNull()) {
                     Map<String, Object> coc = new LinkedHashMap<>();
                     coc.put("HTTPPort", cfnTextOrDefault(custom, "HTTPPort", engine, "80"));
@@ -928,8 +933,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                         coc.put("OriginKeepaliveTimeout", originKeepaliveTimeout);
                     }
                     origin.setCustomOriginConfig(coc);
-                } else {
-                    // No CustomOriginConfig => S3 origin (S3OriginConfig may be present or defaulted).
+                } else if (!inVpc || !s3.isMissingNode() && !s3.isNull()) {
+                    // Neither of the two => S3 origin (S3OriginConfig may be present or defaulted).
                     Map<String, String> s3c = new LinkedHashMap<>();
                     s3c.put("OriginAccessIdentity",
                             s3.isMissingNode() || s3.isNull() ? "" : cfnText(s3, "OriginAccessIdentity", engine));
@@ -940,6 +945,24 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         }
         return origins;
     }
+
+    private Map<String, Object> cfnVpcOrigin(JsonNode node, CloudFormationTemplateEngine engine) {
+        Map<String, Object> vpcOrigin = new LinkedHashMap<>();
+        for (String name : List.of("VpcOriginId", "OwnerAccountId", "OriginHttpVersion")) {
+            String value = cfnText(node, name, engine);
+            if (!value.isEmpty()) {
+                vpcOrigin.put(name, value);
+            }
+        }
+        for (String name : List.of("OriginReadTimeout", "OriginKeepaliveTimeout")) {
+            Integer seconds = cfnInt(node, name, engine);
+            if (seconds != null) {
+                vpcOrigin.put(name, seconds);
+            }
+        }
+        return vpcOrigin;
+    }
+
     private DefaultCacheBehavior cfnDefaultCacheBehavior(JsonNode node, CloudFormationTemplateEngine engine) {
         DefaultCacheBehavior dcb = new DefaultCacheBehavior();
         if (node != null && !node.isMissingNode() && !node.isNull()) {

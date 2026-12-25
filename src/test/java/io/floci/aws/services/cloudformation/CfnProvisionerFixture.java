@@ -97,6 +97,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudFrontCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.CloudFrontConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFrontKeyValueStoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFrontMonitoringCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudFrontVpcOriginCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudMapCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudMapInstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudTrailCfnProvisioner;
@@ -354,6 +355,7 @@ import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionHandleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.XrayCfnProvisioner;
 import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.CloudFrontVpcOriginService;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
@@ -868,6 +870,8 @@ final class CfnProvisionerFixture {
                     mock(CognitoRiskConfigurationService.class), mock(CognitoUiCustomizationService.class)));
             discovered.add(new CloudFrontConfigurationCfnProvisioner(mock(CloudFrontService.class)));
             discovered.add(new CloudFrontMonitoringCfnProvisioner(mock(CloudFrontService.class)));
+            discovered.add(new CloudFrontVpcOriginCfnProvisioner(mock(CloudFrontVpcOriginService.class),
+                    mock(CloudFrontService.class)));
             discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));
             discovered.add(new NetworkFirewallCfnProvisioner(mock(NetworkFirewallService.class)));
             discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class)));

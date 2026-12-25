@@ -124,6 +124,7 @@ AWS::CloudFront::OriginRequestPolicy	CloudFrontCfnProvisioner
 AWS::CloudFront::PublicKey	CloudFrontCfnProvisioner
 AWS::CloudFront::RealtimeLogConfig	CloudFrontMonitoringCfnProvisioner
 AWS::CloudFront::ResponseHeadersPolicy	CloudFrontCfnProvisioner
+AWS::CloudFront::VpcOrigin	CloudFrontVpcOriginCfnProvisioner
 AWS::CloudTrail::Trail	CloudTrailCfnProvisioner
 AWS::CloudWatch::Alarm	CloudWatchCfnProvisioner
 AWS::CloudWatch::AnomalyDetector	CloudWatchAnomalyDetectorCfnProvisioner

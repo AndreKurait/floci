@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-25",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -57,6 +57,7 @@
     "AWS::CloudFront::KeyValueStore": "AWS::CloudFront::KeyValueStore",
     "AWS::CloudFront::MonitoringSubscription": "AWS::CloudFront::MonitoringSubscription",
     "AWS::CloudFront::RealtimeLogConfig": "AWS::CloudFront::RealtimeLogConfig",
+    "AWS::CloudFront::VpcOrigin": "AWS::CloudFront::VpcOrigin",
     "AWS::CloudWatch::AnomalyDetector": "AWS::CloudWatch::AnomalyDetector",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
@@ -6832,6 +6833,59 @@
         "RoleArn",
         "StreamArn"
       ]
+    },
+    "AWS::CloudFront::VpcOrigin": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "AccountId": "String",
+        "CreatedTime": "String",
+        "Id": "String",
+        "LastModifiedTime": "String",
+        "Status": "String",
+        "Tags": "AWS::CloudFront::VpcOrigin.Tags",
+        "VpcOriginEndpointConfig": "AWS::CloudFront::VpcOrigin/VpcOriginEndpointConfig"
+      },
+      "required": [
+        "VpcOriginEndpointConfig"
+      ]
+    },
+    "AWS::CloudFront::VpcOrigin.Tags": {
+      "type": "list",
+      "member": "AWS::CloudFront::VpcOrigin/Tag",
+      "uniqueItems": false
+    },
+    "AWS::CloudFront::VpcOrigin/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CloudFront::VpcOrigin/VpcOriginEndpointConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "HTTPPort": "Integer",
+        "HTTPSPort": "Integer",
+        "IpAddressType": "String",
+        "Name": "String",
+        "OriginProtocolPolicy": "String",
+        "OriginSSLProtocols": "AWS::CloudFront::VpcOrigin/VpcOriginEndpointConfig.OriginSSLProtocols"
+      },
+      "required": [
+        "Name",
+        "Arn"
+      ]
+    },
+    "AWS::CloudFront::VpcOrigin/VpcOriginEndpointConfig.OriginSSLProtocols": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::CloudWatch::AnomalyDetector": {
       "type": "structure",

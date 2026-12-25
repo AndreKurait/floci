@@ -681,6 +681,18 @@ PAGES = {
     ("AWS::Backup::RestoreTestingPlan", "untag"): {
         "page": "https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_UntagResource.html",
         "members": {"ResourceArn": "RestoreTestingPlanArn"}},
+    # "Update an Amazon CloudFront VPC origin in your account." The role its handler assumes is not one of the template,
+    # which names none.
+    ("AWS::CloudFront::VpcOrigin", UPDATE): {
+        "page": "https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_UpdateVpcOrigin.html",
+        "needs": "cloudfront:UpdateVpcOrigin"},
+    # "An ARN of a CloudFront resource."
+    ("AWS::CloudFront::VpcOrigin", "tag"): {
+        "page": "https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_TagResource.html",
+        "members": {"Resource": "Arn"}},
+    ("AWS::CloudFront::VpcOrigin", "untag"): {
+        "page": "https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_UntagResource.html",
+        "members": {"Resource": "Arn"}},
     # "The Amazon Resource Name (ARN) of the resource to add tags to", of a type whose identifier has no ARN: with the
     # ID named here, the request is taken to be on what its other requests name.
     ("AWS::ECS::TaskSet", "tag"): {
@@ -1717,7 +1729,8 @@ class Needs:
             if misnamed:
                 unasked[f"{resource_type} {operation}"] = f"its handler lists {misnamed}, which is no IAM action"
                 continue
-            if operation == UPDATE and ASSUMES in entry["handlers"].get(operation, []):
+            if (operation == UPDATE and ASSUMES in entry["handlers"].get(operation, [])
+                    and "needs" not in PAGES.get((resource_type, operation), {})):
                 # Such as PeerRoleArn of a VPC peering connection: which of the changes that role makes is not listed.
                 unasked[f"{resource_type} {operation}"] = "its handler may make the change as a role the template names"
                 continue

@@ -123,6 +123,7 @@ AWS::CloudFront::OriginRequestPolicy	Id,LastModifiedTime	OriginRequestPolicyConf
 AWS::CloudFront::PublicKey	CreatedTime,Id	PublicKeyConfig
 AWS::CloudFront::RealtimeLogConfig	Arn	EndPoints,Fields,Name,SamplingRate	iam:PassRole
 AWS::CloudFront::ResponseHeadersPolicy	Id,LastModifiedTime	ResponseHeadersPolicyConfig
+AWS::CloudFront::VpcOrigin	AccountId,Arn,CreatedTime,Id,LastModifiedTime,Status	Tags,VpcOriginEndpointConfig
 AWS::CloudTrail::Trail	Arn,SnsTopicArn	AdvancedEventSelectors,AggregationConfigurations,CloudWatchLogsLogGroupArn,CloudWatchLogsRoleArn,EnableLogFileValidation,EventSelectors,IncludeGlobalServiceEvents,InsightSelectors,IsLogging,IsMultiRegionTrail,IsOrganizationTrail,KMSKeyId,RecursiveLogging,S3BucketName,S3KeyPrefix,SnsTopicName,Tags,TrailName	iam:PassRole
 AWS::CloudWatch::Alarm	Arn	ActionConfiguration,ActionsEnabled,AlarmActions,AlarmDescription,AlarmName,ComparisonOperator,DatapointsToAlarm,Dimensions,EvaluateLowSampleCountPercentile,EvaluationCriteria,EvaluationInterval,EvaluationPeriods,EvaluationWindow,ExtendedStatistic,InsufficientDataActions,MetricName,Metrics,Namespace,OKActions,Period,Statistic,Tags,Threshold,ThresholdMetricId,TreatMissingData,Unit,WarmUpConfiguration
 AWS::CloudWatch::AnomalyDetector	AnomalyDetectorId	Configuration,Dimensions,MetricCharacteristics,MetricMathAnomalyDetector,MetricName,Namespace,SingleMetricAnomalyDetector,Stat

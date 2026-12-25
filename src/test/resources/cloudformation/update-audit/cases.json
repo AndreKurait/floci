@@ -2257,6 +2257,12 @@
     "a": {"TargetCapacitySpecification": {"TotalTargetCapacity": 0}},
     "b": {"TargetCapacitySpecification": {"TotalTargetCapacity": 0, "SpotTargetCapacity": 0}, "ExcessCapacityTerminationPolicy": "no-termination", "Context": "changed"}
   },
+  "VpcOrigin": {
+    "type": "AWS::CloudFront::VpcOrigin",
+    "extra": {"One": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {"Name": "vo-a-{S}", "Scheme": "internal", "Subnets": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroups": ["@{SgAId}"]}}, "Two": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {"Name": "vo-b-{S}", "Scheme": "internal", "Subnets": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroups": ["@{SgAId}"], "Type": "network"}}},
+    "a": {"VpcOriginEndpointConfig": {"Name": "a-{S}", "Arn": {"Ref": "One"}, "HTTPPort": 8080, "HTTPSPort": 8443, "OriginProtocolPolicy": "https-only", "OriginSSLProtocols": ["TLSv1.2"], "IpAddressType": "dualstack"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"VpcOriginEndpointConfig": {"Name": "b-{S}", "Arn": {"Ref": "Two"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

@@ -45,6 +45,7 @@ AWS::CloudFront::OriginAccessControl	update not yet on the engine's changes (#66
 AWS::CloudFront::OriginRequestPolicy	update not yet on the engine's changes (#6606)
 AWS::CloudFront::PublicKey	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ResponseHeadersPolicy	update not yet on the engine's changes (#6606)
+AWS::CloudFront::VpcOrigin	no property is create-only: the update writes the endpoint configuration and the tags where they differ from those kept
 AWS::CloudWatch::Alarm	update not yet on the engine's changes (#6606)
 AWS::CloudWatch::InsightRule	compares the prior ARN and reconciles owned rule state and tags with a rollback snapshot
 AWS::CodeBuild::Project	wholesale request builder: the whole property node goes to the service
