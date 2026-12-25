@@ -172,7 +172,7 @@ public final class CfnHandlerWork {
             Set<String> parts = CfnHandlerRequests.parts(resourceType, property);
             boolean changed = false;
             for (String part : parts) {
-                boolean grant = CfnHandlerRequests.granting(resourceType).contains(part);
+                boolean grant = CfnHandlerRequests.grants(resourceType, part);
                 List<Grant> done = partly(CfnPropertyValues.part(part, prior), CfnPropertyValues.part(part, current),
                         grant, again);
                 if (!done.isEmpty()) {

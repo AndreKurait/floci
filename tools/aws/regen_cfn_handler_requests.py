@@ -440,8 +440,12 @@ PROJECT = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility"
 ZONE_LOGGING = {"QueryLoggingConfig": ("route53:CreateQueryLoggingConfig", "route53:DeleteQueryLoggingConfig")}
 ZONE = reference("route53", by("route53:UpdateHostedZoneComment", "HostedZoneConfig"), VPCs=(
     "route53:AssociateVPCWithHostedZone", "route53:DisassociateVPCFromHostedZone"), **ZONE_LOGGING)
-# "modify the attributes of the specified load balancer": CreateLoadBalancer takes none.
-BALANCER = reference("elb-v2", LoadBalancerAttributes=("elasticloadbalancing:ModifyLoadBalancerAttributes",))
+# "modify the attributes of the specified load balancer", "modify the capacity reservation for a load balancer",
+# "associate the specified security groups with the specified load balancer": CreateLoadBalancer takes the groups, and
+# nothing else of these.
+BALANCER = reference("elb-v2", LoadBalancerAttributes=("elasticloadbalancing:ModifyLoadBalancerAttributes",),
+                     MinimumLoadBalancerCapacity=("elasticloadbalancing:ModifyCapacityReservation",),
+                     EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic=("elasticloadbalancing:SetSecurityGroups",))
 # "register the specified targets with the specified target group", "deregister [them]", "modify the specified
 # attributes".
 TARGETS = reference("elb-v2", Targets=("elasticloadbalancing:RegisterTargets",
@@ -457,9 +461,10 @@ RULE = reference("elb-v2", Priority=("elasticloadbalancing:SetRulePriorities",))
 CLASSIC_PARTS = {"Instances": ("elasticloadbalancing:RegisterInstancesWithLoadBalancer",
                                "elasticloadbalancing:DeregisterInstancesFromLoadBalancer"),
                  "HealthCheck": ("elasticloadbalancing:ConfigureHealthCheck",)}
+CLASSIC_ATTRIBUTES = by("elasticloadbalancing:ModifyLoadBalancerAttributes", "AccessLoggingPolicy",
+                        "ConnectionDrainingPolicy", "ConnectionSettings", "CrossZone")
 CLASSIC = reference(
-    "elb", by("elasticloadbalancing:ModifyLoadBalancerAttributes", "AccessLoggingPolicy", "ConnectionDrainingPolicy",
-              "ConnectionSettings", "CrossZone"),
+    "elb", CLASSIC_ATTRIBUTES,
     SecurityGroups=("elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",),
     Listeners=("elasticloadbalancing:CreateLoadBalancerListeners", "elasticloadbalancing:DeleteLoadBalancerListeners"),
     Subnets=("elasticloadbalancing:AttachLoadBalancerToSubnets", "elasticloadbalancing:DetachLoadBalancerFromSubnets"),
@@ -923,12 +928,15 @@ PAGES = {
     ("AWS::Route53::HostedZone", CREATE): reference("route53", **ZONE_LOGGING) | {
         "reads": {f"VPC.{name}": f"VPCs[0]/{name}" for name in ("VPCId", "VPCRegion")}},
     ("AWS::Route53::HostedZone", UPDATE): ZONE,
-    ("AWS::ElasticLoadBalancingV2::LoadBalancer", CREATE): BALANCER,
+    ("AWS::ElasticLoadBalancingV2::LoadBalancer", CREATE): BALANCER | {
+        # "The default is on."
+        "unless": {"EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": "on"}, "covers": ("SecurityGroups",)},
     ("AWS::ElasticLoadBalancingV2::TargetGroup", CREATE): TARGETS,
     ("AWS::ElasticLoadBalancingV2::TargetGroup", UPDATE): TARGETS,
     ("AWS::ElasticLoadBalancingV2::Listener", CREATE): LISTENER,
     ("AWS::ElasticLoadBalancingV2::ListenerRule", UPDATE): RULE,
-    ("AWS::ElasticLoadBalancing::LoadBalancer", CREATE): reference("elb", **CLASSIC_PARTS),
+    ("AWS::ElasticLoadBalancing::LoadBalancer", CREATE): reference("elb", **CLASSIC_PARTS, **CLASSIC_ATTRIBUTES) | {
+        "unless": {"AccessLoggingPolicy": "false", "ConnectionDrainingPolicy": "false", "CrossZone": "false"}},
     ("AWS::ElasticLoadBalancing::LoadBalancer", UPDATE): CLASSIC,
     ("AWS::KinesisFirehose::DeliveryStream", UPDATE): STREAM_KEY,
     ("AWS::VerifiedPermissions::PolicyStore", CREATE): SCHEMA,
@@ -1559,8 +1567,10 @@ class Needs:
                     calls = [call for call in calls if without_verb(call.split(":")[1]) in nouns(resource_type)]
                 for call in calls or [action]:
                     name = call.split(":")[1]
-                    verb = next((verb for verb in giving + taking if name.startswith(verb)), None)
-                    if verb is None or operation == CREATE and verb in taking:
+                    verb = next((verb for verb in giving + taking if name.startswith(verb)), "")
+                    # The one action a page says a create needs for a property is that, whatever its name starts with.
+                    alone = operation == CREATE and (action,) in page.get("own", {}).values()
+                    if not alone and (not verb or operation == CREATE and verb in taking):
                         continue
                     said = name.removeprefix(verb).lower()
                     kind = CREATE if operation == CREATE else "give" if verb in giving else "take"

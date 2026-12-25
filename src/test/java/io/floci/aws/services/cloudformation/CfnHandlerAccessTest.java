@@ -1079,6 +1079,33 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(create, type, "{}"));
     }
 
+    /** A property the service's create takes no member for is set by a request of its own, unless it is the default. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:ModifyLoadBalancerAttributes \
+                | "AccessLoggingPolicy": {"Enabled": true, "S3BucketName": "logs"} \
+                | "AccessLoggingPolicy": {"Enabled": false, "S3BucketName": "logs"}
+            ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:ModifyLoadBalancerAttributes \
+                | "ConnectionDrainingPolicy": {"Enabled": true} | "ConnectionDrainingPolicy": {"Enabled": "false"}
+            ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:ModifyLoadBalancerAttributes \
+                | "ConnectionSettings": {"IdleTimeout": 10} | "LoadBalancerName": "a"
+            ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:ModifyLoadBalancerAttributes \
+                | "CrossZone": true | "CrossZone": false
+            ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:ModifyCapacityReservation \
+                | "MinimumLoadBalancerCapacity": {"CapacityUnits": 100} | "Scheme": "internal"
+            ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:SetSecurityGroups \
+                | "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": "off" \
+                | "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": "on", "SecurityGroups": ["sg-1"]
+            """)
+    void aCreateNeedsTheActionThatGivesWhatItsRequestTakesNoMemberFor(String type, String action, String property,
+                                                                      String without) {
+        String policy = statement("Allow", "*") + "," + statement("Deny", action);
+
+        assertTrue(assertRefused(() -> create(policy, "AWS::" + type, "{" + property + "}")).getMessage()
+                .contains(action));
+        assertDoesNotThrow(() -> create(policy, "AWS::" + type, "{" + without + "}"));
+    }
+
     /** What the resource may be made with anyway does not say whether the handler makes a request for it. */
     @Test
     void aCreateDoesNotAskForAValueTheResourceMayHaveAnyway() {

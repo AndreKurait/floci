@@ -18267,6 +18267,53 @@
         ]
       },
       "granting": {
+        "AccessLoggingPolicy": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "call": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              },
+              "unless": "false"
+            }
+          ]
+        },
+        "ConnectionDrainingPolicy": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "call": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              },
+              "unless": "false"
+            }
+          ]
+        },
+        "ConnectionSettings": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "call": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ]
+        },
+        "CrossZone": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "call": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              },
+              "unless": "false"
+            }
+          ]
+        },
         "HealthCheck": {
           "create": [
             {
@@ -18736,6 +18783,32 @@
                 "LoadBalancerArn": "LoadBalancerArn",
                 "LoadBalancerName": "Name"
               }
+            }
+          ]
+        },
+        "MinimumLoadBalancerCapacity": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyCapacityReservation",
+              "call": "elasticloadbalancing:ModifyCapacityReservation",
+              "members": {
+                "LoadBalancerArn": "LoadBalancerArn"
+              }
+            }
+          ]
+        },
+        "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:SetSecurityGroups",
+              "call": "elasticloadbalancing:SetSecurityGroups",
+              "members": {
+                "LoadBalancerArn": "LoadBalancerArn"
+              },
+              "conditions": {
+                "SecurityGroups[]": "SecurityGroups"
+              },
+              "unless": "on"
             }
           ]
         }

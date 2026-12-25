@@ -222,6 +222,11 @@ public final class CfnPropertyValues {
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
+    /** Whether {@code value}, which may be a structure given as text, switches the property off. */
+    static boolean isOff(JsonNode value) {
+        return off(read(value));
+    }
+
     /** Whether the value switches the property off, one with members by one of them where none is on. */
     private static boolean off(JsonNode value) {
         return value.isObject() ? value.valueStream().anyMatch(each -> says(each, OFF))

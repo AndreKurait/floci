@@ -224,6 +224,11 @@ public final class CfnHandlerRequests {
         return type == null ? Set.of() : type.granting().keySet();
     }
 
+    /** Whether an update that gives {@code property}, or the part of one, or takes it away needs an action for that. */
+    public static boolean grants(String resourceType, String property) {
+        return Stream.of(Grant.GIVE, Grant.TAKE).anyMatch(grant -> !needs(resourceType, property, grant).isEmpty());
+    }
+
     /** The needs of an update that condition keys read what it changes of ({@link Need#changed}). */
     static List<Need> changing(String resourceType) {
         ResourceType type = Holder.TYPES.get(resourceType);
@@ -257,11 +262,11 @@ public final class CfnHandlerRequests {
         if (type == null) {
             return null;
         }
-        Map<Grant, List<Need>> granting = type.granting().get(property);
-        Set<String> giving = actions(granting == null ? type.writers().writes().get(property)
-                : granting.get(Grant.GIVE));
-        Set<String> dropping = actions(granting == null ? type.writers().drops().get(property)
-                : granting.get(Grant.TAKE));
+        boolean grants = grants(resourceType, property);
+        Set<String> giving = actions(grants ? needs(resourceType, property, Grant.GIVE)
+                : type.writers().writes().get(property));
+        Set<String> dropping = actions(grants ? needs(resourceType, property, Grant.TAKE)
+                : type.writers().drops().get(property));
         return dropping.isEmpty() || dropping.stream().anyMatch(giving::contains) ? null
                 : dropping.contains(action) ? Grant.DROP : Grant.GIVE;
     }
@@ -580,8 +585,11 @@ public final class CfnHandlerRequests {
             Writers writers = new Writers(writing(type.getKey(), entry.path("writes"), update),
                     writing(type.getKey(), entry.path("takes"), update),
                     writing(type.getKey(), entry.path("drops"), update));
-            Map<String, Set<String>> parts = Stream.of(granting.keySet(), writers.writes().keySet())
-                    .flatMap(Set::stream).filter(name -> name.contains("/"))
+            // A part that only a create sets by a request of its own is written by an update as the rest is.
+            Stream<String> granted = granting.entrySet().stream()
+                    .filter(part -> !Set.of(Grant.CREATE).containsAll(part.getValue().keySet())).map(Map.Entry::getKey);
+            Map<String, Set<String>> parts = Stream.concat(granted, writers.writes().keySet().stream())
+                    .filter(name -> name.contains("/"))
                     .collect(Collectors.groupingBy(CfnPropertyValues::property, Collectors.toCollection(TreeSet::new)));
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
                     granting, parts, entry.path("missing"),

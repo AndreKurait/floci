@@ -129,7 +129,7 @@ public final class CfnHandlerAccess {
                     : Collections.singleton(whole);
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
             if (values.stream().anyMatch(value -> gives(value)
-                    && granting.stream().noneMatch(need -> value.asString("").equals(need.unless())))) {
+                    && granting.stream().noneMatch(need -> isDefault(value, need.unless())))) {
                 refuse(anyRefusal(granting, need -> refusal(further(create, need, call),
                         bodies(create, need, given), region)));
             }
@@ -148,6 +148,11 @@ public final class CfnHandlerAccess {
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(), known,
                         open), bodies(create, given), region)));
+    }
+
+    /** Whether {@code value} is what the resource is made with anyway, {@code false} also as a structure that is off. */
+    private static boolean isDefault(JsonNode value, String unless) {
+        return value.asString("").equals(unless) || "false".equals(unless) && CfnPropertyValues.isOff(value);
     }
 
     /** The keys the request of {@code need} may have beside those it is known to, {@code tags} among them. */
