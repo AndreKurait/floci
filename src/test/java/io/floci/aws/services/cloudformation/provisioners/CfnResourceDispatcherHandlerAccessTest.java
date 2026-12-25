@@ -169,7 +169,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     @Test
-    void anUpdateThatGivesATagNeedsTheActionThatTagsAndOneThatOnlyTakesTagsAwayEither() {
+    void anUpdateThatGivesATagNeedsTheActionThatTagsAndOneThatTakesOneAwayTheOneThatUntags() {
         String other = TAGGED.replace("red", "blue");
 
         assertRefused(update(allowed(UNTAG), TAGGED), TAG);
@@ -177,8 +177,22 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals(List.of(), done);
         assertAllowed(update(allowed(TAG), TAGGED, other));
         assertAllowed(update(allowed(UNTAG), TAGGED, PRIOR));
-        assertAllowed(update(allowed(TAG), TAGGED, PRIOR));
+        assertRefused(update(allowed(TAG), TAGGED, PRIOR), UNTAG);
         assertRefused(update(allowed(CREATE, UPDATE, DELETE), TAGGED, PRIOR), UNTAG);
+    }
+
+    @Test
+    void anUpdateThatGivesOneTagForAnotherNeedsBothActionsAndSoDoesItsUndo() {
+        String other = TAGGED.replace("team", "cost");
+
+        assertRefused(update(allowed(TAG), TAGGED, other), UNTAG);
+        assertRefused(update(allowed(UNTAG), TAGGED, other), TAG);
+        assertEquals(List.of(), done);
+        StackResource changed = update(allowed(TAG, UNTAG), TAGGED, other);
+        assertAllowed(changed);
+        assertThrows(AwsException.class, () -> rollback(allowed(TAG), changed));
+        assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), changed));
+        rollback(allowed(TAG, UNTAG), changed);
     }
 
     /** Any action an update may take would do for the rest of it, which says nothing of who may give access. */
@@ -548,15 +562,17 @@ class CfnResourceDispatcherHandlerAccessTest {
         return "{\"Name\": \"one\", \"SecurityGroupIngress\": [" + String.join(",", entries) + "]}";
     }
 
-    /** The table takes either tagging action for undoing a change of tags; a request needs its own. */
+    /** The table takes the action that untags for taking the new tag away again; a request needs its own beside it. */
     @Test
     void undoingARequestNeedsItsOwnAction() {
         StackResource tagged = update(allowed(TAG), TAGGED);
 
         AwsException refused = assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), tagged));
+        AwsException kept = assertThrows(AwsException.class, () -> rollback(allowed(TAG), tagged));
 
         assertTrue(refused.getMessage().contains(TAG), refused.getMessage());
-        rollback(allowed(TAG), tagged);
+        assertTrue(kept.getMessage().contains(UNTAG), kept.getMessage());
+        rollback(allowed(TAG, UNTAG), tagged);
     }
 
     /** An undo that failed is tried again on the resource as it was, which has what an older update needed. */
@@ -567,7 +583,7 @@ class CfnResourceDispatcherHandlerAccessTest {
         dispatcher(allowed(TAG)).mergeFailedUpdateResourceTracking(previous, update(allowed(TAG), TAGGED));
 
         assertThrows(AwsException.class, () -> rollback(allowed(UPDATE), previous));
-        rollback(allowed(TAG), previous);
+        rollback(allowed(TAG, UNTAG), previous);
     }
 
     @Test

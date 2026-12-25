@@ -1863,11 +1863,24 @@ class CfnHandlerAccessTest {
     }
 
     @Test
-    void theActionThatOnlyTakesTagsAwayGivesNone() {
+    void givingATagAndTakingOneAwayNeedAnActionEach() {
         assertDoesNotThrow(() -> change(statement("Allow", "s3tables:UntagResource"), Work.UNTAG));
         assertRefused(() -> change(statement("Allow", "s3tables:UntagResource"), Work.TAG));
-        assertDoesNotThrow(() -> change(statement("Allow", "s3tables:TagResource"), Work.UNTAG));
+        assertRefused(() -> change(statement("Allow", "s3tables:TagResource"), Work.UNTAG));
         assertRefused(() -> change(statement("Allow", "s3tables:PutTableBucketEncryption"), Work.UNTAG));
+    }
+
+    /** Route 53 has one action for both, and S3 one that deletes the tags of a bucket beside the one that puts them. */
+    @ParameterizedTest
+    @CsvSource({"AWS::Route53::HostedZone, Z1, route53:ChangeTagsForResource, true",
+            "AWS::Route53::HostedZone, Z1, route53:UpdateHostedZoneComment, false",
+            "AWS::S3::Bucket, one, s3:PutBucketTagging, true", "AWS::S3::Bucket, one, s3:UntagResource, true",
+            "AWS::S3::Bucket, one, s3:TagResource, false"})
+    void whatTakesATagAwayIsWhatAwsSaysDoes(String type, String id, String action, boolean allowed) {
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                statement("Allow", action))));
+
+        assertEquals(allowed, access.refusal(type, Work.UNTAG, id, Map.of(), REGION).isEmpty());
     }
 
     @Test

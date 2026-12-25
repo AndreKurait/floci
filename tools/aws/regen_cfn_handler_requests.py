@@ -79,11 +79,11 @@ own API with that method do: an update needs one of those of the calls that upda
 beside its own, on another resource where it is `apart`, and an update that adds or changes one: a create handler
 "MUST NOT return SUCCESS until it has applied all properties included in the create request"
 (https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract.html). `untag` are those
-that take one away; an update that only does that needs any one of both, as some services put the tags as a whole. The
-request of a create with `requestTags` has the condition keys `aws:RequestTag/<key>`, and one with `tagsIncluded` takes
-the tags with no action of their own that the Service Reference names, so none is asked for them. `tags` is where the
-tags are of a type whose schema doesn't say it, as a schema would; what gives them is then among what its create and
-update handlers list.
+that take one away: an update that does that needs one of those too, or one of `tag` where there is none, as Route 53
+gives and takes tags by one action. The request of a create with `requestTags` has the condition keys
+`aws:RequestTag/<key>`, and one with `tagsIncluded` takes the tags with no action of their own that the Service
+Reference names, so none is asked for them. `tags` is where the tags are of a type whose schema doesn't say it, as a
+schema would; what gives them is then among what its create and update handlers list.
 
 `writes` are the properties each of an update's actions writes, where the handler lists several and AWS says which: an
 update of the property then needs one of those, and any other of the handler's is no good for it. An action writes a
@@ -819,6 +819,11 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
         "own": {"AccessControl": ("s3:PutBucketAcl",)}, "reads": INVENTORY_FIELDS,
         "writes": by("s3:PutBucketObjectLockConfiguration", "ObjectLockEnabled")},
+    # "To use this operation, you must have permission to perform the s3:PutBucketTagging action", which the schema lists by
+    # the name of the operation.
+    ("AWS::S3::Bucket", "untag"): {
+        "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketTagging.html",
+        "needs": "s3:PutBucketTagging"},
     ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY | {"own": NAMESPACE_POLICY["own"] | {
         "LoggingProperties": ("redshift:EnableLogging",),
         # "A Boolean indicating whether to enable the deferred maintenance window."
@@ -2231,6 +2236,9 @@ class Needs:
         for action in dict.fromkeys(self.tags[action.lower()] for action in listed if action.lower() in self.tags):
             kind = "untag" if action.split(":")[1].startswith(UNTAGGING) else "tag"
             found.setdefault(kind, []).append(self.request(resource_type, kind, action))
+        said = PAGES.get((resource_type, "untag"), {}).get("needs")
+        if said and listed:
+            found.setdefault("untag", []).append(self.request(resource_type, "untag", said))
         return found
 
     def unnamed_tags(self, resource_type: str) -> str | None:

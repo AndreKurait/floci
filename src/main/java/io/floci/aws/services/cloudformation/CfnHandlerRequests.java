@@ -64,7 +64,7 @@ public final class CfnHandlerRequests {
 
     /**
      * What a handler does with a resource. A change of its tags alone takes other actions than any other update:
-     * {@link #TAG} gives it tags, on a create too, and {@link #UNTAG} only takes some away.
+     * {@link #TAG} gives it tags, on a create too, and {@link #UNTAG} takes some away. An update may do both.
      */
     public enum Work { CREATE, UPDATE, DELETE, TAG, UNTAG }
 

@@ -564,6 +564,15 @@ def test_a_change_of_tags_needs_an_action_that_tags():
     assert actions(needed) == {"update": ["test:UpdateThing"], "tag": ["test:TagThing"], "untag": ["test:UntagThing"]}
 
 
+def test_what_a_page_says_takes_the_tags_away_does_so_too(monkeypatch):
+    tagging = {"property": "/properties/Tags", "permissions": ["test:TagThing", "test:UntagThing"]}
+    handlers = {"update": ["test:UpdateThing", "test:TagThing", "test:UntagThing"]}
+    monkeypatch.setattr(r, "PAGES", {(THING, "untag"): {"needs": "test:PutThingTags"}})
+
+    assert actions(needs(handlers, tagging=tagging)[0])["untag"] == ["test:UntagThing", "test:PutThingTags"]
+    assert "untag" not in needs(handlers)[0]
+
+
 @pytest.mark.parametrize("properties, tags", [
     (("Tags",), "/properties/Tags"),
     (("TagSpecifications",), "/properties/TagSpecifications/*/Tags"),

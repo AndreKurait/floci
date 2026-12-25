@@ -161,6 +161,8 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             kms:EnableKeyRotation | kms:DisableKeyRotation | AWS::KMS::Key | "Description": "k" | "EnableKeyRotation": true
             s3:PutBucketWebsite | s3:DeleteBucketWebsite | AWS::S3::Bucket | "AccessControl": "Private" | "WebsiteConfiguration": {"IndexDocument": "index.html"}
             elasticfilesystem:PutFileSystemPolicy | elasticfilesystem:DeleteFileSystemPolicy | AWS::EFS::FileSystem | "PerformanceMode": "generalPurpose" | "FileSystemPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "elasticfilesystem:ClientMount"}]}
+            kms:TagResource | kms:UntagResource | AWS::KMS::Key | "Description": "k" | "Tags": [{"Key": "team", "Value": "red"}]
+            sqs:TagQueue | sqs:UntagQueue | AWS::SQS::Queue | "VisibilityTimeout": 30 | "Tags": [{"Key": "team", "Value": "red"}]
             codeartifact:PutDomainPermissionsPolicy | codeartifact:DeleteDomainPermissionsPolicy | AWS::CodeArtifact::Domain | "DomainName": "removals" | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "codeartifact:DescribeDomain", "Resource": "*"}]}
             """)
     void aPropertyIsTakenAwayOnlyByWhoMay(String give, String take, String type, String kept, String removed) {

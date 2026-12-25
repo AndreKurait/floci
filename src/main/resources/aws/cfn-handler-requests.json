@@ -33173,6 +33173,13 @@
             "members": {
               "ResourceArn": "BucketName"
             }
+          },
+          {
+            "action": "s3:PutBucketTagging",
+            "call": "s3:PutBucketTagging",
+            "members": {
+              "Bucket": "BucketName"
+            }
           }
         ]
       },

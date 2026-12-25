@@ -281,7 +281,11 @@ public final class CfnHandlerWork {
         return false;
     }
 
-    /** What the change of the tags is, which are taken out of {@code written} where they have actions of their own. */
+    /**
+     * What the change of the tags is, which are taken out of {@code written} where they have actions of their own:
+     * giving some, taking some away, or both. One that is neither, as of whether an Auto Scaling group gives a tag to
+     * its instances, gives the tag again.
+     */
     private static List<Work> tagWorks(String resourceType, PropertyChanges changes, Set<String> written, Side from,
                                        Side to) {
         List<Work> works = new ArrayList<>();
@@ -290,7 +294,15 @@ public final class CfnHandlerWork {
         if (holder != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()) {
             written.remove(holder);
             if (changes.written().contains(holder)) {
-                works.add(givesTags(resourceType, changes.byName().get(holder), from, to) ? Work.TAG : Work.UNTAG);
+                Map<String, String> before = tags(resourceType, changes.byName().get(holder), from);
+                Map<String, String> after = tags(resourceType, changes.byName().get(holder), to);
+                boolean takes = !after.keySet().containsAll(before.keySet());
+                if (!takes || !before.entrySet().containsAll(after.entrySet())) {
+                    works.add(Work.TAG);
+                }
+                if (takes) {
+                    works.add(Work.UNTAG);
+                }
             }
         }
         return works;
@@ -347,13 +359,6 @@ public final class CfnHandlerWork {
     private static List<JsonNode> entries(JsonNode list) {
         return list == null ? List.of() : list.valueStream().map(entry -> entry instanceof ObjectNode rule
                 ? rule.deepCopy().without("Description") : entry).toList();
-    }
-
-    /** Whether the change gives the resource a tag it did not have, or another value of one. */
-    private static boolean givesTags(String resourceType, PropertyChange change, Side from, Side to) {
-        Map<String, String> before = tags(resourceType, change, from);
-        return tags(resourceType, change, to).entrySet().stream()
-                .anyMatch(tag -> !tag.getValue().equals(before.get(tag.getKey())));
     }
 
     private static Map<String, String> tags(String resourceType, PropertyChange change, Side side) {

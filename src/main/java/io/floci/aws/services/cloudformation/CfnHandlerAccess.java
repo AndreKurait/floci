@@ -368,8 +368,8 @@ public final class CfnHandlerAccess {
 
     private static List<Need> needs(String resourceType, Work work) {
         List<Need> needs = new ArrayList<>(CfnHandlerRequests.needs(resourceType, work));
-        if (work == Work.UNTAG) {
-            // A service that puts the tags of a resource as a whole takes one away by putting the others.
+        if (work == Work.UNTAG && needs.isEmpty()) {
+            // One action gives the tags and takes them away, as Route 53's ChangeTagsForResource does.
             needs.addAll(CfnHandlerRequests.needs(resourceType, Work.TAG));
         }
         return needs;
