@@ -14,6 +14,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -40,7 +41,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.jboss.logging.Logger;
-import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -122,28 +122,24 @@ public class EcrRegistryManager implements ShutdownHook {
     /** Where the registry has its data. */
     private static final String DATA_DIRECTORY = "/var/lib/registry";
     private static final String REPOSITORIES_PATH = DATA_DIRECTORY + "/docker/registry/v2/repositories/";
-    private static final String BLOBS_PATH = DATA_DIRECTORY + "/docker/registry/v2/blobs/sha256";
     private static final Pattern SHA256_DIGEST = Pattern.compile("sha256:[a-f0-9]{64}");
-    /** Turns the registry's memory of blobs off, which would go on naming one that only stood in. */
-    private static final String FORGET_BLOBS = "REGISTRY_STORAGE_CACHE_BLOBDESCRIPTOR=none";
     /**
-     * Names blobs in a repository and puts an empty file in the place of each that the registry lacks, or, as
-     * {@code remove}, takes those back. Arguments: which of the two, the folders of the blobs and of the repository's
-     * layers, and the digests without their algorithm.
+     * Names content that the registry has as a manifest of a repository, and as what a tag means if there is one. The
+     * tag comes last, so nobody finds it before the rest. Arguments: the folder of the repository's manifests, the
+     * digest, and the tag or nothing.
      */
-    private static final String STAND_INS = """
+    private static final String LINK_MANIFEST = """
             set -eu
-            step=$1 blobs=$2 layers=$3; shift 3
-            for hex; do
-              blob=$blobs/$(printf %.2s "$hex")/$hex
-              if [ "$step" = remove ]; then
-                [ -s "$blob/data" ] || rm -rf "$blob" "$layers/$hex"
-              else
-                mkdir -p "$blob" "$layers/$hex"
-                [ -e "$blob/data" ] || : > "$blob/data"
-                printf 'sha256:%s' "$hex" > "$layers/$hex/link"
-              fi
-            done
+            manifests=$1 digest=$2 tag=$3
+            link() {
+              mkdir -p "$1"
+              printf %s "$digest" > "$1/link.new"
+              mv "$1/link.new" "$1/link"
+            }
+            link "$manifests/revisions/sha256/${digest#sha256:}"
+            [ -n "$tag" ] || exit 0
+            link "$manifests/tags/$tag/index/sha256/${digest#sha256:}"
+            link "$manifests/tags/$tag/current"
             """;
     private static final Pattern REVISION_LINK = Pattern.compile(".*/_manifests/revisions/sha256/([a-f0-9]{64})/link");
     private static final int GC_KILL_GRACE_SECONDS = 2;
@@ -803,8 +799,8 @@ public class EcrRegistryManager implements ShutdownHook {
                         : "Recreating ECR backing registry {0} with a loopback-only port binding", adoptedName);
             } else if (!runsInit(existing.get())) {
                 LOG.infov("Recreating ECR backing registry {0} with an init process", adoptedName);
-            } else if (!hasThisProcessesSettings(existing.get())) {
-                LOG.infov("Recreating ECR backing registry {0} with the settings of this Floci", adoptedName);
+            } else if (!authenticates(existing.get())) {
+                LOG.infov("Recreating ECR backing registry {0} with authentication", adoptedName);
             } else if (!carriesConfiguredLimits(existing.get(), memoryMb, cpuUnits)) {
                 LOG.infov("Recreating ECR backing registry {0} with the configured resource limits", adoptedName);
             } else if (!mountsGivenVolume(existing.get())) {
@@ -873,9 +869,6 @@ public class EcrRegistryManager implements ShutdownHook {
                 "REGISTRY_AUTH_HTPASSWD_REALM=floci-ecr-backing-registry",
                 "REGISTRY_AUTH_HTPASSWD_PATH=" + HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE
         ));
-        if (config.services().ecr().acceptLocalImages()) {
-            env.add(FORGET_BLOBS);
-        }
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
         labels.putAll(BackendNetworks.memberLabels(SERVICE));
@@ -1242,9 +1235,8 @@ public class EcrRegistryManager implements ShutdownHook {
     /**
      * The registry's client where {@code floci.services.ecr.accept-local-images} is on. It also stores the manifest of
      * an image that the Docker daemon has and whose layers the repository lacks. The registry looks for them only as it
-     * takes a manifest, so empty files stand in for them that long. Afterwards it has the layers it had before: a daemon
-     * with the image asks for no more than the manifest, any other cannot pull it, and a push of another image with the
-     * same layers sends them.
+     * takes a manifest, so this one is put where the registry keeps manifests. The repository has the layers that it had
+     * before: a daemon with the image asks for no more than the manifest, and any other cannot pull it.
      */
     private class LocalImagesClient extends RegistryHttpClient {
 
@@ -1258,38 +1250,27 @@ public class EcrRegistryManager implements ShutdownHook {
             try {
                 return super.putManifest(name, reference, mediaType, body);
             } catch (RegistryErrorException refused) {
-                List<String> blobs = "MANIFEST_BLOB_UNKNOWN".equals(refused.code()) ? blobsOfLocalImage(body) : List.of();
-                if (blobs.isEmpty()) {
+                if (!"MANIFEST_BLOB_UNKNOWN".equals(refused.code()) || !namesLocalImage(body)) {
                     throw refused;
                 }
-                // Garbage collection holds this monitor too, and would take the files away.
-                synchronized (EcrRegistryManager.this) {
-                    try {
-                        standIns("place", name, blobs);
-                        return super.putManifest(name, reference, mediaType, body);
-                    } finally {
-                        standIns("remove", name, blobs);
-                    }
-                }
             }
-        }
-
-        private void standIns(String step, String name, List<String> blobs) {
-            List<String> command = new ArrayList<>(List.of("sh", "-c", STAND_INS, "floci-stand-ins", step, BLOBS_PATH,
-                    repositoryStoragePath(name) + "/_layers/sha256"));
-            blobs.forEach(blob -> command.add(blob.substring("sha256:".length())));
-            execInRegistry(containerId, "manifest of a local image", command.toArray(String[]::new));
+            byte[] manifest = body.getBytes(StandardCharsets.UTF_8);
+            String digest = "sha256:" + Digests.sha256Hex(manifest);
+            // Garbage collection holds this monitor too. It would delete the content before a link leads to it.
+            synchronized (EcrRegistryManager.this) {
+                finishUpload(patchUpload(startUpload(name), manifest, 0), digest);
+                execInRegistry(containerId, "manifest of a local image", "sh", "-c", LINK_MANIFEST, "floci-link-manifest",
+                        repositoryStoragePath(name) + "/_manifests", digest, reference.equals(digest) ? "" : reference);
+            }
+            return digest;
         }
     }
 
-    /** The configuration and the layers that {@code manifest} names; none unless the Docker daemon has that image. */
-    private List<String> blobsOfLocalImage(String manifest) {
-        JsonNode image = JacksonConfig.jsonMapper().readTree(manifest);
-        List<String> blobs = new ArrayList<>(List.of(JsonNodes.asText(image.path("config").path("digest"), "")));
-        image.path("layers").forEach(layer -> blobs.add(JsonNodes.asText(layer.path("digest"), "")));
-        // An image's ID is the digest of its configuration, which names the content of every layer.
-        return blobs.stream().allMatch(blob -> SHA256_DIGEST.matcher(blob).matches())
-                && isPresentOnDaemon(blobs.getFirst()) ? blobs : List.of();
+    /** Whether the Docker daemon has the image of {@code manifest}: its ID is the digest of its configuration. */
+    private boolean namesLocalImage(String manifest) {
+        String configuration = JsonNodes.asText(
+                JacksonConfig.jsonMapper().readTree(manifest).path("config").path("digest"), "");
+        return SHA256_DIGEST.matcher(configuration).matches() && isPresentOnDaemon(configuration);
     }
 
     /** Removes repository manifest storage without removing descendant repository directories. */
@@ -1527,11 +1508,8 @@ public class EcrRegistryManager implements ShutdownHook {
         installCredential(containerId);
     }
 
-    /**
-     * Whether a surviving registry is set up as this process does it: it authenticates by htpasswd, from the file Floci
-     * copies, and forgets blobs where it accepts local images.
-     */
-    private boolean hasThisProcessesSettings(Container container) {
+    /** Whether a surviving registry authenticates as this process sets it up: htpasswd, from the file Floci copies. */
+    private boolean authenticates(Container container) {
         InspectContainerResponse inspected = lifecycleManager.getDockerClient()
                 .inspectContainerCmd(container.getId()).exec();
         String[] env = inspected.getConfig() == null ? null : inspected.getConfig().getEnv();
@@ -1540,8 +1518,7 @@ public class EcrRegistryManager implements ShutdownHook {
         }
         List<String> settings = List.of(env);
         return settings.contains("REGISTRY_AUTH=htpasswd")
-                && settings.contains("REGISTRY_AUTH_HTPASSWD_PATH=" + HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE)
-                && (!config.services().ecr().acceptLocalImages() || settings.contains(FORGET_BLOBS));
+                && settings.contains("REGISTRY_AUTH_HTPASSWD_PATH=" + HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE);
     }
 
     private boolean runsInit(Container container) {
