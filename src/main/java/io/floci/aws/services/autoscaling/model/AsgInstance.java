@@ -3,6 +3,7 @@ package io.floci.aws.services.autoscaling.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -28,6 +29,8 @@ public class AsgInstance {
     // into or out of standby; null otherwise, and for members stored before standby was supported.
     private String standbyActivityId;
     private String terminationActivityId;
+    /** When the instance last came into service. Its group's health check grace period starts then. */
+    private Instant inServiceSince;
     // An attached instance stays Pending until its load-balancer registration succeeds.
     private boolean pendingAttachment;
     private Map<String, LaunchLifecycleAction> launchLifecycleActions = new LinkedHashMap<>();
@@ -64,6 +67,9 @@ public class AsgInstance {
 
     public boolean isProtectedFromScaleIn() { return protectedFromScaleIn; }
     public void setProtectedFromScaleIn(boolean v) { this.protectedFromScaleIn = v; }
+
+    public Instant getInServiceSince() { return inServiceSince; }
+    public void setInServiceSince(Instant v) { this.inServiceSince = v; }
 
     public boolean isScaleInTermination() { return scaleInTermination; }
     public void setScaleInTermination(boolean v) { this.scaleInTermination = v; }

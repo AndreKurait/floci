@@ -239,6 +239,7 @@ public class AutoScalingReconciler {
         asgService.reconcileIfPresent(asg, () -> {
             settleStandbyMoves(asg);
             asgService.settleLaunchLifecycleActions(asg, clock.instant());
+            asgService.selectUnhealthyInstances(asg);
             removeTerminatingInstances(asg);
             removeStaleInstances(asg);
             promoteReadyInstances(asg);
@@ -416,6 +417,7 @@ public class AutoScalingReconciler {
                                 List.of(asgInst.getInstanceId()), returningFromStandby);
                     }
                     asgInst.setLifecycleState("InService");
+                    asgInst.setInServiceSince(clock.instant());
                     if (asgInst.isPendingAttachment()) {
                         asgInst.setPendingAttachment(false);
                         asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),

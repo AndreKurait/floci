@@ -151,7 +151,7 @@ described below.
 | Operation | Notes |
 |---|---|
 | `DescribeAutoScalingInstances` | Returns all ASG-tracked instances with their group name, lifecycle state and health status. Health is in capitals here: `HEALTHY`, as the AWS samples show, and `UNHEALTHY` by the same rule. `DescribeAutoScalingGroups` reports `Healthy` or `Unhealthy` |
-| `SetInstanceHealth` | Updates an instance's health status immediately; accepts but does not enforce the grace-period flag |
+| `SetInstanceHealth` | Marks an instance. An `Unhealthy` one in service is terminated and replaced at once, also when it is protected from scale-in or `HealthCheck` is suspended; suspending `ReplaceUnhealthy` or `Terminate` keeps it until the process is resumed. Unless `ShouldRespectGracePeriod` is `false`, the call has no effect within the group's `HealthCheckGracePeriod` after the instance came into service |
 | `SetInstanceProtection` | Enables or disables scale-in protection for named instances in a group |
 | `SetDesiredCapacity` | Queues capacity reconciliation; Classic draining can postpone termination |
 | `AttachInstances` | Attaches existing EC2 instances to a group; waits for configured load-balancer registration before `InService`. Refuses the whole batch with `ValidationError` when an instance already belongs to a group |
