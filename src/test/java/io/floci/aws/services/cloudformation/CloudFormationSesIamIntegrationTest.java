@@ -43,14 +43,15 @@ class CloudFormationSesIamIntegrationTest extends CloudFormationEnforcementFixtu
         String associated = "\"ResourceAssociations\": [{\"ResourceArn\": \"" + arn("configuration-set/set") + "\"}]";
         String policy = "\"ReputationEntity\": {\"Policy\": {\"ReputationEntityPolicy\": "
                 + "\"arn:aws:ses:us-east-1:aws:reputation-policy/none\"}}";
-        assertCreateRefused(caller(STACKS_ONLY, allow("ses:CreateTenant", "ses:DeleteTenant")), tenant(associated),
+        // Refused before the tenant is made, so nothing is left to delete.
+        assertCreateRefused(caller(STACKS_ONLY, allow("ses:CreateTenant")), tenant(associated),
                 "ses:CreateTenantResourceAssociation", "");
         deleteStack(root);
         assertCreateRefused(caller(STACKS_ONLY, allow("ses:CreateTenant", "ses:DeleteTenant")), tenant(policy),
                 "ses:UpdateReputationEntityPolicy", "");
         deleteStack(root);
-        assertCreateRefusedAndKept(caller(STACKS_ONLY, allow("ses:CreateTenant")), tenant(associated),
-                "ses:CreateTenantResourceAssociation", "ses:DeleteTenant");
+        assertCreateRefusedAndKept(caller(STACKS_ONLY, allow("ses:CreateTenant")), tenant(policy),
+                "ses:UpdateReputationEntityPolicy", "ses:DeleteTenant");
         deleteStack(root);
         Map<String, String> giver = caller(STACKS_ONLY,
                 allow("ses:CreateTenant", "ses:CreateTenantResourceAssociation"));
