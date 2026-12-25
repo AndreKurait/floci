@@ -9803,6 +9803,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return ec2.mockPublicAddress().map(String::strip).filter(address -> !address.isEmpty()).orElse("127.0.0.1");
     }
 
+    /** The addresses that {@code floci.services.cloudformation.physical-ids} keeps for Elastic IPs of stacks. */
+    private List<String> addressesNamedForStacks() {
+        EmulatorConfig.CloudFormationServiceConfig stacks = config.services().cloudformation();
+        return stacks == null ? List.of() : stacks.physicalIds().orElse(List.of()).stream()
+                .map(entry -> entry.substring(entry.indexOf('=') + 1).strip()).toList();
+    }
+
     /**
      * The next address from 203.0.113.0/24 (TEST-NET-3, reserved for documentation and routed
      * nowhere) after the last one handed out, skipping instance public addresses and Elastic IPs
@@ -9811,13 +9818,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *
      * @return the address, or null once all 254 are taken
      */
-    /** The addresses that {@code floci.services.cloudformation.physical-ids} keeps for Elastic IPs of stacks. */
-    private List<String> addressesNamedForStacks() {
-        EmulatorConfig.CloudFormationServiceConfig stacks = config.services().cloudformation();
-        return stacks == null ? List.of() : stacks.physicalIds().orElse(List.of()).stream()
-                .map(entry -> entry.substring(entry.indexOf('=') + 1).strip()).toList();
-    }
-
     private String documentationPublicAddress() {
         Set<String> taken = publicAddressesInUse();
         taken.addAll(addressesNamedForStacks());
