@@ -69,6 +69,8 @@ class ExecuteApiSigV4AuthorizerTest {
         when(iamService.resolveCallerArn(anyString())).thenReturn(Optional.empty());
         when(iamService.findAccessKey(anyString())).thenReturn(Optional.empty());
         when(iamService.findSessionToken(anyString())).thenReturn(Optional.empty());
+        when(iamService.isSessionToken(anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(0).equals(call.getArgument(1)));
 
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");

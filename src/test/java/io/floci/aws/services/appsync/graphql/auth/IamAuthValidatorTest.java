@@ -368,6 +368,7 @@ class IamAuthValidatorTest {
     void temporaryCredentialWithIssuedSessionTokenIsAllowed() throws Exception {
         when(iamService.findSecretKey("ASIALIVE")).thenReturn(Optional.of("session-secret"));
         when(iamService.findSessionToken("ASIALIVE")).thenReturn(Optional.of("issued-token"));
+        when(iamService.isSessionToken("issued-token", "issued-token")).thenReturn(true);
         when(iamService.resolveCallerArn("ASIALIVE")).thenReturn(
                 Optional.of("arn:aws:sts::000000000000:assumed-role/app/floci-session"));
         Map<String, String> signed = signedWithSessionToken("ASIALIVE", "session-secret", "issued-token");
