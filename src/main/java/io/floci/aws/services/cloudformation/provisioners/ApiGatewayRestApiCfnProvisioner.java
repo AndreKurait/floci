@@ -1697,9 +1697,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (stageDescription != null && stageDescription.has("Description")) {
                 stageReq.put("description", ctx.resolveOptional(stageDescription, "Description"));
             }
-            Stage live = ctx.isUpdate()
-                    ? findPrior("API stage", stageName, () -> apiGatewayService.getStage(region, apiId, stageName))
-                    : null;
+            // CreateDeployment moves a stage the API has already, and leaves its settings.
+            Stage live = findPrior("API stage", stageName,
+                    () -> apiGatewayService.getStage(region, apiId, stageName));
             if (live != null) {
                 // A stage the name already has keeps its own settings, so a rollback has only to point it back.
                 Map<String, String> changes = new HashMap<>();
@@ -1707,8 +1707,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 if (stageReq.containsKey("description")) {
                     changes.put("/description", (String) stageReq.get("description"));
                 }
-                recordInlineStage(r, region, apiId, stageName, deployment.id(),
-                        apiGatewayService.updateStageForStack(region, apiId, stageName, changes, Map.of()));
+                Map<String, String> before =
+                        apiGatewayService.updateStageForStack(region, apiId, stageName, changes, Map.of());
+                if (ctx.isUpdate()) {
+                    recordInlineStage(r, region, apiId, stageName, deployment.id(), before);
+                }
             } else {
                 apiGatewayService.createStage(region, apiId, stageReq);
                 if (ctx.isUpdate()) {
@@ -1764,9 +1767,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         Location prior = ctx.isUpdate() ? locations(r).get(ctx.priorPhysicalId()) : null;
-        if (ctx.isUpdate()) {
-            requireStageNameFree(region, apiId, stageName);
-        }
+        requireStageNameFree(region, apiId, stageName);
         Map<String, Object> req = new HashMap<>();
         req.put("stageName", stageName);
         req.put("deploymentId", ctx.resolveOptional(props, "DeploymentId"));
@@ -2068,14 +2069,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return fields;
     }
 
-    /**
-     * CreateStage here overwrites a stage of the same name, which would make a rollback delete one
-     * the update did not create, so an update refuses a name already on the API.
-     */
+    /** Refuses the name of a stage the API has already, in the words of the AWS resource type. */
     private void requireStageNameFree(String region, String apiId, String stageName) {
         if (stageName != null && findPrior("API stage", stageName,
                 () -> apiGatewayService.getStage(region, apiId, stageName)) != null) {
-            throw new AwsException("ConflictException", "Stage already exists", 409);
+            throw CfnExceptions.alreadyExists(STAGE, "RestApiId: " + apiId + " StageName: " + stageName);
         }
     }
 

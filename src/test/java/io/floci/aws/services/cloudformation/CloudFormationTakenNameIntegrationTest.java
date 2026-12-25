@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.GetStageResponse;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
@@ -294,6 +296,56 @@ class CloudFormationTakenNameIntegrationTest {
         } finally {
             iot.deleteThing(r -> r.thingName(name));
         }
+    }
+
+    @Test
+    void aStageOfARestApiIsLeftAlone() {
+        String name = stack.name();
+        ApiGatewayClient api = stack.client(ApiGatewayClient.builder());
+        String id = restApiWithStage(api, name);
+        try {
+            String deployment = api.createDeployment(r -> r.restApiId(id)).id();
+
+            assertLeftAlone("AWS::ApiGateway::Stage", "StageName", """
+                    "RestApiId": "%s", "DeploymentId": "%s", "Variables": {"owner": "mine"}, "TracingEnabled": true
+                    """.formatted(id, deployment), "Resource of type 'AWS::ApiGateway::Stage' with identifier "
+                            + "'RestApiId: " + id + " StageName: " + name + "' already exists.",
+                    () -> api.getStage(r -> r.restApiId(id).stageName(name)).toString());
+        } finally {
+            api.deleteRestApi(r -> r.restApiId(id));
+        }
+    }
+
+    /** CreateDeployment moves a stage that exists, so a Deployment is not refused as a Stage is. */
+    @Test
+    void aStageADeploymentNamesIsMovedAndKeepsItsSettings() {
+        String name = stack.name();
+        ApiGatewayClient api = stack.client(ApiGatewayClient.builder());
+        String id = restApiWithStage(api, name);
+        try {
+            String deployment = output(CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()),
+                    name + "-create", template("AWS::ApiGateway::Deployment", "StageName", name,
+                            "\"RestApiId\": \"" + id + "\""), "CREATE_COMPLETE"), "Ref");
+
+            GetStageResponse stage = api.getStage(r -> r.restApiId(id).stageName(name));
+            assertEquals(deployment, stage.deploymentId());
+            assertEquals(Map.of("owner", "outside"), stage.variables());
+        } finally {
+            api.deleteStage(r -> r.restApiId(id).stageName(name));
+            CfnStackWaits.deleteStack(name + "-create");
+            api.deleteRestApi(r -> r.restApiId(id));
+        }
+    }
+
+    private static String restApiWithStage(ApiGatewayClient api, String stage) {
+        String id = api.createRestApi(r -> r.name(stage)).id();
+        String root = api.getResources(r -> r.restApiId(id)).items().getFirst().id();
+        api.putMethod(r -> r.restApiId(id).resourceId(root).httpMethod("GET").authorizationType("NONE"));
+        api.putIntegration(r -> r.restApiId(id).resourceId(root).httpMethod("GET").type("MOCK"));
+        String deployment = api.createDeployment(r -> r.restApiId(id)).id();
+        api.createStage(r -> r.restApiId(id).stageName(stage).deploymentId(deployment)
+                .variables(Map.of("owner", "outside")));
+        return id;
     }
 
     @Test
