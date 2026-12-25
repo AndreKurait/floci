@@ -492,7 +492,7 @@ AWS::RDS::Integration	own
 AWS::RDS::OptionGroup	own
 AWS::RUM::AppMonitor	own
 AWS::Redshift::Cluster	none:the update cannot clear every property
-AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
+AWS::Redshift::ClusterParameterGroup	replay
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
 AWS::Redshift::ClusterSubnetGroup	replay
 AWS::Redshift::EventSubscription	own

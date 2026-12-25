@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -680,9 +681,14 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             redshiftService.createClusterParameterGroup(id, family, description);
         }
 
-        List<Parameter> parameters = parseParameters(props);
-        if (!parameters.isEmpty() && writes(PARAMETER_GROUP, props, ctx, id, "Parameters")) {
-            redshiftService.modifyClusterParameterGroup(id, parameters);
+        if (writes(PARAMETER_GROUP, props, ctx, id, "Parameters")) {
+            List<Parameter> parameters = parseParameters(props, ctx);
+            if (ctx.reusesPriorEntity(id)) {
+                resetParametersBut(id, parameters);
+            }
+            if (!parameters.isEmpty()) {
+                redshiftService.modifyClusterParameterGroup(id, parameters);
+            }
         }
 
         if (writes(PARAMETER_GROUP, props, ctx, id, "Tags")) {
@@ -692,6 +698,18 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
 
         r.setPhysicalId(id);
+    }
+
+    /** Resets each parameter the group has a value of its own for that the template does not declare, as AWS does. */
+    private void resetParametersBut(String id, List<Parameter> declared) {
+        Set<String> names = declared.stream().map(parameter -> parameter.getParameterName().toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+        List<String> undeclared = redshiftService.describeClusterParameters(id).stream()
+                .filter(parameter -> "user".equals(parameter.getSource())).map(Parameter::getParameterName)
+                .filter(name -> !names.contains(name.toLowerCase(Locale.ROOT))).toList();
+        if (!undeclared.isEmpty()) {
+            redshiftService.resetClusterParameterGroup(id, false, undeclared);
+        }
     }
 
     /** Drives the stored tags to the template's, since CreateTags alone never removes a key. */
@@ -712,8 +730,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         return redshiftService.getClusterParameterGroup(parameterGroupName).orElse(null);
     }
 
-    private List<Parameter> parseParameters(JsonNode props) {
-        JsonNode params = props != null ? props.get("Parameters") : null;
+    private static List<Parameter> parseParameters(JsonNode props, ProvisionContext ctx) {
+        JsonNode params = props != null ? ctx.engine().resolveNode(props.get("Parameters")) : null;
         if (params == null || !params.isArray()) {
             return List.of();
         }

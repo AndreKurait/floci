@@ -195,6 +195,32 @@ class RedshiftClusterCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateResetsTheParametersThatTheTemplateDoesNotDeclare() {
+        RedshiftService service = service();
+        when(service.getClusterParameterGroup("pg1"))
+                .thenReturn(Optional.of(new ClusterParameterGroup("pg1", "redshift-1.0", "d")));
+        when(service.describeClusterParameters("pg1")).thenReturn(List.of(parameter("require_ssl", "user"),
+                parameter("wlm_json_configuration", "user"), parameter("search_path", "engine-default")));
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Redshift::ClusterParameterGroup");
+        r.setLogicalId("Params");
+
+        provisioner(service).provision(r, json("""
+            {"ParameterGroupName":"pg1","ParameterGroupFamily":"redshift-1.0","Description":"d",
+             "Parameters":[{"ParameterName":"WLM_json_configuration","ParameterValue":"[]"}]}"""), ctx("pg1"));
+
+        InOrder calls = inOrder(service);
+        calls.verify(service).resetClusterParameterGroup("pg1", false, List.of("require_ssl"));
+        calls.verify(service).modifyClusterParameterGroup(eq("pg1"), any());
+    }
+
+    private static Parameter parameter(String name, String source) {
+        Parameter parameter = new Parameter(name, "value");
+        parameter.setSource(source);
+        return parameter;
+    }
+
+    @Test
     void provisionParameterGroupAppliesParametersOnCreate() {
         RedshiftService service = service();
         RedshiftClusterCfnProvisioner p = provisioner(service);

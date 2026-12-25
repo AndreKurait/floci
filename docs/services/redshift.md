@@ -717,7 +717,7 @@ Warehouse:
     SnapshotIdentifier: warehouse-backup
 ```
 
-For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyClusterParameterGroup` on both create and update. `Description` and `ParameterGroupFamily` are replacement properties, matching AWS: changing either creates a new parameter group instead of reusing the prior one.
+For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyClusterParameterGroup` on both create and update. An update that changes it also resets every parameter the group has a value for that the template does not declare, as AWS does. `Description` and `ParameterGroupFamily` are replacement properties, matching AWS: changing either creates a new parameter group instead of reusing the prior one.
 
 ### Snapshots, their grants and schedules, and scheduled actions
 
