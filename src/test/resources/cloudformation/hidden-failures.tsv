@@ -1,5 +1,6 @@
 # Places in a provisioner that catch a failure and only log it, or only attach it to another one, each with why the
 # stack need not be told of it, or "gap:" where it should be. CfnHiddenFailureSourceTest compares them with the code.
+ApiGatewayV2CfnProvisioner.rollbackBodyReplacement	told: the undo of the update tries it again and reports it
 AppConfigDeploymentCfnProvisioner.delete	no undo: the deployment ended before, so nothing is left to stop
 BackupVaultCfnProvisioner.removeQuietly	gap: a vault this provision made stays, and no event says so
 CfnEntityIdentities.record	no undo: a deleted entity is then not recognized as replaced by another of its name

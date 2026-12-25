@@ -138,7 +138,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (GROUP.equals(resource.getResourceType())) {
-            String rawSnapshot = resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
+            // Spent once all of it is put back, so that a rollback that fails here can be continued.
+            String rawSnapshot = resource.getAttributes().get(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
             if (rawSnapshot != null) {
                 try {
                     AsgSnapshot snapshot = MAPPER.readValue(rawSnapshot, AsgSnapshot.class);
@@ -209,8 +210,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     if (snapshot.touchedNotificationTopics() != null && snapshot.notificationConfigurations() != null) {
                         restoreNotificationConfigurations(snapshot);
                     }
+                    resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
                     return true;
-                } catch (Exception e) {
+                } catch (JacksonException e) {
                     LOG.errorv("Could not restore Auto Scaling group update snapshot for {0}: {1}",
                             resource.getLogicalId(), e.getMessage());
                     return false;

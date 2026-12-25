@@ -1065,10 +1065,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             restoreChildren(region, apiId, previous, replacement.routeIds());
         } catch (RuntimeException restoreFailure) {
             failure.addSuppressed(restoreFailure);
-            String reason = restoreFailure.getMessage() != null
-                    ? restoreFailure.getMessage()
-                    : restoreFailure.getClass().getSimpleName();
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
+            // The undo of the update puts them back with the rest of the API, or fails and leaves them to the next.
+            rememberBody(r, previous);
         }
     }
 

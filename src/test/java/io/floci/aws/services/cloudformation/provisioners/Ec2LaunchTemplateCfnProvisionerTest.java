@@ -548,11 +548,15 @@ class Ec2LaunchTemplateCfnProvisionerTest {
     void aFailedRollbackKeepsTheSnapshotForARetry() {
         StackResource r = templateAtVersionOne();
         provisioner.provision(r, taggedProps(null), ctx());
-        doThrow(new AwsException("InternalError", "delete failed", 500)).when(ec2)
+        doThrow(new AwsException("InternalError", "delete failed", 500)).doNothing().when(ec2)
                 .deleteLaunchTemplateVersion("us-east-1", "lt-abc123", "2");
 
-        assertFalse(provisioner.rollbackUpdate(r));
+        assertEquals("delete failed",
+                assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r)).getMessage());
 
         assertTrue(r.getAttributes().containsKey(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("1", r.getAttributes().get("LatestVersionNumber"));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR));
     }
 }

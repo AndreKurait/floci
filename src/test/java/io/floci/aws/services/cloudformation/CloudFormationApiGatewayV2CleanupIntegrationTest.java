@@ -135,6 +135,21 @@ class CloudFormationApiGatewayV2CleanupIntegrationTest {
         assertEquals(independentRouteId.get(), independent.getRouteId());
         assertThrows(AwsException.class,
                 () -> apiGatewayV2Service.getRoute(REGION, apiId, oldRouteId));
+
+        // With the other route out of the way the next rollback puts the first one back.
+        apiGatewayV2Service.deleteRoute(REGION, apiId, independentRouteId.get());
+        given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ContinueUpdateRollback")
+                .formParam("StackName", stackName)
+        .when()
+                .post("/")
+        .then()
+                .statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of("GET /before"), apiGatewayV2Service.getRoutes(REGION, apiId).stream()
+                .map(Route::getRouteKey).toList());
+        assertEquals(oldRouteId, apiGatewayV2Service.findRouteByKey(REGION, apiId, "GET /before").getRouteId());
     }
 
     private void createStack(String template) {
