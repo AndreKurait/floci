@@ -13,6 +13,7 @@ import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.junit.jupiter.api.BeforeEach;
@@ -258,7 +259,7 @@ class ElbV2CfnProvisionerTest {
         LoadBalancer balancer = loadBalancerOn("web", "subnet-1", "subnet-2");
         balancer.setSecurityGroups(List.of("sg-1", "sg-2"));
         when(elb.createLoadBalancer(eq(REGION), eq("web"), eq("internet-facing"), eq("application"), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), eq(List.of("sg-1")), eq(Map.of("env", "test"))))
+                eq(List.of("subnet-1", "subnet-2")), eq(List.of("sg-1")), eq(Map.of("env", "test")), anyMap()))
                 .thenReturn(balancer);
         ObjectNode props = mapper.createObjectNode().put("Name", "web").put("Scheme", "internet-facing")
                 .put("Type", "application");
@@ -282,7 +283,8 @@ class ElbV2CfnProvisionerTest {
 
     @Test
     void anUnnamedLoadBalancerGetsAnElbSafeNameAndKeepsItOnUpdate() {
-        when(elb.createLoadBalancer(eq(REGION), anyString(), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), anyString(), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenAnswer(inv -> loadBalancer(inv.getArgument(1)));
         StackResource created = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb_With_Underscores");
         provisioner.provision(created, onTwoSubnets(mapper.createObjectNode()), ctx());
@@ -297,12 +299,13 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(updated, onTwoSubnets(mapper.createObjectNode()), ctx(LB_ARN));
 
         verify(elb, Mockito.times(2)).createLoadBalancer(eq(REGION), eq(generated), isNull(), isNull(),
-                isNull(), eq(TWO_SUBNETS), anyList(), any());
+                isNull(), eq(TWO_SUBNETS), anyList(), any(), anyMap());
     }
 
     @Test
     void aDuplicateLoadBalancerNameIsReusedNotFailed() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(loadBalancer("web")));
 
@@ -979,7 +982,8 @@ class ElbV2CfnProvisionerTest {
     void aRenamedLoadBalancerIsReplacedAndTheOldOneCleanedUpUnlessRetained() {
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v2/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1043,7 +1047,8 @@ class ElbV2CfnProvisionerTest {
 
     @Test
     void anUnchangedLoadBalancerOrTargetGroupHasNothingToRollBack() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(loadBalancer("web")));
         StackResource lb = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1068,13 +1073,14 @@ class ElbV2CfnProvisionerTest {
     }
 
     private StackResource keptLoadBalancerUpdatedTo(LoadBalancer existing, String... subnets) {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(existing));
         doAnswer(invocation -> {
             existing.setAvailabilityZones(loadBalancerOn("web", subnets).getAvailabilityZones());
             return null;
-        }).when(elb).setSubnets(REGION, LB_ARN, List.of(subnets));
+        }).when(elb).setSubnets(REGION, LB_ARN, List.of(subnets), Map.of());
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         ArrayNode subnetList = props.putArray("Subnets");
         for (String subnet : subnets) {
@@ -1091,11 +1097,11 @@ class ElbV2CfnProvisionerTest {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web", "subnet-1", "subnet-2"),
                 "subnet-1", "subnet-3");
 
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"));
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of());
         assertEquals(LB_ARN, lb.getPhysicalId());
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     /** The subnets a load balancer is on, as its hidden uses attributes record them. */
@@ -1112,7 +1118,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void theLoadBalancerRecordsTheSubnetsItIsOnAcrossAMoveAndAMoveBack() {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), anyList(), any()))
+                eq(List.of("subnet-1", "subnet-2")), anyList(), any(), anyMap()))
                 .thenReturn(loadBalancerOn("web", "subnet-1", "subnet-2"));
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         props.putArray("Subnets").add("subnet-1").add("subnet-2");
@@ -1135,7 +1141,8 @@ class ElbV2CfnProvisionerTest {
      */
     @Test
     void anUpdateThatNamesNoSubnetsLeavesTheKeptLoadBalancerOnItsSubnets() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null))
                 .thenReturn(List.of(loadBalancerOn("web", "subnet-1", "subnet-2")));
@@ -1146,7 +1153,7 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(Set.of("subnet-1", "subnet-2"), usedSubnets(lb));
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
     }
 
     /**
@@ -1157,11 +1164,11 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aRollbackMovesALoadBalancerSavedWithoutSubnetsBackOntoNone() {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web"), "subnet-1", "subnet-2");
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
 
         assertTrue(provisioner.rollbackUpdate(lb));
 
-        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of());
+        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of(), Map.of());
         assertEquals(Set.of(), usedSubnets(lb));
     }
 
@@ -1171,7 +1178,7 @@ class ElbV2CfnProvisionerTest {
                 "subnet-2", "subnet-1");
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
     }
 
     @Test
@@ -1183,8 +1190,8 @@ class ElbV2CfnProvisionerTest {
         provisioner.completeUpdate(lb);
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"));
-        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of());
+        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
@@ -1192,12 +1199,12 @@ class ElbV2CfnProvisionerTest {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web", "subnet-1", "subnet-2"),
                 "subnet-1", "subnet-3");
         doThrow(new AwsException("SubnetNotFound", "The subnet ID 'subnet-2' does not exist", 400)).doNothing()
-                .when(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+                .when(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(lb));
         assertEquals("SubnetNotFound", failure.getErrorCode());
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, times(2)).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb, times(2)).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
@@ -1208,7 +1215,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.clearUpdate(lb);
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
@@ -1221,12 +1228,13 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(lb, props, ctx(LB_ARN));
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
     void aCreateThatFindsTheNameTakenLeavesThatLoadBalancerOnItsSubnets() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null))
                 .thenReturn(List.of(loadBalancerOn("web", "subnet-1", "subnet-2")));
@@ -1235,17 +1243,22 @@ class ElbV2CfnProvisionerTest {
 
         provisioner.provision(resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb"), props, ctx());
 
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
     }
 
     @Test
-    void subnetMappingsGiveTheSubnetsWhenSubnetsIsAbsent() {
+    void subnetMappingsGiveTheSubnetsAndTheirAddressesWhenSubnetsIsAbsent() {
         when(elb.createLoadBalancer(eq(REGION), eq("nlb"), isNull(), eq("network"), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), anyList(), any())).thenReturn(loadBalancer("nlb"));
+                eq(List.of("subnet-1", "subnet-2", "subnet-3")), anyList(), any(),
+                eq(Map.of("subnet-1", new SubnetAddresses("eipalloc-1", null, "2001:db8::1234"),
+                        "subnet-3", new SubnetAddresses(null, "10.0.3.8", null)))))
+                .thenReturn(loadBalancer("nlb"));
         ObjectNode props = mapper.createObjectNode().put("Name", "nlb").put("Type", "network");
         ArrayNode mappings = props.putArray("SubnetMappings");
-        mappings.addObject().put("SubnetId", "subnet-1").put("AllocationId", "eipalloc-1");
+        mappings.addObject().put("SubnetId", "subnet-1").put("AllocationId", "eipalloc-1")
+                .put("IPv6Address", "2001:db8::1234");
         mappings.addObject().put("SubnetId", "subnet-2");
+        mappings.addObject().put("SubnetId", "subnet-3").put("PrivateIPv4Address", "10.0.3.8");
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Nlb");
         provisioner.provision(r, props, ctx());
@@ -1267,7 +1280,8 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals("InvalidRequest", e.getErrorCode());
         assertTrue(e.getMessage().contains("#/SubnetMappings/0: required key [SubnetId] not found"), e.getMessage());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
     }
 
     /** The same mapping on an update of a kept load balancer fails before it is moved anywhere. */
@@ -1283,8 +1297,9 @@ class ElbV2CfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(lb, props, ctx(LB_ARN)));
 
         assertTrue(e.getMessage().contains("#/SubnetMappings/1: required key [SubnetId] not found"), e.getMessage());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
     }
 
     /**
@@ -1294,7 +1309,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aBlankSubnetIdIsPassedOnRatherThanDropped() {
         when(elb.createLoadBalancer(eq(REGION), eq("nlb"), isNull(), eq("network"), isNull(),
-                eq(List.of(" ")), anyList(), any()))
+                eq(List.of(" ")), anyList(), any(), anyMap()))
                 .thenThrow(new AwsException("SubnetNotFound", "The subnet ID ' ' does not exist", 400));
         ObjectNode props = mapper.createObjectNode().put("Name", "nlb").put("Type", "network");
         props.putArray("SubnetMappings").addObject().put("SubnetId", " ");
@@ -1312,12 +1327,12 @@ class ElbV2CfnProvisionerTest {
     @Test
     void anUpdateWithABlankSubnetIdIsRefusedByTheMoveAndKeepsNoSnapshot() {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), eq("network"), isNull(), anyList(), anyList(),
-                any())).thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
+                any(), anyMap())).thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         LoadBalancer kept = loadBalancerOn("web", "subnet-1", "subnet-2");
         kept.setType("network");
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(kept));
         doThrow(new AwsException("SubnetNotFound", "The subnet ID ' ' does not exist", 400))
-                .when(elb).setSubnets(REGION, LB_ARN, List.of(" "));
+                .when(elb).setSubnets(REGION, LB_ARN, List.of(" "), Map.of());
         ObjectNode props = mapper.createObjectNode().put("Name", "web").put("Type", "network");
         props.putArray("SubnetMappings").addObject().put("SubnetId", " ");
         StackResource lb = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Nlb");
@@ -1344,14 +1359,15 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals("ValidationError", e.getErrorCode());
         assertEquals("You can specify either subnets or subnet mappings, not both", e.getMessage());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
     }
 
     /** An empty {@code SubnetMappings} beside {@code Subnets}, as an Fn::If that drops each leaves, is allowed. */
     @Test
     void anEmptySubnetMappingsBesideSubnetsIsAllowed() {
         when(elb.createLoadBalancer(eq(REGION), eq("alb"), isNull(), isNull(), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), anyList(), any())).thenReturn(loadBalancer("alb"));
+                eq(List.of("subnet-1", "subnet-2")), anyList(), any(), anyMap())).thenReturn(loadBalancer("alb"));
         ObjectNode props = mapper.createObjectNode().put("Name", "alb");
         props.putArray("Subnets").add("subnet-1").add("subnet-2");
         props.putArray("SubnetMappings");
@@ -1374,8 +1390,9 @@ class ElbV2CfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(lb, props, ctx(LB_ARN)));
 
         assertEquals("ValidationError", e.getErrorCode());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap());
     }
 
     @Test
@@ -1410,7 +1427,8 @@ class ElbV2CfnProvisionerTest {
     void aRollbackWhoseDeleteFailsStillPointsTheResourceAtThePriorAndPropagates() {
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v2/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400))
                 .when(elb).deleteLoadBalancer(REGION, renamed.getLoadBalancerArn());
@@ -1443,7 +1461,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1454,7 +1473,8 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LB_ARN, r.getPhysicalId());
 
         // The next update keeps the name: nothing replaced, but the orphan is still owed.
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(loadBalancer("web")));
         r = update(r, LB_ARN, mapper.createObjectNode().put("Name", "web"));
@@ -1467,7 +1487,8 @@ class ElbV2CfnProvisionerTest {
         // A later replacement adds the prior to the same list; the committed cleanup deletes both.
         LoadBalancer third = loadBalancer("web-v3");
         third.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v3/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(third);
         r = update(r, LB_ARN, onTwoSubnets(mapper.createObjectNode().put("Name", "web-v3")));
         Mockito.reset(elb);
@@ -1484,7 +1505,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1494,7 +1516,8 @@ class ElbV2CfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(replacement));
         LoadBalancer third = loadBalancer("web-v3");
         third.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v3/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(third);
         r = update(r, LB_ARN, onTwoSubnets(mapper.createObjectNode().put("Name", "web-v3")));
 
@@ -1518,7 +1541,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1535,7 +1559,8 @@ class ElbV2CfnProvisionerTest {
         // A later replacement lists the prior beside the exhausted orphan; its delete fails once.
         LoadBalancer third = loadBalancer("web-v3");
         third.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v3/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(third);
         r = update(r, LB_ARN, onTwoSubnets(mapper.createObjectNode().put("Name", "web-v3")));
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, LB_ARN);
@@ -1560,7 +1585,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource prior = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");

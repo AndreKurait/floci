@@ -338,7 +338,8 @@ class ElbV2VpcLifecycleTest {
             return null;
         }).when(ec2).runWithSubnetReferencesHeld(eq(REGION), any());
         clearInvocations(networks);
-        service.restoreSubnetSnapshot(REGION, balancer.getLoadBalancerArn(), List.of("subnet-a", "subnet-b", "subnet-legacy"));
+        service.restoreSubnetSnapshot(REGION, balancer.getLoadBalancerArn(),
+                List.of("subnet-a", "subnet-b", "subnet-legacy"), Map.of());
         verify(networks).reconcile(eq(balancer), any());
         assertEquals(List.of("subnet-a", "subnet-b", "subnet-legacy"), balancer.getAvailabilityZones().stream()
                 .map(AvailabilityZone::getSubnetId).toList());

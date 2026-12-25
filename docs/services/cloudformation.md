@@ -117,6 +117,9 @@ An update of `IpAddressType`, `Subnets`, `SubnetMappings` or `SecurityGroups` ch
 [AWS documents](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-loadbalancer.html),
 and a failed update puts them back. A template that no longer names one leaves the load balancer what it has. A
 Network Load Balancer created without security groups takes none later, so an update that gives it one fails.
+The `AllocationId`, `PrivateIPv4Address` and `IPv6Address` of a mapping are the Network Load Balancer's
+[static addresses](elb.md#static-addresses), and an update changes and a rollback puts back those as well. A mapping
+that drops one leaves the load balancer the address it has in that subnet.
 `Fn::GetAtt` `SecurityGroups` gives the list of the groups the load balancer has, which is empty for one without any.
 `EnablePrefixForIpv6SourceNat` is stored with the load balancer and returned by `DescribeLoadBalancers`, and
 `on` is refused unless the load balancer's IP address type is `dualstack`. Floci does not use the prefix for

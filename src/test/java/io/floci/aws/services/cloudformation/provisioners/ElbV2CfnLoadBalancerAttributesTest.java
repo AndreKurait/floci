@@ -204,7 +204,7 @@ class ElbV2CfnLoadBalancerAttributesTest {
         existing.setLoadBalancerName("web");
         existing.setAvailabilityZones(List.of());
         when(service.createLoadBalancer(eq(REGION), anyString(), isNull(), isNull(), isNull(),
-                anyList(), anyList(), anyMap())).thenReturn(existing);
+                anyList(), anyList(), anyMap(), anyMap())).thenReturn(existing);
         return new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked());
     }
 

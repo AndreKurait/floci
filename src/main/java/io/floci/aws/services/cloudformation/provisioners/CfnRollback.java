@@ -81,6 +81,12 @@ public final class CfnRollback {
      * retained across a failed move back.
      */
     public static final String LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSubnetsUpdateSnapshot";
+    /**
+     * The addresses that {@code SubnetMappings} had given those subnets, as such mappings, kept and spent with them. A
+     * load balancer without any has no such record.
+     */
+    public static final String LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLoadBalancerAddressesUpdateSnapshot";
     /** The IP address type it had before that update, kept and spent in the same way. */
     public static final String LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR =
             "__FlociLoadBalancerIpAddressTypeUpdateSnapshot";

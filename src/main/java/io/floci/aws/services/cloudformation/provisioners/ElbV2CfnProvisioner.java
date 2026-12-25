@@ -21,6 +21,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -83,6 +84,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String USED_SUBNET_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "Subnet.";
     /** As {@link #USED_SUBNET_ATTR_PREFIX}, one per security group. */
     private static final String USED_GROUP_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "SecurityGroup.";
+    /** As {@link #USED_SUBNET_ATTR_PREFIX}, one per Elastic IP, whose resource has its address as the physical id. */
+    private static final String USED_ADDRESS_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "PublicIp.";
     /**
      * The {@code Targets} the template declared at the last successful provision of a target group, a
      * JSON array of {@code {id, port, availabilityZone}}. An update deregisters only the targets this
@@ -99,6 +102,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> UPDATE_SNAPSHOTS = List.of(
             CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
@@ -269,6 +273,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR)) {
             String snapshot = attempted.getAttributes().get(attribute);
@@ -468,10 +473,22 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String arn = resource.getPhysicalId();
+        String region = AwsArnUtils.parse(arn).region();
         List<String> priorSubnets = prior.isEmpty() ? List.of() : List.of(prior.split(","));
-        elbV2Service.restoreSubnetSnapshot(AwsArnUtils.parse(arn).region(), arn, priorSubnets);
+        Map<String, SubnetAddresses> priorAddresses = new LinkedHashMap<>();
+        JsonNode mappings = CfnRollback.updateSnapshot(resource,
+                CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR);
+        if (mappings != null) {
+            mappings.forEach(mapping -> priorAddresses.put(mapping.path("SubnetId").asString(), new SubnetAddresses(
+                    mapping.path("AllocationId").asString(), mapping.path("PrivateIPv4Address").asString(),
+                    mapping.path("IPv6Address").asString())));
+        }
+        elbV2Service.restoreSubnetSnapshot(region, arn, priorSubnets, priorAddresses);
         recordUses(resource, USED_SUBNET_ATTR_PREFIX, priorSubnets);
+        recordUses(resource, USED_ADDRESS_ATTR_PREFIX, priorAddresses.isEmpty() ? List.of()
+                : elasticIps(elbV2Service.getLoadBalancer(region, arn)));
         resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR);
     }
 
     private void restorePriorSecurityGroups(StackResource resource) {
@@ -501,7 +518,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String scheme = ctx.resolveOptional(props, "Scheme");
         String type = ctx.resolveOptional(props, "Type");
         String ipAddressType = ctx.resolveOptional(props, "IpAddressType");
-        List<String> subnets = templateSubnets(props, ctx);
+        TemplateNetwork network = templateNetwork(props, ctx);
         List<String> securityGroups = ctx.resolveStringList(props, "SecurityGroups");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
@@ -513,7 +530,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         boolean created;
         try {
             lb = elbV2Service.createLoadBalancer(ctx.region(), name, scheme, type, ipAddressType,
-                    subnets, securityGroups, tags);
+                    network.subnets(), securityGroups, tags, network.addresses());
             created = !ctx.reusesPriorEntity(lb.getLoadBalancerArn());
         } catch (AwsException e) {
             if (!"DuplicateLoadBalancerName".equals(e.getErrorCode())) {
@@ -521,7 +538,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).get(0);
             if (ctx.reusesPriorEntity(lb.getLoadBalancerArn())) {
-                moveToTemplateNetwork(r, lb, ipAddressType, subnets, securityGroups, ctx);
+                moveToTemplateNetwork(r, lb, ipAddressType, network, securityGroups, ctx);
             }
             created = false;
         }
@@ -533,6 +550,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("LoadBalancerName", lb.getLoadBalancerName());
         r.getAttributes().put("LoadBalancerFullName", loadBalancerFullName(lb.getLoadBalancerArn()));
         recordUses(r, USED_SUBNET_ATTR_PREFIX, subnetIds(lb));
+        recordUses(r, USED_ADDRESS_ATTR_PREFIX, elasticIps(lb));
         recordSecurityGroups(r, securityGroupIds(lb));
         loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> restorePriorNetwork(r));
         loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> {
@@ -580,6 +598,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList();
     }
 
+    private static List<String> elasticIps(LoadBalancer lb) {
+        return lb.getAvailabilityZones().stream().map(AvailabilityZone::getIpAddress).filter(Objects::nonNull).toList();
+    }
+
     private static List<String> securityGroupIds(LoadBalancer lb) {
         return lb.getSecurityGroups() == null ? List.of() : List.copyOf(lb.getSecurityGroups());
     }
@@ -591,7 +613,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Records the subnets or the security groups the balancer is on as uses attributes. EC2 refuses to
+     * Records the subnets, Elastic IPs or security groups the balancer has as uses attributes. EC2 refuses to
      * delete one a load balancer still uses, and once the template no longer names the balancer, as when
      * an update removes it together with a subnet it is on, these are what orders it before them.
      */
@@ -602,35 +624,46 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** The template's subnets, and the addresses it gives a Network Load Balancer in them, by subnet. */
+    private record TemplateNetwork(List<String> subnets, Map<String, SubnetAddresses> addresses) {
+    }
+
     /**
-     * The template's subnets: {@code Subnets}, or else the {@code SubnetId} of each
-     * {@code SubnetMappings} entry, the form a Network Load Balancer uses to give a zone an Elastic IP.
-     * Both non-empty fails the resource with the error CreateLoadBalancer gives, through
+     * The subnets are {@code Subnets}, or else the {@code SubnetId} of each {@code SubnetMappings} entry. Both
+     * non-empty fails the resource with the error CreateLoadBalancer gives, through
      * {@link ElbV2Service#requestedSubnets}, as the resource allows one or the other; an empty side, such
      * as one an Fn::If drops, does not count. {@code SubnetId} is required in a mapping, so one without it
      * fails the resource before anything is created or moved, with the error the resource schema gives.
      * A blank one counts as a mapping and, with no {@code Subnets}, is passed on as given for ELBv2 to
      * refuse; dropping it would create or move the balancer without it.
      */
-    private static List<String> templateSubnets(JsonNode props, ProvisionContext ctx) {
+    private static TemplateNetwork templateNetwork(JsonNode props, ProvisionContext ctx) {
         List<String> subnets = ctx.resolveStringList(props, "Subnets");
+        Map<String, SubnetAddresses> addresses = new LinkedHashMap<>();
         if (props == null || !props.has("SubnetMappings")) {
-            return subnets;
+            return new TemplateNetwork(subnets, addresses);
         }
         List<String> mapped = new ArrayList<>();
         // A mapping, or its SubnetId, that an Fn::If drops with AWS::NoValue is left out, as on AWS.
         JsonNode mappings = ctx.engine().resolveNodeOmittingNoValue(props.get("SubnetMappings"));
         if (mappings != null && mappings.isArray()) {
             for (int i = 0; i < mappings.size(); i++) {
-                String subnetId = ctx.resolveOptional(mappings.get(i), "SubnetId");
+                JsonNode mapping = mappings.get(i);
+                String subnetId = ctx.resolveOptional(mapping, "SubnetId");
                 if (subnetId == null) {
-                    throw new AwsException("InvalidRequest",
-                            "Model validation failed (#/SubnetMappings/" + i + ": required key [SubnetId] not found)", 400);
+                    throw new AwsException("InvalidRequest", "Model validation failed (#/SubnetMappings/" + i
+                            + ": required key [SubnetId] not found)", 400);
                 }
                 mapped.add(subnetId);
+                SubnetAddresses given = new SubnetAddresses(ctx.resolveOptional(mapping, "AllocationId"),
+                        ctx.resolveOptional(mapping, "PrivateIPv4Address"),
+                        ctx.resolveOptional(mapping, "IPv6Address"));
+                if (!given.isEmpty()) {
+                    addresses.put(subnetId, given);
+                }
             }
         }
-        return ElbV2Service.requestedSubnets(subnets, mapped);
+        return new TemplateNetwork(ElbV2Service.requestedSubnets(subnets, mapped), addresses);
     }
 
     /**
@@ -640,16 +673,19 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * subnets and groups it leaves, which EC2 refuses to delete while a load balancer still uses them, so the
      * update cleanup can delete one the template dropped or replaced. The prior values are kept for a rollback,
      * from before each request, as one can fail after it moved the balancer. A template that names none leaves
-     * the balancer where it is.
+     * the balancer where it is, and one that no longer gives a subnet an address leaves it the one it has.
      */
-    private void moveToTemplateNetwork(StackResource r, LoadBalancer lb, String ipAddressType, List<String> subnets,
+    private void moveToTemplateNetwork(StackResource r, LoadBalancer lb, String ipAddressType, TemplateNetwork network,
                                        List<String> securityGroups, ProvisionContext ctx) {
+        List<String> subnets = network.subnets();
         String arn = lb.getLoadBalancerArn();
         List<String> onSubnets = subnetIds(lb);
         List<String> inGroups = securityGroupIds(lb);
         String hadType = lb.getIpAddressType();
         boolean retypes = ipAddressType != null && !ipAddressType.equals(hadType);
-        boolean moves = changes(onSubnets, subnets);
+        Map<String, SubnetAddresses> hasAddresses = ElbV2Service.subnetAddresses(lb);
+        boolean moves = changes(onSubnets, subnets)
+                || !hasAddresses.entrySet().containsAll(network.addresses().entrySet());
         boolean regroups = changes(inGroups, securityGroups);
         if (moves) {
             ctx.requireUpdateCall(r, SET_SUBNETS, networkRequest(arn, "Subnets", subnets));
@@ -668,7 +704,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 ctx.undoneBy(r, SET_SUBNETS, networkRequest(arn, "Subnets", onSubnets));
                 r.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
                         String.join(",", onSubnets));
-                elbV2Service.setSubnets(ctx.region(), arn, subnets);
+                if (!hasAddresses.isEmpty()) {
+                    r.getAttributes().put(CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
+                            subnetMappings(hasAddresses).toString());
+                }
+                elbV2Service.setSubnets(ctx.region(), arn, subnets, network.addresses());
             }
             if (regroups) {
                 ctx.undoneBy(r, SET_SECURITY_GROUPS, networkRequest(arn, "SecurityGroups", inGroups));
@@ -681,6 +721,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     private static boolean changes(List<String> current, List<String> declared) {
         return !declared.isEmpty() && !Set.copyOf(declared).equals(Set.copyOf(current));
+    }
+
+    private static ArrayNode subnetMappings(Map<String, SubnetAddresses> addresses) {
+        ArrayNode mappings = MAPPER.createArrayNode();
+        addresses.forEach((subnetId, given) -> mappings.addObject().put("SubnetId", subnetId)
+                .put("AllocationId", given.allocationId()).put("PrivateIPv4Address", given.privateIpv4Address())
+                .put("IPv6Address", given.ipv6Address()));
+        return mappings;
     }
 
     private static ObjectNode networkRequest(String loadBalancerArn, String member, List<String> ids) {

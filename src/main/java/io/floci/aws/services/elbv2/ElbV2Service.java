@@ -1469,14 +1469,28 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         setSubnets(region, arn, subnets, Map.of(), IpSettings.UNCHANGED, false);
     }
 
-    /** Restores CloudFormation's saved subnet snapshot, including legacy duplicate-zone assignments. */
-    public void restoreSubnetSnapshot(String region, String arn, List<String> subnets) {
-        setSubnets(region, arn, subnets, Map.of(), IpSettings.UNCHANGED, true);
+    /** With the {@code addresses} that {@code SubnetMappings} give the subnets, by subnet. */
+    public void setSubnets(String region, String arn, List<String> subnets, Map<String, SubnetAddresses> addresses) {
+        setSubnets(region, arn, subnets, addresses, IpSettings.UNCHANGED, false);
+    }
+
+    /**
+     * Restores CloudFormation's saved subnet snapshot, including legacy duplicate-zone assignments, with just the
+     * {@code addresses} the subnets had.
+     */
+    public void restoreSubnetSnapshot(String region, String arn, List<String> subnets,
+                                      Map<String, SubnetAddresses> addresses) {
+        setSubnets(region, arn, subnets, addresses, IpSettings.UNCHANGED, true);
+    }
+
+    /** The addresses that {@code SubnetMappings} gave the load balancer, by subnet. */
+    public static Map<String, SubnetAddresses> subnetAddresses(LoadBalancer balancer) {
+        return ElbV2MappedAddresses.of(balancer.getAvailabilityZones());
     }
 
     /**
      * A subnet that the load balancer keeps and that is named without addresses keeps those it has. AWS documents no
-     * way to take them, and a static address is not given up unasked.
+     * way to take them, and a static address is not given up unasked. A snapshot is restored as it is.
      */
     private void setSubnets(String region, String arn, List<String> subnets, Map<String, SubnetAddresses> addresses,
                             IpSettings settings, boolean restoreSnapshot) {
@@ -1541,10 +1555,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 before.stream().filter(kept -> Objects.equals(kept.getSubnetId(), zone.getSubnetId())).findFirst()
                         .ifPresent(kept -> zone.setNodeAddress(kept.getNodeAddress()));
             }
-            ElbV2MappedAddresses.requireSupported(lb, settings.ipAddressTypeOf(lb), addresses.values());
             Map<String, SubnetAddresses> wanted = new HashMap<>(addresses);
-            ElbV2MappedAddresses.of(before).forEach(wanted::putIfAbsent);
-            wanted.keySet().retainAll(after.stream().map(AvailabilityZone::getSubnetId).toList());
+            if (!restoreSnapshot) {
+                ElbV2MappedAddresses.requireSupported(lb, settings.ipAddressTypeOf(lb), addresses.values());
+                ElbV2MappedAddresses.of(before).forEach(wanted::putIfAbsent);
+                wanted.keySet().retainAll(after.stream().map(AvailabilityZone::getSubnetId).toList());
+            }
             giveAddresses(region, lb, after, wanted, () -> {
                 if (vpcId != null) {
                     lb.setVpcId(vpcId);

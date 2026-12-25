@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
@@ -342,7 +343,7 @@ class CloudFormationElbV2SubnetUpdateIntegrationTest {
     private void failTheFirstMoveBack() {
         doThrow(new AwsException("SubnetNotFound", "The subnet ID was not found", 400))
                 .doCallRealMethod()
-                .when(elbService).restoreSubnetSnapshot(anyString(), anyString(), anyList());
+                .when(elbService).restoreSubnetSnapshot(anyString(), anyString(), anyList(), anyMap());
     }
 
     /** Moves the load balancer onto SubnetA and an added SubnetC in an update a later resource fails. */
