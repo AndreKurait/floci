@@ -52,6 +52,15 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ScalingPolicy policy = CfnRollback.firstWrite(r, ctx, () -> put(r, props, ctx));
+        r.setPhysicalId(policy.getPolicyArn());
+        r.getAttributes().put("Arn", policy.getPolicyArn());
+        // Not a Fn::GetAtt attribute of the type. It is the record of which group owns this policy,
+        // which the next update needs to tell a rewrite from a move.
+        r.getAttributes().put("AutoScalingGroupName", ctx.resolveOptional(props, "AutoScalingGroupName"));
+    }
+
+    private ScalingPolicy put(StackResource r, JsonNode props, ProvisionContext ctx) {
         String asgName = ctx.resolveOptional(props, "AutoScalingGroupName");
         // Identity comes from the group recorded at create time, not from finding the name on the group
         // the template now asks for. A resource provisioned before this attribute existed has no prior
@@ -83,13 +92,8 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
                 nullableInt(ctx.resolveOptional(props, "EstimatedInstanceWarmup")),
                 targetTracking(props, ctx),
                 options(props, ctx));
-
-        r.setPhysicalId(policy.getPolicyArn());
-        r.getAttributes().put("Arn", policy.getPolicyArn());
         r.getAttributes().put("PolicyName", policyName);
-        // Not a Fn::GetAtt attribute of the type. It is the record of which group owns this policy,
-        // which the next update needs to tell a rewrite from a move.
-        r.getAttributes().put("AutoScalingGroupName", asgName);
+        return policy;
     }
 
     /**

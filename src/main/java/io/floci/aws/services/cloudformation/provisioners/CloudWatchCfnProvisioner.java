@@ -52,7 +52,20 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "AlarmName"),
                 r.getLogicalId(), ALARM_NAME_MAX_LENGTH, false);
+        PutAlarm put = CfnRollback.firstWrite(r, ctx, () -> put(name, r, props, ctx));
+        // An alarm that was deleted outside the stack is made again, with its tags.
+        if (put.made() || !ctx.leavesTags(r)) {
+            reconcileTags(props, ctx, put.arn());
+        }
+        // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
+        r.setPhysicalId(name);
+        r.getAttributes().put("Arn", put.arn());
+    }
 
+    /** @param made whether there was no alarm to update */
+    private record PutAlarm(String arn, boolean made) {}
+
+    private PutAlarm put(String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName(name);
         alarm.setAlarmDescription(ctx.resolveOptional(props, "AlarmDescription"));
@@ -132,19 +145,12 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         }
         List<MetricAlarm> held = holdsName
                 ? cloudWatchMetricsService.describeAlarms(List.of(name), null, ctx.region()) : List.of();
-        if (held.isEmpty() || !ctx.changesTagsAlone(r)) {
-            cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
-                    ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
-        } else {
-            alarm = held.getFirst();
+        if (!held.isEmpty() && ctx.changesTagsAlone(r)) {
+            return new PutAlarm(held.getFirst().getAlarmArn(), false);
         }
-        // An alarm that was deleted outside the stack is made again, with its tags.
-        if (held.isEmpty() || !ctx.leavesTags(r)) {
-            reconcileTags(props, ctx, alarm.getAlarmArn());
-        }
-        // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
-        r.setPhysicalId(name);
-        r.getAttributes().put("Arn", alarm.getAlarmArn());
+        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
+                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
+        return new PutAlarm(alarm.getAlarmArn(), held.isEmpty());
     }
 
     /**

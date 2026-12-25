@@ -23,6 +23,7 @@ import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Rollback bookkeeping shared by every {@link CfnResourceProvisioner} and read by
@@ -860,6 +861,21 @@ public final class CfnRollback {
         } catch (RuntimeException e) {
             if (Objects.equals(physicalId, r.getPhysicalId())) {
                 records.forEach(r.getAttributes()::putIfAbsent);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Runs {@code first}, which ends with the first request of a provision that changes anything. Where it fails, what
+     * an update started from is as it was, and the rollback of the stack leaves it alone.
+     */
+    static <T> T firstWrite(StackResource r, ProvisionContext ctx, Supplier<T> first) {
+        try {
+            return first.get();
+        } catch (RuntimeException e) {
+            if (ctx.isUpdate()) {
+                r.getAttributes().put(UPDATE_ROLLBACK_RESTORED_ATTR, "true");
             }
             throw e;
         }
