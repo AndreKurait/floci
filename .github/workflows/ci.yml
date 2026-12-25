@@ -155,6 +155,7 @@ jobs:
           python3 -m unittest discover -s .github/ci -p test_prefetch_images.py
           node --test .github/release-tooling/contributors.test.mjs
           .github/ci/partition.sh all-classes.txt "$SHARD_TOTAL" "${{ matrix.shard }}" > shard.txt
+          echo "partition inputs ($(python3 -V 2>&1)): $(sha256sum all-classes.txt .github/ci/partition.sh .github/ci/test-durations.json | awk '{printf "%s ", $1}')"
           # An empty includesFile makes surefire fall back to its default includes
           # and run the ENTIRE suite into this shard's timeout.
           test -s shard.txt
