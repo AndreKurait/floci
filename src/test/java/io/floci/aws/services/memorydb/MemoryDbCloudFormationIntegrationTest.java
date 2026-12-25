@@ -80,6 +80,21 @@ class MemoryDbCloudFormationIntegrationTest {
         assertThrows(AwsException.class, () -> parameterGroups.describe(name, null, null, REGION));
     }
 
+    /**
+     * An ACL that holds the default user from before its refusal: the update drops it, as the template does, and the
+     * failing resource rolls the stack back, which puts it back. The restore keeps it; the default user signs in
+     * nowhere but open-access, so the stack's update and rollback grant nothing.
+     */
+    @Test
+    void aStackOverAnAclThatHoldsTheDefaultUserRollsBackToIt() {
+        stack.create(cluster("one", ""));
+        memoryDb.restoreAclMembers(stack.name(), List.of("default", stack.name()), REGION);
+
+        stack.update(cluster("two", CfnStackWaits.failingResourceAfter("Cluster")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(List.of("default", stack.name()), acl().getUserNames());
+    }
+
     @Test
     void settingsThatATemplateDropsStay() {
         stack.create("""

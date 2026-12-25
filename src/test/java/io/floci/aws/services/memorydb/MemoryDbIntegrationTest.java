@@ -162,11 +162,11 @@ class MemoryDbIntegrationTest {
 
         memorydb("CreateACL", "{"
                 + "\"ACLName\":\"" + AUTH_ACL + "\","
-                + "\"UserNames\":[\"default\",\"" + AUTH_USER + "\",\"" + READER_USER + "\"]}")
+                + "\"UserNames\":[\"" + AUTH_USER + "\",\"" + READER_USER + "\"]}")
             .then()
                 .statusCode(200)
                 .body("ACL.Name", equalTo(AUTH_ACL))
-                .body("ACL.UserNames", hasItems("default", AUTH_USER, READER_USER));
+                .body("ACL.UserNames", hasItems(AUTH_USER, READER_USER));
     }
 
     @Test

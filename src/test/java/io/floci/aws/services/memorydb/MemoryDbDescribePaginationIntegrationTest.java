@@ -43,7 +43,7 @@ class MemoryDbDescribePaginationIntegrationTest {
                     + "\"AuthenticationMode\":{\"Type\":\"password\",\"Passwords\":[\"pg-password-1234\"]}}").then().statusCode(200);
         }
         for (String acl : ACLS) {
-            memorydb("CreateACL", "{\"ACLName\":\"" + acl + "\",\"UserNames\":[\"default\"]}")
+            memorydb("CreateACL", "{\"ACLName\":\"" + acl + "\",\"UserNames\":[]}")
                     .then().statusCode(200);
         }
     }

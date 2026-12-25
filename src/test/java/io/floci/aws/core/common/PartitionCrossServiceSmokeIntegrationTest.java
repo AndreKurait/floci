@@ -929,7 +929,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
         String region = offered(partitionCase, "memorydb");
         String name = unique("smoke-acl", partitionCase);
         String arn = json11(region, "memorydb", "AmazonMemoryDB.CreateACL",
-                "{\"ACLName\":\"" + name + "\",\"UserNames\":[\"default\"]}")
+                "{\"ACLName\":\"" + name + "\",\"UserNames\":[]}")
         .when().post("/").then().statusCode(200)
             .extract().jsonPath().getString("ACL.ARN");
         cleanup.register(() -> json11(region, "memorydb", "AmazonMemoryDB.DeleteACL",

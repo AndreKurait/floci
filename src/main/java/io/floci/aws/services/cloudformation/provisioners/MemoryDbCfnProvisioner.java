@@ -173,7 +173,12 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
 
     private void setMembers(String acl, List<String> users, String region) {
         List<String> now = findAcl(acl, region).getUserNames();
-        memoryDb.updateAcl(acl, added(users, now), added(now, users), region);
+        List<String> add = added(users, now);
+        List<String> remove = added(now, users);
+        // An update that leaves the members as they are names nothing to add or remove, which UpdateACL refuses.
+        if (!add.isEmpty() || !remove.isEmpty()) {
+            memoryDb.updateAcl(acl, add, remove, region);
+        }
     }
 
     private static List<String> added(List<String> users, List<String> before) {
@@ -319,7 +324,8 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
                 memoryDb.updateUser(physicalId, AuthMode.fromWire(text(held, "mode")),
                         new ArrayList<>(passwords.values()), text(held, "access"), region);
             }
-            case ACL -> setMembers(physicalId, texts(held, "users"), region);
+            case ACL -> memoryDb.restoreAclMembers(physicalId, texts(held, "users") == null
+                    ? List.of() : texts(held, "users"), region);
             case SUBNETS -> {
                 String description = text(held, "description");
                 memoryDb.updateSubnetGroup(physicalId, description == null ? "" : description,

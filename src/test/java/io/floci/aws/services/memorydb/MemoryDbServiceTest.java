@@ -229,7 +229,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("tag-acl");
-        aclSpec.setUserNames(List.of("default", "tag-user"));
+        aclSpec.setUserNames(List.of("tag-user"));
         aclSpec.setTags(new LinkedHashMap<>(Map.of("team", "red")));
         String aclArn = service.createAcl(aclSpec, "us-east-1").getArn();
 
@@ -308,7 +308,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("app-acl");
-        aclSpec.setUserNames(List.of("default", "app-user"));
+        aclSpec.setUserNames(List.of("app-user"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -329,10 +329,7 @@ class MemoryDbServiceTest {
         userSpec.setPasswords(List.of("s3cret"));
         userSpec.setAccessString("on ~app:* -@all +get");
         service.createUser(userSpec, "us-east-1");
-        Acl aclSpec = new Acl();
-        aclSpec.setName("reader-acl");
-        aclSpec.setUserNames(List.of("default", "reader"));
-        service.createAcl(aclSpec, "us-east-1");
+        legacyAcl("reader-acl", "default", "reader");
         Cluster spec = new Cluster();
         spec.setName("reads");
         spec.setAclName("reader-acl");
@@ -373,7 +370,7 @@ class MemoryDbServiceTest {
         service.createUser(passwordSpec, "us-east-1");
         Acl aclSpec = new Acl();
         aclSpec.setName("mixed-acl");
-        aclSpec.setUserNames(List.of("default", "iam-user", "reader"));
+        aclSpec.setUserNames(List.of("iam-user", "reader"));
         service.createAcl(aclSpec, "us-east-1");
         Cluster spec = new Cluster();
         spec.setName("mixed");
@@ -396,10 +393,7 @@ class MemoryDbServiceTest {
         userSpec.setPasswords(List.of("s3cret"));
         userSpec.setAccessString("on ~app:* -@all +get");
         service.createUser(userSpec, "us-east-1");
-        Acl aclSpec = new Acl();
-        aclSpec.setName("reader-acl");
-        aclSpec.setUserNames(List.of("default", "reader"));
-        service.createAcl(aclSpec, "us-east-1");
+        legacyAcl("reader-acl", "default", "reader");
         Cluster restricted = new Cluster();
         restricted.setName("restricted");
         restricted.setAclName("reader-acl");
@@ -443,7 +437,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("iam-acl");
-        aclSpec.setUserNames(List.of("default", "iam-user"));
+        aclSpec.setUserNames(List.of("iam-user"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -478,7 +472,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("iam-acl");
-        aclSpec.setUserNames(List.of("default", "iam-user"));
+        aclSpec.setUserNames(List.of("iam-user"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -548,6 +542,34 @@ class MemoryDbServiceTest {
         assertEquals("InvalidParameterValueException", ex.jsonType());
     }
 
+    /** AWS refuses the default user in any ACL but open-access, and the other ACL refusals with their own messages. */
+    @Test
+    void theDefaultUserIsRefusedInAnAclOtherThanOpenAccessWithAwsMessages() {
+        createUser("solo", "on ~* +@all");
+        createAcl("plain", "solo");
+
+        assertRefusal("InvalidParameterValueException", "default user can't be added to another ACL.",
+                () -> createAcl("with-default", "default", "solo"));
+        assertRefusal("InvalidParameterValueException", "default user can't be added to another ACL.",
+                () -> service.updateAcl("plain", List.of("default"), List.of(), "us-east-1"));
+        assertEquals(List.of("solo"), service.describeAcls("plain", "us-east-1").iterator().next().getUserNames());
+
+        assertRefusal("InvalidParameterValueException", "open-access ACL can't be modified.",
+                () -> service.updateAcl("open-access", List.of("solo"), List.of(), "us-east-1"));
+        assertRefusal("InvalidParameterCombinationException", "solo is already a member of plain.",
+                () -> service.updateAcl("plain", List.of("solo"), List.of(), "us-east-1"));
+        assertRefusal("InvalidParameterValueException", "User other is not a member of ACL plain.",
+                () -> service.updateAcl("plain", List.of(), List.of("other"), "us-east-1"));
+        assertRefusal("InvalidParameterCombinationException",
+                "Please specify the list of user names to be added or removed.",
+                () -> service.updateAcl("plain", List.of(), List.of(), "us-east-1"));
+        assertRefusal("UserNotFoundFault", "User missing not found.",
+                () -> service.updateAcl("plain", List.of("missing"), List.of(), "us-east-1"));
+        assertRefusal("ACLAlreadyExistsFault", "ACL plain already exists. Please retry with another name.",
+                () -> createAcl("plain", "solo"));
+        assertRefusal("UserNotFoundFault", "User missing not found.", () -> createAcl("unknown-acl", "missing"));
+    }
+
     /** MemoryDB's guide: open-access is the only ACL that has the default user, and an ACL may have no users. */
     @Test
     void anAclNeedsNeitherTheDefaultUserNorAnyOther() {
@@ -570,7 +592,7 @@ class MemoryDbServiceTest {
     /** MemoryDB's guide on open-access: "This is the only ACL the default user can be a member of." */
     @Test
     void aClusterWhoseAclHasTheDefaultUserAloneRequiresSigningIn() {
-        createAcl("only-default", "default");
+        legacyAcl("only-default", "default");
         createCluster("closed", "only-default");
 
         assertTrue(startedWithAuth());
@@ -579,7 +601,7 @@ class MemoryDbServiceTest {
     @Test
     void takingTheLastUserWithACredentialOffAnAclStillRequiresSigningIn() {
         createUser("app", "on ~* +@all");
-        createAcl("team", "default", "app");
+        legacyAcl("team", "default", "app");
         createCluster("c", "team");
 
         service.updateAcl("team", List.of(), List.of("app"), "us-east-1");
@@ -666,7 +688,7 @@ class MemoryDbServiceTest {
     @Test
     void aClusterWhoseAclADeletedUserLeavesWithTheDefaultUserStillRequiresSigningIn() {
         createUser("app", "on ~* +@all");
-        createAcl("team", "default", "app");
+        legacyAcl("team", "default", "app");
         createCluster("c", "team");
 
         service.deleteUser("app", "us-east-1");
@@ -687,7 +709,7 @@ class MemoryDbServiceTest {
                 service.updateAcl("gone", List.of("app"), List.of(), "us-east-1")));
         assertEquals("UserNotFoundFault", jsonType(() ->
                 service.updateAcl("team", List.of("gone"), List.of(), "us-east-1")));
-        assertEquals("DuplicateUserNameFault", jsonType(() ->
+        assertEquals("InvalidParameterCombinationException", jsonType(() ->
                 service.updateAcl("team", List.of("app"), List.of(), "us-east-1")));
     }
 
@@ -741,6 +763,21 @@ class MemoryDbServiceTest {
         return service.createAcl(acl, "us-east-1");
     }
 
+    /**
+     * An ACL as it was stored before the default user was refused outside open-access: its members are set by the
+     * restore a stack's rollback makes, which may name the default user.
+     */
+    private Acl legacyAcl(String name, String... users) {
+        createAcl(name);
+        return service.restoreAclMembers(name, List.of(users), "us-east-1");
+    }
+
+    private void assertRefusal(String code, String message, Executable call) {
+        AwsException ex = assertThrows(AwsException.class, call);
+        assertEquals(code, ex.jsonType());
+        assertEquals(message, ex.getMessage());
+    }
+
     private void createCluster(String name, String acl) {
         Cluster cluster = new Cluster();
         cluster.setName(name);
@@ -777,9 +814,10 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("dup-acl");
-        aclSpec.setUserNames(List.of("default", "dup", "dup"));
+        aclSpec.setUserNames(List.of("dup", "dup"));
         AwsException ex = assertThrows(AwsException.class, () -> service.createAcl(aclSpec, "us-east-1"));
-        assertEquals("DuplicateUserNameFault", ex.jsonType());
+        assertEquals("InvalidParameterValueException", ex.jsonType());
+        assertEquals("Duplicate user name specified.", ex.getMessage());
     }
 
     @Test
@@ -807,7 +845,7 @@ class MemoryDbServiceTest {
 
         Acl aclSpec = new Acl();
         aclSpec.setName("in-use");
-        aclSpec.setUserNames(List.of("default", "u1"));
+        aclSpec.setUserNames(List.of("u1"));
         service.createAcl(aclSpec, "us-east-1");
 
         Cluster spec = new Cluster();
@@ -1063,7 +1101,7 @@ class MemoryDbServiceTest {
     private Acl acl(String name, String userName) {
         Acl acl = new Acl();
         acl.setName(name);
-        acl.setUserNames(List.of("default", userName));
+        acl.setUserNames(List.of(userName));
         return acl;
     }
 

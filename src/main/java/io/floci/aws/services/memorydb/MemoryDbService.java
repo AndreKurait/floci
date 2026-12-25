@@ -856,8 +856,9 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         if (DEFAULT_ACL.equals(name) || acls.get(resourceKey).isPresent()
                 || legacyGet(acls, name, region).isPresent()) {
             throw new AwsException("ACLAlreadyExistsFault",
-                    "ACL with specified name already exists.", 400);
+                    "ACL " + name + " already exists. Please retry with another name.", 400);
         }
+        requireNoDefaultUser(spec.getUserNames());
         requireDistinctUsers(spec.getUserNames(), region);
 
         Acl acl = new Acl();
@@ -876,30 +877,58 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         return acl;
     }
 
+    /** AWS lets the built-in default user belong to the open-access ACL alone; naming it in another ACL is refused. */
+    private static void requireNoDefaultUser(List<String> userNames) {
+        if (userNames.contains(DEFAULT_USER)) {
+            throw new AwsException("InvalidParameterValueException", "default user can't be added to another ACL.", 400);
+        }
+    }
+
     private void requireDistinctUsers(List<String> userNames, String region) {
         Set<String> seen = new HashSet<>();
         for (String userName : userNames) {
             if (!seen.add(userName)) {
-                throw new AwsException("DuplicateUserNameFault",
-                        "Duplicate user name " + userName + " in ACL.", 400);
+                throw new AwsException("InvalidParameterValueException", "Duplicate user name specified.", 400);
             }
-            if (!userExists(userName, region)) {
-                throw new AwsException("UserNotFoundFault", "User " + userName + " not found.", 400);
-            }
+            requireUserExists(userName, region);
+        }
+    }
+
+    private void requireUserExists(String userName, String region) {
+        if (!userExists(userName, region)) {
+            throw new AwsException("UserNotFoundFault", "User " + userName + " not found.", 400);
         }
     }
 
     /** Adds users to the ACL and takes others off it, whose open connections to its clusters end, as on AWS. */
     public Acl updateAcl(String name, List<String> add, List<String> remove, String region) {
         if (DEFAULT_ACL.equals(name)) {
-            throw new AwsException("InvalidParameterValueException", "The open-access ACL cannot be modified.", 400);
+            throw new AwsException("InvalidParameterValueException", "open-access ACL can't be modified.", 400);
+        }
+        if (add.isEmpty() && remove.isEmpty()) {
+            throw new AwsException("InvalidParameterCombinationException",
+                    "Please specify the list of user names to be added or removed.", 400);
         }
         return gate.call(regionResolver.getAccountId(), () -> {
             Acl updated;
             synchronized (this) {
                 Acl acl = resourceGet(acls, name, region).orElseThrow(() ->
                         new AwsException("ACLNotFoundFault", "ACL not found.", 400));
+                requireNoDefaultUser(add);
                 List<String> members = new ArrayList<>(acl.getUserNames());
+                for (String user : add) {
+                    if (members.contains(user)) {
+                        throw new AwsException("InvalidParameterCombinationException",
+                                user + " is already a member of " + name + ".", 400);
+                    }
+                    requireUserExists(user, region);
+                }
+                for (String user : remove) {
+                    if (!members.contains(user)) {
+                        throw new AwsException("InvalidParameterValueException",
+                                "User " + user + " is not a member of ACL " + name + ".", 400);
+                    }
+                }
                 members.removeAll(remove);
                 members.addAll(add);
                 requireDistinctUsers(members, region);
@@ -924,6 +953,29 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         updated.setTags(acl.getTags());
         acls.put(key(region, acl.getName()), updated);
         return updated;
+    }
+
+    /**
+     * Puts an ACL back to the members a stack held before an update. They may name the {@code default} user, which an
+     * ACL created before {@link #requireNoDefaultUser} still holds; the restore keeps it, and that user still signs in
+     * only to open-access, so the restore grants nothing.
+     */
+    public Acl restoreAclMembers(String name, List<String> members, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> {
+            Acl updated;
+            synchronized (this) {
+                Acl acl = resourceGet(acls, name, region).orElseThrow(() ->
+                        new AwsException("ACLNotFoundFault", "ACL not found.", 400));
+                for (String user : members) {
+                    if (!DEFAULT_USER.equals(user)) {
+                        requireUserExists(user, region);
+                    }
+                }
+                updated = putMembers(acl, new ArrayList<>(members), region);
+            }
+            clustersFollowAcl(name, region);
+            return updated;
+        });
     }
 
     /** {@link #followAcl} for each cluster that has the ACL. */

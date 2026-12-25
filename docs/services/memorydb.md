@@ -49,6 +49,8 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
   no ACL.
 - An ACL may have no users. A cluster with such an ACL lets nobody in.
 - The `default` user and the `open-access` ACL cannot be changed.
+- `CreateACL`, or `UpdateACL` with `UserNamesToAdd`, refuses the `default` user in any ACL but `open-access`, with `InvalidParameterValueException` and AWS's message `default user can't be added to another ACL.`. An ACL stored with `default` before this keeps it and its other members, and a stack's rollback restores it; the user signs in nowhere but `open-access`, so nothing is granted or lost.
+- `UpdateACL` refuses a member already in the ACL, a user that is not in it, and a request that names no user, with AWS's codes and messages; `CreateACL` refuses duplicate users with `Duplicate user name specified.`.
 
 ## Supported Management Actions
 

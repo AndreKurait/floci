@@ -6159,7 +6159,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aMemoryDbAclIsCheckedOnTheArnItsNameGives() {
         String acl = "res-acl-" + suffix();
         adminJson("memorydb", "AmazonMemoryDB.CreateACL")
-                .body("{\"ACLName\":\"" + acl + "\",\"UserNames\":[\"default\"]}").post("/").then().statusCode(200);
+                .body("{\"ACLName\":\"" + acl + "\",\"UserNames\":[]}").post("/").then().statusCode(200);
         cleanup.register(() -> adminJson("memorydb", "AmazonMemoryDB.DeleteACL")
                 .body("{\"ACLName\":\"" + acl + "\"}").post("/"));
         User user = user("res-memorydb");

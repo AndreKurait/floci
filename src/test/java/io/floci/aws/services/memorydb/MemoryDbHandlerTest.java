@@ -140,7 +140,7 @@ class MemoryDbHandlerTest {
                 "{\"UserName\":\"tag-user\",\"AccessString\":\"on ~* +@all\","
                         + "\"AuthenticationMode\":{\"Type\":\"iam\"}," + tags + "}"), "us-east-1");
         handler.handle("CreateACL", objectMapper.readTree(
-                "{\"ACLName\":\"tag-acl\",\"UserNames\":[\"default\"]," + tags + "}"), "us-east-1");
+                "{\"ACLName\":\"tag-acl\",\"UserNames\":[\"app-user\"]," + tags + "}"), "us-east-1");
 
         ArgumentCaptor<User> user = ArgumentCaptor.forClass(User.class);
         verify(service).createUser(user.capture(), eq("us-east-1"));
