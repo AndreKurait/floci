@@ -67,6 +67,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -171,6 +173,8 @@ public class EmbeddedDnsServer {
     private volatile String defaultRegion;
     /** Whether the listeners handed to containers forward names Floci does not own (floci.dns.forward-enabled). */
     private volatile boolean containerListenersForward = true;
+    /** What was answered lately; null where a deleted name is gone at once (floci.dns.resolver-cache). */
+    private volatile ResolverCache resolverCache;
     private volatile WorkerExecutor forwardPool;
     /**
      * Guards the making of {@link #forwardPool}, not this object's monitor: {@link #resolverOnLocalAddress} holds that
@@ -310,6 +314,9 @@ public class EmbeddedDnsServer {
         authoritativeSuffixes = config.dns().authoritativeSuffixes().orElse(List.of()).stream()
                 .map(EmbeddedDnsServer::authoritativeSuffix).distinct().toList();
         containerListenersForward = config.dns().forwardEnabled().orElse(true);
+        if (config.dns().resolverCache()) {
+            useResolverCache(System::nanoTime);
+        }
         boolean explicit = config.dns().listenAddress().isPresent();
         // An address the operator named serves whom they chose; Floci's own listeners serve Docker networks.
         guardsListeners = !explicit;
@@ -353,6 +360,10 @@ public class EmbeddedDnsServer {
             }
             LOG.warnv("Failed to initialize embedded DNS server: {0}", e.getMessage());
         }
+    }
+
+    void useResolverCache(LongSupplier nanoTime) {
+        resolverCache = new ResolverCache(nanoTime);
     }
 
     int listenerPort() {
@@ -762,13 +773,18 @@ public class EmbeddedDnsServer {
             int questionEnd = buf.position();
             boolean standardQuery = qdCount == 1 && qclass == 1 && (flags & 0x7840) == 0;
 
-            return vertx.<QueryPlan>executeBlocking(() -> planQuery(qname, senderHost, myIp, qtype, standardQuery), false)
-                    .compose(plan -> {
+            return vertx.<PlanForClient>executeBlocking(() -> {
+                        ClientVpcs.Origin origin = originForClient(senderHost);
+                        return new PlanForClient(planQuery(qname, senderHost, myIp, qtype, standardQuery, origin),
+                                origin.vpc() != null);
+                    }, false)
+                    .compose(planned -> {
+                        QueryPlan plan = planned.plan();
                         if (plan.answer().isEmpty()) {
                             if (plan.ruleTargets().isEmpty()) {
                                 if (!forwardsUnknownNames) {
-                                    return Future.succeededFuture(buildPublicResponse(data, txId,
-                                            questionOffset, questionEnd, DnsAnswer.refused(), tcp));
+                                    return Future.succeededFuture(planned.flagged(buildPublicResponse(data, txId,
+                                            questionOffset, questionEnd, DnsAnswer.refused(), tcp)));
                                 }
                                 Future<byte[]> forwarded = forwardAsync(vertx, data, tcp);
                                 return plan.routedUpstream() ? forwarded.map(publicApiDnsResponse::rewrite) : forwarded;
@@ -789,7 +805,7 @@ public class EmbeddedDnsServer {
                                 ? buildServerFailureResponse(data, txId, questionOffset, questionEnd)
                                 : buildEmptyResponse(data, txId, questionOffset, questionEnd,
                                         records.nameExists() ? 0 : 3);
-                        return Future.succeededFuture(response);
+                        return Future.succeededFuture(planned.flagged(response));
                     });
         } catch (Exception e) {
             LOG.debugv("DNS packet error: {0}", e.getMessage());
@@ -1160,6 +1176,22 @@ public class EmbeddedDnsServer {
         }
     }
 
+    /** A plan, and whether the client is in a VPC, whose resolver it asks. */
+    private record PlanForClient(QueryPlan plan, boolean inVpc) {
+
+        /**
+         * The response with the flags of a VPC's resolver, which looks names up for its clients and is the authority
+         * for none of them: recursion available, and never authoritative.
+         */
+        byte[] flagged(byte[] response) {
+            if (inVpc) {
+                response[2] &= (byte) ~0x04;
+                response[3] |= (byte) 0x80;
+            }
+            return response;
+        }
+    }
+
     /**
      * Deployment-owned native dependencies answer only the exact currently admitted endpoint.
      * These explicit pins are authoritative over stored records and resolver forwarding rules.
@@ -1191,13 +1223,20 @@ public class EmbeddedDnsServer {
      *
      * <p>The reverse lookup of a private or local address goes to no upstream resolver ({@link ReverseLookups}), also in
      * a packet of an odd shape, which is refused. A rule or a zone for its range, or for a part of it, still comes first.
+     *
+     * <p>A name that no source holds any more is still answered for as long as the resolver of a VPC would have it
+     * ({@link ResolverCache}), where that is on. What a rule forwards or the firewall blocks is not.
      */
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type) {
         return planQuery(name, clientAddress, myIp, type, true);
     }
 
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type, boolean standardQuery) {
-        ClientVpcs.Origin clientOrigin = originForClient(clientAddress);
+        return planQuery(name, clientAddress, myIp, type, standardQuery, originForClient(clientAddress));
+    }
+
+    private QueryPlan planQuery(String name, String clientAddress, String myIp, int type, boolean standardQuery,
+                                ClientVpcs.Origin clientOrigin) {
         if (clientOrigin.conflicting()) {
             return QueryPlan.answering(DnsAnswer.refused());
         }
@@ -1215,6 +1254,9 @@ public class EmbeddedDnsServer {
             return QueryPlan.answering(control.orElseThrow());
         }
         DnsClientVpcSource.ClientVpc origin = clientOrigin.vpc();
+        ResolverCache cache = standardQuery ? resolverCache : null;
+        UnaryOperator<Optional<DnsAnswer>> orStillCached = current -> cache == null ? current
+                : cache.through(origin, name, type, current);
         boolean awsEndpointName = isAwsEndpointName(name);
         Optional<DnsAnswer> blocked = awsEndpointName || !matchesSuffix(name) ? blocked(name, type, origin)
                 : Optional.empty();
@@ -1238,7 +1280,7 @@ public class EmbeddedDnsServer {
             // Resolver forwarding rules still do not steer an emulator-owned name, as before.
             Optional<DnsAnswer> vpcScoped = origin == null || !awsEndpointName ? Optional.empty()
                     : firstAnswer(name, source -> source.resolvePrivate(name, type, origin, clientAddress));
-            return QueryPlan.answering(vpcScoped.orElseGet(emulatorName::orElseThrow));
+            return QueryPlan.answering(orStillCached.apply(vpcScoped).orElseGet(emulatorName::orElseThrow));
         }
         // A rule steers the name whatever the query asks about it, so this is deliberately not
         // gated on the record type: the raw query is relayed to the rule's resolvers as it stands.
@@ -1250,8 +1292,8 @@ public class EmbeddedDnsServer {
         if (emulatorAddress && stored.filter(answer -> yieldsToEmulator(name, answer)).isPresent()) {
             return QueryPlan.answering(emulatorName.orElseThrow());
         }
-        Optional<DnsAnswer> resource = stored.or(() -> resolveFromRecordSources(name, type, false,
-                myIp, origin, false, clientAddress));
+        Optional<DnsAnswer> resource = orStillCached.apply(stored.or(() -> resolveFromRecordSources(name, type, false,
+                myIp, origin, false, clientAddress)));
         if (authoritative) {
             // An EC2 public DNS name is backed by the address it carries, so it still answers inside a scope.
             return QueryPlan.answeringReservedAuthority(authoritativeAnswer(resource.or(() -> ec2PublicAnswer(name, type))));

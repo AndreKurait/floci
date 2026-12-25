@@ -363,6 +363,8 @@ class EventBridgeSchedulerIntegrationTest {
                     public boolean bridgeListenerEnabled() { return true; }
                     @Override
                     public Optional<Boolean> forwardEnabled() { return Optional.empty(); }
+                    @Override
+                    public boolean resolverCache() { return false; }
                 };
             }
             @Override

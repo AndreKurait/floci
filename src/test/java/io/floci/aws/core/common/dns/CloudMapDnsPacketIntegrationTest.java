@@ -179,7 +179,8 @@ class CloudMapDnsPacketIntegrationTest {
         ByteBuffer packet = ByteBuffer.wrap(response);
 
         assertEquals(0, packet.getShort(2) & 0x000F);
-        assertTrue((packet.getShort(2) & 0x0400) != 0);
+        // The resolver of a VPC offers recursion and is not authoritative.
+        assertEquals(0x0080, packet.getShort(2) & 0x0480);
         assertEquals(0, packet.getShort(6));
     }
 

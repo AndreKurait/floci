@@ -156,7 +156,8 @@ class ElbV2NativeAliasDnsIntegrationTest {
                     expectedAddress = EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
                 }
                 assertArrayEquals(InetAddress.getByName(expectedAddress).getAddress(), address(response));
-                assertTrue((ByteBuffer.wrap(response).getShort(2) & 0x0400) != 0);
+                // Authoritative to a client in no VPC. The resolver of a VPC only offers recursion.
+                assertEquals(knownVpc ? 0x0080 : 0x0400, ByteBuffer.wrap(response).getShort(2) & 0x0480);
                 assertEquals(0, rcode(query(listener, name, 28)));
                 assertEquals(0, ByteBuffer.wrap(query(listener, name, 28)).getShort(6));
 

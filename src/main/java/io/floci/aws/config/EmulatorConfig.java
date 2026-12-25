@@ -289,6 +289,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<Boolean> forwardEnabled();
 
         /**
+         * Whether a name that has been deleted goes on getting its last answer until the TTL of that answer has passed,
+         * as from the cache of a VPC's Amazon-provided resolver. A new or changed record answers at once either way.
+         * Env: {@code FLOCI_DNS_RESOLVER_CACHE}
+         */
+        @WithDefault("false")
+        boolean resolverCache();
+
+        /**
          * When {@code true}, the embedded DNS server also answers A queries for every AWS
          * partition's DNS and dual-stack suffix (amazonaws.com, api.aws, amazonaws.com.cn,
          * api.amazonwebservices.com.cn, amazonaws.eu, api.amazonwebservices.eu, c2s.ic.gov,
