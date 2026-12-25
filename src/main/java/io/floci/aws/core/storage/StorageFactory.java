@@ -189,7 +189,7 @@ public class StorageFactory {
             RegionalStorageDataset.Plan plan = RegionalStorageDataset.plan(prior, format, region,
                     config.defaultAccountId(), requested);
             if (prior != null) {
-                // Validate before core's normal load path, which can quarantine a corrupt JSON file.
+                // The store's own load does not refuse a key without an account or a Region.
                 readGeneration(directory, prior, type);
             }
             Path snapshot = RegionalStorageDataset.snapshot(directory, plan.next());
@@ -387,7 +387,7 @@ public class StorageFactory {
     }
 
     private static <V> Map<String, V> readWal(Path snapshot, Path journal, TypeReference<Map<String, V>> type) {
-        readJson(snapshot, type); // Validate first: the read below would quarantine a corrupt source snapshot.
+        readJson(snapshot, type); // An unreadable snapshot fails as one without a journal does.
         return WalStorage.readContents(snapshot, journal, type);
     }
 
@@ -397,7 +397,13 @@ public class StorageFactory {
      */
     public <V> StorageBackend<String, V> createGlobal(String serviceName, String fileName,
                                                       TypeReference<Map<String, V>> typeReference) {
-        return base().createGlobal(serviceName, fileName, typeReference);
+        io.floci.core.storage.StorageFactory factory = base();
+        String mode = factory.mode(serviceName);
+        Path file = StorageSettings.WAL.equals(mode) ? factory.snapshotFile(fileName) : factory.file(fileName);
+        if (!StorageSettings.MEMORY.equals(mode) && Files.exists(file)) {
+            StoreFile.read(file, typeReference); // The core store would move an unreadable file away and start empty.
+        }
+        return factory.createGlobal(serviceName, fileName, typeReference);
     }
 
     /**
@@ -608,7 +614,7 @@ public class StorageFactory {
             io.floci.core.storage.StorageFactory factory = base();
             if (create || Stream.of(factory.file(PURGED_ACCOUNTS_FILE), factory.snapshotFile(PURGED_ACCOUNTS_FILE),
                     factory.walFile(PURGED_ACCOUNTS_FILE)).anyMatch(Files::exists)) {
-                purgedAccounts = factory.createGlobal(PURGED_ACCOUNTS_SERVICE, PURGED_ACCOUNTS_FILE,
+                purgedAccounts = createGlobal(PURGED_ACCOUNTS_SERVICE, PURGED_ACCOUNTS_FILE,
                         PURGED_ACCOUNTS_TYPE);
             }
             purgedAccountsLookedFor = true;

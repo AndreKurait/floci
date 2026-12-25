@@ -4,6 +4,7 @@ import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,23 +58,18 @@ class HybridStorageTest {
     }
 
     @Test
-    void loadQuarantinesUnreadableFile() throws Exception {
+    void aFileThatCannotBeReadFailsLoadAndStaysAfterAShutdown() throws Exception {
         Path filePath = tempDir.resolve("corrupt-hybrid-store.json");
         String unreadableContents = "{ not valid json";
-        Path quarantinePath = filePath.resolveSibling("corrupt-hybrid-store.json.corrupt");
         Files.writeString(filePath, unreadableContents);
-        Files.writeString(quarantinePath, "previous unreadable contents");
         HybridStorage<String, String> loadedStorage = new HybridStorage<>(filePath, new TypeReference<Map<String, String>>() {}, 60000);
 
         try {
-            loadedStorage.load();
-
-            assertFalse(Files.exists(filePath));
-            assertTrue(Files.exists(quarantinePath));
-            assertEquals(unreadableContents, Files.readString(quarantinePath));
+            assertThrows(StorageException.class, loadedStorage::load);
         } finally {
             loadedStorage.shutdown();
         }
+        assertEquals(unreadableContents, Files.readString(filePath));
     }
 
     @Test

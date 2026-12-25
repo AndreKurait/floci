@@ -43,6 +43,9 @@ final class VersionedWalMigration {
     }
 
     static <K, V> Map<K, V> read(Path snapshot, Path journal, TypeReference<Map<K, V>> type) {
+        if (Files.exists(snapshot)) {
+            StoreFile.read(snapshot, type); // The read below would move an unreadable file away and go on without it.
+        }
         return WalStorage.readContents(snapshot, journal, type, WalDialect.AWS_CBOR);
     }
 

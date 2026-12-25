@@ -26,7 +26,6 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
@@ -57,7 +56,6 @@ class StoredDerivedFlagTest {
     <V> void aFileThatHoldsTheFlagIsReadBackWhole(String file, Class<V> type, String flag) throws IOException {
         PersistentStorage<String, V> store = openWith(original(file), file, type);
 
-        assertFalse(Files.exists(directory.resolve(file + ".corrupt")), "the file was set aside");
         assertEquals(withoutFlag(file, flag), tree(Map.of("stored", store.get("stored").orElseThrow())));
     }
 

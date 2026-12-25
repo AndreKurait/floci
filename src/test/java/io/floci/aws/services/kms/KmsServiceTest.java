@@ -4443,8 +4443,8 @@ class KmsServiceTest {
         }
 
         /**
-         * The aliases and the keys live in different files, and PersistentStorage quarantines an
-         * unreadable one and starts that store empty on its own. Gating minting on the alias alone
+         * The aliases and the keys live in different files, and one can be moved away without the
+         * other. Gating minting on the alias alone
          * left every alias dangling for the life of the instance: ListAliases advertised
          * alias/aws/s3 while DescribeKey on it reported NotFoundException. The catalog is in the
          * repository, so this is the one part of a damaged store that can rebuild itself.

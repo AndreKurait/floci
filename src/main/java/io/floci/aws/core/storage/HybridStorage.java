@@ -4,7 +4,6 @@ import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageJson;
-import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -165,14 +164,17 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
             LOG.debugv("No persistent file found at {0}, starting with empty store", filePath);
             return;
         }
+        Map<K, V> data;
         try {
-            Map<K, V> data = objectMapper.readValue(filePath.toFile(), typeReference);
-            store.clear();
-            store.putAll(data);
-            LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
-        } catch (JacksonException e) {
-            StorageQuarantine.quarantine(filePath, JacksonExceptions.asIOException(e), LOG);
+            data = StoreFile.read(filePath, typeReference);
+        } catch (StorageException e) {
+            // A shutdown flushes, and that must not replace the file.
+            released = true;
+            throw e;
         }
+        store.clear();
+        store.putAll(data);
+        LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
     }
 
     @Override

@@ -4,7 +4,6 @@ import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageJson;
-import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -182,18 +181,10 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V>, StorageWor
             LOG.debugv("No persistent file found at {0}, starting with empty store", filePath);
             return;
         }
-        try {
-            Map<K, V> data = objectMapper.readValue(filePath.toFile(), typeReference);
-            store.clear();
-            store.putAll(data);
-            LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
-        } catch (JacksonException e) {
-            // Starting empty here silently drops all persisted state for this store, which can leave
-            // other services (e.g. CloudFormation) referencing resources that now appear missing
-            // (see issue #1634). Quarantine the unreadable file and log loudly so the data loss is
-            // detectable rather than masquerading as an empty store.
-            StorageQuarantine.quarantine(filePath, JacksonExceptions.asIOException(e), LOG);
-        }
+        Map<K, V> data = StoreFile.read(filePath, typeReference);
+        store.clear();
+        store.putAll(data);
+        LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
     }
 
     @Override

@@ -367,24 +367,20 @@ class WalStorageTest {
     }
 
     @Test
-    void loadQuarantinesAnUnreadableSnapshot() throws IOException {
+    void aSnapshotThatCannotBeReadFailsLoadAndStays() throws IOException {
         Path snapshotPath = tempDir.resolve("corrupt-snapshot.json");
         Path walPath = tempDir.resolve("corrupt-data.wal");
         String unreadableContents = "{ not valid json";
-        Path quarantinePath = tempDir.resolve("corrupt-snapshot.json.corrupt");
         Files.writeString(snapshotPath, unreadableContents);
 
         WalStorage<String, String> store = new WalStorage<>(snapshotPath, walPath,
                 new TypeReference<Map<String, String>>() {}, 600000);
         try {
-            store.load();
-
-            assertTrue(store.keys().isEmpty());
-            assertFalse(Files.exists(snapshotPath));
-            assertEquals(unreadableContents, Files.readString(quarantinePath));
+            assertThrows(StorageException.class, store::load);
         } finally {
             store.shutdown();
         }
+        assertEquals(unreadableContents, Files.readString(snapshotPath));
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.floci.aws.core.storage;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.FileSystemAssumptions;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -422,17 +423,19 @@ class PartitionedFileStorageTest {
     }
 
     @Test
-    void anUnreadableFileIsQuarantinedAndTheRestStillLoad() throws Exception {
+    void aFileThatCannotBeReadFailsLoadAndStays() throws Exception {
         PartitionedFileStorage<String> storage = open(PartitionedFileStorage.Mode.SYNC);
         storage.put("good", Map.of("a", "1"));
-        Files.writeString(tempDir.resolve("items").resolve("broken-0000000000000000.json"), "{not json");
+        Path broken = tempDir.resolve("items").resolve("broken-0000000000000000.json");
+        for (String unreadable : List.of("{not json", "", "[]", "{\"entries\":{}}", "{\"key\":\"k\"}",
+                "{\"key\":\"k\",\"entries\":{\"a\":null}}")) {
+            Files.writeString(broken, unreadable);
 
-        PartitionedFileStorage<String> reloaded = open(PartitionedFileStorage.Mode.SYNC);
-
-        assertEquals(Map.of("a", "1"), reloaded.get("good").orElseThrow());
-        try (Stream<Path> files = Files.list(tempDir.resolve("items"))) {
-            assertTrue(files.noneMatch(f -> f.getFileName().toString().equals("broken-0000000000000000.json")));
+            assertThrows(StorageException.class, () -> open(PartitionedFileStorage.Mode.SYNC), unreadable);
+            assertEquals(unreadable, Files.readString(broken));
         }
+        Files.delete(broken);
+        assertEquals(Map.of("a", "1"), open(PartitionedFileStorage.Mode.SYNC).get("good").orElseThrow());
     }
 
     @Test

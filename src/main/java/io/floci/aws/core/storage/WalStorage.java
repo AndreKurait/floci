@@ -5,7 +5,6 @@ import io.floci.aws.core.storage.JournalTail.UnreadableRecordException;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageJson;
-import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -364,13 +363,14 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                     Map<K, V> data = snapshotMapper.readValue(json, typeReference);
                     // The bytes after the value are part of the file too.
                     json.transferTo(OutputStream.nullOutputStream());
+                    StoreFile.requireEntries(snapshotPath, data);
                     store.clear();
                     store.putAll(data);
                     snapshotId = json.fingerprint();
                 }
                 LOG.infov("Loaded {0} entries from snapshot {1}", store.size(), snapshotPath);
             } catch (JacksonException e) {
-                StorageQuarantine.quarantine(snapshotPath, JacksonExceptions.asIOException(e), LOG);
+                throw StoreFile.unreadable(snapshotPath, e);
             } catch (IOException e) {
                 throw new UncheckedIOException("Failed to read snapshot " + snapshotPath, e);
             }

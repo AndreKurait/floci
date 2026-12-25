@@ -4,7 +4,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
-import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
@@ -812,13 +811,13 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*" + FILE_SUFFIX)) {
             for (Path file : files) {
                 String key = readFile(file);
-                if (key != null && !isCurrentFileOf(file, key)) {
+                if (!isCurrentFileOf(file, key)) {
                     superseded.add(file);
                     markAll(key);
                 }
             }
         } catch (IOException e) {
-            LOG.errorv(e, "Failed to list {0}", directory);
+            throw new UncheckedIOException("Failed to list " + directory, e);
         }
         LOG.infov("Loaded {0} keys from {1}", store.size(), directory);
         if (superseded.isEmpty()) {
@@ -855,7 +854,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         return false;
     }
 
-    /** Merges one file into the store and returns its key, or {@code null} when it is unreadable. */
+    /** Merges one file into the store and returns its key. */
     private String readFile(Path file) {
         String key = null;
         Map<String, E> entries = null;
@@ -876,9 +875,9 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 throw new IOException("missing \"" + KEY_FIELD + "\" or \"" + ENTRIES_FIELD + "\"");
             }
         } catch (JacksonException | IOException e) {
-            StorageQuarantine.quarantine(file, JacksonExceptions.asIOException(e), LOG);
-            return null;
+            throw StoreFile.unreadable(file, e);
         }
+        StoreFile.requireEntries(file, entries);
         Shards<E> shards = store.computeIfAbsent(key, ignored -> new Shards<>(shardCount));
         entries.forEach((entryKey, entryValue) -> shards.part(shardOf(entryKey)).put(entryKey, entryValue));
         return key;
@@ -905,10 +904,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         try {
             entries = legacy.read();
         } catch (IOException e) {
-            for (Path source : sources) {
-                StorageQuarantine.quarantine(source, e, LOG);
-            }
-            return;
+            throw new UncheckedIOException("Failed to read " + sources + ", which were left as they are", e);
         }
         // Every file is written to a staging directory that is moved in place in one step, so a
         // crash or a failed write never leaves a directory holding only part of the legacy store.
@@ -1005,8 +1001,14 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 }
 
                 @Override
-                public Map<String, Map<String, E>> read() throws IOException {
-                    return mapper.readValue(file.toFile(), type);
+                public Map<String, Map<String, E>> read() {
+                    try {
+                        Map<String, Map<String, E>> entries = mapper.readValue(file.toFile(), type);
+                        StoreFile.requireEntries(file, entries);
+                        return entries;
+                    } catch (JacksonException e) {
+                        throw StoreFile.unreadable(file, e);
+                    }
                 }
             };
         }
