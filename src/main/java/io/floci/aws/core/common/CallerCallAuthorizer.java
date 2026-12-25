@@ -62,7 +62,7 @@ public class CallerCallAuthorizer {
         this.config = config;
         this.iam = iam;
         this.evaluator = evaluator;
-        this.providers = providers;
+        this.providers = BeansOnce.of(providers);
         this.scpProvider = scpProvider;
     }
 
