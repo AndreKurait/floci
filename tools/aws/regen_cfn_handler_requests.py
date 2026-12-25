@@ -137,8 +137,9 @@ each a member of the SDK's input given by the property of its own name, a list a
 structure is given where the property's schema has it by its own name, letter case aside, at its own place:
 `accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
 its members are named as the request's, as `SubnetMappings`, each with its `SubnetId`, and else entry by entry:
-`containerDefinitions[].privileged`, by `ContainerDefinitions[]/Privileged`. Any other key is not given, since no source
-says what the handler sends.
+`containerDefinitions[].privileged`, by `ContainerDefinitions[]/Privileged`. A key of a field of a JSON document is
+given the document, which the request sends as text: `EventPattern#`, by `EventPattern`. Any other key is not given,
+since no source says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
 another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`. The others
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
@@ -1035,6 +1036,12 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
     found, inside = {}, {}
     for path in sorted({each for paths in keys.values() for path in paths
                         for each in entry_members((inputs or {}).get(path, path))}):
+        if "#" in path:
+            # A key of a field of a JSON document needs the document, which the request sends as text.
+            document = path.partition("#")[0]
+            if (given := by_name.get(document.lower())) is not None and document not in named:
+                found[document + "#"] = given
+            continue
         listed = path.endswith(".*")
         member = path.removesuffix(".*")
         name, *steps = member.split(".")

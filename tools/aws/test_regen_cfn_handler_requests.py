@@ -164,6 +164,12 @@ def test_a_page_gives_the_property_that_a_member_a_condition_key_reads_is_not_na
     assert not r.said_apart(resource_type, r.DELETE, {member})
 
 
+def test_a_key_of_a_field_of_a_json_document_is_given_the_document():
+    keys = {"events:source": ["EventPattern#source.*"], "events:detail-type": ["EventPattern#detail-type.*"],
+            "kms:Attestation": ["Recipient.Document#pcrs.0"]}
+    assert r.conditions(keys, (), ["EventPattern", "Name", "Recipient"]) == {"EventPattern#": "EventPattern"}
+
+
 def test_a_create_needs_the_action_a_page_gives_a_property_its_request_takes_too():
     entry = json.loads(r.OUTPUT.read_text())["types"]["AWS::SecretsManager::Secret"]
     assert entry["creating"] == {"ReplicaRegions": [{

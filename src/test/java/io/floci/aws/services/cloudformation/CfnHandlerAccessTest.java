@@ -784,6 +784,8 @@ class CfnHandlerAccessTest {
             AWS::EKS::Cluster | eks:CreateCluster | eks:authenticationMode | {"Name": "c", "AccessConfig": {"AuthenticationMode": "%s"}}
             AWS::EKS::Cluster | eks:CreateCluster | eks:supportType | {"Name": "c", "UpgradePolicy": {"SupportType": "%s"}}
             AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
+            AWS::Events::Rule | events:PutRule | events:detail.service | {"Name": "r", "EventPattern": {"detail": {"service": ["other", "%s"]}}}
+            AWS::Events::Rule | events:PutRule | events:source | {"Name": "r", "EventPattern": "{\\"source\\": [\\"%s\\"]}"}
             AWS::Lambda::NetworkConnector | lambda:CreateNetworkConnector | lambda:SecurityGroupIds | {"Name": "n", "Configuration": {"VpcEgressConfiguration": {"SecurityGroupIds": ["%s"]}}}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:KMSKeyArn | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "%s"}}

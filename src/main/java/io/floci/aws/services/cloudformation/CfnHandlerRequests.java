@@ -42,6 +42,8 @@ public final class CfnHandlerRequests {
 
     static final String RESOURCE_NAME = "aws/cfn-handler-requests.json";
     private static final String LIST_MEMBER = "[]";
+    /** What ends a member that a request sends a JSON document in, as text. */
+    private static final String DOCUMENT_MEMBER = "#";
     /** What ends the list in a property that is one of each of its structures, and in the request's member. */
     private static final Pattern ENTRY_PROPERTY = Pattern.compile("\\[]/");
     private static final Pattern ENTRY_MEMBER = Pattern.compile("\\[]\\.");
@@ -414,6 +416,9 @@ public final class CfnHandlerRequests {
         if (lists(last)) {
             String list = last.substring(0, last.length() - LIST_MEMBER.length());
             holder.set(list, given.isArray() ? given : holder.arrayNode().add(given));
+        } else if (last.endsWith(DOCUMENT_MEMBER)) {
+            holder.put(last.substring(0, last.length() - DOCUMENT_MEMBER.length()),
+                    given.isString() ? given.stringValue() : given.toString());
         } else {
             holder.set(last, given);
         }

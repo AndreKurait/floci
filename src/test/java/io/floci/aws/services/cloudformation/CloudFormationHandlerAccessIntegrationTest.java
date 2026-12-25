@@ -440,6 +440,7 @@ class CloudFormationHandlerAccessIntegrationTest {
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
             AWS::ECS::Cluster | ecs:CreateCluster | ecs:capacity-provider | FARGATE_SPOT | FARGATE | "ClusterName": "%s", "CapacityProviders": ["FARGATE", "FARGATE_SPOT"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "VALUE"}]
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
+            AWS::Events::Rule | events:PutRule | events:source | aws.iam | aws.ec2 | "Name": "%s", "EventPattern": {"source": ["VALUE"]}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | aws:kms | AES256 | "TableBucketName": "%s", "EncryptionConfiguration": {"SSEAlgorithm": "VALUE"}
             AWS::S3Vectors::VectorBucket | s3vectors:CreateVectorBucket | s3vectors:sseType | aws:kms | AES256 | "VectorBucketName": "%s", "EncryptionConfiguration": {"SseType": "VALUE"}
             """)

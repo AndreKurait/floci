@@ -18763,6 +18763,9 @@
               "EventBusName": "EventBusName",
               "Name": "Name"
             },
+            "conditions": {
+              "EventPattern#": "EventPattern"
+            },
             "requestTags": true
           }
         ],
@@ -18773,6 +18776,9 @@
             "members": {
               "EventBusName": "EventBusName",
               "Name": "Name"
+            },
+            "changed": {
+              "EventPattern#": "EventPattern"
             }
           },
           {

@@ -770,7 +770,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   sources, artifacts, cache, logs, VPC settings and batch role, an ECS service, an AgentCore runtime and a Lambda
   network connector with their subnets, and an ECS cluster or service with its capacity providers. So is one of a
   property that AWS documents as that member under another name: a certificate with its `CertificateExport`, a
-  secret with the Regions of its `ReplicaRegions`.
+  secret with the Regions of its `ReplicaRegions`. An EventBridge rule is checked with what its `EventPattern` matches,
+  as `events:source` and `events:detail-type`.
   A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function
   URL with its `AuthType`, an ECS service with its `EnableExecuteCommand` and `TaskDefinition`, a load balancer with its

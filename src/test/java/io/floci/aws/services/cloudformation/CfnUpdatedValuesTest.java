@@ -69,7 +69,8 @@ class CfnUpdatedValuesTest {
         List<String> reading = keys.path("members").path(need.call()).properties().stream()
                 .filter(key -> key.getValue().valueStream().map(JsonNode::stringValue)
                         .map(wire -> inputs.path(wire).asString(wire).replace(".*", ""))
-                        .anyMatch(wire -> wire.equals(path) || wire.startsWith(path + ".")))
+                        .anyMatch(wire -> wire.equals(path) || wire.startsWith(path + ".")
+                                || path.endsWith("#") && wire.startsWith(path)))
                 .map(Map.Entry::getKey).toList();
         assertFalse(reading.isEmpty());
         String whole = CfnPropertyValues.property(property);
@@ -86,6 +87,7 @@ class CfnUpdatedValuesTest {
         String form = switch (member) {
             case "SubnetMappings" -> "[{\"SubnetId\": \"%s\"}]";
             case "Targets" -> "[{\"Arn\": \"arn:aws:sqs:us-east-1:000000000000:%s\"}]";
+            case "EventPattern#" -> "{\"source\": [\"%s\"]}";
             case "taskDefinition" -> "\"arn:aws:ecs:us-east-1:000000000000:task-definition/a:%s\"";
             default -> arn ? "\"arn:aws:sns:us-east-1:000000000000:%s\"" : "\"%s\"";
         };
