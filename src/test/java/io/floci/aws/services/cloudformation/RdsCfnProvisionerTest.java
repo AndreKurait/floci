@@ -1775,7 +1775,7 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbSubnetGroup("my-subnet-group", "us-east-1")).thenReturn(existing);
         DbSubnetGroup reconciled = mock(DbSubnetGroup.class);
         when(reconciled.getDbSubnetGroupName()).thenReturn("my-subnet-group");
-        when(rdsService.modifyDbSubnetGroup(eq("my-subnet-group"), anyList(), eq("us-east-1")))
+        when(rdsService.modifyDbSubnetGroup(eq("my-subnet-group"), any(), anyList(), eq("us-east-1")))
                 .thenReturn(reconciled);
 
         StackResource r = provisionUpdate("Sg", "AWS::RDS::DBSubnetGroup", """
@@ -1786,7 +1786,8 @@ class RdsCfnProvisionerTest {
         assertEquals("CREATE_COMPLETE", r.getStatus());
         assertEquals("my-subnet-group", r.getPhysicalId());
         verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
-        verify(rdsService).modifyDbSubnetGroup("my-subnet-group", List.of("subnet-a", "subnet-b"), "us-east-1");
+        verify(rdsService).modifyDbSubnetGroup("my-subnet-group", "db subnets", List.of("subnet-a", "subnet-b"),
+                "us-east-1");
     }
 
     @Test
@@ -1796,7 +1797,7 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbSubnetGroup("my-subnet-group", "us-east-1")).thenReturn(mock(DbSubnetGroup.class));
         DbSubnetGroup reconciled = mock(DbSubnetGroup.class);
         when(reconciled.getDbSubnetGroupName()).thenReturn("my-subnet-group");
-        when(rdsService.modifyDbSubnetGroup(eq("my-subnet-group"), anyList(), eq("us-east-1")))
+        when(rdsService.modifyDbSubnetGroup(eq("my-subnet-group"), any(), anyList(), eq("us-east-1")))
                 .thenReturn(reconciled);
 
         StackResource r = provisionUpdate("Sg", "AWS::RDS::DBSubnetGroup", """
@@ -1806,7 +1807,8 @@ class RdsCfnProvisionerTest {
 
         assertEquals("my-subnet-group", r.getPhysicalId());
         verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
-        verify(rdsService).modifyDbSubnetGroup("my-subnet-group", List.of("subnet-a", "subnet-b"), "us-east-1");
+        verify(rdsService).modifyDbSubnetGroup("my-subnet-group", "db subnets", List.of("subnet-a", "subnet-b"),
+                "us-east-1");
     }
 
     @Test
@@ -1814,7 +1816,7 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbSubnetGroup("cfnmixed", "us-east-1")).thenReturn(mock(DbSubnetGroup.class));
         DbSubnetGroup reconciled = mock(DbSubnetGroup.class);
         when(reconciled.getDbSubnetGroupName()).thenReturn("cfnmixed");
-        when(rdsService.modifyDbSubnetGroup(eq("cfnmixed"), anyList(), eq("us-east-1"))).thenReturn(reconciled);
+        when(rdsService.modifyDbSubnetGroup(eq("cfnmixed"), any(), anyList(), eq("us-east-1"))).thenReturn(reconciled);
 
         StackResource r = provisionUpdate("Sg", "AWS::RDS::DBSubnetGroup", """
                 {"DBSubnetGroupDescription":"db subnets","SubnetIds":["subnet-a","subnet-b"]}

@@ -818,7 +818,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = ctx.leavesAllBut(r.getResourceType(), props, "Tags") ? existing
-                    : rdsService.modifyDbSubnetGroup(name, subnetIds, region);
+                    : rdsService.modifyDbSubnetGroup(name,
+                            ctx.leaves(r.getResourceType(), props, "DBSubnetGroupDescription") ? null : description,
+                            subnetIds, region);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);

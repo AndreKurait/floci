@@ -11058,11 +11058,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     public DbSubnetGroup modifyDbSubnetGroup(String name, List<String> subnetIds) {
-        return modifyDbSubnetGroup(name, subnetIds, regionResolver.getDefaultRegion());
-    }
-
-    public DbSubnetGroup modifyDbSubnetGroup(String name, List<String> subnetIds, String region) {
-        return modifyDbSubnetGroup(name, null, subnetIds, region);
+        return modifyDbSubnetGroup(name, null, subnetIds, regionResolver.getDefaultRegion());
     }
 
     /** A null {@code description} leaves the group's, as a request without {@code DBSubnetGroupDescription} does. */

@@ -582,7 +582,7 @@ notes:
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
   AWS::RDS::DBInstance: starts a real container
   AWS::RDS::DBCluster: starts a real container
-  AWS::RDS::DBSubnetGroup: '`Tags` applied on create and update'
+  AWS::RDS::DBSubnetGroup: '`DBSubnetGroupDescription`, `SubnetIds` and `Tags` update in place'
   AWS::RDS::DBParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
   AWS::RDS::DBClusterParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
   AWS::RDS::DBProxy: 'another name, engine family, subnet list or network type makes a new proxy, which needs another `DBProxyName`; everything else updates in place'
