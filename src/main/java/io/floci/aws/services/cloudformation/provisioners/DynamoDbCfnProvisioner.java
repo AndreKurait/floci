@@ -48,6 +48,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -170,6 +171,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         switch (resourceType) {
             case "AWS::DynamoDB::Table" -> deleteTable(physicalId, region);
             case "AWS::DynamoDB::GlobalTable" -> {
+                requireReplicaDeletes(physicalId, region);
                 deleteTable(physicalId, region);
                 capacityScaling.removeAll(physicalId, region);
             }
@@ -179,6 +181,43 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     resourceType, physicalId);
             default -> throw new IllegalStateException(
                     "DynamoDbCfnProvisioner received an unsupported type: " + resourceType);
+        }
+    }
+
+    @Override
+    public Optional<String> deleteRefusal(StackResource resource, String region) {
+        if (!GLOBAL_TABLE.equals(resource.getResourceType())) {
+            return Optional.empty();
+        }
+        try {
+            requireReplicaDeletes(resource.getPhysicalId(), region);
+            return Optional.empty();
+        } catch (AwsException refused) {
+            if (!"AccessDenied".equals(refused.getErrorCode())) {
+                throw refused;
+            }
+            return Optional.of(refused.getMessage());
+        }
+    }
+
+    /**
+     * Requires {@code dynamodb:DeleteTable} on the table in the Region of each replica the delete of a global table
+     * takes with it: "The IAM Principal executing the stack operation must have the permissions listed below in all
+     * regions where you plan to have a global table replica"
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-dynamodb-globaltable.html).
+     * Of those, the resource type's schema gives its delete this one to remove a table by. The stack's own Region is
+     * asked for as every type's delete is.
+     */
+    private void requireReplicaDeletes(String tableName, String region) {
+        TableDefinition table = tableName == null || tableName.isBlank() || !access.enforces() ? null
+                : describeOrNull(dynamoDb.scope(region), tableName);
+        if (table == null) {
+            return;
+        }
+        for (String replica : table.getReplicaRegions()) {
+            if (!replica.equals(region)) {
+                access.require("dynamodb:DeleteTable", MAPPER.createObjectNode().put("TableName", tableName), replica);
+            }
         }
     }
 

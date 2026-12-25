@@ -35,6 +35,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     private static final String IRELAND = "eu-west-1";
     private static final String CREATE = "dynamodb:CreateTable";
     private static final String UPDATE = "dynamodb:UpdateTable";
+    private static final String DELETE = "dynamodb:DeleteTable";
     private static final String ADD_REPLICA = "dynamodb:CreateTableReplica";
     private static final String REMOVE_REPLICA = "dynamodb:DeleteTableReplica";
     private static final String ADD_WITNESS = "dynamodb:CreateGlobalTableWitness";
@@ -161,6 +162,23 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deleteStack(root);
     }
 
+    /** The type's schema has a delete remove each replica by DeleteTable, not by DeleteTableReplica. */
+    @Test
+    void aGlobalTableIsDeletedOnlyByWhoMayDeleteItsReplicas() {
+        deploy("CreateStack", root, globalTable("", HOME, WEST, IRELAND), "CREATE_COMPLETE");
+        String deleteWest = statement("Allow", DELETE, arn(WEST));
+
+        cfn("DeleteStack", caller(STACKS_ONLY, home(DELETE), deleteWest)).when().post("/").then().statusCode(200);
+        assertEquals("DELETE_FAILED", terminal());
+        String reason = CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
+        assertThat(reason, containsString("is not authorized to perform: " + DELETE));
+        assertThat(reason, containsString(arn(IRELAND)));
+        assertEquals(Set.of(WEST, IRELAND), replicas());
+
+        deleteStack(caller(STACKS_ONLY, home(DELETE), deleteWest, statement("Allow", DELETE, arn(IRELAND))));
+        assertEquals(List.of(), dynamoDb.listTables().tableNames());
+    }
+
     /** The caller may take the replica away and not add one: what the failed update took comes back all the same. */
     @Test
     void theRollbackPutsAReplicaBackWithoutAskingForIt() {
@@ -222,7 +240,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     /** What a replica that is removed needs on the table in its Region. */
     private String removed(String region) {
         return statement("Allow", REMOVE_REPLICA, arn(region)) + ","
-                + statement("Allow", "dynamodb:DeleteTable", arn(region));
+                + statement("Allow", DELETE, arn(region));
     }
 
     private int witnesses() {

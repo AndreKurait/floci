@@ -558,7 +558,8 @@ left behind. An update writes the record again only when it changes `DomainValid
 An `AWS::DynamoDB::GlobalTable` that adds or removes replicas in other Regions, with its create or an update, needs
 `dynamodb:UpdateTable` on the table in the stack's Region and, for each, what a replica that is added or removed needs
 [in its Region](dynamodb.md#iam-enforcement), and so with a witness it adds or removes. Without them an update changes nothing of the table. A new table is there
-with its tags by then, as on AWS, and is deleted again. A rollback that puts the replicas back is not asked for them.
+with its tags by then, as on AWS, and is deleted again. A rollback that puts the replicas back is not asked for them. Its
+delete needs `dynamodb:DeleteTable` on the table in the stack's Region and in that of each replica.
 
 An `AWS::CloudTrail::Trail` needs `cloudtrail:StartLogging` or `cloudtrail:StopLogging` when `IsLogging` starts or stops
 it, and an `AWS::CloudFront::Function` with `AutoPublish: true` needs `cloudfront:PublishFunction` for its create and
