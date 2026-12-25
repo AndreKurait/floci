@@ -14,6 +14,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -21,15 +23,20 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.nio.charset.StandardCharsets;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
-/** What a load balancer may invoke under IAM enforcement: a function whose policy lets it, for the target group. */
+/** Under IAM enforcement a target group takes, and a load balancer invokes, only a function whose policy lets it. */
 @QuarkusTest
 @TestProfile(RdsMockEnforcementProfile.class)
 class ElbV2LambdaTargetPermissionIntegrationTest {
@@ -41,6 +48,9 @@ class ElbV2LambdaTargetPermissionIntegrationTest {
 
     @InjectSpy
     LambdaService lambda;
+
+    @Inject
+    ElbV2DataPlane dataPlane;
 
     private int port;
     private int listenerPort;
@@ -58,8 +68,6 @@ class ElbV2LambdaTargetPermissionIntegrationTest {
                 "TargetType", "lambda").statusCode(200).extract()
                 .path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
         cleanup.register(() -> AlbFixtures.deleteTargetGroup(targetGroupArn));
-        EnforcementFixtures.query(port, AUTH, "RegisterTargets", "TargetGroupArn", targetGroupArn,
-                "Targets.member.1.Id", functionArn).statusCode(200);
         String loadBalancerArn = AlbFixtures.createLoadBalancer("alb-permission");
         cleanup.register(() -> AlbFixtures.deleteLoadBalancer(loadBalancerArn));
         listenerPort = FreePorts.anyInterfacePort();
@@ -69,30 +77,54 @@ class ElbV2LambdaTargetPermissionIntegrationTest {
     }
 
     @Test
-    void aFunctionIsInvokedOnlyWhileItsPolicyLetsTheLoadBalancerForTheTargetGroup() {
-        request(502);
+    void aFunctionIsRegisteredAndInvokedOnlyWhileItsPolicyLetsTheLoadBalancerForTheTargetGroup() {
+        notRegistered();
 
-        ServiceInvokedFunctions.allow(port, functionArn, "elasticloadbalancing.amazonaws.com",
-                targetGroupArn.replace("alb-permission", "another-group"));
-        request(502);
+        allow(targetGroupArn.replace("alb-permission", "another-group"));
+        notRegistered();
         ServiceInvokedFunctions.revoke(port, functionArn);
 
         ServiceInvokedFunctions.allow(port, functionArn, "apigateway.amazonaws.com", targetGroupArn);
-        request(502);
+        notRegistered();
         ServiceInvokedFunctions.revoke(port, functionArn);
-        verify(lambda, never()).invoke(anyString(), eq(functionArn), any(byte[].class), any(InvocationType.class));
 
-        ServiceInvokedFunctions.allow(port, functionArn, "elasticloadbalancing.amazonaws.com", targetGroupArn);
+        allow(targetGroupArn);
+        register().statusCode(200);
         request(200);
 
         ServiceInvokedFunctions.revoke(port, functionArn);
+        clearInvocations(lambda);
         request(502);
+        verify(lambda, never()).invoke(anyString(), eq(functionArn), any(byte[].class), any(InvocationType.class));
+
+        allow(targetGroupArn);
+        request(200);
     }
 
     @Test
     void theAccessLogNamesTheMissingPermission() {
-        assertEquals("LambdaAccessDenied",
-                ElbV2DataPlane.lambdaFailureReason(new AwsException("AccessDeniedException", "refused", 403)));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> dataPlane.requireInvocable(functionArn, targetGroupArn));
+
+        assertEquals("LambdaAccessDenied", ElbV2DataPlane.lambdaFailureReason(refused));
+    }
+
+    private void allow(String sourceArn) {
+        ServiceInvokedFunctions.allow(port, functionArn, "elasticloadbalancing.amazonaws.com", sourceArn);
+    }
+
+    private ValidatableResponse register() {
+        return EnforcementFixtures.query(port, AUTH, "RegisterTargets", "TargetGroupArn", targetGroupArn,
+                "Targets.member.1.Id", functionArn);
+    }
+
+    private void notRegistered() {
+        register().statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
+                .body("ErrorResponse.Error.Message", equalTo("elasticloadbalancing principal does not have permission"
+                        + " to invoke " + functionArn + " from target group " + targetGroupArn));
+        EnforcementFixtures.query(port, AUTH, "DescribeTargetHealth", "TargetGroupArn", targetGroupArn)
+                .statusCode(200).body(not(containsString(functionArn)));
     }
 
     /** With a body and without one, since a request that has ended is dispatched on its own. */

@@ -533,16 +533,10 @@ A load balancer invokes the function a `lambda` target group holds synchronously
 [IAM enforcement](iam.md) on, the function's policy has to let `elasticloadbalancing.amazonaws.com` invoke it,
 where a condition may name the target group in `aws:SourceArn` and its account in `aws:SourceAccount`, as
 [AWS documents](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html#prepare-lambda-function).
-Without that the function is not invoked: the client gets a 502, and the access log entry has the
-[reason](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#error-reason-codes)
-`LambdaAccessDenied`. A target group's own function is asked for each request, so a permission taken away counts
-from the next one.
-
-`RegisterTargets` doesn't check that permission in Floci. AWS refuses a function without it, with `AccessDenied` and
-"elasticloadbalancing principal does not have permission to invoke ... from target group ...", and registers
-nothing ([recorded](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/elbv2__lambda/check_register_lambda_target_without_invoke_permission_rejected.py)
-in AWS's evaluation suite). Create the target group, add the permission, then register the function, so the same
-steps work in both.
+Without that `RegisterTargets` answers `AccessDenied` and registers nothing. It is asked again for every request, so
+once the permission is taken away the function is no longer invoked: the client gets a 502, and the access log entry has
+the [reason](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#error-reason-codes)
+`LambdaAccessDenied`. In a stack, give the target group a `DependsOn` on the function's `AWS::Lambda::Permission`.
 
 ### Security groups and PrivateLink
 

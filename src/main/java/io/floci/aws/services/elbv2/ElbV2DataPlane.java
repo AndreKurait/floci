@@ -3441,12 +3441,15 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         });
     }
 
-    /** Under IAM enforcement a function's policy has to let Elastic Load Balancing invoke it for the target group. */
-    private void requireInvocable(String functionArn, String tgArn) {
+    /**
+     * Under IAM enforcement a function's policy has to let Elastic Load Balancing invoke it for the target group, when
+     * it is registered and for every request.
+     */
+    void requireInvocable(String functionArn, String tgArn) {
         if (serviceCalls.authorize("elasticloadbalancing", "lambda:InvokeFunction", functionArn, tgArn,
                 AwsArnUtils.parse(tgArn).accountId()) != Decision.ALLOW) {
-            throw new AwsException("AccessDeniedException", "The policy of " + functionArn
-                    + " does not let Elastic Load Balancing invoke it for " + tgArn + ".", 403);
+            throw new AwsException("AccessDenied", "elasticloadbalancing principal does not have permission to invoke "
+                    + functionArn + " from target group " + tgArn, 403);
         }
     }
 
@@ -3455,7 +3458,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     static String lambdaFailureReason(Throwable failure) {
         String code = failure instanceof AwsException aws ? aws.getErrorCode() : null;
         return switch (code == null ? "" : code) {
-            case "AccessDeniedException" -> "LambdaAccessDenied";
+            case "AccessDenied" -> "LambdaAccessDenied";
             case "ResourceNotFoundException" -> "LambdaResourceNotFound";
             case "TooManyRequestsException" -> "LambdaThrottling";
             default -> "LambdaServiceException";

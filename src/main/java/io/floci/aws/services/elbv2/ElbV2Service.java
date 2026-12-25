@@ -2830,8 +2830,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
         validateLambdaTargetPorts(tg, targets);
-        if (!"lambda".equals(tg.getTargetType())) {
-            for (TargetDescription t : targets) {
+        for (TargetDescription t : targets) {
+            if ("lambda".equals(tg.getTargetType())) {
+                dataPlane.requireInvocable(t.getId(), tgArn);
+            } else {
                 requireNotMetadataAddress(t.getId());
             }
         }
