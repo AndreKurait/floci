@@ -137,6 +137,7 @@ class ServiceCatalogServiceActionConsumerTest {
     @Test
     void listServiceActions_ignoresProvisioningArtifactAssociationRows() {
         String productId = call("CreateProduct", "{\"Name\":\"ab-action-artifact-product\","
+                + "\"ProductType\":\"CLOUD_FORMATION_TEMPLATE\",\"IdempotencyToken\":\"t\","
                 + "\"Owner\":\"floci-test\",\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\"}]}")
                 .then().statusCode(200)
                 .extract().path("ProductViewDetail.ProductViewSummary.Id");

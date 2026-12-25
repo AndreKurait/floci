@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequiredMembers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -21,6 +23,8 @@ import java.util.function.Function;
 public class ServiceCatalogJsonHandler {
 
     private static final Logger LOG = Logger.getLogger(ServiceCatalogJsonHandler.class);
+    private static final RequiredMembers REQUIRED = new RequiredMembers("servicecatalog", "ValidationException",
+            SmithyValidationErrors.Violations.QUOTED, false);
     private final ServiceCatalogService service;
     private final ObjectMapper objectMapper;
 
@@ -38,7 +42,8 @@ public class ServiceCatalogJsonHandler {
                 case "DescribePortfolio" -> portfolioResponse(service.describePortfolio(text(request, "Id")));
                 case "ListPortfolios" -> listPortfolios(request, region, accountId);
                 case "DeletePortfolio" -> empty(() -> service.deletePortfolio(text(request, "Id")));
-                case "CreateProduct" -> productResponse(service.createProduct(request, region, accountId));
+                case "CreateProduct" -> productResponse(
+                        service.createProduct(REQUIRED.checked(action, request), region, accountId));
                 case "UpdateProduct" -> productResponse(service.updateProduct(text(request, "Id"), request));
                 case "DescribeProductAsAdmin" -> productResponse(service.describeProduct(request, "Id", "Name"));
                 case "SearchProductsAsAdmin" -> listProducts();

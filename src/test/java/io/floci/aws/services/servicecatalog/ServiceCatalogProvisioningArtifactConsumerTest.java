@@ -43,6 +43,7 @@ class ServiceCatalogProvisioningArtifactConsumerTest {
     @Test
     void createProduct_namesItsVersionAsTheRequestDoes() {
         String productId = call("CreateProduct", "{\"Name\":\"ab-artifact-named\",\"Owner\":\"floci-test\","
+                + "\"ProductType\":\"CLOUD_FORMATION_TEMPLATE\",\"IdempotencyToken\":\"t\","
                 + "\"ProvisioningArtifactParameters\":{\"Name\":\"spring\"}}")
                 .then().statusCode(200)
                 .extract().path("ProductViewDetail.ProductViewSummary.Id");

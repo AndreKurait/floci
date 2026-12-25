@@ -31,6 +31,7 @@ public final class ServiceCatalogRequests {
     /** Creates a product named {@code name} with one provisioning artifact and returns its id. */
     public static String createProduct(String name) {
         return call("CreateProduct", "{\"Name\":\"" + name + "\",\"Owner\":\"floci-test\","
+                + "\"ProductType\":\"CLOUD_FORMATION_TEMPLATE\",\"IdempotencyToken\":\"" + name + "\","
                 + "\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\"}]}")
                 .then().statusCode(200)
                 .extract().path("ProductViewDetail.ProductViewSummary.Id");

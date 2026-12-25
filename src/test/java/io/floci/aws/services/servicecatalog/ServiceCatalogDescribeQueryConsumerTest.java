@@ -81,7 +81,8 @@ class ServiceCatalogDescribeQueryConsumerTest {
     @Test
     void describeProvisioningParameters_returnsParameterKeys() {
         String productId = call("CreateProduct", "{\"Name\":\"ab-provisioning-params\",\"Owner\":\""
-                + "floci-test\",\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\",\"Info\":{"
+                + "floci-test\",\"ProductType\":\"CLOUD_FORMATION_TEMPLATE\",\"IdempotencyToken\":\"t\","
+                + "\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\",\"Info\":{"
                 + "\"LoadTemplateFromURL\":\"https://example.com/template.json\"}}]}")
                 .then().statusCode(200)
                 .extract().path("ProductViewDetail.ProductViewSummary.Id");

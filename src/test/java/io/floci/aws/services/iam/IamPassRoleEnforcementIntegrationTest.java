@@ -2218,6 +2218,7 @@ class IamPassRoleEnforcementIntegrationTest {
                 + "\",\"ProviderName\":\"floci\"}").extract().path("PortfolioDetail.Id");
         cleanup.register(() -> deleteFromCatalog("DeletePortfolio", portfolio));
         String product = catalogAdmin("CreateProduct", "{\"Name\":\"passrole-" + suffix() + "\",\"Owner\":\"floci\","
+                + "\"ProductType\":\"CLOUD_FORMATION_TEMPLATE\",\"IdempotencyToken\":\"t\","
                 + "\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\"}]}")
                 .extract().path("ProductViewDetail.ProductViewSummary.Id");
         cleanup.register(() -> deleteFromCatalog("DeleteProduct", product));

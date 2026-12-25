@@ -154,6 +154,7 @@ class ServiceCatalogRegionScopingIntegrationTest {
     /** A product created in {@code region}, deleted after the test. */
     private String createProduct(String region) {
         String product = call(region, "CreateProduct", "{\"Name\":\"app\",\"Owner\":\"floci\","
+                + "\"ProductType\":\"CLOUD_FORMATION_TEMPLATE\",\"IdempotencyToken\":\"t\","
                 + "\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\"}]}")
                 .statusCode(200).extract().path("ProductViewDetail.ProductViewSummary.ProductId");
         cleanup.register(() -> call(region, "DeleteProduct", byId(product)));

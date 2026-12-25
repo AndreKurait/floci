@@ -133,7 +133,7 @@ class ServiceCatalogResourceIamIntegrationTest {
         policy(EnforcementFixtures.statement("Allow", "servicecatalog:Create*", ARNS + "portfolio/*"));
         call(caller, "CreatePortfolio", "{'DisplayName':'p','ProviderName':'p','IdempotencyToken':'t'}")
                 .statusCode(200);
-        call(caller, "CreateProduct", "{'Name':'p','Owner':'o','IdempotencyToken':'t'}")
+        call(caller, "CreateProduct", "{'Name':'p','Owner':'o','ProductType':'MARKETPLACE','IdempotencyToken':'t'}")
                 .body(containsString("on resource: " + ARNS + "product/*"));
     }
 
@@ -192,6 +192,7 @@ class ServiceCatalogResourceIamIntegrationTest {
     private Held product(String team) {
         String name = EnforcementFixtures.uniqueName(team);
         ValidatableResponse made = call(ACCOUNT, "CreateProduct", "{'Name':'" + name + "','Owner':'o',"
+                + "'ProductType':'MARKETPLACE',"
                 + "'IdempotencyToken':'t','Tags':[{'Key':'team','Value':'" + team + "'}]}").statusCode(200);
         String id = made.extract().path("ProductViewDetail.ProductViewSummary.ProductId");
         cleanup.register(() -> call(ACCOUNT, "DeleteProduct", "{'Id':'" + id + "'}"));

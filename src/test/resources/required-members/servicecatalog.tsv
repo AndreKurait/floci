@@ -1,0 +1,1 @@
+1.1 AWS242ServiceCatalogService.CreateProduct	{"Name":"n","Owner":"o","ProductType":"CLOUD_FORMATION_TEMPLATE","IdempotencyToken":"t"}	ProductType	ValidationException	1 validation error detected: Value null at 'productType' failed to satisfy constraint: Member must not be null
