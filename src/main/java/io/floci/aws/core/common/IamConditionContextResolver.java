@@ -166,6 +166,9 @@ public class IamConditionContextResolver {
             Pattern.compile("([A-Za-z][A-Za-z0-9]*)\\[([A-Za-z][A-Za-z0-9]*)=(/[^]*]*?)(/\\*)?]");
     /** The member of a patch operation holding the value it gives what its path names. */
     private static final String PATCH_VALUE = "value";
+    /** The member of a patch operation saying what it does to what its path names, and the one that takes it away. */
+    private static final String PATCH_OP = "op";
+    private static final String PATCH_REMOVE = "remove";
     /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
     private static final String FILLING_STEP = "*(";
 
@@ -2743,7 +2746,9 @@ public class IamConditionContextResolver {
      * {@code name} whose {@code field} holds that path or one under it, as API Gateway's API reference has a patch
      * operation name what it changes ("the path for this property is /name", "the path for the child/name property
      * will be /name/child~1name"): {@code patchOperations[path=/policy].op}. The {@code value} after such a step is
-     * the one the operations leave there ({@link #patched}).
+     * the one the operations leave there ({@link #patched}), and the {@code op} of one that leaves its path empty is
+     * {@code remove}, as the API Gateway developer guide turns mutual TLS off by replacing its truststore's URI with
+     * an empty value.
      */
     private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
         if (node == null || node.isNull() || node.isMissingNode()) {
@@ -2761,7 +2766,11 @@ public class IamConditionContextResolver {
                 for (JsonNode element : list) {
                     String held = JsonNodes.asText(element.path(field), null);
                     if (held != null && (held.equals(under) || held.startsWith(under + "/"))) {
-                        jsonValues(element, path, step + 1, found, bool);
+                        if (step + 2 == path.length && PATCH_OP.equals(path[step + 1]) && empties(element)) {
+                            found.add(PATCH_REMOVE);
+                        } else {
+                            jsonValues(element, path, step + 1, found, bool);
+                        }
                     }
                 }
             }
@@ -2781,6 +2790,14 @@ public class IamConditionContextResolver {
         return jsonValues(node.get(path[step]), path, step + 1, found, bool);
     }
 
+    /** Whether a patch operation adds nothing, or replaces what its path names with nothing. */
+    private static boolean empties(JsonNode operation) {
+        return switch (JsonNodes.asText(operation.path(PATCH_OP), "")) {
+            case "add", "replace" -> JsonNodes.asText(operation.path(PATCH_VALUE), "").isEmpty();
+            default -> false;
+        };
+    }
+
     /**
      * The patch operation of {@code operations} whose value is the one its resource is left with at {@code under}, or,
      * for a list, at an entry of it, as an update applies its operations in turn: the last that adds or replaces it,
@@ -2794,9 +2811,9 @@ public class IamConditionContextResolver {
         for (JsonNode operation : operations) {
             String path = JsonNodes.asText(operation.path(field), "");
             boolean names = path.equals(under) || list && path.startsWith(under + "/");
-            switch (JsonNodes.asText(operation.path("op"), "")) {
+            switch (JsonNodes.asText(operation.path(PATCH_OP), "")) {
                 case "add", "replace" -> last = names ? operation : last;
-                case "remove" -> last = names || !path.isEmpty() && under.startsWith(path + "/") ? null : last;
+                case PATCH_REMOVE -> last = names || !path.isEmpty() && under.startsWith(path + "/") ? null : last;
                 default -> { }
             }
         }

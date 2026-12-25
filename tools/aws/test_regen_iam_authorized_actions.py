@@ -6207,7 +6207,11 @@ APIGATEWAY_SOURCE = {
                  "description": "Grants permission to remove certificates for mutual TLS authentication from a domain "
                                 "name"}],
     "tagging": {"action": "PATCH"},
-    "policy": {"extension": "x-amazon-apigateway-policy", "description": "Specifies a resource policy for a REST API."}}
+    "policy": {"extension": "x-amazon-apigateway-policy", "description": "Specifies a resource policy for a REST API."},
+    "disabling": [{"model": "apigateway", "command": "update-domain-name", "op": "replace",
+                   "path": "/mutualTlsAuthentication/truststoreUri"},
+                  {"model": "apigatewayv2", "command": "update-domain-name", "option": "mutual-tls-authentication",
+                   "member": "TruststoreUri"}]}
 APIGATEWAY_ROLES = {"patchPath": {"model": "apigateway"},
                     "documents": [{"model": "apigateway", "operation": "ImportRestApi", "member": "body"}]}
 
@@ -6231,10 +6235,11 @@ def test_api_gateway_s_controls_are_bound_to_what_the_request_carries_or_the_res
         "CreateRestApi": [{**policy, "member": "policy"}],
         "UpdateRestApi": [{**policy, "member": "patchOperations[path=/policy].op"}],
         "ImportRestApi": [{**policy, "member": "x-amazon-apigateway-policy"}],
-        # By its description, each for the patch operation of its verb, and held where the request names no such patch.
+        # By its description, each for the patch operation of its verb, adding for a replacing one too, which is read as
+        # removing where it leaves the path empty, and held where the request names no such patch.
         "UpdateDomainName": [
             {"action": "apigateway:AddCertificateToDomain", **certificate,
-             "member": "patchOperations[path=/mutualTlsAuthentication].op", "values": ["add"]},
+             "member": "patchOperations[path=/mutualTlsAuthentication].op", "values": ["add", "replace"]},
             {"action": "apigateway:RemoveCertificateFromDomain", **certificate,
              "member": "patchOperations[path=/mutualTlsAuthentication].op", "values": ["remove"]}],
         "DeleteDomainName": [{"action": "apigateway:RemoveCertificateFromDomain", **certificate,
@@ -6246,6 +6251,48 @@ def test_api_gateway_s_controls_are_bound_to_what_the_request_carries_or_the_res
                          "types": ["DomainName", "RestApi"], "callerPolicyWhenChained": False}]}}
     # Another method listed beside the route's own is bound to nothing a source names.
     assert unbound == ["UpdateRestApi (apigateway): DELETE"]
+
+
+def test_a_body_giving_a_truststore_needs_the_action_adding_it_and_an_empty_one_the_action_removing_it():
+    label = {"shape": "String", "location": "uri", "locationName": "domainName"}
+    truststore = {"shape": "MutualTlsAuthenticationInput", "locationName": "mutualTlsAuthentication"}
+    model = {"metadata": {"protocol": "rest-json", "apiVersion": "2018-11-29"},
+             "operations": {"UpdateDomainName": {"http": {"method": "PATCH", "requestUri": "/v2/domainnames"},
+                                                 "input": {"shape": "UpdateDomainNameRequest"},
+                                                 "output": {"shape": "UpdateDomainNameResponse"}}},
+             "shapes": {"String": {"type": "string"},
+                        "MutualTlsAuthenticationInput": _members(TruststoreUri="String"),
+                        "UpdateDomainNameRequest": _members(DomainName=label, MutualTlsAuthentication=truststore),
+                        "UpdateDomainNameResponse": _members(DomainName="String", MutualTlsAuthentication=truststore)}}
+    reference = _apigateway_reference()
+    reference["Operations"] = [{**operation, "SDK": [{"Name": "apigatewayv2", "Method": "UpdateDomainName",
+                                                      "Package": "Boto3"}]}
+                               for operation in reference["Operations"] if operation["Name"] == "UpdateDomainName"]
+    source = {**APIGATEWAY_SOURCE, "actions": [{**action, "model": "apigatewayv2"}
+                                               for action in APIGATEWAY_SOURCE["actions"]]}
+    member = {"member": "mutualTlsAuthentication.*", "callerPolicyWhenChained": False}
+    added = {"action": "apigateway:AddCertificateToDomain", **member, "emptied": False}
+    removed = {"action": "apigateway:RemoveCertificateFromDomain", **member, "emptied": True}
+    assert r.apigateway_companions([reference], source, APIGATEWAY_ROLES, models={"apigatewayv2": model}) == (
+        {"apigateway": {"UpdateDomainName": [added, removed]}}, [])
+    document = anchored()
+    document["companions"] = {"apigateway": {"UpdateDomainName": [added, removed]}}
+    assert r.validate(document, []) == []
+    # Without the page showing an empty value, nothing says which of the two a request needs.
+    assert r.apigateway_companions([reference], {**source, "disabling": []}, APIGATEWAY_ROLES,
+                                   models={"apigatewayv2": model}) == (
+        {}, ["UpdateDomainName (apigatewayv2): AddCertificateToDomain",
+             "UpdateDomainName (apigatewayv2): RemoveCertificateFromDomain"])
+
+
+@pytest.mark.parametrize("changed", [{"emptied": "true"}, {"member": "mutualTlsAuthentication"}, {"values": ["x"]},
+                                     {"carried": "aws:PrincipalTag/x"}])
+def test_a_malformed_companion_an_empty_value_calls_for_is_refused(changed):
+    document = anchored()
+    document["companions"] = {"apigateway": {"UpdateDomainName": [{
+        "action": "apigateway:RemoveCertificateFromDomain", "member": "mutualTlsAuthentication.*", "emptied": True,
+        "callerPolicyWhenChained": False, **changed}]}}
+    assert any("companions apigateway:UpdateDomainName" in problem for problem in r.validate(document, []))
 
 
 def test_api_gateway_s_controls_need_their_sources():

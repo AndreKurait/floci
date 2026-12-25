@@ -3270,8 +3270,11 @@ action:
   as `policy`, an `UpdateRestApi` patch operation changes `/policy`, or the OpenAPI definition
   `ImportRestApi` or `PutRestApi` imports, JSON or YAML, gives it as `x-amazon-apigateway-policy`;
 - `apigateway:AddCertificateToDomain` for a domain name created with `mutualTlsAuthentication` or an
-  `UpdateDomainName` patch operation `add` on it, and `apigateway:RemoveCertificateFromDomain` for a
-  patch operation `remove` on it or for deleting a domain name that has it set up;
+  `UpdateDomainName` that gives a truststore, by a patch operation `add` or `replace` on it or in the
+  body of the v2 call, and `apigateway:RemoveCertificateFromDomain` for one that takes it away, by a
+  patch operation `remove` or the empty `truststoreUri` the developer guide turns mutual TLS off with
+  in either API, or for deleting a domain name that has it set up. AWS does not say what a request
+  replacing one truststore with another needs: Floci asks for the action that adds one;
 - `apigateway:UpdateDomainNamePolicy` for a private domain name's `policy`, set on create or patched,
   and `apigateway:UpdateDomainNameManagementPolicy` for a patch of its `managementPolicy`;
 - `apigateway:CreateAccessAssociation` on the private domain name a

@@ -2,13 +2,15 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-tagging-iam-policy.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-mutual-tls.html",
       "https://docs.aws.amazon.com/apigateway/latest/developerguide/openapi-extensions-policy.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/rest-api-mutual-tls.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html"
     ],
     "fetcher": "tools/aws/fetch_apigateway_authorization.py",
-    "retrieved": "2026-12-20",
-    "note": "Each description and sentence copied as it stands from the Service Authorization Reference and the API Gateway developer guide: every action of the namespace's two pages, the action updating a resource's tags needs, and the OpenAPI extension giving a REST API's resource policy."
+    "retrieved": "2026-12-25",
+    "note": "Each description and sentence copied as it stands from the Service Authorization Reference and the API Gateway developer guide: every action of the namespace's two pages, the action updating a resource's tags needs, the OpenAPI extension giving a REST API's resource policy, and the command of each page on mutual TLS that turns it off."
   },
   "actions": [
     {
@@ -316,5 +318,23 @@
     "extension": "x-amazon-apigateway-policy",
     "description": "Specifies a resource policy for a REST API. To learn more about resource policies, see Control access to a REST API with API Gateway resource policies . For resource policy examples, see API Gateway resource policy examples .",
     "example": "\"x-amazon-apigateway-policy\":"
-  }
+  },
+  "disabling": [
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/rest-api-mutual-tls.html",
+      "command": "update-domain-name",
+      "sentence": "The following update-domain-name disables mutual TLS:",
+      "op": "replace",
+      "path": "/mutualTlsAuthentication/truststoreUri"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-mutual-tls.html",
+      "command": "update-domain-name",
+      "sentence": "To disable mutual TLS for a custom domain name, remove the truststore from your custom domain name, as shown in the following command.",
+      "option": "mutual-tls-authentication",
+      "member": "TruststoreUri"
+    }
+  ]
 }

@@ -2712,7 +2712,8 @@
           "action": "apigateway:AddCertificateToDomain",
           "member": "patchOperations[path=/mutualTlsAuthentication].op",
           "values": [
-            "add"
+            "add",
+            "replace"
           ],
           "callerPolicyWhenChained": false
         },
@@ -2732,6 +2733,18 @@
         {
           "action": "apigateway:UpdateDomainNamePolicy",
           "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "mutualTlsAuthentication.*",
+          "emptied": false,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "member": "mutualTlsAuthentication.*",
+          "emptied": true,
           "callerPolicyWhenChained": false
         }
       ],

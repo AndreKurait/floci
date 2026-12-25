@@ -3957,6 +3957,10 @@ def _patch_ops(model: dict, members: dict[str, dict]) -> list[str] | None:
     return list(model["shapes"][fields["op"]["shape"]].get("enum") or [])
 
 
+# The `op` of a patch operation that takes away what its path names, as a request is read that leaves it empty.
+REMOVING = "remove"
+
+
 def apigateway_companions(documents: list[dict], source: dict | None, roles: dict | None,
                           renamed: dict[str, dict[str, str]] | None = None,
                           models: dict[str, dict] | None = None) -> tuple[dict[str, dict[str, list[dict]]],
@@ -3988,10 +3992,14 @@ def apigateway_companions(documents: list[dict], source: dict | None, roles: dic
     of its name the guide's page says gives it for the record's noun ("x-amazon-apigateway-policy: Specifies a
     resource policy for a REST API"), as a key of the definition. An action whose first word is a value of the patch
     operation's `op` (`AddCertificateToDomain`, `RemoveCertificateFromDomain`) is needed by a patch operation of that
-    `op` alone (`values`). Where the operation lists two actions bound to the member, a request setting it with no
-    such `op` gives neither, as no source says which; where it lists one and its request carries no such member but
-    names the resource, it is needed where the resource holds the member (`held`): `DeleteDomainName`'s
-    `RemoveCertificateFromDomain`.
+    `op` alone (`values`), one that leaves its path empty being read as `remove`: the guide turns mutual TLS off with
+    `op='replace',path='/mutualTlsAuthentication/truststoreUri',value=''` (`disabling`), so that `op` with a value
+    needs the other action. Where the operation lists two such actions bound to a member its body carries, the
+    client's page saying an empty value there turns it off (`TruststoreUri=''`, "remove the truststore from your
+    custom domain name"), a request giving any of the member's an empty value needs the one named for removing and one
+    giving a value the other (`emptied`); with no such page neither is given. Where it lists one and its request
+    carries no such member but names the resource, it is needed where the resource holds the member (`held`):
+    `DeleteDomainName`'s `RemoveCertificateFromDomain`.
 
     And the action the developer guide names for updating a resource's tags ("To update the tags for a resource, the
     user must have PATCH permissions for that resource"), where the reference lists it beside the route's method of an
@@ -4038,6 +4046,8 @@ def apigateway_companions(documents: list[dict], source: dict | None, roles: dic
                 tagging = source["tagging"]["action"]
                 tags = [member for member in request if _name_words(member) in (["tags"], ["tag", "keys"])]
                 arns = [label for member_name, label in labels.items() if _name_words(member_name)[-1:] == ["arn"]]
+                emptying = next((page for page in source["disabling"] if page["model"] == client
+                                 and _name_words(page["command"]) == _name_words(name)), {})
                 bound: dict[str, tuple[str, str]] = {}
                 for action in listed:
                     if action in (own, name) or action in route_methods.values():
@@ -4077,8 +4087,15 @@ def apigateway_companions(documents: list[dict], source: dict | None, roles: dic
                     if member in request and not request[member].get("location") and len(sharing) == 1:
                         entry = {"member": request[member].get("locationName", member)}
                     elif ops is not None and (kind == "named" or verb in ops):
+                        giving = [emptying["op"]] if verb != REMOVING and emptying.get("path", "").startswith(
+                            f"/{sent}/") else []
                         entry = {"member": f"patchOperations[path=/{sent}].op",
-                                 **({"values": [verb]} if kind == "described" else {})}
+                                 **({"values": sorted({verb, *giving})} if kind == "described" else {})}
+                    elif member in request and not request[member].get("location") and kind == "described" \
+                            and _name_words(emptying.get("option", "")) == _name_words(member) \
+                            and len(sharing) == 2:
+                        entry = {"member": request[member].get("locationName", member) + ".*",
+                                 "emptied": verb == REMOVING}
                     elif definitions.get((client, name)) == payload and payload is not None \
                             and extension.split("-")[-1] == sent \
                             and _phrase_in(_name_words(noun), extension_words):
@@ -9374,6 +9391,12 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and isinstance(values, list) and values == ["true"] \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # One a value the request gives at a path into its body calls for, by whether it is empty: an UpdateDomainName of
+    # an HTTP API's domain name giving a truststore needs apigateway:AddCertificateToDomain, one giving an empty one
+    # apigateway:RemoveCertificateFromDomain.
+    if fields == {"member", "emptied"}:
+        return isinstance(companion["emptied"], bool) and "carried" not in companion \
+            and "." in str(companion["member"]) and bool(COMPANION_MEMBER_RE.match(str(companion["member"])))
     if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
         if "types" in fields:
             types = companion["types"]

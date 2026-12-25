@@ -330,7 +330,10 @@ class IamAuthorizedActionsTest {
         assertEquals("patchOperations[path=/policy].op", patch.member());
         assertTrue(patch.readsPath());
         assertTrue(only("apigateway:ImportRestApi", "apigateway:UpdateRestApiPolicy").readsDefinition());
-        assertEquals(List.of("add"), only("apigateway:UpdateDomainName", "apigateway:AddCertificateToDomain").values());
+        assertEquals(List.of(List.of("add", "replace"), List.of()),
+                IamAuthorizedActions.companions("apigateway:UpdateDomainName").stream()
+                        .filter(each -> each.action().equals("apigateway:AddCertificateToDomain"))
+                        .map(IamAuthorizedActions.Companion::values).toList());
         IamAuthorizedActions.Companion removal = only("apigateway:DeleteDomainName",
                 "apigateway:RemoveCertificateFromDomain");
         assertEquals("mutualTlsAuthentication", removal.held());

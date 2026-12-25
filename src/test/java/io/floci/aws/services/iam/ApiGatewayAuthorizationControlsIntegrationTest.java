@@ -290,6 +290,44 @@ class ApiGatewayAuthorizationControlsIntegrationTest {
     }
 
     @Test
+    void anUpdateGivingATruststoreNeedsTheActionAddingItAndOneEmptyingItTheActionRemovingIt() {
+        String user = user("apigw-mtls-update");
+        String domain = "controls-" + suffix() + ".example.com";
+        given().header("Authorization", auth(ADMIN, "apigateway")).contentType("application/json")
+                .body("{\"domainName\":\"" + domain + "\",\"regionalCertificateArn\":"
+                        + "\"arn:aws:acm:us-east-1:000000000000:certificate/controls\","
+                        + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}}")
+                .when().post("/domainnames").then().statusCode(201);
+        cleanup.register(() -> given().header("Authorization", auth(ADMIN, "apigateway"))
+                .delete("/domainnames/" + domain));
+        String path = "/domainnames/" + domain;
+        String on = "arn:aws:apigateway:us-east-1::" + path;
+        String given = patch("replace", "/mutualTlsAuthentication/truststoreUri", "s3://controls/truststore.pem");
+        String emptied = "{\"patchOperations\":[{\"op\":\"replace\",\"value\":\"\","
+                + "\"path\":\"/mutualTlsAuthentication/truststoreUri\"}]}";
+        String version = "{\"mutualTlsAuthentication\":{\"truststoreVersion\":\"2\"}}";
+        String v2Given = "{\"mutualTlsAuthentication\":{\"truststoreUri\":\"s3://controls/truststore.pem\"}}";
+        String v2Emptied = "{\"mutualTlsAuthentication\":{\"truststoreUri\":\"\"}}";
+
+        policy(user, allow("apigateway:PATCH", "*"));
+        refused("apigateway:AddCertificateToDomain", send(user, "PATCH", path, given));
+        refused("apigateway:RemoveCertificateFromDomain", send(user, "PATCH", path, emptied));
+        refused("apigateway:AddCertificateToDomain", send(user, "PATCH", "/v2" + path, v2Given));
+        refused("apigateway:AddCertificateToDomain", send(user, "PATCH", "/v2" + path, version));
+        refused("apigateway:RemoveCertificateFromDomain", send(user, "PATCH", "/v2" + path, v2Emptied));
+
+        policy(user, allow("apigateway:PATCH", "*") + "," + allow("apigateway:AddCertificateToDomain", on));
+        send(user, "PATCH", path, given).statusCode(200);
+        send(user, "PATCH", "/v2" + path, v2Given).statusCode(not(403));
+        refused("apigateway:RemoveCertificateFromDomain", send(user, "PATCH", path, emptied));
+        refused("apigateway:RemoveCertificateFromDomain", send(user, "PATCH", "/v2" + path, v2Emptied));
+
+        policy(user, allow("apigateway:PATCH", "*") + "," + allow("apigateway:RemoveCertificateFromDomain", on));
+        send(user, "PATCH", path, emptied).statusCode(200);
+        send(user, "PATCH", "/v2" + path, v2Emptied).statusCode(not(403));
+    }
+
+    @Test
     void aDomainWithMutualTlsIsDeletedOnlyByWhoMayTakeThatAway() {
         String user = user("apigw-mtls-delete");
         String domain = "controls-" + suffix() + ".example.com";

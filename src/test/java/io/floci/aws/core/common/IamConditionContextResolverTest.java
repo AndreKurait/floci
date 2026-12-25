@@ -1110,6 +1110,17 @@ class IamConditionContextResolverTest {
                 mapper.readTree("{\"patchOperations\":{\"path\":\"/policy\",\"op\":\"add\"}}")));
     }
 
+    @ParameterizedTest
+    @CsvSource({"replace, s3://b/k, replace", "add, s3://b/k, add", "replace, '', remove", "add, '', remove",
+            "test, '', test"})
+    void aPatchOperationThatLeavesItsPathEmptyIsReadAsTakingItAway(String op, String value, String read)
+            throws Exception {
+        JsonNode body = mapper.readTree("{\"patchOperations\":[{\"op\":\"" + op
+                + "\",\"path\":\"/mutualTlsAuthentication/truststoreUri\",\"value\":\"" + value + "\"}]}");
+        assertEquals(List.of(read),
+                IamConditionContextResolver.bodyValues("patchOperations[path=/mutualTlsAuthentication].op", body));
+    }
+
     /** The last operation that sets what is at a path decides its value, unless a later one removes it. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """

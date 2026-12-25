@@ -1093,6 +1093,11 @@ public final class IamAuthorizedActions {
      * OTLP endpoint needs {@code secretsmanager:GetSecretValue} on the secret and {@code kms:Decrypt} on its key, which
      * Secrets Manager asks AWS KMS for.
      *
+     * <p>With {@code emptied}, a value at the member's path calls for the action where it is empty, or with
+     * {@code false} where it is not: an UpdateDomainName of an HTTP API's domain name that gives a truststore needs
+     * {@code apigateway:AddCertificateToDomain}, and one that gives an empty {@code TruststoreUri}, as the developer
+     * guide turns mutual TLS off, {@code apigateway:RemoveCertificateFromDomain}.
+     *
      * <p>With {@code actingOn}, every request of the operation that acts on one of those resources needs the action
      * ({@link #actsOn}), each given as the resource part of its ARN: a Data Exports CreateExport or UpdateExport
      * whose query selects from {@code table/COST_AND_USAGE_REPORT} needs {@code cur:PutReportDefinition}, as the user
@@ -1103,7 +1108,20 @@ public final class IamAuthorizedActions {
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
                             String held, String keyResource, Map<String, String> regions, boolean namesRegion,
-                            HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named) {
+                            HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named,
+                            Boolean emptied) {
+
+        /** A companion a value calls for whether it is empty or not, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, actingOn, regionsAt, named, null);
+        }
 
         /** A companion checked on what the request names by ARN, or on no resource it names, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -1224,9 +1242,13 @@ public final class IamAuthorizedActions {
 
         /**
          * Whether the values a request gives the member at the companion's path call for it: any value, or one of
-         * {@code values} where it names any, as the request gives it.
+         * {@code values} where it names any, as the request gives it, or one that is empty or not as {@code emptied}
+         * says.
          */
         public boolean givenIn(List<String> given) {
+            if (emptied != null) {
+                return given.stream().anyMatch(value -> value.isEmpty() == emptied);
+            }
             return !given.isEmpty() && (values.isEmpty() || given.stream().anyMatch(values::contains));
         }
 
@@ -3800,6 +3822,13 @@ public final class IamAuthorizedActions {
                             + operation.getKey() + " a companion checked on a resource its members name that says "
                             + "nowhere to read the name, or not of one type");
                 }
+                Boolean emptied = companion.path("emptied").isBoolean() ? companion.path("emptied").asBoolean() : null;
+                if (companion.has("emptied") && (emptied == null || member == null || member.indexOf('.') < 0
+                        || companion.size() != 4 || !companion.has("callerPolicyWhenChained"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion an empty value calls for that names no path or "
+                            + "more than that");
+                }
                 String defaultValue = JsonNodes.asText(companion.path("default"), null);
                 if ((header != null || !values.isEmpty()) && member == null || values.contains("")
                         || defaultValue != null && (values.isEmpty() || defaultValue.isBlank())) {
@@ -3814,7 +3843,7 @@ public final class IamAuthorizedActions {
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
                         null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on),
-                        List.of(), null, named));
+                        List.of(), null, named, emptied));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

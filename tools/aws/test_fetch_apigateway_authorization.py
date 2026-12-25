@@ -39,7 +39,25 @@ POLICY_PAGE = ('<div id="main-col-body"><h1 class="topictitle" id="openapi-exten
                '<h2 id="openapi-extensions-policy-example">Example</h2><pre class="programlisting"><div '
                'class="code-btn-container"></div><code class="nohighlight">"x-amazon-apigateway-policy": <span>{</span>'
                '\n    "Version": "2012-10-17"</code></pre></div>')
-PAGES = {V1: V1_PAGE, V2: V2_PAGE, f.TAGGING_PAGE: TAGGING_PAGE, f.POLICY_PAGE: POLICY_PAGE}
+REST_TLS, HTTP_TLS = f.MUTUAL_TLS_PAGES
+
+
+def disabling_page(api: str, sentence: str, command: str) -> str:
+    return (f'<h2 id="{api}-api-mutual-tls-update-truststore">Updating your truststore</h2><p>To update.</p>'
+            f'<pre class="programlisting"><code class="shell ">aws {command}</code></pre>'
+            f'<h2 id="{api}-api-mutual-tls-disable">Disable mutual TLS</h2>\n    <p>{sentence}</p>\n'
+            f'<p>The following:</p><pre class="programlisting"><div class="code-btn-container"></div>'
+            f'<code class="shell ">aws {command}</code></pre>')
+
+
+REST_TLS_PAGE = disabling_page("rest", 'The following <a href="./cli.html">update-domain-name</a> disables\n mutual TLS:',
+                               "apigateway update-domain-name \\\n    --domain-name api.example.com \\\n    "
+                               "--patch-operations op='replace',path='/mutualTlsAuthentication/truststoreUri',value=''")
+HTTP_TLS_PAGE = disabling_page("http", "To disable mutual TLS for a custom domain name, remove the truststore.",
+                               "apigatewayv2 update-domain-name \\\n    --domain-name api.example.com \\\n    "
+                               "--mutual-tls-authentication TruststoreUri=''")
+PAGES = {V1: V1_PAGE, V2: V2_PAGE, f.TAGGING_PAGE: TAGGING_PAGE, f.POLICY_PAGE: POLICY_PAGE,
+         REST_TLS: REST_TLS_PAGE, HTTP_TLS: HTTP_TLS_PAGE}
 
 
 def test_every_action_of_both_pages_is_copied_with_its_description_and_its_client():
@@ -62,6 +80,16 @@ def test_the_tagging_sentence_and_the_policy_extension_are_copied_as_they_stand(
                                "example": '"x-amazon-apigateway-policy":'}
 
 
+def test_what_each_page_on_mutual_tls_gives_an_empty_value_to_turn_it_off_is_copied():
+    assert f.build(lambda url: PAGES[url])["disabling"] == [
+        {"model": "apigateway", "page": REST_TLS, "command": "update-domain-name",
+         "sentence": "The following update-domain-name disables mutual TLS:",
+         "op": "replace", "path": "/mutualTlsAuthentication/truststoreUri"},
+        {"model": "apigatewayv2", "page": HTTP_TLS, "command": "update-domain-name",
+         "sentence": "To disable mutual TLS for a custom domain name, remove the truststore.",
+         "option": "mutual-tls-authentication", "member": "TruststoreUri"}]
+
+
 @pytest.mark.parametrize("url, page, message", [
     (V1, "<table></table>", "lists no action"),
     (V1, V1_PAGE + action_row("list_apigateway", "PATCH", "Again"), "lists an action twice"),
@@ -70,6 +98,8 @@ def test_the_tagging_sentence_and_the_policy_extension_are_copied_as_they_stand(
     (f.POLICY_PAGE, '<div id="main-col-body"><h1>Policies</h1></div>', "resource policy"),
     (f.POLICY_PAGE, POLICY_PAGE.replace('"x-amazon-apigateway-policy":', '{"x-amazon-apigateway-policy":'),
      "as a key of the definition"),
+    (REST_TLS, REST_TLS_PAGE.replace("value=''", "value='x'"), "disables mutual TLS with an empty value"),
+    (HTTP_TLS, "<h2>Mutual TLS</h2>", "disables mutual TLS with an empty value"),
 ])
 def test_a_page_whose_layout_changed_fails_the_fetch(url, page, message):
     with pytest.raises(ValueError, match=message):
