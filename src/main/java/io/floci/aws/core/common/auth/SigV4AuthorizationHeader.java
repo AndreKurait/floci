@@ -26,9 +26,9 @@ public record SigV4AuthorizationHeader(String credential, String signedHeaders, 
      * algorithm. A parameter missing from an otherwise well-formed header comes back null on the
      * record instead, left for the caller to reject alongside whatever else it requires (e.g. an
      * {@code X-Amz-Date} it reads from a different source than this header).
-     * Duplicate parameters, conflicting or incomplete repeated headers and a header whose text names
-     * another credential than its {@code Credential} parameter ({@link #namesOnly}) return a record
-     * with null parameters. Equivalent complete repeated headers resolve to the same parameters.
+     * Duplicate parameters, conflicting or incomplete repeated headers and a header that is not well
+     * formed otherwise ({@link #namesOnly}) return a record with null parameters. Equivalent complete
+     * repeated headers resolve to the same parameters.
      */
     public static SigV4AuthorizationHeader parse(String authorization) {
         return parse(authorization, ALGORITHM);
@@ -79,10 +79,9 @@ public record SigV4AuthorizationHeader(String credential, String signedHeaders, 
     }
 
     /**
-     * Whether {@code authorization} names {@code credential} and nothing that reads as another one. The account, the
-     * Region, the service and the caller of a request are read from the text of its header, wherever that says
-     * {@code Credential=}, so a verified signature speaks for them only where the text names one credential. The
-     * signed headers and the signature hold no {@code /}, which separates the parts of a credential.
+     * Whether {@code credential} is the one credential in the text of {@code authorization}, which the account, the
+     * Region, the service and the caller of a request are read from. The signed headers and the signature hold no
+     * {@code /}, which separates the parts of a credential.
      */
     public static boolean namesOnly(String authorization, String credential) {
         String named = CREDENTIAL + credential;
