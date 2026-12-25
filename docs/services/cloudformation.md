@@ -810,6 +810,7 @@ are all it may need, more than one request takes, so Floci asks for less:
   stays.
 - The instances of an `AWS::CloudFormation::StackSet` need `cloudformation:CreateStackInstances` where a create or an
   update adds a target or a Region, and `cloudformation:DeleteStackInstances` where an update or a delete takes one away.
+  The rollback of an update needs the other of the two.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
   request that the template gives, and on a resource of EC2 with the tags and other keys it has there. Something in a
   resource names that one, as a named query does the workgroup its deletion needs the right on. What neither tells,

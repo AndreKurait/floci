@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 
 /** The rollback of an update makes the opposite requests, so it needs the right to those and not to the update's. */
@@ -72,6 +74,22 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String set = "\"Name\": \"" + stack + "\", \"Scope\": \"REGIONAL\", " + properties;
         assertUndoneOnlyByWhoMay("wafv2:TagResource", "wafv2:UntagResource", resource(type, set),
                 resource(type, set + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"));
+    }
+
+    @Test
+    void theInstancesOfAStackSetArePutBackOnlyByWhoMay() {
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
+                policyOf(ALL));
+        assertUndoneOnlyByWhoMay("cloudformation:CreateStackInstances", "cloudformation:DeleteStackInstances",
+                stackSet("[\"us-east-1\"]"), stackSet("[\"us-east-1\", \"eu-west-1\"]"));
+    }
+
+    private String stackSet(String regions) {
+        return resource("AWS::CloudFormation::StackSet", """
+                "StackSetName": "set-%s", "PermissionModel": "SELF_MANAGED",
+                "TemplateBody": "{\\"Resources\\": {\\"Made\\": {\\"Type\\": \\"AWS::SQS::Queue\\"}}}",
+                "StackInstancesGroup": [{"DeploymentTargets": {"Accounts": ["%s"]}, "Regions": %s}]"""
+                .formatted(suffix, account, regions));
     }
 
     private void assertUndoneOnlyByWhoMay(String give, String take, String without, String with) {

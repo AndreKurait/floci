@@ -43,6 +43,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String STACK_SET = "AWS::CloudFormation::StackSet";
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
+    private static final String CREATE_INSTANCES = "cloudformation:CreateStackInstances";
+    private static final String DELETE_INSTANCES = "cloudformation:DeleteStackInstances";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final CreateOnlyInputs CREATE_ONLY_INPUTS =
             new CreateOnlyInputs("__FlociStackSetInputs", "__FlociStackSetPriorInputs");
@@ -111,7 +113,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.guarded(r, ctx, true, () -> delete(STACK_SET, stackSet.getStackSetId(), ctx.region()), () -> { },
                     () -> {
                         if (!groups.isEmpty()) {
-                            requireInstances(r, "CreateStackInstances", stackSet, ctx);
+                            ctx.requireUpdateCall(r, CREATE_INSTANCES, ofStackSet(stackSet));
                         }
                         createInstances(stackSets, name, groups, preferences);
                     });
@@ -144,10 +146,10 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 Map<String, Set<String>> wanted = wantedTargets(groups, serviceManaged);
                 Map<String, Set<String>> dropped = without(deployed, wanted);
                 if (!without(wanted, deployed).isEmpty()) {
-                    requireInstances(r, "CreateStackInstances", stackSet, ctx);
+                    requireInstances(r, CREATE_INSTANCES, DELETE_INSTANCES, stackSet, ctx);
                 }
                 if (!dropped.isEmpty()) {
-                    requireInstances(r, "DeleteStackInstances", stackSet, ctx);
+                    requireInstances(r, DELETE_INSTANCES, CREATE_INSTANCES, stackSet, ctx);
                 }
                 ObjectNode snapshot = MAPPER.createObjectNode().put("account", ctx.accountId()).put("region", ctx.region());
                 snapshot.set("stackSet", MAPPER.valueToTree(stackSet));
@@ -341,8 +343,10 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Requires what a request for instances of the stack set needs, which what creates or updates the set does not. */
-    private static void requireInstances(StackResource r, String operation, StackSet stackSet, ProvisionContext ctx) {
-        ctx.requireCall(r, "cloudformation:" + operation, ofStackSet(stackSet));
+    private static void requireInstances(StackResource r, String operation, String undo, StackSet stackSet,
+                                         ProvisionContext ctx) {
+        ctx.requireUpdateCall(r, operation, ofStackSet(stackSet));
+        ctx.undoneBy(r, undo, ofStackSet(stackSet));
     }
 
     private static ObjectNode ofStackSet(StackSet stackSet) {
