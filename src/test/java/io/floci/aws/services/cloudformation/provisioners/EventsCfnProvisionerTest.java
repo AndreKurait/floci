@@ -1452,6 +1452,37 @@ class EventsCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
+    // Catches: a rule this resource made itself, and could not delete in a rollback, refused as somebody else's.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRuleThisResourceStillOwesADeleteIsTakenBack(boolean rollback) {
+        stubPutRule();
+        StackResource r = priorRule(true);
+        ReplacementCleanup.recordOrphan(r, "old-bus|orders", r.getResourceType(), REGION);
+        String alias = "arn:aws:events:us-west-2:111122223333:event-bus/old-bus";
+        when(events.ruleExists("orders", alias, REGION)).thenReturn(true);
+        when(events.ruleExists("orders", "old-bus", REGION)).thenReturn(true);
+        when(events.ruleExists("original", "old-bus", REGION)).thenReturn(true);
+
+        provisioner.provision(r, ruleProps("keep").put("EventBusName", alias), ctx(r.getPhysicalId()));
+
+        assertEquals(alias + "|orders", r.getPhysicalId());
+        verify(events).putRule(eq("orders"), eq(alias), any(), any(), any(), any(), any(), any(), eq(REGION));
+        verify(events).putTargets(eq("orders"), eq(alias), any(), eq(REGION));
+        if (rollback) {
+            assertTrue(provisioner.rollbackUpdate(r));
+            assertEquals("old-bus|original", r.getPhysicalId());
+            verify(events, never()).deleteRule(anyString(), any(), anyString());
+            assertTrue(provisioner.completeUpdate(r).complete());
+            verify(events).deleteRule("orders", "old-bus", REGION);
+            verify(events, never()).deleteRule("original", "old-bus", REGION);
+        } else {
+            assertTrue(provisioner.completeUpdate(r).complete());
+            verify(events).deleteRule("original", "old-bus", REGION);
+            verify(events, never()).deleteRule(eq("orders"), any(), eq(REGION));
+        }
+    }
+
     // Catches: PutRule and PutTargets that write over a rule of the name which somebody else made.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

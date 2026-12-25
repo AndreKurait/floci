@@ -258,19 +258,21 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         boolean replaced = ctx.isUpdate() && !sameRuleBackend(physicalId, priorPhysicalId);
         boolean exists = eventBridgeService.ruleExists(ruleName, busName, ctx.region());
-        if (!exists) {
+        boolean kept = exists && ctx.isUpdate() && !replaced;
+        if (!kept) {
+            // PutRule writes over a rule of the same name, which this resource did not make or still has to delete.
+            if (exists && !ReplacementCleanup.owes(r, owed -> sameRuleBackend(owed, physicalId))) {
+                throw CfnExceptions.alreadyExists(r.getResourceType(), physicalId);
+            }
             ctx.requireCreate(r, props);
-        } else if (replaced || !ctx.isUpdate()) {
-            // PutRule writes over a rule of the same name, which this resource did not make.
-            throw CfnExceptions.alreadyExists(r.getResourceType(), physicalId);
         }
         // Read before putRule, which changes the stored rule in place.
         JsonNode settingsBefore = exists
                 ? MAPPER.valueToTree(eventBridgeService.describeRule(ruleName, busName, ctx.region())) : null;
         // CloudFormation makes no call for what the update leaves: the rule's role is not checked again, and what
         // was changed outside the stack stays.
-        boolean leavesTargets = exists && ctx.leaves(r.getResourceType(), props, "Targets");
-        Rule rule = exists && ctx.leavesAllBut(r.getResourceType(), props, "Targets", "Tags")
+        boolean leavesTargets = kept && ctx.leaves(r.getResourceType(), props, "Targets");
+        Rule rule = kept && ctx.leavesAllBut(r.getResourceType(), props, "Targets", "Tags")
                 ? eventBridgeService.describeRule(ruleName, busName, ctx.region())
                 : eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
                         state, description, roleArn, exists ? Map.of() : ctx.resolveTags(props, "Tags"),
@@ -290,7 +292,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         if (ctx.isUpdate()) {
-            ReplacementCleanup.record(r, ctx.withPriorPhysicalId(priorPhysicalId), attributesBefore, replaced);
+            // A rule taken back stays owed its delete when this update is rolled back.
+            ReplacementCleanup.record(r, ctx.withPriorPhysicalId(priorPhysicalId), attributesBefore, replaced,
+                    !exists);
         } else {
             // The new rule goes again when one of its targets is refused.
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
