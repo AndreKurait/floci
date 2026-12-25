@@ -4499,17 +4499,18 @@ public class CloudFormationService implements ResourceProvider {
                 addEvent(stack, request.logicalResourceId(), physicalId, request.resourceType(), "IMPORT_IN_PROGRESS", null);
                 addEvent(stack, request.logicalResourceId(), physicalId, request.resourceType(), "IMPORT_COMPLETE", null);
             }
-            stack.setStatus("IMPORT_COMPLETE");
+            // Reason and event before the status, which is the volatile publishing write.
             stack.setStatusReason(null);
             stack.setLastUpdatedTime(now());
             addEvent(stack, stack.getStackName(), stack.getStackId(), "AWS::CloudFormation::Stack",
                     "IMPORT_COMPLETE", null);
+            stack.setStatus("IMPORT_COMPLETE");
             persistStack(stack);
         } catch (RuntimeException failure) {
             LOG.warnv("Import into stack {0} failed: {1}", stack.getStackName(), failure.getMessage());
-            stack.setStatus("IMPORT_ROLLBACK_IN_PROGRESS");
             addEvent(stack, stack.getStackName(), stack.getStackId(), "AWS::CloudFormation::Stack",
                     "IMPORT_ROLLBACK_IN_PROGRESS", failure.getMessage());
+            stack.setStatus("IMPORT_ROLLBACK_IN_PROGRESS");
             stack.setOriginalTemplateBody(previous.originalTemplateBody());
             stack.setTemplateBody(previous.templateBody());
             stack.replaceParameters(previous.parameters());
@@ -4518,19 +4519,20 @@ public class CloudFormationService implements ResourceProvider {
                 stack.getResources().clear();
                 stack.getResources().putAll(previous.resources());
             }
+            String ended = "IMPORT_ROLLBACK_COMPLETE";
             try {
                 restoreOutputAndExportState(stack, region, previous);
-                stack.setStatus("IMPORT_ROLLBACK_COMPLETE");
             } catch (RuntimeException restoreFailure) {
                 failure.addSuppressed(restoreFailure);
-                stack.setStatus("IMPORT_ROLLBACK_FAILED");
+                ended = "IMPORT_ROLLBACK_FAILED";
                 LOG.errorv("Import metadata rollback failed for stack {0}: {1}",
                         stack.getStackName(), restoreFailure.getMessage());
             }
             stack.setStatusReason(failure.getMessage());
             stack.setLastUpdatedTime(now());
             addEvent(stack, stack.getStackName(), stack.getStackId(), "AWS::CloudFormation::Stack",
-                    stack.getStatus(), failure.getMessage());
+                    ended, failure.getMessage());
+            stack.setStatus(ended);
         }
     }
 
