@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -14,8 +15,9 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
- * The values an update gives the members of its requests that condition keys read ({@link Need#changed}). Only what it
- * changes is among them: whether a handler also sends what stays as it is, no source says.
+ * The values an update gives the members of its requests that condition keys read ({@link Need#changed}) or that name
+ * what it adds or takes away ({@link Need#added}, {@link Need#taken}). Only what it changes is among them: whether a
+ * handler also sends what stays as it is, no source says.
  */
 public final class CfnUpdatedValues {
 
@@ -69,7 +71,7 @@ public final class CfnUpdatedValues {
      */
     public String undo(String resourceType) {
         ObjectNode kept = JacksonConfig.jsonMapper().createObjectNode();
-        CfnHandlerRequests.changing(resourceType).stream().flatMap(need -> need.changed().values().stream())
+        CfnHandlerRequests.changing(resourceType).stream().flatMap(Need::changing)
                 .map(CfnHandlerRequests::whole).distinct()
                 .filter(property -> !CfnHandlerRequests.secret(resourceType, property)).forEach(property -> {
                     JsonNode prior = before.apply(property);
@@ -104,15 +106,17 @@ public final class CfnUpdatedValues {
                 .map(Map.Entry::getKey).toList());
     }
 
-    /** Whether a request gives {@code property}, or the part of one, a value that a condition key reads. */
+    /** Whether a request gives {@code property}, or the part of one, a value that a condition key reads or it names. */
     public boolean gives(String resourceType, String property) {
         String whole = CfnPropertyValues.property(property);
         return CfnHandlerRequests.changing(resourceType).stream()
-                .filter(need -> CfnHandlerRequests.entries(resourceType, whole, need.action()) != Grant.DROP)
-                .anyMatch(need -> need.changed().entrySet().stream()
-                        .anyMatch(read -> CfnPropertyValues.property(read.getValue()).equals(whole)
-                                && given(resourceType, need, read.getKey(),
-                                        CfnHandlerRequests.whole(read.getValue())) != null));
+                .anyMatch(need -> need.added().values().stream().anyMatch(named -> CfnPropertyValues.property(named)
+                        .equals(whole) && !added(named).isEmpty())
+                        || CfnHandlerRequests.entries(resourceType, whole, need.action()) != Grant.DROP
+                        && need.changed().entrySet().stream()
+                                .anyMatch(read -> CfnPropertyValues.property(read.getValue()).equals(whole)
+                                        && given(resourceType, need, read.getKey(),
+                                                CfnHandlerRequests.whole(read.getValue())) != null));
     }
 
     /**
@@ -130,7 +134,8 @@ public final class CfnUpdatedValues {
      */
     Stream<Request> requests(ObjectNode body, String resourceType, Need need) {
         if (need.oneOf() == null || asked == null) {
-            return entries(body, resourceType, need).map(request -> new Request(request, List.of()));
+            return entries(body, resourceType, need).flatMap(request -> naming(request, need))
+                    .map(request -> new Request(request, List.of()));
         }
         List<String> own = need.changed().entrySet().stream()
                 .filter(read -> CfnPropertyValues.property(read.getValue()).equals(asked)).map(Map.Entry::getKey)
@@ -166,6 +171,40 @@ public final class CfnUpdatedValues {
                     CfnHandlerRequests.addConditions(request, need.changed(), entry);
                     return request;
                 });
+    }
+
+    /** The requests of {@code need}, all as {@code body}, which each name one thing that it adds or takes away. */
+    private Stream<ObjectNode> naming(ObjectNode body, Need need) {
+        List<ObjectNode> named = List.of(body);
+        for (Map.Entry<String, String> member : need.added().entrySet()) {
+            named = CfnHandlerRequests.naming(named, member.getKey(), added(member.getValue()));
+        }
+        for (Map.Entry<String, String> member : need.taken().entrySet()) {
+            named = CfnHandlerRequests.naming(named, member.getKey(), taken(member.getValue()));
+        }
+        return named.stream();
+    }
+
+    /** What is named by the entries of {@code property} that are new or have another value, or by a structure. */
+    private List<JsonNode> added(String property) {
+        String whole = CfnHandlerRequests.whole(property);
+        List<JsonNode> prior = again || whole.equals(property) && property.contains("/") ? List.of()
+                : entries(before.apply(whole));
+        return CfnHandlerRequests.named(property, entries(after.apply(whole)).stream()
+                .filter(entry -> !prior.contains(entry)));
+    }
+
+    /** What the entries of {@code property}, or a structure, named and name no more. */
+    private List<JsonNode> taken(String property) {
+        String whole = CfnHandlerRequests.whole(property);
+        List<JsonNode> kept = CfnHandlerRequests.named(property, entries(after.apply(whole)).stream());
+        return CfnHandlerRequests.named(property, entries(before.apply(whole)).stream()).stream()
+                .filter(name -> !kept.contains(name)).toList();
+    }
+
+    private static List<JsonNode> entries(JsonNode value) {
+        ArrayNode entries = CfnPropertyValues.entries(value);
+        return entries == null ? List.of() : entries.valueStream().toList();
     }
 
     /**

@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -103,6 +104,9 @@ public final class CfnHandlerRequests {
      *                     it changes the property
      * @param oneOf        what the names of the condition keys of {@code changed} start with where a request changes one
      *                     attribute, so that it has one of them, or null
+     * @param added        the property, the part of one or the part of each entry of one that is a list, giving each
+     *                     request member that names what the request adds to the property
+     * @param taken        as {@code added}, what it takes from the property
      * @param requestTags  whether the tags of the request, a create, are {@code aws:RequestTag} keys of it
      * @param tagsIncluded whether AWS names no other action for a create with tags
      * @param on           the property giving the ARN the action is needed on, for one of another service than the
@@ -115,9 +119,14 @@ public final class CfnHandlerRequests {
      *                     gives
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
-                       Map<String, String> changed, String oneOf, boolean requestTags, boolean tagsIncluded, String on,
-                       String unless, boolean apart, List<String> with, List<String> without,
-                       Map<String, String> fixed) {
+                       Map<String, String> changed, String oneOf, Map<String, String> added,
+                       Map<String, String> taken, boolean requestTags, boolean tagsIncluded, String on, String unless,
+                       boolean apart, List<String> with, List<String> without, Map<String, String> fixed) {
+
+        /** The properties, and the parts of one, that it gives its requests something of the change of. */
+        Stream<String> changing() {
+            return Stream.of(changed, added, taken).flatMap(members -> members.values().stream());
+        }
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
@@ -230,13 +239,13 @@ public final class CfnHandlerRequests {
         return Stream.of(Grant.GIVE, Grant.TAKE).anyMatch(grant -> !needs(resourceType, property, grant).isEmpty());
     }
 
-    /** The needs of an update that condition keys read what it changes of ({@link Need#changed}). */
+    /** The needs of an update whose requests are told what it changes ({@link Need#changing}). */
     static List<Need> changing(String resourceType) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? List.of() : Stream.concat(type.needs().getOrDefault(Work.UPDATE, List.of()).stream(),
                         type.granting().values().stream().flatMap(granting -> Stream.of(Grant.GIVE, Grant.TAKE)
                                 .flatMap(grant -> granting.getOrDefault(grant, List.of()).stream())))
-                .filter(need -> !need.changed().isEmpty()).distinct().toList();
+                .filter(need -> need.changing().findAny().isPresent()).distinct().toList();
     }
 
     /**
@@ -549,6 +558,31 @@ public final class CfnHandlerRequests {
         }
     }
 
+    /**
+     * What {@code property} says each of {@code entries}, those of its list or its one value, is or names:
+     * {@code Volumes[]/VolumeId} the volume of each.
+     */
+    static List<JsonNode> named(String property, Stream<JsonNode> entries) {
+        String[] listed = ENTRY_PROPERTY.split(property, 2);
+        return (listed.length == 1 ? entries
+                : entries.map(entry -> CfnPropertyValues.given(entry, UnaryOperator.identity()).apply(listed[1])))
+                .filter(Objects::nonNull).distinct().toList();
+    }
+
+    /** {@code bodies} with {@code names} as their {@code member}: one for each name unless that is a list of them. */
+    static List<ObjectNode> naming(List<ObjectNode> bodies, String member, List<JsonNode> names) {
+        if (names.isEmpty()) {
+            return bodies;
+        }
+        List<JsonNode> values = lists(member)
+                ? List.of(JacksonConfig.jsonMapper().createArrayNode().addAll(names)) : names;
+        return bodies.stream().flatMap(body -> values.stream().map(value -> {
+            ObjectNode named = body.deepCopy();
+            add(named, member, value);
+            return named;
+        })).toList();
+    }
+
     private static ObjectNode structure(ObjectNode holder, String step) {
         if (!step.endsWith(LIST_MEMBER)) {
             return holder.withObjectProperty(step);
@@ -659,6 +693,7 @@ public final class CfnHandlerRequests {
                     properties(resourceType, need.path("conditions")),
                     properties(resourceType, need.path("changed")),
                     need.has("oneOf") ? text(resourceType, need.path("oneOf")) : null,
+                    properties(resourceType, need.path("added")), properties(resourceType, need.path("taken")),
                     flag(resourceType, need, "requestTags"), flag(resourceType, need, "tagsIncluded"),
                     need.has("on") ? text(resourceType, need.path("on")) : null,
                     need.has("unless") ? text(resourceType, need.path("unless")) : null,

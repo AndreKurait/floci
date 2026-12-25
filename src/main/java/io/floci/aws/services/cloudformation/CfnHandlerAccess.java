@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -131,15 +132,13 @@ public final class CfnHandlerAccess {
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
             if (values.stream().anyMatch(each -> gives(each)
                     && granting.stream().noneMatch(need -> isDefault(each, need.unless())))) {
-                refuse(anyRefusal(granting, need -> refusal(further(create, need, call),
-                        bodies(create, need, given), region)));
+                refuse(anyRefusal(granting, need -> refusal(create, need, call, given, region)));
             }
         }
         CfnHandlerRequests.creating(resourceType).forEach((property, own) -> {
             JsonNode value = given.apply(property);
             if (value != null && CfnPropertyValues.sets(value)) {
-                refuse(anyRefusal(own, need -> refusal(further(create, need, call),
-                        bodies(create, need, given), region)));
+                refuse(anyRefusal(own, need -> refusal(create, need, call, given, region)));
             }
         });
         // Tags that cannot be read, as two of one key, are tags too.
@@ -170,6 +169,25 @@ public final class CfnHandlerAccess {
             open.add("apigateway:Request/DisableExecuteApiEndpoint");
         }
         return open;
+    }
+
+    /**
+     * Why {@code need}, a further request for a resource that {@code create} makes, is not allowed: on that resource, or
+     * on what {@code given} says that it names beside it, as the volume to attach to an instance.
+     *
+     * @param call the operation {@code create} calls, or null where it may be one of several
+     */
+    private Optional<String> refusal(Need create, Need need, String call, Function<String, JsonNode> given,
+                                     String region) {
+        List<ObjectNode> named = List.of(JacksonConfig.jsonMapper().createObjectNode());
+        for (Map.Entry<String, String> member : need.added().entrySet()) {
+            ArrayNode entries = CfnPropertyValues.entries(given.apply(CfnHandlerRequests.whole(member.getValue())));
+            named = CfnHandlerRequests.naming(named, member.getKey(), entries == null ? List.of()
+                    : CfnHandlerRequests.named(member.getValue(), entries.valueStream()));
+        }
+        List<ObjectNode> naming = named.stream().filter(body -> !body.isEmpty()).toList();
+        return refusal(further(create, need, call), bodies(create, need, given), region).or(() -> refusal(
+                new Needed(need.action(), need.call(), null, null, List.of(), Map.of(), ANY_TAGS), naming, region));
     }
 
     /** Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. */

@@ -153,6 +153,52 @@ class CfnHandlerAccessTest {
                 .contains("arn:aws:glue" + others));
     }
 
+    /** What a property names that a create needs a request of its own for is what that request is checked on too. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            EC2::Instance | ec2:AttachVolume | {"Volumes": [{"VolumeId": "vol-1"}, {"VolumeId": "%s"}]} | volume/vol-2
+            Kinesis::Stream | kinesis:StartStreamEncryption \
+            | {"Name": "clicks", "StreamEncryption": {"EncryptionType": "KMS", "KeyId": "%s"}} | key/k-1
+            AmazonMQ::Broker | ram:AssociateResourceShare \
+            | {"BrokerName": "orders", "ResourceShareArns": ["arn:aws:ram:us-east-1:000000000000:resource-share/%s"]} \
+            | resource-share/s-1
+            SES::Tenant | ses:CreateTenantResourceAssociation | {"TenantName": "acme", "ResourceAssociations": [\
+            {"ResourceArn": "arn:aws:ses:us-east-1:000000000000:template/%s"}]} | template/welcome
+            """)
+    void aCreatesFurtherRequestIsCheckedOnWhatItsPropertyNames(String type, String action, String properties,
+                                                               String named) {
+        String template = properties.formatted(named.split("/")[1]);
+        String all = statement("Allow", "*") + ",";
+
+        assertDoesNotThrow(() -> create(all + on("Deny", action, "arn:aws:*:" + named + "-other"), "AWS::" + type,
+                template));
+        assertTrue(assertRefused(() -> create(all + on("Deny", action, "arn:aws:*:" + named), "AWS::" + type, template))
+                .getMessage().contains(named));
+    }
+
+    /** A further request needs the right to the resource and to what its property names, and to nothing else. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Backup::LogicallyAirGappedBackupVault | backup:CreateLogicallyAirGappedBackupVault \
+            | backup:PutBackupVaultNotifications | {"BackupVaultName": "orders", "Notifications": \
+            {"SNSTopicArn": "arn:aws:sns:us-east-1:000000000000:jobs", "BackupVaultEvents": ["COPY_JOB_FAILED"]}} \
+            | backup-vault:orders | backup-vault:orders
+            SES::Tenant | ses:CreateTenant | ses:CreateTenantResourceAssociation \
+            | {"TenantName": "acme", "ResourceAssociations": [\
+            {"ResourceArn": "arn:aws:ses:us-east-1:000000000000:template/welcome"}]} | tenant/acme/* | template/welcome
+            """)
+    void aCreatesFurtherRequestNeedsNoRightToAnythingElse(String type, String create, String action, String properties,
+                                                          String made, String named) {
+        String arn = "arn:aws:" + action.substring(0, action.indexOf(':')) + ":*:";
+        String others = statement("Allow", create) + "," + on("Allow", action, arn + made) + ",";
+
+        assertDoesNotThrow(() -> create(others + on("Allow", action, arn + named), "AWS::" + type, properties));
+        if (!made.equals(named)) {
+            assertRefused(() -> create(others + on("Allow", action, arn + named + "-other"), "AWS::" + type,
+                    properties));
+        }
+    }
+
     @Test
     void aNewWorkspacesTagsAreCheckedWhereTheCreateRequestsAre() {
         String type = "AWS::APS::Workspace";

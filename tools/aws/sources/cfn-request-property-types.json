@@ -21,31 +21,50 @@
     "AWS::Bedrock::ApplicationInferenceProfile": "AWS::Bedrock::ApplicationInferenceProfile",
     "AWS::Bedrock::Guardrail": "AWS::Bedrock::Guardrail",
     "AWS::BedrockAgentCore::Runtime": "AWS::BedrockAgentCore::Runtime",
+    "AWS::CloudFormation::StackSet": "AWS::CloudFormation::StackSet",
+    "AWS::CloudTrail::Trail": "AWS::CloudTrail::Trail",
     "AWS::CodeBuild::Project": "AWS::CodeBuild::Project",
     "AWS::CodeDeploy::DeploymentGroup": "AWS::CodeDeploy::DeploymentGroup",
+    "AWS::CodePipeline::Pipeline": "AWS::CodePipeline::Pipeline",
     "AWS::Cognito::UserPool": "AWS::Cognito::UserPool",
     "AWS::Cognito::UserPoolClient": "AWS::Cognito::UserPoolClient",
     "AWS::Cognito::UserPoolDomain": "AWS::Cognito::UserPoolDomain",
+    "AWS::DynamoDB::GlobalTable": "AWS::DynamoDB::GlobalTable",
+    "AWS::EC2::EIP": "AWS::EC2::EIP",
+    "AWS::EC2::SecurityGroup": "AWS::EC2::SecurityGroup",
+    "AWS::EC2::TransitGateway": "AWS::EC2::TransitGateway",
+    "AWS::EC2::VPCPeeringConnection": "AWS::EC2::VPCPeeringConnection",
+    "AWS::ECR::RepositoryCreationTemplate": "AWS::ECR::RepositoryCreationTemplate",
     "AWS::ECS::CapacityProvider": "AWS::ECS::CapacityProvider",
     "AWS::ECS::Cluster": "AWS::ECS::Cluster",
     "AWS::ECS::ClusterCapacityProviderAssociations": "AWS::ECS::ClusterCapacityProviderAssociations",
     "AWS::ECS::Service": "AWS::ECS::Service",
+    "AWS::ElastiCache::CacheCluster": "AWS::ElastiCache::CacheCluster",
     "AWS::ElastiCache::ReplicationGroup": "AWS::ElastiCache::ReplicationGroup",
+    "AWS::ElasticLoadBalancing::LoadBalancer": "AWS::ElasticLoadBalancing::LoadBalancer",
     "AWS::ElasticLoadBalancingV2::Listener": "AWS::ElasticLoadBalancingV2::Listener",
     "AWS::ElasticLoadBalancingV2::ListenerRule": "AWS::ElasticLoadBalancingV2::ListenerRule",
     "AWS::Events::EventBus": "AWS::Events::EventBus",
+    "AWS::IAM::OIDCProvider": "AWS::IAM::OIDCProvider",
     "AWS::IoT::DomainConfiguration": "AWS::IoT::DomainConfiguration",
+    "AWS::Kinesis::Stream": "AWS::Kinesis::Stream",
     "AWS::KinesisFirehose::DeliveryStream": "AWS::KinesisFirehose::DeliveryStream",
+    "AWS::Lambda::Alias": "AWS::Lambda::Alias",
     "AWS::Lambda::CodeSigningConfig": "AWS::Lambda::CodeSigningConfig",
     "AWS::Lambda::NetworkConnector": "AWS::Lambda::NetworkConnector",
+    "AWS::Lambda::Version": "AWS::Lambda::Version",
     "AWS::Lambda::WebFunctionRevision": "AWS::Lambda::WebFunctionRevision",
+    "AWS::Logs::DeliveryDestination": "AWS::Logs::DeliveryDestination",
     "AWS::Pipes::Pipe": "AWS::Pipes::Pipe",
     "AWS::RDS::DBCluster": "AWS::RDS::DBCluster",
+    "AWS::RDS::DBInstance": "AWS::RDS::DBInstance",
     "AWS::RDS::DBProxy": "AWS::RDS::DBProxy",
+    "AWS::Redshift::Cluster": "AWS::Redshift::Cluster",
     "AWS::S3Tables::TableBucket": "AWS::S3Tables::TableBucket",
     "AWS::S3Vectors::Index": "AWS::S3Vectors::Index",
     "AWS::S3Vectors::VectorBucket": "AWS::S3Vectors::VectorBucket",
     "AWS::SES::ConfigurationSet": "AWS::SES::ConfigurationSet",
+    "AWS::SES::EmailIdentity": "AWS::SES::EmailIdentity",
     "AWS::SSM::Association": "AWS::SSM::Association",
     "AWS::Scheduler::Schedule": "AWS::Scheduler::Schedule",
     "AWS::ServiceDiscovery::Service": "AWS::ServiceDiscovery::Service",
@@ -2805,6 +2824,492 @@
       "maxLength": 1011,
       "pattern": "^arn:aws(-[^:]+)?:iam::([0-9]{12}|o-[a-z0-9]{10,32}):workload-identity-template/[a-zA-Z0-9_+=,.@/-]+$"
     },
+    "AWS::CloudFormation::StackSet": {
+      "type": "structure",
+      "members": {
+        "StackSetName": "AWS::CloudFormation::StackSet.StackSetName",
+        "StackSetId": "String",
+        "AdministrationRoleARN": "AWS::CloudFormation::StackSet.AdministrationRoleARN",
+        "AutoDeployment": "AWS::CloudFormation::StackSet/AutoDeployment",
+        "Capabilities": "AWS::CloudFormation::StackSet.Capabilities",
+        "Description": "AWS::CloudFormation::StackSet.Description",
+        "ExecutionRoleName": "AWS::CloudFormation::StackSet.ExecutionRoleName",
+        "OperationPreferences": "AWS::CloudFormation::StackSet/OperationPreferences",
+        "StackInstancesGroup": "AWS::CloudFormation::StackSet.StackInstancesGroup",
+        "Parameters": "AWS::CloudFormation::StackSet.Parameters",
+        "PermissionModel": "String",
+        "Tags": "AWS::CloudFormation::StackSet.Tags",
+        "TemplateBody": "AWS::CloudFormation::StackSet.TemplateBody",
+        "TemplateURL": "AWS::CloudFormation::StackSet.TemplateURL",
+        "CallAs": "String",
+        "ManagedExecution": "AWS::CloudFormation::StackSet.ManagedExecution"
+      },
+      "required": [
+        "StackSetName",
+        "PermissionModel"
+      ]
+    },
+    "AWS::CloudFormation::StackSet.AdministrationRoleARN": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::CloudFormation::StackSet.Capabilities": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/Capability",
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::CloudFormation::StackSet.ExecutionRoleName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::CloudFormation::StackSet.ManagedExecution": {
+      "type": "structure",
+      "members": {
+        "Active": "AWS::CloudFormation::StackSet/Active"
+      }
+    },
+    "AWS::CloudFormation::StackSet.Parameters": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/Parameter",
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet.StackInstancesGroup": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/StackInstances",
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet.StackSetName": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z][a-zA-Z0-9\\-]{0,127}$"
+    },
+    "AWS::CloudFormation::StackSet.Tags": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet.TemplateBody": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 51200
+    },
+    "AWS::CloudFormation::StackSet.TemplateURL": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 5120
+    },
+    "AWS::CloudFormation::StackSet/Account": {
+      "type": "string",
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::CloudFormation::StackSet/Active": {
+      "type": "boolean"
+    },
+    "AWS::CloudFormation::StackSet/AutoDeployment": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "RetainStacksOnAccountRemoval": "Boolean",
+        "DependsOn": "AWS::CloudFormation::StackSet/AutoDeployment.DependsOn"
+      }
+    },
+    "AWS::CloudFormation::StackSet/AutoDeployment.DependsOn": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/StackSetArn",
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet/Capability": {
+      "type": "string"
+    },
+    "AWS::CloudFormation::StackSet/ConcurrencyMode": {
+      "type": "string"
+    },
+    "AWS::CloudFormation::StackSet/DeploymentTargets": {
+      "type": "structure",
+      "members": {
+        "Accounts": "AWS::CloudFormation::StackSet/DeploymentTargets.Accounts",
+        "AccountsUrl": "AWS::CloudFormation::StackSet/DeploymentTargets.AccountsUrl",
+        "OrganizationalUnitIds": "AWS::CloudFormation::StackSet/DeploymentTargets.OrganizationalUnitIds",
+        "AccountFilterType": "String"
+      }
+    },
+    "AWS::CloudFormation::StackSet/DeploymentTargets.Accounts": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/Account",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet/DeploymentTargets.AccountsUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 5120,
+      "pattern": "(s3://|http(s?)://).+"
+    },
+    "AWS::CloudFormation::StackSet/DeploymentTargets.OrganizationalUnitIds": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/OrganizationalUnitId",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet/OperationPreferences": {
+      "type": "structure",
+      "members": {
+        "FailureToleranceCount": "Integer",
+        "FailureTolerancePercentage": "Integer",
+        "MaxConcurrentCount": "Integer",
+        "MaxConcurrentPercentage": "Integer",
+        "RegionOrder": "AWS::CloudFormation::StackSet/OperationPreferences.RegionOrder",
+        "RegionConcurrencyType": "AWS::CloudFormation::StackSet/RegionConcurrencyType",
+        "ConcurrencyMode": "AWS::CloudFormation::StackSet/ConcurrencyMode"
+      }
+    },
+    "AWS::CloudFormation::StackSet/OperationPreferences.RegionOrder": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/Region"
+    },
+    "AWS::CloudFormation::StackSet/OrganizationalUnitId": {
+      "type": "string",
+      "pattern": "^(ou-[a-z0-9]{4,32}-[a-z0-9]{8,32}|r-[a-z0-9]{4,32})$"
+    },
+    "AWS::CloudFormation::StackSet/Parameter": {
+      "type": "structure",
+      "members": {
+        "ParameterKey": "String",
+        "ParameterValue": "String"
+      },
+      "required": [
+        "ParameterKey",
+        "ParameterValue"
+      ]
+    },
+    "AWS::CloudFormation::StackSet/Region": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9-]{1,128}$"
+    },
+    "AWS::CloudFormation::StackSet/RegionConcurrencyType": {
+      "type": "string"
+    },
+    "AWS::CloudFormation::StackSet/StackInstances": {
+      "type": "structure",
+      "members": {
+        "DeploymentTargets": "AWS::CloudFormation::StackSet/DeploymentTargets",
+        "Regions": "AWS::CloudFormation::StackSet/StackInstances.Regions",
+        "ParameterOverrides": "AWS::CloudFormation::StackSet/StackInstances.ParameterOverrides"
+      },
+      "required": [
+        "DeploymentTargets",
+        "Regions"
+      ]
+    },
+    "AWS::CloudFormation::StackSet/StackInstances.ParameterOverrides": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/Parameter",
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet/StackInstances.Regions": {
+      "type": "list",
+      "member": "AWS::CloudFormation::StackSet/Region",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudFormation::StackSet/StackSetArn": {
+      "type": "string"
+    },
+    "AWS::CloudFormation::StackSet/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CloudFormation::StackSet/Tag.Key",
+        "Value": "AWS::CloudFormation::StackSet/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::CloudFormation::StackSet/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:.*)[a-zA-Z0-9\\s\\:\\_\\.\\/\\=\\+\\-]+$"
+    },
+    "AWS::CloudFormation::StackSet/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::CloudTrail::Trail": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsLogGroupArn": "String",
+        "CloudWatchLogsRoleArn": "String",
+        "EnableLogFileValidation": "Boolean",
+        "RecursiveLogging": "Boolean",
+        "AdvancedEventSelectors": "AWS::CloudTrail::Trail.AdvancedEventSelectors",
+        "EventSelectors": "AWS::CloudTrail::Trail.EventSelectors",
+        "IncludeGlobalServiceEvents": "Boolean",
+        "IsLogging": "Boolean",
+        "IsMultiRegionTrail": "Boolean",
+        "IsOrganizationTrail": "Boolean",
+        "KMSKeyId": "String",
+        "S3BucketName": "String",
+        "S3KeyPrefix": "AWS::CloudTrail::Trail.S3KeyPrefix",
+        "SnsTopicName": "AWS::CloudTrail::Trail.SnsTopicName",
+        "Tags": "AWS::CloudTrail::Trail.Tags",
+        "TrailName": "AWS::CloudTrail::Trail.TrailName",
+        "Arn": "String",
+        "SnsTopicArn": "String",
+        "InsightSelectors": "AWS::CloudTrail::Trail.InsightSelectors",
+        "AggregationConfigurations": "AWS::CloudTrail::Trail.AggregationConfigurations"
+      },
+      "required": [
+        "S3BucketName",
+        "IsLogging"
+      ]
+    },
+    "AWS::CloudTrail::Trail.AdvancedEventSelectors": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedEventSelector",
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail.AggregationConfigurations": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AggregationConfiguration",
+      "maxItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail.EventSelectors": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/EventSelector",
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail.InsightSelectors": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/InsightSelector",
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail.S3KeyPrefix": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "AWS::CloudTrail::Trail.SnsTopicName": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::CloudTrail::Trail.Tags": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/Tag",
+      "uniqueItems": false
+    },
+    "AWS::CloudTrail::Trail.TrailName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "(^[a-zA-Z0-9]$)|(^[a-zA-Z0-9]([a-zA-Z0-9\\._-])*[a-zA-Z0-9]$)"
+    },
+    "AWS::CloudTrail::Trail/AdvancedEventSelector": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::CloudTrail::Trail/AdvancedEventSelector.Name",
+        "FieldSelectors": "AWS::CloudTrail::Trail/AdvancedEventSelector.FieldSelectors"
+      },
+      "required": [
+        "FieldSelectors"
+      ]
+    },
+    "AWS::CloudTrail::Trail/AdvancedEventSelector.FieldSelectors": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedFieldSelector",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/AdvancedEventSelector.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector": {
+      "type": "structure",
+      "members": {
+        "Field": "AWS::CloudTrail::Trail/AdvancedFieldSelector.Field",
+        "Equals": "AWS::CloudTrail::Trail/AdvancedFieldSelector.Equals",
+        "StartsWith": "AWS::CloudTrail::Trail/AdvancedFieldSelector.StartsWith",
+        "EndsWith": "AWS::CloudTrail::Trail/AdvancedFieldSelector.EndsWith",
+        "NotEquals": "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEquals",
+        "NotStartsWith": "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotStartsWith",
+        "NotEndsWith": "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEndsWith"
+      },
+      "required": [
+        "Field"
+      ]
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.EndsWith": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedFieldSelector.EndsWith[]",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.EndsWith[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(.+)"
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.Equals": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedFieldSelector.Equals[]",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.Equals[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(.+)"
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.Field": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "([\\w|\\d|\\.|_]+)"
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEndsWith": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEndsWith[]",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEndsWith[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(.+)"
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEquals": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEquals[]",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotEquals[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(.+)"
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotStartsWith": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotStartsWith[]",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.NotStartsWith[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(.+)"
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.StartsWith": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/AdvancedFieldSelector.StartsWith[]",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/AdvancedFieldSelector.StartsWith[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(.+)"
+    },
+    "AWS::CloudTrail::Trail/AggregationConfiguration": {
+      "type": "structure",
+      "members": {
+        "EventCategory": "String",
+        "Templates": "AWS::CloudTrail::Trail/AggregationConfiguration.Templates"
+      },
+      "required": [
+        "EventCategory",
+        "Templates"
+      ]
+    },
+    "AWS::CloudTrail::Trail/AggregationConfiguration.Templates": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/Template",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/DataResource": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Values": "AWS::CloudTrail::Trail/DataResource.Values"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::CloudTrail::Trail/DataResource.Values": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/EventSelector": {
+      "type": "structure",
+      "members": {
+        "DataResources": "AWS::CloudTrail::Trail/EventSelector.DataResources",
+        "IncludeManagementEvents": "Boolean",
+        "ReadWriteType": "String",
+        "ExcludeManagementEventSources": "AWS::CloudTrail::Trail/EventSelector.ExcludeManagementEventSources"
+      }
+    },
+    "AWS::CloudTrail::Trail/EventSelector.DataResources": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/DataResource",
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/EventSelector.ExcludeManagementEventSources": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/InsightSelector": {
+      "type": "structure",
+      "members": {
+        "InsightType": "String",
+        "EventCategories": "AWS::CloudTrail::Trail/InsightSelector.EventCategories"
+      }
+    },
+    "AWS::CloudTrail::Trail/InsightSelector.EventCategories": {
+      "type": "list",
+      "member": "AWS::CloudTrail::Trail/SourceEventCategory",
+      "uniqueItems": true
+    },
+    "AWS::CloudTrail::Trail/SourceEventCategory": {
+      "type": "string"
+    },
+    "AWS::CloudTrail::Trail/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CloudTrail::Trail/Template": {
+      "type": "string"
+    },
     "AWS::CodeBuild::Project": {
       "type": "structure",
       "members": {
@@ -3537,6 +4042,463 @@
       "member": "String",
       "uniqueItems": true
     },
+    "AWS::CodePipeline::Pipeline": {
+      "type": "structure",
+      "members": {
+        "ArtifactStores": "AWS::CodePipeline::Pipeline.ArtifactStores",
+        "DisableInboundStageTransitions": "AWS::CodePipeline::Pipeline.DisableInboundStageTransitions",
+        "Stages": "AWS::CodePipeline::Pipeline.Stages",
+        "ExecutionMode": "String",
+        "RestartExecutionOnUpdate": "Boolean",
+        "Triggers": "AWS::CodePipeline::Pipeline.Triggers",
+        "RoleArn": "AWS::CodePipeline::Pipeline.RoleArn",
+        "Name": "String",
+        "Variables": "AWS::CodePipeline::Pipeline.Variables",
+        "Version": "String",
+        "Arn": "AWS::CodePipeline::Pipeline.Arn",
+        "ArtifactStore": "AWS::CodePipeline::Pipeline/ArtifactStore",
+        "PipelineType": "String",
+        "Tags": "AWS::CodePipeline::Pipeline.Tags"
+      },
+      "required": [
+        "Stages",
+        "RoleArn"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline.Arn": {
+      "type": "string",
+      "pattern": "arn:aws(-[\\w]+)*:codepipeline:[a-z0-9-]+:[0-9]{12}:.+"
+    },
+    "AWS::CodePipeline::Pipeline.ArtifactStores": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/ArtifactStoreMap",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline.DisableInboundStageTransitions": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/StageTransition",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline.RoleArn": {
+      "type": "string",
+      "pattern": "arn:aws(-[\\w]+)*:iam::[0-9]{12}:role/.*"
+    },
+    "AWS::CodePipeline::Pipeline.Stages": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/StageDeclaration",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline.Tags": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/Tag",
+      "uniqueItems": false
+    },
+    "AWS::CodePipeline::Pipeline.Triggers": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/PipelineTriggerDeclaration",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline.Variables": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/VariableDeclaration",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/ActionDeclaration": {
+      "type": "structure",
+      "members": {
+        "ActionTypeId": "AWS::CodePipeline::Pipeline/ActionTypeId",
+        "Configuration": "Json",
+        "InputArtifacts": "AWS::CodePipeline::Pipeline/ActionDeclaration.InputArtifacts",
+        "OutputArtifacts": "AWS::CodePipeline::Pipeline/ActionDeclaration.OutputArtifacts",
+        "Commands": "AWS::CodePipeline::Pipeline/ActionDeclaration.Commands",
+        "OutputVariables": "AWS::CodePipeline::Pipeline/ActionDeclaration.OutputVariables",
+        "EnvironmentVariables": "AWS::CodePipeline::Pipeline/ActionDeclaration.EnvironmentVariables",
+        "Region": "String",
+        "Namespace": "String",
+        "RoleArn": "AWS::CodePipeline::Pipeline/ActionDeclaration.RoleArn",
+        "RunOrder": "Integer",
+        "Name": "String",
+        "TimeoutInMinutes": "Integer"
+      },
+      "required": [
+        "ActionTypeId",
+        "Name"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/ActionDeclaration.Commands": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::CodePipeline::Pipeline/ActionDeclaration.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/EnvironmentVariable",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/ActionDeclaration.InputArtifacts": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/InputArtifact",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/ActionDeclaration.OutputArtifacts": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/OutputArtifact",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/ActionDeclaration.OutputVariables": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/ActionDeclaration.RoleArn": {
+      "type": "string",
+      "pattern": "arn:aws(-[\\w]+)*:iam::[0-9]{12}:role/.*"
+    },
+    "AWS::CodePipeline::Pipeline/ActionTypeId": {
+      "type": "structure",
+      "members": {
+        "Owner": "String",
+        "Category": "String",
+        "Version": "String",
+        "Provider": "String"
+      },
+      "required": [
+        "Owner",
+        "Category",
+        "Version",
+        "Provider"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/ArtifactStore": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "EncryptionKey": "AWS::CodePipeline::Pipeline/EncryptionKey",
+        "Location": "String"
+      },
+      "required": [
+        "Type",
+        "Location"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/ArtifactStoreMap": {
+      "type": "structure",
+      "members": {
+        "ArtifactStore": "AWS::CodePipeline::Pipeline/ArtifactStore",
+        "Region": "String"
+      },
+      "required": [
+        "ArtifactStore",
+        "Region"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/BeforeEntryConditions": {
+      "type": "structure",
+      "members": {
+        "Conditions": "AWS::CodePipeline::Pipeline/BeforeEntryConditions.Conditions"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/BeforeEntryConditions.Conditions": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/Condition",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/BlockerDeclaration": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Type",
+        "Name"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/Condition": {
+      "type": "structure",
+      "members": {
+        "Result": "String",
+        "Rules": "AWS::CodePipeline::Pipeline/Condition.Rules"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/Condition.Rules": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/RuleDeclaration",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/EncryptionKey": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Id": "String"
+      },
+      "required": [
+        "Type",
+        "Id"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Value": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Name",
+        "Value"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/FailureConditions": {
+      "type": "structure",
+      "members": {
+        "Result": "String",
+        "RetryConfiguration": "AWS::CodePipeline::Pipeline/FailureConditions.RetryConfiguration",
+        "Conditions": "AWS::CodePipeline::Pipeline/FailureConditions.Conditions"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/FailureConditions.Conditions": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/Condition",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/FailureConditions.RetryConfiguration": {
+      "type": "structure",
+      "members": {
+        "RetryMode": "String"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/GitBranchFilterCriteria": {
+      "type": "structure",
+      "members": {
+        "Includes": "AWS::CodePipeline::Pipeline/GitBranchFilterCriteria.Includes",
+        "Excludes": "AWS::CodePipeline::Pipeline/GitBranchFilterCriteria.Excludes"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/GitBranchFilterCriteria.Excludes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitBranchFilterCriteria.Includes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitConfiguration": {
+      "type": "structure",
+      "members": {
+        "Push": "AWS::CodePipeline::Pipeline/GitConfiguration.Push",
+        "SourceActionName": "String",
+        "PullRequest": "AWS::CodePipeline::Pipeline/GitConfiguration.PullRequest"
+      },
+      "required": [
+        "SourceActionName"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/GitConfiguration.PullRequest": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/GitPullRequestFilter",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitConfiguration.Push": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/GitPushFilter",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitFilePathFilterCriteria": {
+      "type": "structure",
+      "members": {
+        "Includes": "AWS::CodePipeline::Pipeline/GitFilePathFilterCriteria.Includes",
+        "Excludes": "AWS::CodePipeline::Pipeline/GitFilePathFilterCriteria.Excludes"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/GitFilePathFilterCriteria.Excludes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitFilePathFilterCriteria.Includes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitPullRequestFilter": {
+      "type": "structure",
+      "members": {
+        "FilePaths": "AWS::CodePipeline::Pipeline/GitFilePathFilterCriteria",
+        "Events": "AWS::CodePipeline::Pipeline/GitPullRequestFilter.Events",
+        "Branches": "AWS::CodePipeline::Pipeline/GitBranchFilterCriteria"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/GitPullRequestFilter.Events": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitPushFilter": {
+      "type": "structure",
+      "members": {
+        "FilePaths": "AWS::CodePipeline::Pipeline/GitFilePathFilterCriteria",
+        "Branches": "AWS::CodePipeline::Pipeline/GitBranchFilterCriteria",
+        "Tags": "AWS::CodePipeline::Pipeline/GitTagFilterCriteria"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/GitTagFilterCriteria": {
+      "type": "structure",
+      "members": {
+        "Includes": "AWS::CodePipeline::Pipeline/GitTagFilterCriteria.Includes",
+        "Excludes": "AWS::CodePipeline::Pipeline/GitTagFilterCriteria.Excludes"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/GitTagFilterCriteria.Excludes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/GitTagFilterCriteria.Includes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/InputArtifact": {
+      "type": "structure",
+      "members": {
+        "Name": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/OutputArtifact": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Files": "AWS::CodePipeline::Pipeline/OutputArtifact.Files"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/OutputArtifact.Files": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/PipelineTriggerDeclaration": {
+      "type": "structure",
+      "members": {
+        "GitConfiguration": "AWS::CodePipeline::Pipeline/GitConfiguration",
+        "ProviderType": "String"
+      },
+      "required": [
+        "ProviderType"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/RuleDeclaration": {
+      "type": "structure",
+      "members": {
+        "RuleTypeId": "AWS::CodePipeline::Pipeline/RuleTypeId",
+        "Configuration": "Json",
+        "Commands": "AWS::CodePipeline::Pipeline/RuleDeclaration.Commands",
+        "InputArtifacts": "AWS::CodePipeline::Pipeline/RuleDeclaration.InputArtifacts",
+        "Region": "String",
+        "RoleArn": "AWS::CodePipeline::Pipeline/RuleDeclaration.RoleArn",
+        "Name": "String"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/RuleDeclaration.Commands": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::CodePipeline::Pipeline/RuleDeclaration.InputArtifacts": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/InputArtifact",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/RuleDeclaration.RoleArn": {
+      "type": "string",
+      "pattern": "arn:aws(-[\\w]+)*:iam::[0-9]{12}:role/.*"
+    },
+    "AWS::CodePipeline::Pipeline/RuleTypeId": {
+      "type": "structure",
+      "members": {
+        "Owner": "String",
+        "Category": "String",
+        "Version": "String",
+        "Provider": "String"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/StageDeclaration": {
+      "type": "structure",
+      "members": {
+        "Blockers": "AWS::CodePipeline::Pipeline/StageDeclaration.Blockers",
+        "Actions": "AWS::CodePipeline::Pipeline/StageDeclaration.Actions",
+        "Name": "String",
+        "OnFailure": "AWS::CodePipeline::Pipeline/FailureConditions",
+        "OnSuccess": "AWS::CodePipeline::Pipeline/SuccessConditions",
+        "BeforeEntry": "AWS::CodePipeline::Pipeline/BeforeEntryConditions"
+      },
+      "required": [
+        "Actions",
+        "Name"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/StageDeclaration.Actions": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/ActionDeclaration",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/StageDeclaration.Blockers": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/BlockerDeclaration",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/StageTransition": {
+      "type": "structure",
+      "members": {
+        "StageName": "String",
+        "Reason": "String"
+      },
+      "required": [
+        "StageName",
+        "Reason"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/SuccessConditions": {
+      "type": "structure",
+      "members": {
+        "Conditions": "AWS::CodePipeline::Pipeline/SuccessConditions.Conditions"
+      }
+    },
+    "AWS::CodePipeline::Pipeline/SuccessConditions.Conditions": {
+      "type": "list",
+      "member": "AWS::CodePipeline::Pipeline/Condition",
+      "uniqueItems": true
+    },
+    "AWS::CodePipeline::Pipeline/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CodePipeline::Pipeline/VariableDeclaration": {
+      "type": "structure",
+      "members": {
+        "DefaultValue": "String",
+        "Description": "String",
+        "Name": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
     "AWS::Cognito::UserPool": {
       "type": "structure",
       "members": {
@@ -4071,6 +5033,751 @@
       "members": {
         "Failover": "AWS::Cognito::UserPoolDomain/FailoverType"
       }
+    },
+    "AWS::DynamoDB::GlobalTable": {
+      "type": "structure",
+      "members": {
+        "MultiRegionConsistency": "String",
+        "TableId": "String",
+        "SSESpecification": "AWS::DynamoDB::GlobalTable/SSESpecification",
+        "TableType": "String",
+        "StreamSpecification": "AWS::DynamoDB::GlobalTable/StreamSpecification",
+        "WarmThroughput": "AWS::DynamoDB::GlobalTable/WarmThroughput",
+        "VectorIndexes": "AWS::DynamoDB::GlobalTable.VectorIndexes",
+        "Replicas": "AWS::DynamoDB::GlobalTable.Replicas",
+        "WriteProvisionedThroughputSettings": "AWS::DynamoDB::GlobalTable/WriteProvisionedThroughputSettings",
+        "GlobalTableSourceArn": "String",
+        "WriteOnDemandThroughputSettings": "AWS::DynamoDB::GlobalTable/WriteOnDemandThroughputSettings",
+        "GlobalTableWitnesses": "AWS::DynamoDB::GlobalTable.GlobalTableWitnesses",
+        "TableName": "String",
+        "AttributeDefinitions": "AWS::DynamoDB::GlobalTable.AttributeDefinitions",
+        "BillingMode": "String",
+        "GlobalSecondaryIndexes": "AWS::DynamoDB::GlobalTable.GlobalSecondaryIndexes",
+        "KeySchema": "AWS::DynamoDB::GlobalTable.KeySchema",
+        "LocalSecondaryIndexes": "AWS::DynamoDB::GlobalTable.LocalSecondaryIndexes",
+        "Arn": "String",
+        "StreamArn": "String",
+        "ReadProvisionedThroughputSettings": "AWS::DynamoDB::GlobalTable/GlobalReadProvisionedThroughputSettings",
+        "ReadOnDemandThroughputSettings": "AWS::DynamoDB::GlobalTable/ReadOnDemandThroughputSettings",
+        "TimeToLiveSpecification": "AWS::DynamoDB::GlobalTable/TimeToLiveSpecification"
+      },
+      "required": [
+        "Replicas"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable.AttributeDefinitions": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/AttributeDefinition",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable.GlobalSecondaryIndexes": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/GlobalSecondaryIndex",
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable.GlobalTableWitnesses": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/GlobalTableWitness",
+      "minItems": 1,
+      "maxItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable.KeySchema": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/KeySchema",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable.LocalSecondaryIndexes": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/LocalSecondaryIndex",
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable.Replicas": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/ReplicaSpecification",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable.VectorIndexes": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/VectorIndex",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/AttributeDefinition": {
+      "type": "structure",
+      "members": {
+        "AttributeType": "String",
+        "AttributeName": "AWS::DynamoDB::GlobalTable/AttributeDefinition.AttributeName"
+      },
+      "required": [
+        "AttributeName",
+        "AttributeType"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/AttributeDefinition.AttributeName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::DynamoDB::GlobalTable/CapacityAutoScalingSettings": {
+      "type": "structure",
+      "members": {
+        "MinCapacity": "Integer",
+        "SeedCapacity": "Integer",
+        "TargetTrackingScalingPolicyConfiguration": "AWS::DynamoDB::GlobalTable/TargetTrackingScalingPolicyConfiguration",
+        "MaxCapacity": "Integer"
+      },
+      "required": [
+        "MinCapacity",
+        "MaxCapacity",
+        "TargetTrackingScalingPolicyConfiguration"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/ContributorInsightsSpecification": {
+      "type": "structure",
+      "members": {
+        "Mode": "String",
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/GlobalReadProvisionedThroughputSettings": {
+      "type": "structure",
+      "members": {
+        "ReadCapacityUnits": "Integer"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/GlobalSecondaryIndex": {
+      "type": "structure",
+      "members": {
+        "IndexName": "AWS::DynamoDB::GlobalTable/GlobalSecondaryIndex.IndexName",
+        "Projection": "AWS::DynamoDB::GlobalTable/Projection",
+        "KeySchema": "AWS::DynamoDB::GlobalTable/GlobalSecondaryIndex.KeySchema",
+        "WarmThroughput": "AWS::DynamoDB::GlobalTable/WarmThroughput",
+        "ReadProvisionedThroughputSettings": "AWS::DynamoDB::GlobalTable/GlobalReadProvisionedThroughputSettings",
+        "WriteProvisionedThroughputSettings": "AWS::DynamoDB::GlobalTable/WriteProvisionedThroughputSettings",
+        "ReadOnDemandThroughputSettings": "AWS::DynamoDB::GlobalTable/ReadOnDemandThroughputSettings",
+        "WriteOnDemandThroughputSettings": "AWS::DynamoDB::GlobalTable/WriteOnDemandThroughputSettings"
+      },
+      "required": [
+        "IndexName",
+        "Projection",
+        "KeySchema"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/GlobalSecondaryIndex.IndexName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255
+    },
+    "AWS::DynamoDB::GlobalTable/GlobalSecondaryIndex.KeySchema": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/KeySchema",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/GlobalTableWitness": {
+      "type": "structure",
+      "members": {
+        "Region": "String"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/KeySchema": {
+      "type": "structure",
+      "members": {
+        "KeyType": "String",
+        "AttributeName": "AWS::DynamoDB::GlobalTable/KeySchema.AttributeName"
+      },
+      "required": [
+        "KeyType",
+        "AttributeName"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/KeySchema.AttributeName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::DynamoDB::GlobalTable/KinesisStreamSpecification": {
+      "type": "structure",
+      "members": {
+        "ApproximateCreationDateTimePrecision": "String",
+        "StreamArn": "String"
+      },
+      "required": [
+        "StreamArn"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/LocalSecondaryIndex": {
+      "type": "structure",
+      "members": {
+        "IndexName": "AWS::DynamoDB::GlobalTable/LocalSecondaryIndex.IndexName",
+        "Projection": "AWS::DynamoDB::GlobalTable/Projection",
+        "KeySchema": "AWS::DynamoDB::GlobalTable/LocalSecondaryIndex.KeySchema"
+      },
+      "required": [
+        "IndexName",
+        "Projection",
+        "KeySchema"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/LocalSecondaryIndex.IndexName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255
+    },
+    "AWS::DynamoDB::GlobalTable/LocalSecondaryIndex.KeySchema": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/KeySchema",
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/PointInTimeRecoverySpecification": {
+      "type": "structure",
+      "members": {
+        "PointInTimeRecoveryEnabled": "Boolean",
+        "RecoveryPeriodInDays": "Integer"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/Projection": {
+      "type": "structure",
+      "members": {
+        "NonKeyAttributes": "AWS::DynamoDB::GlobalTable/Projection.NonKeyAttributes",
+        "ProjectionType": "String"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/Projection.NonKeyAttributes": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/ReadOnDemandThroughputSettings": {
+      "type": "structure",
+      "members": {
+        "MaxReadRequestUnits": "Integer"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/ReadProvisionedThroughputSettings": {
+      "type": "structure",
+      "members": {
+        "ReadCapacityUnits": "Integer",
+        "ReadCapacityAutoScalingSettings": "AWS::DynamoDB::GlobalTable/CapacityAutoScalingSettings"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaGlobalSecondaryIndexSpecification": {
+      "type": "structure",
+      "members": {
+        "IndexName": "AWS::DynamoDB::GlobalTable/ReplicaGlobalSecondaryIndexSpecification.IndexName",
+        "ContributorInsightsSpecification": "AWS::DynamoDB::GlobalTable/ContributorInsightsSpecification",
+        "ReadProvisionedThroughputSettings": "AWS::DynamoDB::GlobalTable/ReadProvisionedThroughputSettings",
+        "ReadOnDemandThroughputSettings": "AWS::DynamoDB::GlobalTable/ReadOnDemandThroughputSettings"
+      },
+      "required": [
+        "IndexName"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaGlobalSecondaryIndexSpecification.IndexName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaSSESpecification": {
+      "type": "structure",
+      "members": {
+        "KMSMasterKeyId": "String"
+      },
+      "required": [
+        "KMSMasterKeyId"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaSpecification": {
+      "type": "structure",
+      "members": {
+        "SSESpecification": "AWS::DynamoDB::GlobalTable/ReplicaSSESpecification",
+        "KinesisStreamSpecification": "AWS::DynamoDB::GlobalTable/KinesisStreamSpecification",
+        "ContributorInsightsSpecification": "AWS::DynamoDB::GlobalTable/ContributorInsightsSpecification",
+        "GlobalTableSettingsReplicationMode": "String",
+        "PointInTimeRecoverySpecification": "AWS::DynamoDB::GlobalTable/PointInTimeRecoverySpecification",
+        "DisassociationProtectionEnabled": "Boolean",
+        "ReplicaStreamSpecification": "AWS::DynamoDB::GlobalTable/ReplicaStreamSpecification",
+        "GlobalSecondaryIndexes": "AWS::DynamoDB::GlobalTable/ReplicaSpecification.GlobalSecondaryIndexes",
+        "Region": "String",
+        "ResourcePolicy": "AWS::DynamoDB::GlobalTable/ResourcePolicy",
+        "ReadProvisionedThroughputSettings": "AWS::DynamoDB::GlobalTable/ReadProvisionedThroughputSettings",
+        "TableClass": "String",
+        "DeletionProtectionEnabled": "Boolean",
+        "Tags": "AWS::DynamoDB::GlobalTable/ReplicaSpecification.Tags",
+        "ReadOnDemandThroughputSettings": "AWS::DynamoDB::GlobalTable/ReadOnDemandThroughputSettings"
+      },
+      "required": [
+        "Region"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaSpecification.GlobalSecondaryIndexes": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/ReplicaGlobalSecondaryIndexSpecification",
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaSpecification.Tags": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/Tag",
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaStreamSpecification": {
+      "type": "structure",
+      "members": {
+        "ResourcePolicy": "AWS::DynamoDB::GlobalTable/ResourcePolicy",
+        "Tags": "AWS::DynamoDB::GlobalTable/ReplicaStreamSpecification.Tags"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/ReplicaStreamSpecification.Tags": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/Tag",
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyDocument": "Json"
+      },
+      "required": [
+        "PolicyDocument"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/SSESpecification": {
+      "type": "structure",
+      "members": {
+        "SSEEnabled": "Boolean",
+        "SSEType": "String"
+      },
+      "required": [
+        "SSEEnabled"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/SearchSchemaElement": {
+      "type": "structure",
+      "members": {
+        "AttributeName": "String",
+        "SearchSchemaElementType": "String"
+      },
+      "required": [
+        "AttributeName",
+        "SearchSchemaElementType"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/StreamSpecification": {
+      "type": "structure",
+      "members": {
+        "StreamViewType": "String"
+      },
+      "required": [
+        "StreamViewType"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/TargetTrackingScalingPolicyConfiguration": {
+      "type": "structure",
+      "members": {
+        "ScaleOutCooldown": "Integer",
+        "TargetValue": "Double",
+        "DisableScaleIn": "Boolean",
+        "ScaleInCooldown": "Integer"
+      },
+      "required": [
+        "TargetValue"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/TimeToLiveSpecification": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "AttributeName": "String"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/VectorAttribute": {
+      "type": "structure",
+      "members": {
+        "AttributeName": "String"
+      },
+      "required": [
+        "AttributeName"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/VectorIndex": {
+      "type": "structure",
+      "members": {
+        "IndexName": "String",
+        "VectorAttribute": "AWS::DynamoDB::GlobalTable/VectorAttribute",
+        "Projection": "AWS::DynamoDB::GlobalTable/Projection",
+        "Dimensions": "Integer",
+        "SearchSchema": "AWS::DynamoDB::GlobalTable/VectorIndex.SearchSchema",
+        "DistanceFunction": "String"
+      },
+      "required": [
+        "IndexName",
+        "VectorAttribute",
+        "Projection",
+        "Dimensions",
+        "DistanceFunction"
+      ]
+    },
+    "AWS::DynamoDB::GlobalTable/VectorIndex.SearchSchema": {
+      "type": "list",
+      "member": "AWS::DynamoDB::GlobalTable/SearchSchemaElement",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::DynamoDB::GlobalTable/WarmThroughput": {
+      "type": "structure",
+      "members": {
+        "ReadUnitsPerSecond": "Integer",
+        "WriteUnitsPerSecond": "Integer"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/WriteOnDemandThroughputSettings": {
+      "type": "structure",
+      "members": {
+        "MaxWriteRequestUnits": "Integer"
+      }
+    },
+    "AWS::DynamoDB::GlobalTable/WriteProvisionedThroughputSettings": {
+      "type": "structure",
+      "members": {
+        "WriteCapacityAutoScalingSettings": "AWS::DynamoDB::GlobalTable/CapacityAutoScalingSettings"
+      }
+    },
+    "AWS::EC2::EIP": {
+      "type": "structure",
+      "members": {
+        "PublicIp": "String",
+        "AllocationId": "String",
+        "Domain": "String",
+        "NetworkBorderGroup": "String",
+        "TransferAddress": "String",
+        "InstanceId": "String",
+        "PublicIpv4Pool": "String",
+        "IpamPoolId": "String",
+        "Address": "String",
+        "Tags": "AWS::EC2::EIP.Tags"
+      }
+    },
+    "AWS::EC2::EIP.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::EIP/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::EIP/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::SecurityGroup": {
+      "type": "structure",
+      "members": {
+        "GroupDescription": "String",
+        "GroupName": "String",
+        "VpcId": "String",
+        "MaxRules": "Integer",
+        "Id": "String",
+        "SecurityGroupIngress": "AWS::EC2::SecurityGroup.SecurityGroupIngress",
+        "SecurityGroupEgress": "AWS::EC2::SecurityGroup.SecurityGroupEgress",
+        "Tags": "AWS::EC2::SecurityGroup.Tags",
+        "GroupId": "String"
+      },
+      "required": [
+        "GroupDescription"
+      ]
+    },
+    "AWS::EC2::SecurityGroup.SecurityGroupEgress": {
+      "type": "list",
+      "member": "AWS::EC2::SecurityGroup/Egress",
+      "uniqueItems": false
+    },
+    "AWS::EC2::SecurityGroup.SecurityGroupIngress": {
+      "type": "list",
+      "member": "AWS::EC2::SecurityGroup/Ingress",
+      "uniqueItems": false
+    },
+    "AWS::EC2::SecurityGroup.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::SecurityGroup/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::SecurityGroup/Egress": {
+      "type": "structure",
+      "members": {
+        "CidrIp": "String",
+        "CidrIpv6": "String",
+        "Description": "String",
+        "FromPort": "Integer",
+        "ToPort": "Integer",
+        "IpProtocol": "String",
+        "DestinationSecurityGroupId": "String",
+        "DestinationPrefixListId": "String"
+      },
+      "required": [
+        "IpProtocol"
+      ]
+    },
+    "AWS::EC2::SecurityGroup/Ingress": {
+      "type": "structure",
+      "members": {
+        "CidrIp": "String",
+        "CidrIpv6": "String",
+        "Description": "String",
+        "FromPort": "Integer",
+        "SourceSecurityGroupName": "String",
+        "ToPort": "Integer",
+        "SourceSecurityGroupOwnerId": "String",
+        "IpProtocol": "String",
+        "SourceSecurityGroupId": "String",
+        "SourcePrefixListId": "String"
+      },
+      "required": [
+        "IpProtocol"
+      ]
+    },
+    "AWS::EC2::SecurityGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::TransitGateway": {
+      "type": "structure",
+      "members": {
+        "DefaultRouteTablePropagation": "String",
+        "TransitGatewayArn": "String",
+        "Description": "String",
+        "AutoAcceptSharedAttachments": "String",
+        "DefaultRouteTableAssociation": "String",
+        "Id": "String",
+        "VpnEcmpSupport": "String",
+        "DnsSupport": "String",
+        "SecurityGroupReferencingSupport": "String",
+        "MulticastSupport": "String",
+        "AmazonSideAsn": "Integer",
+        "TransitGatewayCidrBlocks": "AWS::EC2::TransitGateway.TransitGatewayCidrBlocks",
+        "Tags": "AWS::EC2::TransitGateway.Tags",
+        "AssociationDefaultRouteTableId": "String",
+        "PropagationDefaultRouteTableId": "String",
+        "EncryptionSupport": "String",
+        "EncryptionSupportState": "String"
+      }
+    },
+    "AWS::EC2::TransitGateway.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::TransitGateway/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::TransitGateway.TransitGatewayCidrBlocks": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::EC2::TransitGateway/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::VPCPeeringConnection": {
+      "type": "structure",
+      "members": {
+        "PeerVpcPeeringConnectionOptions": "AWS::EC2::VPCPeeringConnection/VpcPeeringConnectionOptions",
+        "PeerRoleArn": "String",
+        "VpcId": "String",
+        "PeerVpcId": "String",
+        "VpcPeeringConnectionOptions": "AWS::EC2::VPCPeeringConnection/VpcPeeringConnectionOptions",
+        "AssumeRoleRegion": "String",
+        "Id": "String",
+        "PeerRegion": "String",
+        "PeerOwnerId": "String",
+        "Tags": "AWS::EC2::VPCPeeringConnection.Tags",
+        "MultipathResilienceStatus": "String"
+      },
+      "required": [
+        "VpcId",
+        "PeerVpcId"
+      ]
+    },
+    "AWS::EC2::VPCPeeringConnection.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::VPCPeeringConnection/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPCPeeringConnection/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EC2::VPCPeeringConnection/VpcPeeringConnectionOptions": {
+      "type": "structure",
+      "members": {
+        "AllowDnsResolutionFromRemoteVpc": "Boolean",
+        "MultipathResilienceMode": "String",
+        "AllowMultipathResilience": "Boolean"
+      }
+    },
+    "AWS::ECR::RepositoryCreationTemplate": {
+      "type": "structure",
+      "members": {
+        "Prefix": "AWS::ECR::RepositoryCreationTemplate.Prefix",
+        "Description": "AWS::ECR::RepositoryCreationTemplate.Description",
+        "ImageTagMutability": "String",
+        "ImageTagMutabilityExclusionFilters": "AWS::ECR::RepositoryCreationTemplate.ImageTagMutabilityExclusionFilters",
+        "RepositoryPolicy": "String",
+        "LifecyclePolicy": "AWS::ECR::RepositoryCreationTemplate.LifecyclePolicy",
+        "EncryptionConfiguration": "AWS::ECR::RepositoryCreationTemplate/EncryptionConfiguration",
+        "ResourceTags": "AWS::ECR::RepositoryCreationTemplate.ResourceTags",
+        "AppliedFor": "AWS::ECR::RepositoryCreationTemplate.AppliedFor",
+        "CustomRoleArn": "AWS::ECR::RepositoryCreationTemplate.CustomRoleArn",
+        "CreatedAt": "String",
+        "UpdatedAt": "String"
+      },
+      "required": [
+        "Prefix",
+        "AppliedFor"
+      ]
+    },
+    "AWS::ECR::RepositoryCreationTemplate.AppliedFor": {
+      "type": "list",
+      "member": "AWS::ECR::RepositoryCreationTemplate/AppliedForItem",
+      "uniqueItems": true
+    },
+    "AWS::ECR::RepositoryCreationTemplate.CustomRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^arn:aws[-a-z0-9]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,-.@_]*$"
+    },
+    "AWS::ECR::RepositoryCreationTemplate.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::ECR::RepositoryCreationTemplate.ImageTagMutabilityExclusionFilters": {
+      "type": "list",
+      "member": "AWS::ECR::RepositoryCreationTemplate/ImageTagMutabilityExclusionFilter",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::ECR::RepositoryCreationTemplate.LifecyclePolicy": {
+      "type": "string",
+      "minLength": 100,
+      "maxLength": 30720
+    },
+    "AWS::ECR::RepositoryCreationTemplate.Prefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^([a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*(\\/[a-z0-9]+((\\.|_|__|-+)[a-z0-9]+)*)*\\/?|ROOT)$"
+    },
+    "AWS::ECR::RepositoryCreationTemplate.ResourceTags": {
+      "type": "list",
+      "member": "AWS::ECR::RepositoryCreationTemplate/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::ECR::RepositoryCreationTemplate/AppliedForItem": {
+      "type": "string"
+    },
+    "AWS::ECR::RepositoryCreationTemplate/EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "EncryptionType": "AWS::ECR::RepositoryCreationTemplate/EncryptionType",
+        "KmsKey": "AWS::ECR::RepositoryCreationTemplate/KmsKey"
+      },
+      "required": [
+        "EncryptionType"
+      ]
+    },
+    "AWS::ECR::RepositoryCreationTemplate/EncryptionType": {
+      "type": "string"
+    },
+    "AWS::ECR::RepositoryCreationTemplate/ImageTagMutabilityExclusionFilter": {
+      "type": "structure",
+      "members": {
+        "ImageTagMutabilityExclusionFilterType": "String",
+        "ImageTagMutabilityExclusionFilterValue": "AWS::ECR::RepositoryCreationTemplate/ImageTagMutabilityExclusionFilter.ImageTagMutabilityExclusionFilterValue"
+      },
+      "required": [
+        "ImageTagMutabilityExclusionFilterType",
+        "ImageTagMutabilityExclusionFilterValue"
+      ]
+    },
+    "AWS::ECR::RepositoryCreationTemplate/ImageTagMutabilityExclusionFilter.ImageTagMutabilityExclusionFilterValue": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[0-9a-zA-Z._*-]{1,128}"
+    },
+    "AWS::ECR::RepositoryCreationTemplate/KmsKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::ECR::RepositoryCreationTemplate/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::ECR::RepositoryCreationTemplate/Tag.Key",
+        "Value": "AWS::ECR::RepositoryCreationTemplate/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::ECR::RepositoryCreationTemplate/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::ECR::RepositoryCreationTemplate/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::ECS::CapacityProvider": {
       "type": "structure",
@@ -5083,6 +6790,131 @@
         "PortName"
       ]
     },
+    "AWS::ElastiCache::CacheCluster": {
+      "type": "structure",
+      "members": {
+        "AutoMinorVersionUpgrade": "Boolean",
+        "AZMode": "String",
+        "CacheNodeType": "String",
+        "CacheParameterGroupName": "String",
+        "CacheSecurityGroupNames": "AWS::ElastiCache::CacheCluster.CacheSecurityGroupNames",
+        "CacheSubnetGroupName": "String",
+        "NotificationTopicArn": "String",
+        "SnapshotArns": "AWS::ElastiCache::CacheCluster.SnapshotArns",
+        "Port": "Integer",
+        "NumCacheNodes": "Integer",
+        "SnapshotName": "String",
+        "PreferredAvailabilityZones": "AWS::ElastiCache::CacheCluster.PreferredAvailabilityZones",
+        "VpcSecurityGroupIds": "AWS::ElastiCache::CacheCluster.VpcSecurityGroupIds",
+        "ClusterName": "String",
+        "Engine": "String",
+        "Tags": "AWS::ElastiCache::CacheCluster.Tags",
+        "EngineVersion": "String",
+        "PreferredMaintenanceWindow": "String",
+        "PreferredAvailabilityZone": "String",
+        "SnapshotWindow": "String",
+        "NetworkType": "String",
+        "IpDiscovery": "String",
+        "SnapshotRetentionLimit": "Integer",
+        "LogDeliveryConfigurations": "AWS::ElastiCache::CacheCluster.LogDeliveryConfigurations",
+        "TransitEncryptionEnabled": "Boolean",
+        "ConfigurationEndpoint": "AWS::ElastiCache::CacheCluster/Endpoint",
+        "RedisEndpoint": "AWS::ElastiCache::CacheCluster/Endpoint"
+      },
+      "required": [
+        "CacheNodeType",
+        "NumCacheNodes",
+        "Engine"
+      ]
+    },
+    "AWS::ElastiCache::CacheCluster.CacheSecurityGroupNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::CacheCluster.LogDeliveryConfigurations": {
+      "type": "list",
+      "member": "AWS::ElastiCache::CacheCluster/LogDeliveryConfigurationRequest",
+      "uniqueItems": false
+    },
+    "AWS::ElastiCache::CacheCluster.PreferredAvailabilityZones": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElastiCache::CacheCluster.SnapshotArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::CacheCluster.Tags": {
+      "type": "list",
+      "member": "AWS::ElastiCache::CacheCluster/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ElastiCache::CacheCluster.VpcSecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElastiCache::CacheCluster/CloudWatchLogsDestinationDetails": {
+      "type": "structure",
+      "members": {
+        "LogGroup": "String"
+      },
+      "required": [
+        "LogGroup"
+      ]
+    },
+    "AWS::ElastiCache::CacheCluster/DestinationDetails": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsDetails": "AWS::ElastiCache::CacheCluster/CloudWatchLogsDestinationDetails",
+        "KinesisFirehoseDetails": "AWS::ElastiCache::CacheCluster/KinesisFirehoseDestinationDetails"
+      }
+    },
+    "AWS::ElastiCache::CacheCluster/Endpoint": {
+      "type": "structure",
+      "members": {
+        "Address": "String",
+        "Port": "String"
+      }
+    },
+    "AWS::ElastiCache::CacheCluster/KinesisFirehoseDestinationDetails": {
+      "type": "structure",
+      "members": {
+        "DeliveryStream": "String"
+      },
+      "required": [
+        "DeliveryStream"
+      ]
+    },
+    "AWS::ElastiCache::CacheCluster/LogDeliveryConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "LogType": "String",
+        "LogFormat": "String",
+        "DestinationType": "String",
+        "DestinationDetails": "AWS::ElastiCache::CacheCluster/DestinationDetails"
+      },
+      "required": [
+        "LogFormat",
+        "LogType",
+        "DestinationType",
+        "DestinationDetails"
+      ]
+    },
+    "AWS::ElastiCache::CacheCluster/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
     "AWS::ElastiCache::ReplicationGroup": {
       "type": "structure",
       "members": {
@@ -5261,6 +7093,222 @@
       "members": {
         "Key": "String",
         "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer": {
+      "type": "structure",
+      "members": {
+        "AccessLoggingPolicy": "AWS::ElasticLoadBalancing::LoadBalancer/AccessLoggingPolicy",
+        "AppCookieStickinessPolicy": "AWS::ElasticLoadBalancing::LoadBalancer.AppCookieStickinessPolicy",
+        "AvailabilityZones": "AWS::ElasticLoadBalancing::LoadBalancer.AvailabilityZones",
+        "ConnectionDrainingPolicy": "AWS::ElasticLoadBalancing::LoadBalancer/ConnectionDrainingPolicy",
+        "ConnectionSettings": "AWS::ElasticLoadBalancing::LoadBalancer/ConnectionSettings",
+        "CrossZone": "Boolean",
+        "HealthCheck": "AWS::ElasticLoadBalancing::LoadBalancer/HealthCheck",
+        "Instances": "AWS::ElasticLoadBalancing::LoadBalancer.Instances",
+        "LBCookieStickinessPolicy": "AWS::ElasticLoadBalancing::LoadBalancer.LBCookieStickinessPolicy",
+        "Listeners": "AWS::ElasticLoadBalancing::LoadBalancer.Listeners",
+        "LoadBalancerName": "String",
+        "Policies": "AWS::ElasticLoadBalancing::LoadBalancer.Policies",
+        "Scheme": "String",
+        "SecurityGroups": "AWS::ElasticLoadBalancing::LoadBalancer.SecurityGroups",
+        "Subnets": "AWS::ElasticLoadBalancing::LoadBalancer.Subnets",
+        "Tags": "AWS::ElasticLoadBalancing::LoadBalancer.Tags",
+        "CanonicalHostedZoneName": "String",
+        "CanonicalHostedZoneNameID": "String",
+        "DNSName": "String",
+        "SourceSecurityGroup": "AWS::ElasticLoadBalancing::LoadBalancer/SourceSecurityGroup"
+      },
+      "required": [
+        "Listeners"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.AppCookieStickinessPolicy": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancing::LoadBalancer/AppCookieStickinessPolicy",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.AvailabilityZones": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.Instances": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.LBCookieStickinessPolicy": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancing::LoadBalancer/LBCookieStickinessPolicy",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.Listeners": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancing::LoadBalancer/Listeners",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.Policies": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancing::LoadBalancer/Policies",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.SecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.Subnets": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer.Tags": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancing::LoadBalancer/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/AccessLoggingPolicy": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "S3BucketName": "String",
+        "EmitInterval": "Integer",
+        "S3BucketPrefix": "String"
+      },
+      "required": [
+        "Enabled",
+        "S3BucketName"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/AppCookieStickinessPolicy": {
+      "type": "structure",
+      "members": {
+        "CookieName": "String",
+        "PolicyName": "String"
+      },
+      "required": [
+        "PolicyName",
+        "CookieName"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/ConnectionDrainingPolicy": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "Timeout": "Integer"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/ConnectionSettings": {
+      "type": "structure",
+      "members": {
+        "IdleTimeout": "Integer"
+      },
+      "required": [
+        "IdleTimeout"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/HealthCheck": {
+      "type": "structure",
+      "members": {
+        "Target": "String",
+        "UnhealthyThreshold": "String",
+        "Timeout": "String",
+        "HealthyThreshold": "String",
+        "Interval": "String"
+      },
+      "required": [
+        "Target",
+        "UnhealthyThreshold",
+        "Timeout",
+        "HealthyThreshold",
+        "Interval"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/LBCookieStickinessPolicy": {
+      "type": "structure",
+      "members": {
+        "CookieExpirationPeriod": "String",
+        "PolicyName": "String"
+      }
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/Listeners": {
+      "type": "structure",
+      "members": {
+        "PolicyNames": "AWS::ElasticLoadBalancing::LoadBalancer/Listeners.PolicyNames",
+        "InstancePort": "String",
+        "LoadBalancerPort": "String",
+        "Protocol": "String",
+        "SSLCertificateId": "String",
+        "InstanceProtocol": "String"
+      },
+      "required": [
+        "InstancePort",
+        "LoadBalancerPort",
+        "Protocol"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/Listeners.PolicyNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/Policies": {
+      "type": "structure",
+      "members": {
+        "Attributes": "AWS::ElasticLoadBalancing::LoadBalancer/Policies.Attributes",
+        "PolicyType": "String",
+        "LoadBalancerPorts": "AWS::ElasticLoadBalancing::LoadBalancer/Policies.LoadBalancerPorts",
+        "PolicyName": "String",
+        "InstancePorts": "AWS::ElasticLoadBalancing::LoadBalancer/Policies.InstancePorts"
+      },
+      "required": [
+        "PolicyType",
+        "PolicyName",
+        "Attributes"
+      ]
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/Policies.Attributes": {
+      "type": "list",
+      "member": "AWS::ElasticLoadBalancing::LoadBalancer/PolicyItem",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/Policies.InstancePorts": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/Policies.LoadBalancerPorts": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/PolicyItem": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Value": "String"
+      }
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/SourceSecurityGroup": {
+      "type": "structure",
+      "members": {
+        "GroupName": "String",
+        "OwnerAlias": "String"
+      }
+    },
+    "AWS::ElasticLoadBalancing::LoadBalancer/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
       },
       "required": [
         "Value",
@@ -5879,6 +7927,137 @@
         "Key"
       ]
     },
+    "AWS::IAM::OIDCProvider": {
+      "type": "structure",
+      "members": {
+        "ClientIdList": "AWS::IAM::OIDCProvider.ClientIdList",
+        "Url": "AWS::IAM::OIDCProvider.Url",
+        "ThumbprintList": "AWS::IAM::OIDCProvider.ThumbprintList",
+        "Arn": "AWS::IAM::OIDCProvider.Arn",
+        "Tags": "AWS::IAM::OIDCProvider.Tags",
+        "ContextProvider": "AWS::IAM::OIDCProvider/ContextProvider",
+        "IdentityCenterInstanceArn": "AWS::IAM::OIDCProvider.IdentityCenterInstanceArn",
+        "IdentityStoreArn": "AWS::IAM::OIDCProvider.IdentityStoreArn"
+      }
+    },
+    "AWS::IAM::OIDCProvider.Arn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::IAM::OIDCProvider.ClientIdList": {
+      "type": "list",
+      "member": "AWS::IAM::OIDCProvider.ClientIdList[]"
+    },
+    "AWS::IAM::OIDCProvider.ClientIdList[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::IAM::OIDCProvider.IdentityCenterInstanceArn": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 1224
+    },
+    "AWS::IAM::OIDCProvider.IdentityStoreArn": {
+      "type": "string",
+      "minLength": 62,
+      "maxLength": 93
+    },
+    "AWS::IAM::OIDCProvider.Tags": {
+      "type": "list",
+      "member": "AWS::IAM::OIDCProvider/Tag",
+      "uniqueItems": false
+    },
+    "AWS::IAM::OIDCProvider.ThumbprintList": {
+      "type": "list",
+      "member": "AWS::IAM::OIDCProvider.ThumbprintList[]",
+      "maxItems": 5
+    },
+    "AWS::IAM::OIDCProvider.ThumbprintList[]": {
+      "type": "string",
+      "minLength": 40,
+      "maxLength": 40,
+      "pattern": "[0-9A-Fa-f]{40}"
+    },
+    "AWS::IAM::OIDCProvider.Url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::IAM::OIDCProvider/ContextProvider": {
+      "type": "structure",
+      "members": {
+        "KeyDefinitionList": "AWS::IAM::OIDCProvider/ContextProvider.KeyDefinitionList",
+        "SubjectSourceKey": "AWS::IAM::OIDCProvider/ContextProvider.SubjectSourceKey",
+        "SubjectTypeValue": "AWS::IAM::OIDCProvider/ContextProvider.SubjectTypeValue",
+        "SubjectTypeSourceKey": "AWS::IAM::OIDCProvider/ContextProvider.SubjectTypeSourceKey"
+      },
+      "required": [
+        "SubjectSourceKey"
+      ]
+    },
+    "AWS::IAM::OIDCProvider/ContextProvider.KeyDefinitionList": {
+      "type": "list",
+      "member": "AWS::IAM::OIDCProvider/ContextProviderKeyDefinition",
+      "maxItems": 10
+    },
+    "AWS::IAM::OIDCProvider/ContextProvider.SubjectSourceKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::IAM::OIDCProvider/ContextProvider.SubjectTypeSourceKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::IAM::OIDCProvider/ContextProvider.SubjectTypeValue": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 128
+    },
+    "AWS::IAM::OIDCProvider/ContextProviderKeyDefinition": {
+      "type": "structure",
+      "members": {
+        "SourceKey": "AWS::IAM::OIDCProvider/ContextProviderKeyDefinition.SourceKey",
+        "TargetKey": "AWS::IAM::OIDCProvider/ContextProviderKeyDefinition.TargetKey"
+      },
+      "required": [
+        "SourceKey"
+      ]
+    },
+    "AWS::IAM::OIDCProvider/ContextProviderKeyDefinition.SourceKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::IAM::OIDCProvider/ContextProviderKeyDefinition.TargetKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::IAM::OIDCProvider/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::IAM::OIDCProvider/Tag.Value",
+        "Key": "AWS::IAM::OIDCProvider/Tag.Key"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::IAM::OIDCProvider/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::IAM::OIDCProvider/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
     "AWS::IoT::DomainConfiguration": {
       "type": "structure",
       "members": {
@@ -6013,6 +8192,97 @@
     "AWS::IoT::DomainConfiguration/TlsConfig.SecurityPolicy": {
       "type": "string",
       "maxLength": 128
+    },
+    "AWS::Kinesis::Stream": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Name": "AWS::Kinesis::Stream.Name",
+        "DesiredShardLevelMetrics": "AWS::Kinesis::Stream.DesiredShardLevelMetrics",
+        "RetentionPeriodHours": "Integer",
+        "ShardCount": "Integer",
+        "StreamModeDetails": "AWS::Kinesis::Stream/StreamModeDetails",
+        "StreamEncryption": "AWS::Kinesis::Stream/StreamEncryption",
+        "Tags": "AWS::Kinesis::Stream.Tags",
+        "MaxRecordSizeInKiB": "Integer",
+        "WarmThroughputMiBps": "Integer",
+        "WarmThroughputObject": "AWS::Kinesis::Stream/WarmThroughputObject",
+        "RecordDistributionStrategy": "String"
+      }
+    },
+    "AWS::Kinesis::Stream.DesiredShardLevelMetrics": {
+      "type": "list",
+      "member": "AWS::Kinesis::Stream/EnhancedMetric",
+      "maxItems": 7,
+      "uniqueItems": true
+    },
+    "AWS::Kinesis::Stream.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9_.-]+$"
+    },
+    "AWS::Kinesis::Stream.Tags": {
+      "type": "list",
+      "member": "AWS::Kinesis::Stream/Tag",
+      "maxItems": 50,
+      "uniqueItems": false
+    },
+    "AWS::Kinesis::Stream/EnhancedMetric": {
+      "type": "string"
+    },
+    "AWS::Kinesis::Stream/StreamEncryption": {
+      "type": "structure",
+      "members": {
+        "EncryptionType": "String",
+        "KeyId": "AWS::Kinesis::Stream/StreamEncryption.KeyId"
+      },
+      "required": [
+        "EncryptionType",
+        "KeyId"
+      ]
+    },
+    "AWS::Kinesis::Stream/StreamEncryption.KeyId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::Kinesis::Stream/StreamModeDetails": {
+      "type": "structure",
+      "members": {
+        "StreamMode": "String"
+      },
+      "required": [
+        "StreamMode"
+      ]
+    },
+    "AWS::Kinesis::Stream/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Kinesis::Stream/Tag.Key",
+        "Value": "AWS::Kinesis::Stream/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Kinesis::Stream/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Kinesis::Stream/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::Kinesis::Stream/WarmThroughputObject": {
+      "type": "structure",
+      "members": {
+        "TargetMiBps": "Integer",
+        "CurrentMiBps": "Integer"
+      }
     },
     "AWS::KinesisFirehose::DeliveryStream": {
       "type": "structure",
@@ -7301,6 +9571,54 @@
       "maxLength": 255,
       "pattern": "([a-zA-Z0-9\\-\\_]+\\.){2,3}vpce\\.[a-zA-Z0-9\\-]*\\.vpce-svc\\-[a-zA-Z0-9\\-]{17}$"
     },
+    "AWS::Lambda::Alias": {
+      "type": "structure",
+      "members": {
+        "FunctionName": "String",
+        "AliasArn": "String",
+        "ProvisionedConcurrencyConfig": "AWS::Lambda::Alias/ProvisionedConcurrencyConfiguration",
+        "Description": "String",
+        "FunctionVersion": "String",
+        "RoutingConfig": "AWS::Lambda::Alias/AliasRoutingConfiguration",
+        "Name": "String"
+      },
+      "required": [
+        "FunctionName",
+        "FunctionVersion",
+        "Name"
+      ]
+    },
+    "AWS::Lambda::Alias/AliasRoutingConfiguration": {
+      "type": "structure",
+      "members": {
+        "AdditionalVersionWeights": "AWS::Lambda::Alias/AliasRoutingConfiguration.AdditionalVersionWeights"
+      }
+    },
+    "AWS::Lambda::Alias/AliasRoutingConfiguration.AdditionalVersionWeights": {
+      "type": "list",
+      "member": "AWS::Lambda::Alias/VersionWeight",
+      "uniqueItems": true
+    },
+    "AWS::Lambda::Alias/ProvisionedConcurrencyConfiguration": {
+      "type": "structure",
+      "members": {
+        "ProvisionedConcurrentExecutions": "Integer"
+      },
+      "required": [
+        "ProvisionedConcurrentExecutions"
+      ]
+    },
+    "AWS::Lambda::Alias/VersionWeight": {
+      "type": "structure",
+      "members": {
+        "FunctionWeight": "Double",
+        "FunctionVersion": "String"
+      },
+      "required": [
+        "FunctionVersion",
+        "FunctionWeight"
+      ]
+    },
     "AWS::Lambda::CodeSigningConfig": {
       "type": "structure",
       "members": {
@@ -7518,6 +9836,69 @@
       "maxLength": 1024,
       "pattern": "^subnet-[0-9a-z]*$"
     },
+    "AWS::Lambda::Version": {
+      "type": "structure",
+      "members": {
+        "FunctionArn": "AWS::Lambda::Version.FunctionArn",
+        "Version": "String",
+        "CodeSha256": "String",
+        "Description": "AWS::Lambda::Version.Description",
+        "FunctionName": "AWS::Lambda::Version.FunctionName",
+        "ProvisionedConcurrencyConfig": "AWS::Lambda::Version/ProvisionedConcurrencyConfiguration",
+        "RuntimePolicy": "AWS::Lambda::Version/RuntimePolicy",
+        "FunctionScalingConfig": "AWS::Lambda::Version/FunctionScalingConfig"
+      },
+      "required": [
+        "FunctionName"
+      ]
+    },
+    "AWS::Lambda::Version.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Lambda::Version.FunctionArn": {
+      "type": "string",
+      "pattern": "^(arn:(aws[a-zA-Z-]*)?:lambda:)?((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?(\\d{12}:)?(function:)?([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?$"
+    },
+    "AWS::Lambda::Version.FunctionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^(arn:(aws[a-zA-Z-]*)?:lambda:)?((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?(\\d{12}:)?(function:)?([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?$"
+    },
+    "AWS::Lambda::Version/FunctionScalingConfig": {
+      "type": "structure",
+      "members": {
+        "MinExecutionEnvironments": "Integer",
+        "MaxExecutionEnvironments": "Integer"
+      }
+    },
+    "AWS::Lambda::Version/ProvisionedConcurrencyConfiguration": {
+      "type": "structure",
+      "members": {
+        "ProvisionedConcurrentExecutions": "Integer"
+      },
+      "required": [
+        "ProvisionedConcurrentExecutions"
+      ]
+    },
+    "AWS::Lambda::Version/RuntimePolicy": {
+      "type": "structure",
+      "members": {
+        "RuntimeVersionArn": "AWS::Lambda::Version/RuntimePolicy.RuntimeVersionArn",
+        "UpdateRuntimeOn": "String"
+      },
+      "required": [
+        "UpdateRuntimeOn"
+      ]
+    },
+    "AWS::Lambda::Version/RuntimePolicy.RuntimeVersionArn": {
+      "type": "string",
+      "minLength": 26,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::runtime:.+$"
+    },
     "AWS::Lambda::WebFunctionRevision": {
       "type": "structure",
       "members": {
@@ -7684,6 +10065,83 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "AWS::Logs::DeliveryDestination": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Logs::DeliveryDestination.Name",
+        "Arn": "AWS::Logs::DeliveryDestination/Arn",
+        "DestinationResourceArn": "AWS::Logs::DeliveryDestination/Arn",
+        "Tags": "AWS::Logs::DeliveryDestination.Tags",
+        "DeliveryDestinationType": "AWS::Logs::DeliveryDestination.DeliveryDestinationType",
+        "DeliveryDestinationPolicy": "AWS::Logs::DeliveryDestination/DestinationPolicy",
+        "OutputFormat": "AWS::Logs::DeliveryDestination.OutputFormat"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Logs::DeliveryDestination.DeliveryDestinationType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 12,
+      "pattern": "^[0-9A-Za-z]+$"
+    },
+    "AWS::Logs::DeliveryDestination.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60,
+      "pattern": "[\\w-]*$"
+    },
+    "AWS::Logs::DeliveryDestination.OutputFormat": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 12,
+      "pattern": "^[0-9A-Za-z]+$"
+    },
+    "AWS::Logs::DeliveryDestination.Tags": {
+      "type": "list",
+      "member": "AWS::Logs::DeliveryDestination/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Logs::DeliveryDestination/Arn": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 2048,
+      "pattern": "[\\w#+=/:,.@-]*\\*?"
+    },
+    "AWS::Logs::DeliveryDestination/DestinationPolicy": {
+      "type": "structure",
+      "members": {
+        "DeliveryDestinationName": "AWS::Logs::DeliveryDestination/DestinationPolicy.DeliveryDestinationName",
+        "DeliveryDestinationPolicy": "Json"
+      }
+    },
+    "AWS::Logs::DeliveryDestination/DestinationPolicy.DeliveryDestinationName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "AWS::Logs::DeliveryDestination/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Logs::DeliveryDestination/Tag.Key",
+        "Value": "AWS::Logs::DeliveryDestination/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Logs::DeliveryDestination/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Logs::DeliveryDestination/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::Pipes::Pipe": {
       "type": "structure",
@@ -9092,6 +11550,265 @@
       "minLength": 0,
       "maxLength": 256
     },
+    "AWS::RDS::DBInstance": {
+      "type": "structure",
+      "members": {
+        "AllocatedStorage": "AWS::RDS::DBInstance.AllocatedStorage",
+        "AllowMajorVersionUpgrade": "Boolean",
+        "AssociatedRoles": "AWS::RDS::DBInstance.AssociatedRoles",
+        "AutoMinorVersionUpgrade": "Boolean",
+        "AutomaticBackupReplicationRegion": "String",
+        "AutomaticBackupReplicationKmsKeyId": "String",
+        "AutomaticBackupReplicationRetentionPeriod": "Integer",
+        "AutomaticRestartTime": "String",
+        "AvailabilityZone": "String",
+        "BackupRetentionPeriod": "Integer",
+        "BackupTarget": "String",
+        "CACertificateIdentifier": "String",
+        "CertificateDetails": "AWS::RDS::DBInstance/CertificateDetails",
+        "CertificateRotationRestart": "Boolean",
+        "CharacterSetName": "String",
+        "CopyTagsToSnapshot": "Boolean",
+        "CustomIAMInstanceProfile": "String",
+        "DatabaseInsightsMode": "String",
+        "DBClusterIdentifier": "String",
+        "DBClusterSnapshotIdentifier": "String",
+        "DBInstanceArn": "String",
+        "DBInstanceClass": "String",
+        "DBInstanceIdentifier": "AWS::RDS::DBInstance.DBInstanceIdentifier",
+        "DBInstanceStatus": "String",
+        "DbiResourceId": "String",
+        "DBName": "String",
+        "DBParameterGroupName": "String",
+        "DBSecurityGroups": "AWS::RDS::DBInstance.DBSecurityGroups",
+        "DBSnapshotIdentifier": "String",
+        "DBSubnetGroupName": "String",
+        "DBSystemId": "String",
+        "DedicatedLogVolume": "Boolean",
+        "DeleteAutomatedBackups": "Boolean",
+        "DeletionProtection": "Boolean",
+        "Domain": "String",
+        "DomainAuthSecretArn": "String",
+        "DomainDnsIps": "AWS::RDS::DBInstance.DomainDnsIps",
+        "DomainFqdn": "String",
+        "DomainIAMRoleName": "String",
+        "DomainOu": "String",
+        "EnableCloudwatchLogsExports": "AWS::RDS::DBInstance.EnableCloudwatchLogsExports",
+        "EnableIAMDatabaseAuthentication": "Boolean",
+        "EnablePerformanceInsights": "Boolean",
+        "Endpoint": "AWS::RDS::DBInstance/Endpoint",
+        "Engine": "String",
+        "EngineLifecycleSupport": "String",
+        "EngineVersion": "String",
+        "ManageMasterUserPassword": "Boolean",
+        "InstanceCreateTime": "String",
+        "Iops": "Integer",
+        "IsStorageConfigUpgradeAvailable": "Boolean",
+        "KmsKeyId": "String",
+        "LatestRestorableTime": "String",
+        "LicenseModel": "String",
+        "ListenerEndpoint": "AWS::RDS::DBInstance/Endpoint",
+        "MasterUserAuthenticationType": "String",
+        "MasterUsername": "AWS::RDS::DBInstance.MasterUsername",
+        "MasterUserPassword": "String",
+        "MasterUserSecret": "AWS::RDS::DBInstance/MasterUserSecret",
+        "MaxAllocatedStorage": "Integer",
+        "MonitoringInterval": "Integer",
+        "MonitoringRoleArn": "String",
+        "MultiAZ": "Boolean",
+        "NcharCharacterSetName": "String",
+        "NetworkType": "String",
+        "OptionGroupName": "String",
+        "PercentProgress": "String",
+        "PerformanceInsightsKMSKeyId": "String",
+        "PerformanceInsightsRetentionPeriod": "Integer",
+        "Port": "AWS::RDS::DBInstance.Port",
+        "PreferredBackupWindow": "String",
+        "PreferredMaintenanceWindow": "String",
+        "ProcessorFeatures": "AWS::RDS::DBInstance.ProcessorFeatures",
+        "PromotionTier": "Integer",
+        "PubliclyAccessible": "Boolean",
+        "ReadReplicaDBClusterIdentifiers": "AWS::RDS::DBInstance.ReadReplicaDBClusterIdentifiers",
+        "ReadReplicaDBInstanceIdentifiers": "AWS::RDS::DBInstance.ReadReplicaDBInstanceIdentifiers",
+        "ReplicaMode": "String",
+        "RestoreTime": "String",
+        "ResumeFullAutomationModeTime": "String",
+        "SecondaryAvailabilityZone": "String",
+        "SourceDBClusterIdentifier": "String",
+        "SourceDbiResourceId": "String",
+        "SourceDBInstanceAutomatedBackupsArn": "String",
+        "SourceDBInstanceIdentifier": "String",
+        "SourceRegion": "String",
+        "StatusInfos": "AWS::RDS::DBInstance.StatusInfos",
+        "StorageEncrypted": "Boolean",
+        "StorageOperationStatus": "String",
+        "StorageOperationPercentProgress": "Integer",
+        "StorageType": "String",
+        "StorageThroughput": "Integer",
+        "Tags": "AWS::RDS::DBInstance.Tags",
+        "TdeCredentialArn": "String",
+        "TdeCredentialPassword": "String",
+        "Timezone": "String",
+        "UseDefaultProcessorFeatures": "Boolean",
+        "UseLatestRestorableTime": "Boolean",
+        "VPCSecurityGroups": "AWS::RDS::DBInstance.VPCSecurityGroups",
+        "ApplyImmediately": "Boolean",
+        "AdditionalStorageVolumes": "AWS::RDS::DBInstance.AdditionalStorageVolumes"
+      }
+    },
+    "AWS::RDS::DBInstance.AdditionalStorageVolumes": {
+      "type": "list",
+      "member": "AWS::RDS::DBInstance/AdditionalStorageVolume"
+    },
+    "AWS::RDS::DBInstance.AllocatedStorage": {
+      "type": "string",
+      "pattern": "^[0-9]*$"
+    },
+    "AWS::RDS::DBInstance.AssociatedRoles": {
+      "type": "list",
+      "member": "AWS::RDS::DBInstance/DBInstanceRole"
+    },
+    "AWS::RDS::DBInstance.DBInstanceIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^$|^[a-zA-Z]{1}(?:-?[a-zA-Z0-9]){0,62}$"
+    },
+    "AWS::RDS::DBInstance.DBSecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::RDS::DBInstance.DomainDnsIps": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RDS::DBInstance.EnableCloudwatchLogsExports": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RDS::DBInstance.MasterUsername": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,127}$"
+    },
+    "AWS::RDS::DBInstance.Port": {
+      "type": "string",
+      "pattern": "^\\d*$"
+    },
+    "AWS::RDS::DBInstance.ProcessorFeatures": {
+      "type": "list",
+      "member": "AWS::RDS::DBInstance/ProcessorFeature"
+    },
+    "AWS::RDS::DBInstance.ReadReplicaDBClusterIdentifiers": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RDS::DBInstance.ReadReplicaDBInstanceIdentifiers": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RDS::DBInstance.StatusInfos": {
+      "type": "list",
+      "member": "AWS::RDS::DBInstance/DBInstanceStatusInfo"
+    },
+    "AWS::RDS::DBInstance.Tags": {
+      "type": "list",
+      "member": "AWS::RDS::DBInstance/Tag",
+      "uniqueItems": false
+    },
+    "AWS::RDS::DBInstance.VPCSecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::RDS::DBInstance/AdditionalStorageVolume": {
+      "type": "structure",
+      "members": {
+        "VolumeName": "String",
+        "StorageType": "String",
+        "AllocatedStorage": "AWS::RDS::DBInstance/AdditionalStorageVolume.AllocatedStorage",
+        "Iops": "Integer",
+        "MaxAllocatedStorage": "Integer",
+        "StorageThroughput": "Integer",
+        "StorageOperationStatus": "String",
+        "StorageOperationPercentProgress": "Integer"
+      }
+    },
+    "AWS::RDS::DBInstance/AdditionalStorageVolume.AllocatedStorage": {
+      "type": "string",
+      "pattern": "^[0-9]*$"
+    },
+    "AWS::RDS::DBInstance/CertificateDetails": {
+      "type": "structure",
+      "members": {
+        "CAIdentifier": "String",
+        "ValidTill": "String"
+      }
+    },
+    "AWS::RDS::DBInstance/DBInstanceRole": {
+      "type": "structure",
+      "members": {
+        "FeatureName": "String",
+        "RoleArn": "String"
+      },
+      "required": [
+        "FeatureName",
+        "RoleArn"
+      ]
+    },
+    "AWS::RDS::DBInstance/DBInstanceStatusInfo": {
+      "type": "structure",
+      "members": {
+        "Message": "String",
+        "Normal": "Boolean",
+        "Status": "String",
+        "StatusType": "String"
+      }
+    },
+    "AWS::RDS::DBInstance/Endpoint": {
+      "type": "structure",
+      "members": {
+        "Address": "String",
+        "Port": "String",
+        "HostedZoneId": "String"
+      }
+    },
+    "AWS::RDS::DBInstance/MasterUserSecret": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "String",
+        "KmsKeyId": "String"
+      }
+    },
+    "AWS::RDS::DBInstance/ProcessorFeature": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Value": "String"
+      }
+    },
+    "AWS::RDS::DBInstance/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RDS::DBInstance/Tag.Key",
+        "Value": "AWS::RDS::DBInstance/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::RDS::DBInstance/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::RDS::DBInstance/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
     "AWS::RDS::DBProxy": {
       "type": "structure",
       "members": {
@@ -9169,6 +11886,151 @@
       "type": "string",
       "maxLength": 128,
       "pattern": "(\\w|\\d|\\s|\\\\|-|\\.:=+-)*"
+    },
+    "AWS::Redshift::Cluster": {
+      "type": "structure",
+      "members": {
+        "RevisionTarget": "String",
+        "AutomatedSnapshotRetentionPeriod": "Integer",
+        "Encrypted": "Boolean",
+        "Port": "Integer",
+        "NumberOfNodes": "Integer",
+        "DestinationRegion": "String",
+        "AllowVersionUpgrade": "Boolean",
+        "Endpoint": "AWS::Redshift::Cluster/Endpoint",
+        "NamespaceResourcePolicy": "Json",
+        "MaintenanceTrackName": "String",
+        "OwnerAccount": "String",
+        "MultiAZ": "Boolean",
+        "Tags": "AWS::Redshift::Cluster.Tags",
+        "SnapshotClusterIdentifier": "String",
+        "IamRoles": "AWS::Redshift::Cluster.IamRoles",
+        "KmsKeyId": "String",
+        "SnapshotCopyManual": "Boolean",
+        "ManageMasterPassword": "Boolean",
+        "AvailabilityZone": "String",
+        "ClusterSecurityGroups": "AWS::Redshift::Cluster.ClusterSecurityGroups",
+        "ClusterIdentifier": "AWS::Redshift::Cluster.ClusterIdentifier",
+        "MasterUserPassword": "AWS::Redshift::Cluster.MasterUserPassword",
+        "ClusterSubnetGroupName": "String",
+        "LoggingProperties": "AWS::Redshift::Cluster/LoggingProperties",
+        "DeferMaintenance": "Boolean",
+        "NodeType": "String",
+        "MasterUsername": "AWS::Redshift::Cluster.MasterUsername",
+        "PubliclyAccessible": "Boolean",
+        "DeferMaintenanceIdentifier": "String",
+        "ManualSnapshotRetentionPeriod": "Integer",
+        "ResourceAction": "String",
+        "HsmClientCertificateIdentifier": "String",
+        "ElasticIp": "String",
+        "AvailabilityZoneRelocationStatus": "String",
+        "AquaConfigurationStatus": "String",
+        "SnapshotIdentifier": "String",
+        "AvailabilityZoneRelocation": "Boolean",
+        "SnapshotCopyGrantName": "String",
+        "EnhancedVpcRouting": "Boolean",
+        "ClusterParameterGroupName": "AWS::Redshift::Cluster.ClusterParameterGroupName",
+        "DeferMaintenanceEndTime": "String",
+        "RotateEncryptionKey": "Boolean",
+        "VpcSecurityGroupIds": "AWS::Redshift::Cluster.VpcSecurityGroupIds",
+        "ClusterNamespaceArn": "String",
+        "MasterPasswordSecretArn": "String",
+        "ClusterVersion": "String",
+        "HsmConfigurationIdentifier": "String",
+        "PreferredMaintenanceWindow": "String",
+        "DeferMaintenanceStartTime": "String",
+        "ClusterType": "String",
+        "Classic": "Boolean",
+        "MasterPasswordSecretKmsKeyId": "String",
+        "DeferMaintenanceDuration": "Integer",
+        "DBName": "String",
+        "SnapshotCopyRetentionPeriod": "Integer"
+      },
+      "required": [
+        "NodeType",
+        "MasterUsername",
+        "DBName",
+        "ClusterType"
+      ]
+    },
+    "AWS::Redshift::Cluster.ClusterIdentifier": {
+      "type": "string",
+      "maxLength": 63
+    },
+    "AWS::Redshift::Cluster.ClusterParameterGroupName": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "AWS::Redshift::Cluster.ClusterSecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Redshift::Cluster.IamRoles": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 50
+    },
+    "AWS::Redshift::Cluster.MasterUserPassword": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::Redshift::Cluster.MasterUsername": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::Redshift::Cluster.Tags": {
+      "type": "list",
+      "member": "AWS::Redshift::Cluster/Tag",
+      "maxItems": 50,
+      "uniqueItems": false
+    },
+    "AWS::Redshift::Cluster.VpcSecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Redshift::Cluster/Endpoint": {
+      "type": "structure",
+      "members": {
+        "Address": "String",
+        "Port": "String"
+      }
+    },
+    "AWS::Redshift::Cluster/LoggingProperties": {
+      "type": "structure",
+      "members": {
+        "BucketName": "String",
+        "S3KeyPrefix": "String",
+        "LogDestinationType": "String",
+        "LogExports": "AWS::Redshift::Cluster/LoggingProperties.LogExports"
+      }
+    },
+    "AWS::Redshift::Cluster/LoggingProperties.LogExports": {
+      "type": "list",
+      "member": "String",
+      "maxItems": 3
+    },
+    "AWS::Redshift::Cluster/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::Redshift::Cluster/Tag.Value",
+        "Key": "AWS::Redshift::Cluster/Tag.Key"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::Redshift::Cluster/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::Redshift::Cluster/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "AWS::S3Tables::TableBucket": {
       "type": "structure",
@@ -9765,6 +12627,95 @@
         "DashboardOptions": "AWS::SES::ConfigurationSet/DashboardOptions",
         "GuardianOptions": "AWS::SES::ConfigurationSet/GuardianOptions"
       }
+    },
+    "AWS::SES::EmailIdentity": {
+      "type": "structure",
+      "members": {
+        "EmailIdentity": "String",
+        "ConfigurationSetAttributes": "AWS::SES::EmailIdentity/ConfigurationSetAttributes",
+        "DkimSigningAttributes": "AWS::SES::EmailIdentity/DkimSigningAttributes",
+        "DkimAttributes": "AWS::SES::EmailIdentity/DkimAttributes",
+        "MailFromAttributes": "AWS::SES::EmailIdentity/MailFromAttributes",
+        "FeedbackAttributes": "AWS::SES::EmailIdentity/FeedbackAttributes",
+        "DkimDNSTokenName1": "String",
+        "DkimDNSTokenName2": "String",
+        "DkimDNSTokenName3": "String",
+        "DkimDNSTokenValue1": "String",
+        "DkimDNSTokenValue2": "String",
+        "DkimDNSTokenValue3": "String",
+        "Tags": "AWS::SES::EmailIdentity.Tags"
+      },
+      "required": [
+        "EmailIdentity"
+      ]
+    },
+    "AWS::SES::EmailIdentity.Tags": {
+      "type": "list",
+      "member": "AWS::SES::EmailIdentity/Tag",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::SES::EmailIdentity/ConfigurationSetAttributes": {
+      "type": "structure",
+      "members": {
+        "ConfigurationSetName": "String"
+      }
+    },
+    "AWS::SES::EmailIdentity/DkimAttributes": {
+      "type": "structure",
+      "members": {
+        "SigningEnabled": "Boolean"
+      }
+    },
+    "AWS::SES::EmailIdentity/DkimSigningAttributes": {
+      "type": "structure",
+      "members": {
+        "DomainSigningSelector": "String",
+        "DomainSigningPrivateKey": "String",
+        "NextSigningKeyLength": "AWS::SES::EmailIdentity/DkimSigningAttributes.NextSigningKeyLength"
+      }
+    },
+    "AWS::SES::EmailIdentity/DkimSigningAttributes.NextSigningKeyLength": {
+      "type": "string",
+      "pattern": "RSA_1024_BIT|RSA_2048_BIT"
+    },
+    "AWS::SES::EmailIdentity/FeedbackAttributes": {
+      "type": "structure",
+      "members": {
+        "EmailForwardingEnabled": "Boolean"
+      }
+    },
+    "AWS::SES::EmailIdentity/MailFromAttributes": {
+      "type": "structure",
+      "members": {
+        "MailFromDomain": "String",
+        "BehaviorOnMxFailure": "AWS::SES::EmailIdentity/MailFromAttributes.BehaviorOnMxFailure"
+      }
+    },
+    "AWS::SES::EmailIdentity/MailFromAttributes.BehaviorOnMxFailure": {
+      "type": "string",
+      "pattern": "USE_DEFAULT_VALUE|REJECT_MESSAGE"
+    },
+    "AWS::SES::EmailIdentity/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SES::EmailIdentity/Tag.Key",
+        "Value": "AWS::SES::EmailIdentity/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SES::EmailIdentity/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SES::EmailIdentity/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::SSM::Association": {
       "type": "structure",

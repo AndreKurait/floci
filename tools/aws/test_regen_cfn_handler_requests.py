@@ -140,7 +140,7 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
     named_otherwise = {
         "AWS::CertificateManager::Certificate", "AWS::EC2::NetworkInterface",
         "AWS::EC2::NetworkInterfaceAttachment", "AWS::EC2::Subnet", "AWS::EC2::VPC", "AWS::EC2::Volume",
-        "AWS::ElasticLoadBalancing::LoadBalancer", "AWS::Lambda::WebFunction", "AWS::Route53::HostedZone",
+        "AWS::Lambda::WebFunction", "AWS::Route53::HostedZone",
         "AWS::Route53::RecordSet", "AWS::S3::Bucket", "AWS::SSO::Instance", "AWS::SecretsManager::Secret",
         "AWS::WAFv2::LoggingConfiguration"}
     unread = set()
@@ -855,12 +855,130 @@ def test_a_request_names_a_resource_in_a_structure_by_other_names_for_the_same_t
         "SetId.SetName": "Set/Name", "BoxUpdate.BoxName": "Box/BoxName", "config.partIdentifier": "Config/PartArn"}
 
 
-def test_a_name_of_the_types_own_gives_the_member_named_after_the_type():
-    named = [fill("OtherThingName", "ThingName")]
-    needed, _ = needs({"create": ["test:CreateThing"]}, identifier=("Name",), properties=("Name",),
-                      operations={"test:CreateThing": named})
+def test_a_name_and_an_arn_of_the_types_own_give_the_members_named_after_the_type():
+    named = [fill("OtherThingName", "ThingName"), {"types": ["thing"], "arn": "thingArn"}]
+    needed, _ = needs({"create": ["test:CreateThing"], "update": ["test:UpdateThing"]}, identifier=("Arn",),
+                      properties=("Name",), operations={f"test:{verb}Thing": named for verb in ("Create", "Update")})
 
     assert needed["create"][0]["members"] == {"ThingName": "Name"}
+    assert needed["update"][0]["members"] == {"thingArn": "Arn"}
+
+
+def other(variable, member, **more):
+    return {**fill(variable, member, **more), "type": "part"}
+
+
+def test_an_update_names_what_it_adds_to_a_list_and_what_it_takes_from_it():
+    named = [fill("ThingName", "ThingName"), *(other("PartId", member) for member in (
+        "AddPartIds[]", "RemovePartIds[]", "GroupIdsToAdd[]", "GroupIdsToRemove[]", "AddOtherIds[]", "AddKeyIds[]"))]
+    needed, _ = needs({"update": ["test:UpdateThing"]}, operations={"test:UpdateThing": named},
+                      identifier=("ThingName",), properties=("PartIds", "GroupIds", "KeyIds", "AddKeyIds"))
+
+    # The property may say itself what to add.
+    assert needed["update"] == [{
+        "action": "test:UpdateThing", "call": "test:UpdateThing",
+        "members": {"ThingName": "ThingName", "AddKeyIds[]": "AddKeyIds"},
+        "added": {"AddPartIds[]": "PartIds", "GroupIdsToAdd[]": "GroupIds"},
+        "taken": {"GroupIdsToRemove[]": "GroupIds", "RemovePartIds[]": "PartIds"}}]
+
+
+PART_SHAPES = {THING: {"type": "structure", "members": {"Parts": "Parts", "Delivery": "Delivery", "Keys": "Arns"}},
+               "Parts": {"type": "list", "member": "Part"}, "Arns": {"type": "list", "member": "Text"},
+               "Part": {"type": "structure", "members": {"PartId": "Text", "PoolId": "Text"}},
+               "Delivery": {"type": "structure", "members": {"PoolId": "Text", "Options": "Options"}},
+               "Options": {"type": "structure", "members": {"RuleId": "Text", "Options": "Options"}},
+               "Text": {"type": "string"}}
+
+
+def updated(calls, page=None, handler="update", part="needs", own=True):
+    """What the requests that write a property of a thing are given beside the thing's own name."""
+    named = [fill("ThingName", "ThingName")] if own else []
+    needed, _ = needs({handler: [f"test:{name}" for name in calls]}, identifier=("ThingName",), shapes=PART_SHAPES,
+                      part=part, properties=("ThingName", "Parts", "Delivery", "KeyArns"), operations={
+                          f"test:{name}": [*named, *(other(f"Any{at}", member) for at, member in enumerate(members))]
+                          for name, members in calls.items()},
+                      members={"test:CreateThing": {"ThingName": []}})
+    return {need["action"].split(":")[1]: {kind: need[kind] for kind in ("added", "taken") if kind in need}
+            for needs_of in needed.values() for need in needs_of}
+
+
+def test_a_request_that_writes_a_property_names_what_that_holds():
+    assert updated({"AttachPart": ["PartId"], "DetachPart": ["PartId"], "PutThingDelivery": ["PoolId", "RuleId", "PartId"],
+                    "AssociateKey": ["keyArn"], "UpdateThing": ["PartId"]}) == {
+        "AttachPart": {"added": {"PartId": "Parts[]/PartId"}}, "DetachPart": {"taken": {"PartId": "Parts[]/PartId"}},
+        "PutThingDelivery": {"added": {"PoolId": "Delivery/PoolId", "RuleId": "Delivery/Options/RuleId"}},
+        "AssociateKey": {"added": {"keyArn": "KeyArns"}}, "UpdateThing": {}}
+
+
+def test_a_request_not_known_to_name_the_resource_is_given_nothing_else_to_name():
+    assert updated({"AttachPart": ["PartId"], "UpdateThing": []}, own=False) == {"AttachPart": {}, "UpdateThing": {}}
+
+
+def test_an_arn_of_the_kind_a_request_names_already_is_no_other_thing():
+    named = [{**fill("BoxName", "ThingName"), "type": "box"}, {"types": ["box"], "arn": "PoolId"},
+             {"types": ["box", "rule"], "arn": "RuleId"}]
+    needed, _ = needs({"update": ["test:PutThingDelivery", "test:UpdateThing"]}, identifier=("ThingName",),
+                      shapes=PART_SHAPES, properties=("ThingName", "Delivery"),
+                      operations={"test:PutThingDelivery": named, "test:UpdateThing": []})
+
+    assert needed["update"][0]["added"] == {"RuleId": "Delivery/Options/RuleId"}
+
+    # So it is where what names it is no identifier of the type, as the function of a version.
+    needed, _ = needs({"update": ["test:PutThingDelivery", "test:UpdateThing"]}, identifier=("ThingArn",),
+                      shapes=PART_SHAPES, properties=("ThingArn", "BoxName", "Delivery"),
+                      operations={"test:PutThingDelivery": [{**fill("BoxName", "BoxName"), "type": "box"}, *named[1:]],
+                                  "test:UpdateThing": []})
+
+    assert needed["update"][0]["added"] == {"RuleId": "Delivery/Options/RuleId"}
+
+
+def test_of_two_places_a_request_may_name_neither_is_taken(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"writes": {
+        name: ("test:PutThingDelivery",) for name in ("Delivery", "Parts")}}})
+
+    assert updated({"PutThingDelivery": ["PoolId", "RuleId"], "UpdateThing": []})["PutThingDelivery"] == {
+        "added": {"RuleId": "Delivery/Options/RuleId"}}
+
+
+def test_what_disables_a_thing_adds_it_to_the_disabled_ones(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"writes": {
+        "DisabledStops": ("test:DisableStop", "test:EnableStop")}}})
+    shapes = {**PART_SHAPES, THING: {"type": "structure", "members": {"DisabledStops": "Parts", "Parts": "Parts"}}}
+    named = [fill("ThingName", "ThingName"), other("Part", "PartId")]
+    needed, dropped = (needs(
+        {"update": ["test:DisableStop", "test:EnableStop", "test:UpdateThing"]}, identifier=("ThingName",), part=part,
+        shapes=shapes, properties=("ThingName", "Parts", "DisabledStops"), operations={
+            "test:DisableStop": named, "test:EnableStop": named, "test:UpdateThing": []})[0]
+                       for part in ("needs", "drops"))
+
+    # The `Parts` are the thing's own, whatever their name.
+    assert [(need.get("members"), need.get("added"), need.get("taken")) for need in needed["update"][:2]] == [
+        ({"ThingName": "ThingName"}, {"PartId": "DisabledStops[]/PartId"}, None),
+        ({"ThingName": "ThingName"}, None, {"PartId": "DisabledStops[]/PartId"})]
+    assert dropped == {"test:EnableStop": ["DisabledStops"]}
+
+
+def test_a_further_request_of_a_create_names_what_its_property_holds():
+    assert updated({"CreateThing": [], "AttachPart": ["PartId"]}, handler="create", part="creating") == {
+        "AttachPart": {"added": {"PartId": "Parts[]/PartId"}}}
+
+
+def test_every_type_whose_requests_name_what_a_property_holds_has_its_shapes():
+    operations = json.loads(r.REQUESTS.read_text(encoding="utf-8"))["operations"]
+    shapes = r.property_shapes()
+    unread = set()
+    for resource_type, entry in json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"].items():
+        written = {action for kind in ("writes", "takes", "drops") for action in entry.get(kind, {})}
+        own = [need for needs_of in entry.get("creating", {}).values() for need in needs_of]
+        own += [need for kinds in entry.get("granting", {}).values() for needs_of in kinds.values() for need in needs_of]
+        for need in (*own, *(need for need in entry.get("needs", {}).get("update", ()) if need["action"] in written)):
+            given = {member for kind in ("members", "added", "taken") for member in need.get(kind, {})}
+            unread |= {resource_type for resource in operations.get(need.get("call"), {}).get("resources", [])
+                       if not {kind.lower() for kind in resource.get("types", [resource.get("type", "")])}
+                       <= r.nouns(resource_type)
+                       for member in {*r.named_by(resource), resource.get("through", ".")} - given
+                       if resource_type not in shapes and not re.search(r"\W", member)}
+    assert not unread, "add them to REQUEST_TYPES of regen_cfn_property_types.py"
 
 
 def test_a_page_leaves_a_member_open_that_a_part_of_a_property_would_give(monkeypatch):

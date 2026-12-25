@@ -33,6 +33,8 @@ The table answers two questions, each from what its sources can say:
                                                             "conditions": {"<request member>": "<property>"},
                                                             "changed": {"<request member>": "<property>"},
                                                             "oneOf": "<what their condition keys start with>",
+                                                            "added": {"<request member>": "<property>"},
+                                                            "taken": {"<request member>": "<property>"},
                                                             "requestTags": true, "tagsIncluded": true,
                                                             "with": ["<property>", ...],
                                                             "without": ["<property>", ...],
@@ -127,8 +129,8 @@ each.
 
 A member is given by the property of its own name, or else by the property named as the ARN variable the member fills
 (`BucketName`, which S3's `Bucket` fills), or by the one named as the thing the member says the name, the ID, the ARN
-or the URL of (`Queues`, for `QueueUrl`), letter case aside. For a create or a delete the type's `Name` or `Id` also
-gives the variable named after the type (`StreamName`, of a Stream). A create reads every property. Any other operation
+or the URL of (`Queues`, for `QueueUrl`), letter case aside. The type's own `Name`, `Id` or `Arn` also gives the member
+or the variable named after the type (`StreamName`, of a Stream). A create reads every property. Any other operation
 has the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property
 and the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves
 out a member no property gives, and an update's reads the type's other properties too, a delete's those named as the
@@ -146,6 +148,14 @@ none of these gives is given by names for the same thing: the structure may be t
 `Schema/SchemaName`), and a member in one may leave out its structure's name (`RegistryId.RegistryName`, by
 `Registry/Name`) or name what an identifier is of (`crossRegionConfig.guardrailProfileIdentifier`, by
 `CrossRegionConfig/GuardrailProfileArn`).
+
+`added` and `taken` are the members of an update's request that name what it adds to a property and what it takes away:
+the entries of a list (`AddSubnetIds[]` and `RemoveSubnetIds[]`, by `SubnetIds`), and what a property names that the
+request is there to write (`writes`, `takes`, `drops` and `granting` below), the member of its name in a structure
+(`SendingPoolName`, by `DeliveryOptions/SendingPoolName`), or the one of each entry of a list, for a request of its own:
+the `VolumeId` of an AttachVolume, by `Volumes[]/VolumeId`, and the `permissionArn` of an
+AssociateResourceSharePermission, by `PermissionArns`. Where two of its properties have one, neither is taken. The
+request of a create for a property that the one making the resource does not take (`creating`) has its `added` too.
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
@@ -1131,8 +1141,7 @@ PAGES = {
     ("AWS::ElastiCache::CacheCluster", UPDATE): reference("elasticache", CACHE_SETTINGS),
     ("AWS::ElastiCache::ReplicationGroup", UPDATE): reference("elasticache", CACHE_USERS),
     ("AWS::CodePipeline::Pipeline", CREATE): reference(
-        "codepipeline", DisableInboundStageTransitions=("codepipeline:DisableStageTransition",)) | {
-            "elsewhere": {"DisableInboundStageTransitions": {}}},
+        "codepipeline", DisableInboundStageTransitions=("codepipeline:DisableStageTransition",)),
     ("AWS::CodePipeline::Pipeline", UPDATE): reference("codepipeline", TRANSITIONS),
     # "start table data replication to the specified Kinesis data stream", "stop replication", "update data replication
     # configurations", "update the status for contributor insights for a specific table".
@@ -1601,13 +1610,23 @@ class Needs:
 
     def kind(self, resource_type: str, action: str, property_name: str, writers: list[str]) -> str:
         """Whether the action gives the property a value (`writes`) or only takes away (`takes`), and as the only one
-        that takes an entry of a list away (`drops`), where none of the `writers` puts the list as a whole."""
-        losing = [each for each in writers if each.split(":")[1].startswith(LOSING)]
-        if action not in losing or len(losing) == len(writers) or property_name.startswith(LOSING):
+        that takes an entry of a list away (`drops`), where none of the `writers` puts the list as a whole. What enables
+        a stage takes it from the `DisableInboundStageTransitions`, but gives a switch of such a name a value."""
+        off = property_name.startswith(LOSING)
+        losing = [each for each in writers if each.split(":")[1].startswith(LOSING) != off]
+        if action not in losing or len(losing) == len(writers) or off and not self.lists(resource_type, property_name):
             return "writes"
         whole = any(self.updates(name) and not self.named_after(resource_type, name, property_name)
                     for each in writers if each not in losing for name in self.names(resource_type, each))
         return "takes" if whole else "drops"
+
+    def shape(self, resource_type: str, property_name: str) -> dict:
+        """What the type's schema says of the property, as far as its shapes are known."""
+        return self.shapes.get(self.shapes.get(resource_type, {}).get("members", {}).get(property_name), {})
+
+    def lists(self, resource_type: str, property_name: str) -> bool:
+        """Whether the property is known to be a list."""
+        return self.shape(resource_type, property_name).get("type") == "list"
 
     def writers(self, resource_type: str, property_name: str, told: dict[str, set[str]]) -> list[str]:
         """Those of an update's actions that write the property, or none where nothing says so."""
@@ -1845,8 +1864,9 @@ class Needs:
         members |= {member: name for member, name in page.get("members", {}).items()
                     if any(member in each for each in naming)}
         if operation in VERBS:
-            # `Name` or `Id` alone is the type's own: `StreamName` of a Stream, `SecurityGroupId` of a SecurityGroup.
-            own = {noun + name.lower(): name for noun in nouns(resource_type) for name in ("Name", "Id")
+            # `Name`, `Id` or `Arn` alone is the type's own: `StreamName` of a Stream, `SecurityGroupId` of a
+            # SecurityGroup.
+            own = {noun + name.lower(): name for noun in nouns(resource_type) for name in ("Name", "Id", "Arn")
                    if name in (properties if operation == CREATE else identifier)}
             known = {variable for each in naming for member, variable in each.items() if member in members}
             members |= {member: own[name] for each in naming for member, variable in each.items()
@@ -1927,6 +1947,87 @@ class Needs:
                 **{given: [*page[given][action]] for given in ("with", "without") if action in page.get(given, {})},
                 **({"requestTags": True} if tagged.get("requestTags") else {}),
                 **({"tagsIncluded": True} if tagged and not tagged["tagging"] and not through else {})}
+
+    def enter(self, resource_type: str, update: list[dict], written: dict[str, dict[str, list[str]]],
+              granting: dict[str, dict[str, list[dict]]], creating: dict[str, list[dict]]) -> None:
+        """Gives the needs of an update, and of a create with a property its request does not take, what they name in the
+        properties that their action writes (`entered`)."""
+        own = [(name, CREATE, need) for name, needs in creating.items() for need in needs]
+        own += [(name, kind, need) for name, kinds in granting.items() for kind, needs in kinds.items() for need in needs]
+        writes: dict[str, set[str]] = {}
+        for name, action in (*((name, action) for by_action in written.values() for action, names in by_action.items()
+                               for name in names), *((name, need["action"]) for name, _, need in own)):
+            writes.setdefault(action, set()).add(name)
+        for kind, need in (*((UPDATE, need) for need in update), *((kind, need) for _, kind, need in own)):
+            self.entered(resource_type, need, writes.get(need["action"], ()), kind == CREATE)
+
+    def entered(self, resource_type: str, need: dict, written: Collection[str], creating: bool) -> None:
+        """Gives a need the members of its request that name what it adds to a property or takes away from it: the entries
+        of a list (`AddSubnetIds[]`, by `SubnetIds`), and what a property it is there to write (`written`) names, as the
+        one volume of an AttachVolume (`VolumeId`, by `Volumes[]/VolumeId`). A request that is not known to name the
+        resource is checked on that one, and would be on these alone, so it is given none unless they are checked apart
+        from it, as those of a create are (`creating`), which takes nothing away."""
+        call = need.get("call")
+        if call not in self.requests:
+            return
+        losing = need["action"].split(":")[1].startswith(LOSING)
+        left = {*PAGES.get((resource_type, UPDATE), {}).get("open", ())}
+        by_name = {name.lower(): name for name in self.properties[resource_type]}
+        found: dict[str, dict[str, str]] = {}
+        # An ARN of a kind the request names by another property already is no other thing: the topic of a vault.
+        naming = {member for member, name in need.get("members", {}).items()
+                  if name.lower() == singular(name) and re.split(r"\W", name)[0] not in written}
+        own = nouns(resource_type) | {resource["type"].lower() for resource in self.requests[call]["resources"]
+                                      if "type" in resource and named_by(resource) and {*named_by(resource)} <= naming}
+        for resource in self.requests[call]["resources"]:
+            if resource.get("action", need["action"]) != need["action"] or {
+                    kind.lower() for kind in resource.get("types", [resource.get("type", "")])} <= own:
+                continue
+            for member in {*named_by(resource), *filter(None, [resource.get("through")])} - left:
+                change = re.fullmatch(r"(?:([Aa]dd)|[Rr]emove)[A-Z].+\[]|.+To(?:(Add)|Remove)\[]", member)
+                if change:
+                    given = by_name.get(entries(member.removesuffix(LISTED)).lower())
+                    kind = "added" if change[1] or change[2] else "taken"
+                else:
+                    given = self.entry(resource_type, member, written)
+                    # What disables a stage adds it to the `DisableInboundStageTransitions`.
+                    kind = "taken" if given and not creating and losing != given.startswith(LOSING) else "added"
+                # A property may say itself what to add: the `AddSubnetIds` of a TransitGatewayVpcAttachment.
+                # The list of a member's name may be another than the one written, as a pipeline's `Stages` is.
+                said = need.get("members", {}).get(member)
+                if given and (said in (None, given.split("[")[0]) or singular(said) != said.lower()
+                              and said not in written and given.split("[")[0] in written):
+                    found.setdefault(kind, {})[member] = given
+        named = {member: name for member, name in need.get("members", {}).items()
+                 if not any(member in members for members in found.values())}
+        if named or creating:
+            need |= {"members": named} if "members" in need else {}
+            need |= {kind: dict(sorted(members.items())) for kind, members in sorted(found.items())}
+
+    def entry(self, resource_type: str, member: str, written: Collection[str]) -> str | None:
+        """What gives a member that a request has once the thing of that name which one of the `written` properties holds:
+        each of a list of them (`PermissionArns`, for a `permissionArn`), or the one member of its name that the
+        property's structure, or each of a list of structures, has."""
+        listed = [each for each in written if each.lower() != singular(each) == member.lower()]
+        if listed or re.search(r"\W", member):
+            return listed[0] if len(listed) == 1 else None
+        places = [place for each in written for place in self.places(resource_type, each, member)]
+        return places[0] if len(places) == 1 else None
+
+    def places(self, resource_type: str, property_name: str, member: str) -> list[str]:
+        """The parts of the property that are named as the member, in structures and in each of a list of them."""
+        def below(shape: dict, path: str, seen: tuple[str, ...]) -> list[str]:
+            found = []
+            for name, held in shape.get("members", {}).items():
+                if name.lower() == member.lower() and self.shapes[held]["type"] not in ("structure", "list", "map"):
+                    found.append(f"{path}/{name}")
+                elif held not in seen:
+                    found += below(self.shapes[held], f"{path}/{name}", (*seen, held))
+            return found
+        shape = self.shape(resource_type, property_name)
+        listed = self.lists(resource_type, property_name)
+        return below(self.shapes.get(shape.get("member"), {}) if listed else shape,
+                     property_name + LISTED if listed else property_name, ())
 
     def tagging(self, resource_type: str) -> dict[str, list[dict]]:
         """What giving the type's tags needs, and taking them away."""
@@ -2123,6 +2224,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             creating = needs.creating(resource_type, granting)
             if creating:
                 entry["creating"] = creating
+            needs.enter(resource_type, found.get(UPDATE, []), written, granting, creating)
             updates = [*found.get(UPDATE, ()), *(need for each in granting.values() for kind in ("give", "take")
                                                  for need in each.get(kind, ()))]
             secrets = sorted({given for need in updates for member, given in need.get("changed", {}).items()

@@ -208,6 +208,86 @@ class CfnUpdatedValuesTest {
         }
     }
 
+    /**
+     * An update is checked on what it adds to a property or takes away, and not on what the property keeps: of three,
+     * the resource had the first two and gets the last two, or the last where the property has one.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            EC2::VPCEndpoint | SubnetIds | GIVE | "%s" | subnet/%s | 1,3
+            EC2::VPCEndpoint | SecurityGroupIds | GIVE | "%s" | security-group/%s | 1,3
+            EC2::TransitGatewayAttachment | SubnetIds | GIVE | "%s" | subnet/%s | 1,3
+            ElastiCache::ReplicationGroup | UserGroupIds | GIVE | "%s" | usergroup:%s | 3
+            ElastiCache::UserGroup | UserIds | GIVE | "%s" | user:%s | 1,3
+            MemoryDB::ACL | UserNames | GIVE | "%s" | user/%s | 1,3
+            RAM::ResourceShare | PermissionArns | GIVE | "arn:aws:ram::aws:permission/%s" | permission/%s | 3
+            EC2::Instance | Volumes | GIVE | {"VolumeId": "%s", "Device": "/dev/sdf"} | volume/%s | 3
+            EC2::Instance | Volumes | DROP | {"VolumeId": "%s", "Device": "/dev/sdf"} | volume/%s | 1
+            AccessAnalyzer::Analyzer | ArchiveRules | GIVE | {"RuleName": "%s"} | archive-rule/%s | 3
+            AccessAnalyzer::Analyzer | ArchiveRules | DROP | {"RuleName": "%s"} | archive-rule/%s | 1
+            SES::Tenant | ResourceAssociations | GIVE \
+            | {"ResourceArn": "arn:aws:ses:us-east-1:000000000000:template/%s"} | template/%s | 3
+            SES::Tenant | ResourceAssociations | DROP \
+            | {"ResourceArn": "arn:aws:ses:us-east-1:000000000000:template/%s"} | template/%s | 1
+            CodePipeline::Pipeline | DisableInboundStageTransitions | GIVE | {"StageName": "%s"} | :*/%s | 3
+            CodePipeline::Pipeline | DisableInboundStageTransitions | DROP | {"StageName": "%s"} | :*/%s | 1
+            Kinesis::Stream | StreamEncryption. | GIVE | {"EncryptionType": "KMS", "KeyId": "%s"} | key/%s | 3
+            Kinesis::Stream | StreamEncryption. | DROP | {"EncryptionType": "KMS", "KeyId": "%s"} | key/%s | 1
+            SES::ConfigurationSet | DeliveryOptions. | GIVE | {"SendingPoolName": "%s"} | dedicated-ip-pool/%s | 3
+            SES::EmailIdentity | ConfigurationSetAttributes. | GIVE | {"ConfigurationSetName": "%s"} \
+            | configuration-set/%s | 3
+            """)
+    void anUpdateIsCheckedOnWhatItAddsAndTakesAway(String type, String property, Grant grant, String entry,
+                                                   String resource, String checked) {
+        String name = property.replace(".", "");
+        String several = "{\"" + name + "\": " + (name.equals(property) ? "[" + entry + ", " + entry + "]" : entry) + "}";
+        Function<String, JsonNode> before = given(several.formatted("n1", "n2"));
+        Function<String, JsonNode> after = given(name.equals(property) ? several.formatted("n2", "n3")
+                : several.formatted("n3"));
+        for (String each : List.of("1", "2", "3")) {
+            String deny = allowed() + ",{\"Effect\": \"Deny\", \"Action\": \"*\", \"Resource\": \"arn:aws:*"
+                    + resource.formatted("n" + each) + "\"}";
+            Runnable update = () -> update(deny, "AWS::" + type, name, grant, before, after);
+            if (List.of(checked.split(",")).contains(each)) {
+                assertThrows(AwsException.class, update::run, each);
+            } else {
+                assertDoesNotThrow(update::run, each);
+            }
+        }
+    }
+
+    /** A volume on another device is attached again, and is not one that the update takes away. */
+    @Test
+    void anEntryWithAnotherValueIsAddedAndNotTaken() {
+        String volume = "{\"Volumes\": [{\"VolumeId\": \"vol-1\", \"Device\": \"/dev/%s\"}]}";
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "*", "Resource": "arn:aws:ec2:*:volume/vol-1"}""";
+        String type = "AWS::EC2::Instance";
+
+        assertThrows(AwsException.class, () -> update(deny, type, "Volumes", Grant.GIVE,
+                given(volume.formatted("sdf")), given(volume.formatted("sdg"))));
+        assertDoesNotThrow(() -> update(deny, type, "Volumes", Grant.DROP, given(volume.formatted("sdf")),
+                given(volume.formatted("sdg"))));
+    }
+
+    /** The rollback attaches the volume that the update took away. */
+    @Test
+    void anUndoAddsWhatTheUpdateTook() {
+        String type = "AWS::EC2::Instance";
+        CfnUpdatedValues undone = CfnUpdatedValues.undoing(new CfnUpdatedValues(
+                given("{\"Volumes\": [{\"VolumeId\": \"vol-1\"}]}"), given("{\"Volumes\": [{\"VolumeId\": \"vol-2\"}]}"),
+                false).undo(type));
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "ec2:%s", "Resource": "arn:aws:ec2:*:volume/%s"}""";
+
+        assertTrue(undone.gives(type, "Volumes"));
+        assertThrows(AwsException.class, () -> update(deny.formatted("AttachVolume", "vol-1"), type, "Volumes",
+                Grant.GIVE, undone));
+        assertDoesNotThrow(() -> update(deny.formatted("AttachVolume", "vol-2"), type, "Volumes", Grant.GIVE, undone));
+        assertThrows(AwsException.class, () -> update(deny.formatted("DetachVolume", "vol-2"), type, "Volumes",
+                Grant.DROP, undone));
+    }
+
     /** A key that takes one entry of a list by its name is checked on the value that entry gets. */
     @Test
     void aKeyOfOneEntryIsCheckedWithItsNewValue() {
@@ -302,9 +382,12 @@ class CfnUpdatedValuesTest {
 
     private static void update(String statements, String type, String property, Grant grant,
                                Function<String, JsonNode> before, Function<String, JsonNode> after) {
+        update(statements, type, property, grant, new CfnUpdatedValues(before, after, false));
+    }
+
+    private static void update(String statements, String type, String property, Grant grant, CfnUpdatedValues updated) {
         CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(
                 "{\"Version\": \"2012-10-17\", \"Statement\": [" + statements + "]}"));
-        CfnUpdatedValues updated = new CfnUpdatedValues(before, after, false);
         Map<String, List<Grant>> written = Map.of(property, List.of(grant));
         if (!CfnHandlerRequests.needs(type, property, grant).isEmpty()) {
             access.requireGrants(type, written, null, UnaryOperator.identity(), "a", Map.of(), updated, REGION);
@@ -319,6 +402,10 @@ class CfnUpdatedValuesTest {
 
     private static Function<String, JsonNode> only(String property, JsonNode value) {
         return name -> name.equals(property) ? value : null;
+    }
+
+    private static Function<String, JsonNode> given(String properties) {
+        return CfnPropertyValues.given(tree(properties), UnaryOperator.identity());
     }
 
     private static JsonNode text(String value) {

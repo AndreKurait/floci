@@ -596,6 +596,9 @@
             "call": "access-analyzer:CreateArchiveRule",
             "members": {
               "analyzerName": "AnalyzerName"
+            },
+            "added": {
+              "ruleName": "ArchiveRules[]/RuleName"
             }
           },
           {
@@ -603,6 +606,9 @@
             "call": "access-analyzer:DeleteArchiveRule",
             "members": {
               "analyzerName": "AnalyzerName"
+            },
+            "taken": {
+              "ruleName": "ArchiveRules[]/RuleName"
             }
           },
           {
@@ -617,6 +623,9 @@
             "call": "access-analyzer:UpdateArchiveRule",
             "members": {
               "analyzerName": "AnalyzerName"
+            },
+            "added": {
+              "ruleName": "ArchiveRules[]/RuleName"
             }
           }
         ],
@@ -665,6 +674,9 @@
               "call": "access-analyzer:CreateArchiveRule",
               "members": {
                 "analyzerName": "AnalyzerName"
+              },
+              "added": {
+                "ruleName": "ArchiveRules[]/RuleName"
               }
             },
             {
@@ -672,6 +684,9 @@
               "call": "access-analyzer:UpdateArchiveRule",
               "members": {
                 "analyzerName": "AnalyzerName"
+              },
+              "added": {
+                "ruleName": "ArchiveRules[]/RuleName"
               }
             }
           ],
@@ -681,6 +696,9 @@
               "call": "access-analyzer:DeleteArchiveRule",
               "members": {
                 "analyzerName": "AnalyzerName"
+              },
+              "taken": {
+                "ruleName": "ArchiveRules[]/RuleName"
               }
             }
           ]
@@ -814,7 +832,10 @@
         "ResourceShareArns": [
           {
             "action": "ram:AssociateResourceShare",
-            "call": "ram:AssociateResourceShare"
+            "call": "ram:AssociateResourceShare",
+            "added": {
+              "resourceShareArn": "ResourceShareArns"
+            }
           }
         ]
       }
@@ -8278,8 +8299,10 @@
             "action": "codepipeline:EnableStageTransition",
             "call": "codepipeline:EnableStageTransition",
             "members": {
-              "stageName": "Stages",
               "pipelineName": "Name"
+            },
+            "taken": {
+              "stageName": "DisableInboundStageTransitions[]/StageName"
             }
           },
           {
@@ -8300,8 +8323,10 @@
             "action": "codepipeline:DisableStageTransition",
             "call": "codepipeline:DisableStageTransition",
             "members": {
-              "stageName": "Stages",
               "pipelineName": "Name"
+            },
+            "added": {
+              "stageName": "DisableInboundStageTransitions[]/StageName"
             }
           }
         ],
@@ -8333,10 +8358,12 @@
           }
         ]
       },
-      "writes": {
+      "drops": {
         "codepipeline:EnableStageTransition": [
           "DisableInboundStageTransitions"
-        ],
+        ]
+      },
+      "writes": {
         "codepipeline:UpdatePipeline": [
           "ArtifactStore",
           "ArtifactStores",
@@ -8357,7 +8384,13 @@
             {
               "action": "codepipeline:DisableStageTransition",
               "call": "codepipeline:DisableStageTransition",
-              "apart": true
+              "members": {
+                "pipelineName": "Name"
+              },
+              "apart": true,
+              "added": {
+                "stageName": "DisableInboundStageTransitions[]/StageName"
+              }
             }
           ]
         }
@@ -12500,8 +12533,10 @@
             "action": "ec2:DetachVolume",
             "call": "ec2:DetachVolume",
             "members": {
-              "InstanceId": "InstanceId",
-              "VolumeId": "Volumes"
+              "InstanceId": "InstanceId"
+            },
+            "taken": {
+              "VolumeId": "Volumes[]/VolumeId"
             }
           },
           {
@@ -12579,8 +12614,10 @@
             "action": "ec2:AttachVolume",
             "call": "ec2:AttachVolume",
             "members": {
-              "InstanceId": "InstanceId",
-              "VolumeId": "Volumes"
+              "InstanceId": "InstanceId"
+            },
+            "added": {
+              "VolumeId": "Volumes[]/VolumeId"
             }
           },
           {
@@ -12823,8 +12860,10 @@
             "action": "ec2:AttachVolume",
             "call": "ec2:AttachVolume",
             "members": {
-              "InstanceId": "InstanceId",
-              "VolumeId": "Volumes"
+              "InstanceId": "InstanceId"
+            },
+            "added": {
+              "VolumeId": "Volumes[]/VolumeId"
             }
           }
         ]
@@ -14380,6 +14419,12 @@
             "call": "ec2:ModifyTransitGatewayVpcAttachment",
             "members": {
               "TransitGatewayAttachmentId": "Id"
+            },
+            "added": {
+              "AddSubnetIds[]": "SubnetIds"
+            },
+            "taken": {
+              "RemoveSubnetIds[]": "SubnetIds"
             }
           }
         ],
@@ -14845,6 +14890,16 @@
               "IpAddressType": "IpAddressType",
               "PolicyDocument": "PolicyDocument",
               "PrivateDnsEnabled": "PrivateDnsEnabled"
+            },
+            "added": {
+              "AddRouteTableIds[]": "RouteTableIds",
+              "AddSecurityGroupIds[]": "SecurityGroupIds",
+              "AddSubnetIds[]": "SubnetIds"
+            },
+            "taken": {
+              "RemoveRouteTableIds[]": "RouteTableIds",
+              "RemoveSecurityGroupIds[]": "SecurityGroupIds",
+              "RemoveSubnetIds[]": "SubnetIds"
             }
           }
         ],
@@ -17855,6 +17910,9 @@
               "NotificationTopicArn": "NotificationTopicArn",
               "CacheParameterGroupName": "CacheParameterGroupName",
               "ReplicationGroupId": "ReplicationGroupId"
+            },
+            "added": {
+              "UserGroupIdsToAdd[]": "UserGroupIds"
             }
           },
           {
@@ -18183,6 +18241,12 @@
             "call": "elasticache:ModifyUserGroup",
             "members": {
               "UserGroupId": "UserGroupId"
+            },
+            "added": {
+              "UserIdsToAdd[]": "UserIds"
+            },
+            "taken": {
+              "UserIdsToRemove[]": "UserIds"
             }
           }
         ],
@@ -20526,13 +20590,19 @@
         "update": [
           {
             "action": "glue:UpdateRegistry",
-            "call": "glue:UpdateRegistry"
+            "call": "glue:UpdateRegistry",
+            "members": {
+              "RegistryId.RegistryArn": "Arn"
+            }
           }
         ],
         "delete": [
           {
             "action": "glue:DeleteRegistry",
-            "call": "glue:DeleteRegistry"
+            "call": "glue:DeleteRegistry",
+            "members": {
+              "RegistryId.RegistryArn": "Arn"
+            }
           }
         ],
         "tag": [
@@ -20575,13 +20645,19 @@
         "update": [
           {
             "action": "glue:UpdateSchema",
-            "call": "glue:UpdateSchema"
+            "call": "glue:UpdateSchema",
+            "members": {
+              "SchemaId.SchemaArn": "Arn"
+            }
           }
         ],
         "delete": [
           {
             "action": "glue:DeleteSchema",
-            "call": "glue:DeleteSchema"
+            "call": "glue:DeleteSchema",
+            "members": {
+              "SchemaId.SchemaArn": "Arn"
+            }
           }
         ],
         "tag": [
@@ -21954,7 +22030,8 @@
             "action": "iam:UpdateSAMLProvider",
             "call": "iam:UpdateSAMLProvider",
             "members": {
-              "IdentityCenterInstanceArn": "IdentityCenterInstanceArn"
+              "IdentityCenterInstanceArn": "IdentityCenterInstanceArn",
+              "SAMLProviderArn": "Arn"
             }
           }
         ],
@@ -23630,6 +23707,9 @@
             "call": "kinesis:StartStreamEncryption",
             "members": {
               "StreamName": "Name"
+            },
+            "added": {
+              "KeyId": "StreamEncryption/KeyId"
             }
           },
           {
@@ -23637,6 +23717,9 @@
             "call": "kinesis:StopStreamEncryption",
             "members": {
               "StreamName": "Name"
+            },
+            "taken": {
+              "KeyId": "StreamEncryption/KeyId"
             }
           },
           {
@@ -23764,6 +23847,9 @@
             "call": "kinesis:StartStreamEncryption",
             "members": {
               "StreamName": "Name"
+            },
+            "added": {
+              "KeyId": "StreamEncryption/KeyId"
             }
           }
         ]
@@ -26219,7 +26305,8 @@
             "action": "kafka:UpdateClusterConfiguration",
             "call": "kafka:UpdateClusterConfiguration",
             "members": {
-              "configurationInfo.arn": "ConfigurationInfo/Arn"
+              "configurationInfo.arn": "ConfigurationInfo/Arn",
+              "ClusterArn": "Arn"
             }
           },
           {
@@ -26524,6 +26611,12 @@
             "call": "memorydb:UpdateACL",
             "members": {
               "ACLName": "ACLName"
+            },
+            "added": {
+              "UserNamesToAdd[]": "UserNames"
+            },
+            "taken": {
+              "UserNamesToRemove[]": "UserNames"
             }
           }
         ],
@@ -28001,6 +28094,9 @@
             "call": "organizations:AttachPolicy",
             "members": {
               "PolicyId": "Id"
+            },
+            "added": {
+              "TargetId": "TargetIds"
             }
           },
           {
@@ -28008,6 +28104,9 @@
             "call": "organizations:DetachPolicy",
             "members": {
               "PolicyId": "Id"
+            },
+            "taken": {
+              "TargetId": "TargetIds"
             }
           },
           {
@@ -28057,7 +28156,10 @@
           "create": [
             {
               "action": "organizations:AttachPolicy",
-              "call": "organizations:AttachPolicy"
+              "call": "organizations:AttachPolicy",
+              "added": {
+                "TargetId": "TargetIds"
+              }
             }
           ],
           "give": [
@@ -28066,6 +28168,9 @@
               "call": "organizations:AttachPolicy",
               "members": {
                 "PolicyId": "Id"
+              },
+              "added": {
+                "TargetId": "TargetIds"
               }
             }
           ],
@@ -28075,6 +28180,9 @@
               "call": "organizations:DetachPolicy",
               "members": {
                 "PolicyId": "Id"
+              },
+              "taken": {
+                "TargetId": "TargetIds"
               }
             }
           ]
@@ -28459,13 +28567,20 @@
           },
           {
             "action": "ram:AssociateResourceSharePermission",
-            "call": "ram:AssociateResourceSharePermission"
+            "call": "ram:AssociateResourceSharePermission",
+            "members": {
+              "resourceShareArn": "Arn"
+            },
+            "added": {
+              "permissionArn": "PermissionArns"
+            }
           },
           {
             "action": "ram:AssociateResourceShare",
             "call": "ram:AssociateResourceShare",
             "members": {
-              "resourceArns[]": "ResourceArns"
+              "resourceArns[]": "ResourceArns",
+              "resourceShareArn": "Arn"
             },
             "changed": {
               "principals[]": "Principals",
@@ -28476,7 +28591,8 @@
             "action": "ram:DisassociateResourceShare",
             "call": "ram:DisassociateResourceShare",
             "members": {
-              "resourceArns[]": "ResourceArns"
+              "resourceArns[]": "ResourceArns",
+              "resourceShareArn": "Arn"
             },
             "changed": {
               "principals[]": "Principals",
@@ -32125,6 +32241,9 @@
             "call": "route53resolver:CreateFirewallRule",
             "members": {
               "FirewallRuleGroupId": "Id"
+            },
+            "added": {
+              "FirewallDomainListId": "FirewallRules[]/FirewallDomainListId"
             }
           },
           {
@@ -32132,6 +32251,9 @@
             "call": "route53resolver:UpdateFirewallRule",
             "members": {
               "FirewallRuleGroupId": "Id"
+            },
+            "added": {
+              "FirewallDomainListId": "FirewallRules[]/FirewallDomainListId"
             }
           },
           {
@@ -32139,6 +32261,9 @@
             "call": "route53resolver:DeleteFirewallRule",
             "members": {
               "FirewallRuleGroupId": "Id"
+            },
+            "taken": {
+              "FirewallDomainListId": "FirewallRules[]/FirewallDomainListId"
             }
           }
         ],
@@ -32188,7 +32313,10 @@
         "FirewallRules": [
           {
             "action": "route53resolver:CreateFirewallRule",
-            "call": "route53resolver:CreateFirewallRule"
+            "call": "route53resolver:CreateFirewallRule",
+            "added": {
+              "FirewallDomainListId": "FirewallRules[]/FirewallDomainListId"
+            }
           }
         ]
       }
@@ -33671,6 +33799,9 @@
             "call": "ses:PutConfigurationSetDeliveryOptions",
             "members": {
               "ConfigurationSetName": "Name"
+            },
+            "added": {
+              "SendingPoolName": "DeliveryOptions/SendingPoolName"
             }
           },
           {
@@ -33706,6 +33837,9 @@
             "call": "ses:PutConfigurationSetArchivingOptions",
             "members": {
               "ConfigurationSetName": "Name"
+            },
+            "added": {
+              "ArchiveArn": "ArchivingOptions/ArchiveArn"
             }
           },
           {
@@ -34011,6 +34145,9 @@
             "call": "ses:PutEmailIdentityConfigurationSetAttributes",
             "members": {
               "EmailIdentity": "EmailIdentity"
+            },
+            "added": {
+              "ConfigurationSetName": "ConfigurationSetAttributes/ConfigurationSetName"
             }
           },
           {
@@ -34276,6 +34413,9 @@
             "call": "ses:CreateTenantResourceAssociation",
             "members": {
               "TenantName": "TenantName"
+            },
+            "added": {
+              "ResourceArn": "ResourceAssociations[]/ResourceArn"
             }
           },
           {
@@ -34283,6 +34423,9 @@
             "call": "ses:DeleteTenantResourceAssociation",
             "members": {
               "TenantName": "TenantName"
+            },
+            "taken": {
+              "ResourceArn": "ResourceAssociations[]/ResourceArn"
             }
           }
         ],
@@ -34337,6 +34480,9 @@
             "call": "ses:CreateTenantResourceAssociation",
             "members": {
               "TenantName": "TenantName"
+            },
+            "added": {
+              "ResourceArn": "ResourceAssociations[]/ResourceArn"
             }
           }
         ]
@@ -36580,7 +36726,10 @@
           "create": [
             {
               "action": "securityhub:UpdateStandardsControl",
-              "call": "securityhub:UpdateStandardsControl"
+              "call": "securityhub:UpdateStandardsControl",
+              "added": {
+                "StandardsControlArn": "DisabledStandardsControls[]/StandardsControlArn"
+              }
             }
           ]
         }
