@@ -216,6 +216,26 @@ class SigV4VerifiedSessionTest {
         assertFalse(context.isSignatureVerifiedFor(KEY));
     }
 
+    /** A request verified for the session that signs it, with signatures in general not validated, is for one service. */
+    @ParameterizedTest
+    @ValueSource(strings = {"codedeploy-commands", "sts"})
+    void aSessionsSignatureIsTakenOnlyByTheServiceItIsForWhenOnlySessionsAreVerified(String service) throws Exception {
+        when(config.auth().validateSignatures()).thenReturn(false);
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+        when(config.services().iam().lambdaIdentityVerificationEnabled()).thenReturn(true);
+        when(iam.lambdaIdentitySession(KEY)).thenReturn(Optional.of(session));
+        ServiceDescriptor receiver = catalog.matchTarget(TARGET).orElseThrow().descriptor();
+        when(catalog.byResourceClass(AwsJson11Controller.class)).thenReturn(Optional.of(receiver));
+        when(catalog.signingNames(receiver)).thenReturn(Set.of("codedeploy-commands"));
+        ContainerRequestContext request = signed(SECRET, TOKEN, service, Instant.now());
+
+        filter.filter(request);
+
+        boolean taken = "codedeploy-commands".equals(service);
+        verify(request, taken ? never() : times(1)).abortWith(any(Response.class));
+        assertEquals(taken, context.isSignatureVerifiedFor(KEY));
+    }
+
     @Test
     void unsignedRequestClearsPriorSignatureAndSession() throws Exception {
         filter.filter(signed(SECRET, TOKEN, "codedeploy-commands", Instant.now()));

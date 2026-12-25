@@ -360,7 +360,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 token = query.getFirst("X-Amz-Security-Token");
             }
         }
-        ServiceDescriptor receiver = presigned || validateAll ? receivingService(ctx, resource, authorization) : null;
+        ServiceDescriptor receiver = receivingService(ctx, resource, authorization);
         // The seeded deployer's secret is published in the documentation, so it proves nothing about who holds it.
         Optional<String> secretKey = localLookup ? iamService.findSecretKey(scope.accessKeyId(), token)
                 .filter(secret -> !iamService.isSeededDeployerSecret(secret))
