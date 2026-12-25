@@ -276,6 +276,8 @@ no blank lines, and its comments start with `#` and hold no `-`.
   describe the same configuration. A name used with different settings returns
   `DuplicateLoadBalancerName`. A load balancer of another type is separate: an Application and a
   Network Load Balancer can have the same name.
+- `CreateTargetGroup` with the name and settings of a target group returns that one, with or
+  without its tags. Other settings return `DuplicateTargetGroupName`.
 - A stack resource whose `Name` a load balancer or target group outside of it has fails with
   `DuplicateLoadBalancerName` or `DuplicateTargetGroupName`, whatever the settings, and leaves that one as it is.
 - A stack update that changes the `Scheme`, `Type` or `Name` of a load balancer, or the `Port`,

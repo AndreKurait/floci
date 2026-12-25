@@ -9,7 +9,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.CreateLoadBalancerRequest;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.CreateTargetGroupRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DuplicateLoadBalancerNameException;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.DuplicateTargetGroupNameException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerNotFoundException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Tag;
@@ -150,6 +152,35 @@ class ElbV2CreateIdempotencyIntegrationTest {
         }
     }
 
+    @Test
+    void aRepeatedTargetGroupIsTheFirstOneUnlessASettingDiffers() {
+        try (Fixture fixture = new Fixture("us-east-1")) {
+            CreateTargetGroupRequest request = CreateTargetGroupRequest.builder().name(fixture.name).protocol("HTTP")
+                    .port(80).vpcId(fixture.vpc).build();
+            Tag tag = Tag.builder().key("first").value("one").build();
+            String original = fixture.create(request.toBuilder().tags(tag).build());
+            try {
+                assertEquals(original, fixture.create(request));
+                assertEquals(original, fixture.create(request.toBuilder().targetType("instance")
+                        .protocolVersion("HTTP1").healthCheckPath("/").build()), "its defaults written out");
+                for (CreateTargetGroupRequest other : List.of(request.toBuilder().port(81).build(),
+                        request.toBuilder().healthCheckPath("/ready").build(),
+                        request.toBuilder().targetControlPort(3001).build())) {
+                    DuplicateTargetGroupNameException error = assertThrows(DuplicateTargetGroupNameException.class,
+                            () -> fixture.create(other));
+                    assertEquals("A target group with the same name '" + fixture.name
+                            + "' exists, but with different settings", error.awsErrorDetails().errorMessage());
+                }
+                assertEquals(80, fixture.elb.describeTargetGroups(r -> r.names(fixture.name)).targetGroups()
+                        .getFirst().port());
+                assertEquals(List.of(tag), fixture.elb.describeTags(r -> r.resourceArns(original)).tagDescriptions()
+                        .getFirst().tags());
+            } finally {
+                fixture.elb.deleteTargetGroup(r -> r.targetGroupArn(original));
+            }
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         private final String name = "sdk-retry-" + UUID.randomUUID().toString().substring(0, 8);
         private final Ec2Client ec2;
@@ -191,6 +222,10 @@ class ElbV2CreateIdempotencyIntegrationTest {
 
         private LoadBalancer create(CreateLoadBalancerRequest request) {
             return elb.createLoadBalancer(request).loadBalancers().getFirst();
+        }
+
+        private String create(CreateTargetGroupRequest request) {
+            return elb.createTargetGroup(request).targetGroups().getFirst().targetGroupArn();
         }
 
         @Override
