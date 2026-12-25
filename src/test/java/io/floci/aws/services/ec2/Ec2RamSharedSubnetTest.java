@@ -54,6 +54,7 @@ class Ec2RamSharedSubnetTest {
     private Ec2Service service;
     private InMemoryStorageFactory storage;
     private Instance<RequestContext> contexts;
+    private AccountAwareStorageBackend<Vpc> vpcs;
     private AccountAwareStorageBackend<Subnet> subnets;
 
     @BeforeEach
@@ -63,8 +64,7 @@ class Ec2RamSharedSubnetTest {
         contexts = Ec2ServiceFixtures.requestContexts(context);
 
         storage = new InMemoryStorageFactory(OWNER, contexts);
-        AccountAwareStorageBackend<Vpc> vpcs = storage.create("ec2", "ec2-vpcs.json",
-                new TypeReference<Map<String, Vpc>>() {});
+        vpcs = storage.create("ec2", "ec2-vpcs.json", new TypeReference<Map<String, Vpc>>() {});
         vpcs.putForAccount(OWNER, key(VPC), vpc(VPC, "10.60.0.0/16", false));
         vpcs.putForAccount(OWNER, key(OTHER_VPC), vpc(OTHER_VPC, "10.61.0.0/16", false));
         vpcs.putForAccount(OWNER, key(DEFAULT_VPC), vpc(DEFAULT_VPC, "172.31.0.0/16", true));
@@ -195,6 +195,41 @@ class Ec2RamSharedSubnetTest {
         service.describeSubnetsForNewResources(REGION, List.of(SHARED));
 
         assertFalse(AccountAwareStorageBackend.readAllInAccount(subnets, PARTICIPANT, storeKey -> true).isEmpty());
+    }
+
+    @Test
+    void aDefaultSubnetNotStoredYetIsReadInTheDefaultVpcTheListingWouldGiveItAndStoresNothing() {
+        String defaultSubnet = Ec2Service.defaultSubnetId(REGION, "b", PARTICIPANT);
+        String defaultVpc = Ec2Service.defaultVpcId(REGION, PARTICIPANT);
+
+        assertEquals(Map.of(defaultSubnet, defaultVpc, SHARED, VPC),
+                service.vpcIdsOfSubnetsForNewResources(REGION, List.of(defaultSubnet, SHARED)));
+        assertEquals(List.of(), AccountAwareStorageBackend.readAllInAccount(subnets, PARTICIPANT, storeKey -> true));
+        assertEquals(List.of(), AccountAwareStorageBackend.readAllInAccount(vpcs, PARTICIPANT, storeKey -> true));
+
+        List<Subnet> listed = service.describeSubnetsForNewResources(REGION, List.of(defaultSubnet));
+        assertEquals(List.of(defaultVpc), listed.stream().map(Subnet::getVpcId).toList());
+        assertEquals(Map.of(defaultSubnet, defaultVpc),
+                service.vpcIdsOfSubnetsForNewResources(REGION, List.of(defaultSubnet)));
+    }
+
+    @Test
+    void aDefaultSubnetIsReadOnlyInTheRegionAndForTheAccountItsIdIsDerivedFrom() {
+        String otherRegion = "us-west-2";
+
+        assertEquals(Map.of(), service.vpcIdsOfSubnetsForNewResources(otherRegion,
+                List.of(Ec2Service.defaultSubnetId(REGION, "a", PARTICIPANT))));
+        assertEquals(Map.of(), service.vpcIdsOfSubnetsForNewResources(REGION, List.of(
+                Ec2Service.defaultSubnetId(REGION, "a", OWNER), Ec2Service.defaultSubnetId(REGION, "d", PARTICIPANT))));
+    }
+
+    @Test
+    void noDefaultSubnetIsReadWhereTheCallerAlreadyHoldsAVpcAsTheListingGivesNone() {
+        String held = "vpc-0aaaaaaaaaaaaaaa6";
+        vpcs.putForAccount(PARTICIPANT, key(held), vpc(held, "10.80.0.0/16", false));
+
+        assertEquals(Map.of(), service.vpcIdsOfSubnetsForNewResources(REGION,
+                List.of(Ec2Service.defaultSubnetId(REGION, "a", PARTICIPANT))));
     }
 
     @Test

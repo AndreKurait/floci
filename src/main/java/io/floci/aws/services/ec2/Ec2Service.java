@@ -15483,9 +15483,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The VPC of each of {@code subnetIds} that {@link #describeSubnetsForNewResources} lists for the caller, by
      * subnet id: its own subnets and those another account shares with it. For a read that must not change anything,
-     * such as IAM's look at a request's VpcConfig: it creates no default resources and counts no addresses. An id that
-     * is neither the caller's own nor shared with it, or whose share has ended, has no entry, and so has a default
-     * subnet of the caller's that is not stored yet, as such a read does not store it.
+     * such as IAM's look at a request's VpcConfig: it creates no default resources and counts no addresses. A default
+     * subnet of the caller's that its Region has not been given yet is answered with the default VPC the listing would
+     * then give it, as its ids are derived from the account and the Region. An id that is none of these, or whose share
+     * has ended, has no entry.
      */
     public Map<String, String> vpcIdsOfSubnetsForNewResources(String region, List<String> subnetIds) {
         Map<String, String> vpcIds = new LinkedHashMap<>();
@@ -15503,7 +15504,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 vpcIds.putIfAbsent(subnet.getSubnetId(), subnet.getVpcId());
             }
         }
+        unseededDefaultSubnetVpcIds(region, subnetIds).forEach(vpcIds::putIfAbsent);
         return vpcIds;
+    }
+
+    /**
+     * The default subnets among {@code subnetIds} that {@link #ensureDefaultResources} would give the caller in the
+     * Region, by id, each with the default VPC it would be in. Empty once the Region has its default network, or when
+     * the caller holds a VPC there, as it then gives none; nothing is stored.
+     */
+    private Map<String, String> unseededDefaultSubnetVpcIds(String region, List<String> subnetIds) {
+        String account = callerAccountId();
+        return onLaunchNetwork(region, account, unseeded -> {
+            Map<String, String> found = new LinkedHashMap<>();
+            if (unseeded && !accountClosed(account) && AccountAwareStorageBackend.readAllInAccount(vpcs, account,
+                    storeKey -> storeKey.startsWith(region + "::")).isEmpty()) {
+                for (String suffix : MODELLED_ZONE_SUFFIXES) {
+                    String subnetId = defaultSubnetId(region, suffix, account);
+                    if (subnetIds.contains(subnetId)) {
+                        found.put(subnetId, defaultVpcId(region, account));
+                    }
+                }
+            }
+            return found;
+        });
     }
 
     private List<Subnet> describeSubnets(String region, List<String> subnetIds,
