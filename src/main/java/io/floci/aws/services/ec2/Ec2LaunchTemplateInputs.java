@@ -71,6 +71,12 @@ public final class Ec2LaunchTemplateInputs {
             placed.setPrivateIpAddress(primary.getPrivateIpAddress());
             placed.setSecondaryPrivateIpAddressCount(primary.getSecondaryPrivateIpAddressCount());
             placed.setIpv6AddressCount(primary.getIpv6AddressCount());
+            placed.setPrivateIpAddresses(primary.getPrivateIpAddresses());
+            placed.setIpv6Addresses(primary.getIpv6Addresses());
+            placed.setIpv4Prefixes(primary.getIpv4Prefixes());
+            placed.setIpv4PrefixCount(primary.getIpv4PrefixCount());
+            placed.setIpv6Prefixes(primary.getIpv6Prefixes());
+            placed.setIpv6PrefixCount(primary.getIpv6PrefixCount());
             placed.setAssociatePublicIpAddress(primary.getAssociatePublicIpAddress());
             placed.setNetworkInterfaceId(primary.getNetworkInterfaceId());
             taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));

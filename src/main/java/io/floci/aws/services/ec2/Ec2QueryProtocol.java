@@ -134,7 +134,7 @@ final class Ec2QueryProtocol {
         return endResponse(startResponse(action).elem("return", "true"), action);
     }
 
-    private static boolean isSet(String value) {
+    static boolean isSet(String value) {
         return value != null && !value.isBlank();
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.fieldOfEach;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.isSet;
 
 /**
  * What a launch gives the primary interface it creates besides its primary private address: secondary private
@@ -54,19 +56,41 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
     /** The primary private address the interface specification gives, by itself or in its list, or null. */
     public static String primary(MultivaluedMap<String, String> request) {
         String address = request.getFirst(INTERFACE + ".PrivateIpAddress");
-        return address != null && !address.isBlank() ? address : listed(request, true).findFirst().orElse(null);
+        return isSet(address) ? address : listed(request, true).findFirst().orElse(null);
     }
 
     private static Stream<String> listed(MultivaluedMap<String, String> request, boolean primary) {
         return AwsQueryLists.members(request, INTERFACE + ".PrivateIpAddresses", null).stream()
                 .filter(entry -> primary == Boolean.parseBoolean(request.getFirst(entry.prefix() + ".Primary")))
                 .map(entry -> request.getFirst(entry.prefix() + ".PrivateIpAddress"))
-                .filter(address -> address != null && !address.isBlank());
+                .filter(Ec2QueryProtocol::isSet);
     }
 
-    /** Only the numbers, which is what a launch template keeps. */
-    public static LaunchAddresses counted(Integer ipv4Count, Integer ipv6Count) {
-        return new LaunchAddresses(List.of(), ipv4Count, PrefixRequest.NONE, List.of(), ipv6Count, PrefixRequest.NONE);
+    /** What a launch template's primary interface gives. */
+    public static LaunchAddresses of(LaunchTemplateData.NetworkInterface template) {
+        return new LaunchAddresses(listed(template, false).toList(), template.getSecondaryPrivateIpAddressCount(),
+                new PrefixRequest(set(template.getIpv4Prefixes().stream()
+                        .map(LaunchTemplateData.Ipv4Prefix::ipv4Prefix)), template.getIpv4PrefixCount()),
+                set(template.getIpv6Addresses().stream().map(LaunchTemplateData.Ipv6Address::ipv6Address)),
+                template.getIpv6AddressCount(),
+                new PrefixRequest(set(template.getIpv6Prefixes().stream()
+                        .map(LaunchTemplateData.Ipv6Prefix::ipv6Prefix)), template.getIpv6PrefixCount()));
+    }
+
+    /** The primary private address a launch template's interface gives, by itself or in its list, or null. */
+    public static String primary(LaunchTemplateData.NetworkInterface template) {
+        return isSet(template.getPrivateIpAddress()) ? template.getPrivateIpAddress()
+                : listed(template, true).findFirst().orElse(null);
+    }
+
+    private static Stream<String> listed(LaunchTemplateData.NetworkInterface template, boolean primary) {
+        return template.getPrivateIpAddresses().stream()
+                .filter(entry -> primary == Boolean.TRUE.equals(entry.primary()))
+                .map(LaunchTemplateData.PrivateIpAddress::privateIpAddress).filter(Ec2QueryProtocol::isSet);
+    }
+
+    private static List<String> set(Stream<String> values) {
+        return values.filter(Ec2QueryProtocol::isSet).toList();
     }
 
     boolean isEmpty() {

@@ -121,6 +121,27 @@ class CloudFormationEc2InstanceAddressesIntegrationTest {
     }
 
     @Test
+    void theAddressesOfAStacksOwnLaunchTemplateApply() {
+        String name = "cfn-template-addresses";
+        cleanup.register(() -> CfnStackWaits.deleteStack(cfn, name));
+        InstanceNetworkInterface held = primaryInterface(CfnStackWaits.output(CfnStackWaits.createStack(cfn, name, """
+                {"Resources": {
+                  "Template": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {"LaunchTemplateData": {
+                    "ImageId": "ami-12345678", "InstanceType": "t3.small", "NetworkInterfaces": [
+                      {"DeviceIndex": 0, "SubnetId": "%s", "Ipv6Addresses": [{"Ipv6Address": "%s::50"}],
+                       "PrivateIpAddresses": [{"PrivateIpAddress": "10.174.0.50", "Primary": true},
+                         {"PrivateIpAddress": "10.174.0.51", "Primary": false}]}]}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {"LaunchTemplate": {
+                    "LaunchTemplateId": {"Ref": "Template"},
+                    "Version": {"Fn::GetAtt": ["Template", "LatestVersionNumber"]}}}}},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """.formatted(subnet, ipv6), "CREATE_COMPLETE"), "InstanceId"));
+        assertEquals("10.174.0.50", held.privateIpAddress());
+        assertEquals(List.of("10.174.0.50", "10.174.0.51"), ipv4(held));
+        assertEquals(List.of(ipv6 + "::50"), ipv6(held));
+    }
+
+    @Test
     void addressesTheInterfaceCannotHaveFailTheInstance() {
         createRefused("cfn-instance-both", """
                 "PrivateIpAddress": "10.174.0.20", "NetworkInterfaces": [{"DeviceIndex": "0", "SubnetId": "%s"}]

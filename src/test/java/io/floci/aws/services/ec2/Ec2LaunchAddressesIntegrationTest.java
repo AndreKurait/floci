@@ -187,6 +187,27 @@ class Ec2LaunchAddressesIntegrationTest {
         assertEquals(List.of(), ipv6(replaced));
     }
 
+    @Test
+    void theAddressesALaunchTemplateNamesApply() {
+        String template = ec2.createLaunchTemplate(request -> request.launchTemplateName("launch-named-addresses")
+                .launchTemplateData(data -> data.imageId("ami-amazonlinux2023").instanceType(InstanceType.T3_SMALL)
+                        .networkInterfaces(specification -> specification.deviceIndex(0).subnetId(subnet)
+                                .privateIpAddresses(address -> address.privateIpAddress("10.173.0.21").primary(false),
+                                        address -> address.privateIpAddress("10.173.0.20").primary(true))
+                                .ipv6Prefixes(prefix -> prefix.ipv6Prefix(ipv6 + ":1::/80"))))).launchTemplate()
+                .launchTemplateId();
+        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
+
+        assertAwsError("InvalidParameterCombination", 400, () -> run(request -> request.minCount(2).maxCount(2)
+                .launchTemplate(launch -> launch.launchTemplateId(template))));
+        InstanceNetworkInterface taken = run(request -> request.launchTemplate(launch -> launch
+                .launchTemplateId(template))).getFirst();
+        assertEquals("10.173.0.20", taken.privateIpAddress());
+        assertEquals(List.of("10.173.0.20", "10.173.0.21"), ipv4(taken));
+        assertEquals(List.of(ipv6 + ":1::/80"), taken.ipv6Prefixes().stream().map(InstanceIpv6Prefix::ipv6Prefix)
+                .toList());
+    }
+
     private void refused(String code, int count, Consumer<InstanceNetworkInterfaceSpecification.Builder> primary) {
         assertAwsError(code, 400, () -> launch(count, primary));
     }

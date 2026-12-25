@@ -1442,9 +1442,8 @@ public class Ec2QueryHandler {
             LaunchTemplateData.NetworkInterface templatePrimary = taken.primaryNetworkInterface();
             if (templatePrimary != null) {
                 subnetId = templatePrimary.getSubnetId();
-                privateIpAddress = templatePrimary.getPrivateIpAddress();
-                launchAddresses = LaunchAddresses.counted(templatePrimary.getSecondaryPrivateIpAddressCount(),
-                        templatePrimary.getIpv6AddressCount());
+                privateIpAddress = LaunchAddresses.primary(templatePrimary);
+                launchAddresses = LaunchAddresses.of(templatePrimary);
                 networkInterfaceDeleteOnTermination = templatePrimary.getDeleteOnTermination();
                 if (associatePublicIp == null) {
                     associatePublicIp = templatePrimary.getAssociatePublicIpAddress();
@@ -7717,7 +7716,23 @@ public class Ec2QueryHandler {
                         .elem("privateIpAddress", networkInterface.getPrivateIpAddress())
                         .elem("secondaryPrivateIpAddressCount", str(networkInterface.getSecondaryPrivateIpAddressCount()))
                         .elem("subnetId", networkInterface.getSubnetId())
-                        .elem("networkCardIndex", str(networkInterface.getNetworkCardIndex()));
+                        .elem("networkCardIndex", str(networkInterface.getNetworkCardIndex()))
+                        .elem("ipv4PrefixCount", str(networkInterface.getIpv4PrefixCount()))
+                        .elem("ipv6PrefixCount", str(networkInterface.getIpv6PrefixCount()))
+                        .raw(prefixSetXml("ipv6AddressesSet", "ipv6Address", networkInterface.getIpv6Addresses()
+                                .stream().map(LaunchTemplateData.Ipv6Address::ipv6Address).toList()))
+                        .raw(prefixSetXml("ipv4PrefixSet", "ipv4Prefix", networkInterface.getIpv4Prefixes()
+                                .stream().map(LaunchTemplateData.Ipv4Prefix::ipv4Prefix).toList()))
+                        .raw(prefixSetXml("ipv6PrefixSet", "ipv6Prefix", networkInterface.getIpv6Prefixes()
+                                .stream().map(LaunchTemplateData.Ipv6Prefix::ipv6Prefix).toList()));
+                if (!networkInterface.getPrivateIpAddresses().isEmpty()) {
+                    xml.start("privateIpAddressesSet");
+                    for (LaunchTemplateData.PrivateIpAddress address : networkInterface.getPrivateIpAddresses()) {
+                        xml.start("item").elem("primary", str(address.primary()))
+                                .elem("privateIpAddress", address.privateIpAddress()).end("item");
+                    }
+                    xml.end("privateIpAddressesSet");
+                }
                 if (!networkInterface.getGroups().isEmpty()) {
                     xml.start("groupSet");
                     for (String group : networkInterface.getGroups()) {
@@ -8200,6 +8215,18 @@ public class Ec2QueryHandler {
             networkInterface.setSecondaryPrivateIpAddressCount(intParam(p, base + ".SecondaryPrivateIpAddressCount"));
             networkInterface.setSubnetId(p.getFirst(base + ".SubnetId"));
             networkInterface.setNetworkCardIndex(intParam(p, base + ".NetworkCardIndex"));
+            networkInterface.setPrivateIpAddresses(AwsQueryLists.members(p, base + ".PrivateIpAddresses", null).stream()
+                    .map(entry -> new LaunchTemplateData.PrivateIpAddress(
+                            p.getFirst(entry.prefix() + ".PrivateIpAddress"),
+                            boolParam(p, entry.prefix() + ".Primary"))).toList());
+            networkInterface.setIpv6Addresses(fieldOfEach(p, base + ".Ipv6Addresses", "Ipv6Address").stream()
+                    .map(LaunchTemplateData.Ipv6Address::new).toList());
+            networkInterface.setIpv4Prefixes(fieldOfEach(p, base + ".Ipv4Prefix", "Ipv4Prefix").stream()
+                    .map(LaunchTemplateData.Ipv4Prefix::new).toList());
+            networkInterface.setIpv4PrefixCount(intParam(p, base + ".Ipv4PrefixCount"));
+            networkInterface.setIpv6Prefixes(fieldOfEach(p, base + ".Ipv6Prefix", "Ipv6Prefix").stream()
+                    .map(LaunchTemplateData.Ipv6Prefix::new).toList());
+            networkInterface.setIpv6PrefixCount(intParam(p, base + ".Ipv6PrefixCount"));
             String trackingPrefix = base + ".ConnectionTrackingSpecification.";
             if (anyParamStartsWith(p, trackingPrefix)) {
                 LaunchTemplateData.ConnectionTrackingSpecification tracking =

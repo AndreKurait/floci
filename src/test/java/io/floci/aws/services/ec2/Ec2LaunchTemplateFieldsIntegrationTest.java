@@ -517,6 +517,41 @@ class Ec2LaunchTemplateFieldsIntegrationTest {
     }
 
     @Test
+    void theAddressesAndPrefixesOfANetworkInterfaceRoundTrip() {
+        String name = uniqueName("addresses-lt");
+        String given = "LaunchTemplateData.NetworkInterface.1.";
+        given()
+            .formParam("Action", "CreateLaunchTemplate")
+            .formParam("LaunchTemplateName", name)
+            .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+            .formParam(given + "DeviceIndex", "0")
+            .formParam(given + "PrivateIpAddresses.1.PrivateIpAddress", "10.0.0.20")
+            .formParam(given + "PrivateIpAddresses.1.Primary", "true")
+            .formParam(given + "PrivateIpAddresses.2.PrivateIpAddress", "10.0.0.21")
+            .formParam(given + "Ipv6Addresses.1.Ipv6Address", "2001:db8::20")
+            .formParam(given + "Ipv4Prefix.1.Ipv4Prefix", "10.0.0.32/28")
+            .formParam(given + "Ipv6PrefixCount", "2")
+            .formParam("LaunchTemplateData.NetworkInterface.2.DeviceIndex", "1")
+            .formParam("LaunchTemplateData.NetworkInterface.2.Ipv4PrefixCount", "3")
+            .formParam("LaunchTemplateData.NetworkInterface.2.Ipv6Prefix.1.Ipv6Prefix", "2001:db8:0:0:1::/80")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        String item = DATA + "networkInterfaceSet.item";
+        describeLatest(name)
+            .body(item + "[0].privateIpAddressesSet.item.privateIpAddress", contains("10.0.0.20", "10.0.0.21"))
+            .body(item + "[0].privateIpAddressesSet.item[0].primary", equalTo("true"))
+            .body(item + "[0].ipv6AddressesSet.item.ipv6Address", equalTo("2001:db8::20"))
+            .body(item + "[0].ipv4PrefixSet.item.ipv4Prefix", equalTo("10.0.0.32/28"))
+            .body(item + "[0].ipv6PrefixCount", equalTo("2"))
+            .body(item + "[1].ipv4PrefixCount", equalTo("3"))
+            .body(item + "[1].ipv6PrefixSet.item.ipv6Prefix", equalTo("2001:db8:0:0:1::/80"));
+    }
+
+    @Test
     void connectionTrackingSpecificationRoundTripsInsideANetworkInterface() {
         String name = uniqueName("tracking-lt");
         String tracking = "LaunchTemplateData.NetworkInterface.1.ConnectionTrackingSpecification.";

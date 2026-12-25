@@ -590,6 +590,12 @@ public class LaunchTemplateData {
         private Integer networkCardIndex;
         private ConnectionTrackingSpecification connectionTrackingSpecification;
         private List<String> groups = new ArrayList<>();
+        private List<PrivateIpAddress> privateIpAddresses = new ArrayList<>();
+        private List<Ipv6Address> ipv6Addresses = new ArrayList<>();
+        private List<Ipv4Prefix> ipv4Prefixes = new ArrayList<>();
+        private Integer ipv4PrefixCount;
+        private List<Ipv6Prefix> ipv6Prefixes = new ArrayList<>();
+        private Integer ipv6PrefixCount;
 
         public Boolean getAssociatePublicIpAddress() { return associatePublicIpAddress; }
         public void setAssociatePublicIpAddress(Boolean associatePublicIpAddress) {
@@ -644,7 +650,50 @@ public class LaunchTemplateData {
         public void setGroups(List<String> groups) {
             this.groups = groups != null ? new ArrayList<>(groups) : new ArrayList<>();
         }
+
+        public List<PrivateIpAddress> getPrivateIpAddresses() { return privateIpAddresses; }
+        public void setPrivateIpAddresses(List<PrivateIpAddress> privateIpAddresses) {
+            this.privateIpAddresses = privateIpAddresses != null ? new ArrayList<>(privateIpAddresses)
+                    : new ArrayList<>();
+        }
+
+        public List<Ipv6Address> getIpv6Addresses() { return ipv6Addresses; }
+        public void setIpv6Addresses(List<Ipv6Address> ipv6Addresses) {
+            this.ipv6Addresses = ipv6Addresses != null ? new ArrayList<>(ipv6Addresses) : new ArrayList<>();
+        }
+
+        public List<Ipv4Prefix> getIpv4Prefixes() { return ipv4Prefixes; }
+        public void setIpv4Prefixes(List<Ipv4Prefix> ipv4Prefixes) {
+            this.ipv4Prefixes = ipv4Prefixes != null ? new ArrayList<>(ipv4Prefixes) : new ArrayList<>();
+        }
+
+        public Integer getIpv4PrefixCount() { return ipv4PrefixCount; }
+        public void setIpv4PrefixCount(Integer ipv4PrefixCount) { this.ipv4PrefixCount = ipv4PrefixCount; }
+
+        public List<Ipv6Prefix> getIpv6Prefixes() { return ipv6Prefixes; }
+        public void setIpv6Prefixes(List<Ipv6Prefix> ipv6Prefixes) {
+            this.ipv6Prefixes = ipv6Prefixes != null ? new ArrayList<>(ipv6Prefixes) : new ArrayList<>();
+        }
+
+        public Integer getIpv6PrefixCount() { return ipv6PrefixCount; }
+        public void setIpv6PrefixCount(Integer ipv6PrefixCount) { this.ipv6PrefixCount = ipv6PrefixCount; }
     }
+
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PrivateIpAddress(String privateIpAddress, Boolean primary) { }
+
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Ipv6Address(String ipv6Address) { }
+
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Ipv4Prefix(String ipv4Prefix) { }
+
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Ipv6Prefix(String ipv6Prefix) { }
 
     /**
      * The idle-timeout overrides EC2 applies to an interface's connection tracking. Sent as

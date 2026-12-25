@@ -353,12 +353,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             LaunchTemplateData.NetworkInterface placed = taken.primaryNetworkInterface();
             if (placed != null) {
                 subnetId = placed.getSubnetId();
-                privateIpAddress = placed.getPrivateIpAddress();
+                privateIpAddress = LaunchAddresses.primary(placed);
                 associatePublicIp = placed.getAssociatePublicIpAddress();
                 existingInterface = placed.getNetworkInterfaceId();
                 deleteInterface = placed.getDeleteOnTermination();
-                addresses = LaunchAddresses.counted(placed.getSecondaryPrivateIpAddressCount(),
-                        placed.getIpv6AddressCount());
+                addresses = LaunchAddresses.of(placed);
             }
             ebsOptimized = ebsOptimized != null ? ebsOptimized : taken.getEbsOptimized();
             // Checked before the launch, as RunInstances checks them.
