@@ -43,6 +43,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.core.type.TypeReference;
@@ -85,6 +86,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -892,6 +894,26 @@ class ElbV2ServiceTest {
         assertNull(listener.getSslPolicy());
         assertTrue(listener.servedCertificates().isEmpty());
         verifyNoInteractions(dataPlane);
+    }
+
+    @Test
+    void aListenersCreateMoveAndRestoreEndOnceItsPortIsOpen() {
+        String lb = service.createLoadBalancer(REGION, "listener-open", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of()).getLoadBalancerArn();
+        InOrder order = inOrder(dataPlane);
+
+        Listener listener = service.createListener(REGION, lb, "HTTP", 8080, null,
+                List.of(), List.of(), List.of(), Map.of());
+        order.verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
+        order.verify(dataPlane).awaitPort(8080);
+
+        service.modifyListener(REGION, listener.getListenerArn(), null, 9090, null, null, null, null);
+        order.verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
+        order.verify(dataPlane).awaitPort(9090);
+
+        service.restorePersistedRuntime();
+        order.verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
+        order.verify(dataPlane).awaitPort(9090);
     }
 
     @ParameterizedTest

@@ -497,6 +497,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     }
                 }
             }
+            for (StoredRegion<Listener> stored : storedRegions(listeners, listenerStore)) {
+                stored.resources().values().forEach(listener -> awaitPort(listener.getPort()));
+            }
         }
         for (StoredRegion<LoadBalancer> stored : storedRegions(loadBalancers, loadBalancerStore)) {
             for (String loadBalancerArn : List.copyOf(stored.resources().keySet())) {
@@ -2136,6 +2139,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
         }
         serveNodes(region, lbArn, Set.of());
+        awaitPort(port);
         return listener;
     }
 
@@ -2405,6 +2409,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 && "TLS".equalsIgnoreCase(modified.getProtocol())) {
             serveNodes(region, modified.getLoadBalancerArn(), Set.of());
         }
+        awaitPort(modified.getPort());
         return modified;
     }
 
@@ -3223,6 +3228,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     () -> getListenerRules(region, prospective.getListenerArn()), admission);
         } catch (ElbV2DataPlane.IncompatibleListenerProtocolException conflict) {
             throw new ListenerProtocolConflict(conflict);
+        }
+    }
+
+    private void awaitPort(Integer port) {
+        if (port != null) {
+            dataPlane.awaitPort(port);
         }
     }
 

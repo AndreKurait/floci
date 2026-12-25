@@ -11,11 +11,15 @@ import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.X509ExtendedKeyManager;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
@@ -50,6 +54,13 @@ final class ElbV2PublicationTestSupport {
         while (!plane.removeListener(arn, storedPort, () -> true)) {
             // Retry an identity changed while waiting for its port gate.
         }
+    }
+
+    /** Whether {@code thread} waits, once it either does or has ended. */
+    static boolean waits(Thread thread) {
+        return Thread.State.TIMED_WAITING == await().atMost(5, TimeUnit.SECONDS)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(thread::getState, Set.of(Thread.State.TIMED_WAITING, Thread.State.TERMINATED)::contains);
     }
 
     static boolean applyPublication(InvocationOnMock call) {

@@ -53,6 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
+import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.waits;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -519,6 +520,41 @@ class ElbV2ListenerOwnershipTest {
         }
     }
 
+    /** A client may connect as soon as its listener's create is answered, so that waits for more than the binding. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aPortTakenOverIsAwaitedUntilItsNewServerListensOrFailedTo(boolean fails) throws Exception {
+        Fixture fixture = new Fixture(new Registry());
+        Promise<Void> close = Promise.promise();
+        Promise<HttpServer> listen = Promise.promise();
+        Listener first = listener("first", 8443, false);
+        Listener second = listener("second", 8443, false);
+        Thread creating = Thread.ofPlatform().unstarted(() -> fixture.plane.awaitPort(8443));
+        try {
+            publishRuntime(fixture.plane, first, REGION, first.getPort(), List.of(rule("first")));
+            fixture.nextClose = close;
+            removeRuntime(fixture.plane, first.getListenerArn(), first.getPort());
+            publishRuntime(fixture.plane, second, REGION, second.getPort(), List.of(rule("second")));
+
+            creating.start();
+            assertTrue(waits(creating), "the server before it still closes");
+            fixture.nextListen = listen;
+            close.complete();
+            assertEquals(2, fixture.creations(8443));
+            assertTrue(waits(creating), "its own server does not listen yet");
+            if (fails) {
+                listen.fail(new BindException("controlled occupied port"));
+            } else {
+                listen.complete(fixture.servers.get(8443));
+            }
+            assertTrue(creating.join(Duration.ofSeconds(5)));
+        } finally {
+            creating.interrupt();
+            close.tryComplete();
+            fixture.plane.shutdown();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void bindRetryWaitsForBothTimerAndFailedServerClose(boolean timerFirst) {
@@ -671,6 +707,7 @@ class ElbV2ListenerOwnershipTest {
         private final AtomicLong timerSequence = new AtomicLong();
         private long nextTimerDelay;
         private Promise<Void> nextClose;
+        private Promise<HttpServer> nextListen;
         private volatile int failNextListenPort = -1;
 
         private Fixture(Registry registry) {
@@ -723,7 +760,9 @@ class ElbV2ListenerOwnershipTest {
                         failNextListenPort = -1;
                         return Future.failedFuture(new BindException("controlled occupied port"));
                     }
-                    return Future.succeededFuture(server);
+                    Promise<HttpServer> pending = nextListen;
+                    nextListen = null;
+                    return pending == null ? Future.succeededFuture(server) : pending.future();
                 });
                 when(server.close()).thenAnswer(ignored -> {
                     closed.computeIfAbsent(port, key -> new AtomicInteger()).incrementAndGet();

@@ -54,6 +54,7 @@ import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.ssl.SslHandshakeTimeoutException;
 import io.quarkus.vertx.http.runtime.ProxyConfig;
 import io.quarkus.vertx.http.runtime.VertxHttpConfig;
+import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
@@ -175,6 +176,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     private static final int DEDICATED_LOCK_STRIPES = 64;
     private static final int DEDICATED_BIND_ATTEMPTS = 8;
     private static final long DEDICATED_BIND_TIMEOUT_SECONDS = 10;
+    private static final long PORT_OPEN_TIMEOUT_SECONDS = 10;
 
     @Inject
     Vertx vertx;
@@ -317,6 +319,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         private int depth;
         private int closing;
         private long generation;
+        /** The {@link #generation} whose server listens; another while the port's server closes or starts. */
+        private long openGeneration;
         private long bindRetryTimer = -1;
         private long bindRetryDelay = INITIAL_BIND_RETRY_MILLIS;
         private ReloadingKeyManager tlsKeyManager;
@@ -344,6 +348,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     }
                     state.depth--;
                     retirePortState(port, state);
+                    state.notifyAll();
                 }
             }
         }
@@ -370,8 +375,46 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 }
                 state.depth--;
                 retirePortState(port, state);
+                state.notifyAll();
             }
         }
+    }
+
+    /**
+     * Waits until the server of {@code port} listens, or failed to and is tried again later. Servers close and start
+     * in the background, and a client may connect as soon as the listener's create is answered: before its server
+     * listens the port refuses it, and the shared HTTPS port gives it to Floci's own endpoint.
+     */
+    void awaitPort(int port) {
+        PortState state = portStates.get(port);
+        if (state == null || Context.isOnEventLoopThread()) {
+            return;
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PORT_OPEN_TIMEOUT_SECONDS);
+        synchronized (state) {
+            try {
+                while (opening(port, state)) {
+                    long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (left <= 0) {
+                        LOG.warnv("ELBv2 listener port {0} is not open after {1} s", String.valueOf(port),
+                                String.valueOf(PORT_OPEN_TIMEOUT_SECONDS));
+                        return;
+                    }
+                    state.wait(left);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private boolean opening(int port, PortState state) {
+        if (stopping || portStates.get(port) != state || state.bindRetryTimer != -1) {
+            return false;
+        }
+        return state.closing > 0 ? listenersByHostAndPort.containsKey(port)
+                : state.openGeneration != state.generation
+                        && (servers.containsKey(port) || tcpServers.containsKey(port));
     }
 
     private void retirePortState(int port, PortState state) {
@@ -535,6 +578,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 if (tcpServer != null) {
                     closeWithSiblings(tcpServer);
                 }
+                entry.getValue().notifyAll();
             }
         }
         portStates.clear();
@@ -1759,6 +1803,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     private void portStarted(int port, PortState state, long generation, String protocol) {
         onCurrentPort(port, state, () -> {
             if (state.generation == generation) {
+                state.openGeneration = generation;
                 state.bindRetryDelay = INITIAL_BIND_RETRY_MILLIS;
                 LOG.infov("ELBv2 {0} listener port started on {1}", protocol, String.valueOf(port));
             }

@@ -62,6 +62,7 @@ import java.util.function.ToIntFunction;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
+import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.waits;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -116,6 +117,33 @@ class ElbV2SharedHttpsPortTest {
                 verify(plane.tlsProxyServer, never()).unregisterTlsRoute(443, replacement);
             }
         } finally {
+            plane.shutdown();
+        }
+    }
+
+    @Test
+    void theSharedPortIsAwaitedUntilTheProxyRoutesToTheListener() throws Exception {
+        Listener listener = listener(443);
+        LoadBalancer loadBalancer = new LoadBalancer();
+        loadBalancer.setDnsName("alb.example.test");
+        ElbV2DataPlane plane = mockSharedPlane(null, listener, loadBalancer);
+        HttpServer server = mock(HttpServer.class);
+        Promise<HttpServer> bind = Promise.promise();
+        when(server.requestHandler(any())).thenReturn(server);
+        when(server.close()).thenReturn(Future.succeededFuture());
+        when(server.listen()).thenReturn(bind.future());
+        ElbV2MergeTestFixtures.serverFactory(plane.vertx, server);
+        Thread creating = Thread.ofPlatform().unstarted(() -> plane.awaitPort(443));
+        try {
+            publishRuntime(plane, listener, "us-west-2", 443, List.of());
+            creating.start();
+            assertTrue(waits(creating), "the proxy still gives the listener's name to Floci's own endpoint");
+            verify(plane.tlsProxyServer, never()).registerTlsRoute(eq(443), any(), any(), any());
+            bind.complete(server);
+            assertTrue(creating.join(Duration.ofSeconds(5)));
+            verify(plane.tlsProxyServer).registerTlsRoute(eq(443), eq(server), any(), any());
+        } finally {
+            creating.interrupt();
             plane.shutdown();
         }
     }
