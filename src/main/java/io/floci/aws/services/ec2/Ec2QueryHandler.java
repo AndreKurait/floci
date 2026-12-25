@@ -1361,10 +1361,7 @@ public class Ec2QueryHandler {
         // --private-ip-address there too, as the primary PrivateIpAddresses entry, once an
         // interface-only option such as --associate-public-ip-address builds the spec. The
         // top-level form together with any interface spec is refused below.
-        String privateIpAddress = p.getFirst("NetworkInterface.1.PrivateIpAddress");
-        if (!isSet(privateIpAddress)) {
-            privateIpAddress = LaunchAddresses.listedPrimary(p);
-        }
+        String privateIpAddress = LaunchAddresses.primary(p);
         if (!isSet(privateIpAddress)) {
             privateIpAddress = p.getFirst("PrivateIpAddress");
         }

@@ -16,9 +16,9 @@ import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2QueryHandler;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
-import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -102,6 +102,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             "Network interfaces and an instance-level subnet ID may not be specified on the same request";
     private static final String INTERFACES_AND_INSTANCE_ADDRESS =
             "Network interfaces and an instance-level private IP address may not be specified on the same request";
+    private static final String INTERFACES_AND_INSTANCE_IPV6 =
+            "Network interfaces and instance-level IPv6 addresses may not be specified on the same request";
 
     /** How long {@link #delete} waits for a terminated instance, and how often it looks. */
     private static final Duration TERMINATE_TIMEOUT = Duration.ofSeconds(90);
@@ -203,18 +205,18 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_GROUPS, 400);
         }
         String privateIpAddress = ctx.resolveOptional(props, "PrivateIpAddress");
+        if (primaryInterface != null && declaredText(privateIpAddress) != null) {
+            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_ADDRESS, 400);
+        }
         String availabilityZone = ctx.resolveOptional(props, "AvailabilityZone");
         String availabilityZoneId = declaredText(ctx.resolveOptional(props, "AvailabilityZoneId"));
         String launchZone = zoneForLaunch(region, availabilityZone, availabilityZoneId);
         Integer ipv6AddressCount = ctx.resolveOptionalInt(props, "Ipv6AddressCount");
         List<String> ipv6Addresses = ipv6Addresses(props, engine);
-        // Checked before anything changes, as RunInstances checks them: the addresses are given to the
-        // primary interface once the instance runs, which a bad combination must not leave behind.
+        // Checked before anything changes, as RunInstances checks them.
         Ec2Service.requireIpv6Source(ipv6Addresses.isEmpty() ? null : "Ipv6Addresses", ipv6AddressCount);
         if (primaryInterface != null && (!ipv6Addresses.isEmpty() || ipv6AddressCount != null)) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level IPv6 address may not be specified on the same request",
-                    400);
+            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_IPV6, 400);
         }
         Ec2InstanceLaunchSettings declaredSettings = declaredLaunchSettings(ctx, props, engine);
         Map<String, String> declaredCreateOnly = declaredCreateOnly(privateIpAddress, availabilityZone,
@@ -331,7 +333,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 launchZone, tags, Boolean.TRUE.equals(propagateTags));
         ctx.requireCreateRequest("ec2:RunInstances", SentRequest.form(request));
         String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
-        Boolean deleteInterface = null;
+        Boolean deleteInterface = ctx.resolveOptionalBoolean(primaryInterface, "DeleteOnTermination");
+        LaunchAddresses addresses = LaunchAddresses.of(request);
+        if (primaryInterface != null) {
+            privateIpAddress = LaunchAddresses.primary(request);
+        }
         List<Tag> instanceTags = tags;
         List<Tag> templateVolumeTags = List.of();
         List<Tag> templateInterfaceTags = List.of();
@@ -351,6 +357,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 associatePublicIp = placed.getAssociatePublicIpAddress();
                 existingInterface = placed.getNetworkInterfaceId();
                 deleteInterface = placed.getDeleteOnTermination();
+                addresses = LaunchAddresses.counted(placed.getSecondaryPrivateIpAddressCount(),
+                        placed.getIpv6AddressCount());
             }
             ebsOptimized = ebsOptimized != null ? ebsOptimized : taken.getEbsOptimized();
             // Checked before the launch, as RunInstances checks them.
@@ -372,7 +380,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     securityGroupIds, subnetId, null, instanceTags, userData, iamInstanceProfileArn,
                     associatePublicIp, existingInterface, 0, launchZone, metadataOptions, cpuCredits,
                     encodedUserData, false, null, tenancy, mappings, false, privateIpAddress, null, deleteInterface,
-                    shutdownBehavior);
+                    shutdownBehavior, addresses);
         }
         Instance instance = reservation.getInstances().get(0);
         if (!reservation.getRefusedInstanceIds().isEmpty()) {
@@ -393,7 +401,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
-        assignIpv6Addresses(region, instance, ipv6Addresses, ipv6AddressCount);
         if (Boolean.TRUE.equals(propagateTags) && !tags.isEmpty()) {
             tagVolumesAttachedAtLaunch(region, instance.getInstanceId(), tags);
         }
@@ -574,6 +581,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         if (request.containsKey("PrivateIpAddress")) {
             throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_ADDRESS, 400);
+        }
+        if (request.keySet().stream().anyMatch(member -> member.startsWith("Ipv6Address"))) {
+            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_IPV6, 400);
         }
     }
 
@@ -917,25 +927,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return addresses;
-    }
-
-    /**
-     * Ipv6AddressCount and Ipv6Addresses: given to the primary interface once the instance runs, as
-     * AssignIpv6Addresses gives them to a running one. A subnet with no IPv6 block refuses them, which
-     * fails the resource, and the rollback mark set after the launch lets the engine remove the instance.
-     */
-    private void assignIpv6Addresses(String region, Instance instance, List<String> addresses, Integer count) {
-        if (addresses.isEmpty() && (count == null || count == 0)) {
-            return;
-        }
-        String interfaceId = instance.getNetworkInterfaces().stream()
-                .filter(attached -> attached.getDeviceIndex() == 0)
-                .map(InstanceNetworkInterface::getNetworkInterfaceId).findFirst().orElse(null);
-        if (interfaceId == null) {
-            throw new AwsException("InvalidParameterValue", "The instance " + instance.getInstanceId()
-                    + " has no primary network interface to give IPv6 addresses to", 400);
-        }
-        ec2Service.assignIpv6Addresses(region, interfaceId, addresses, count);
     }
 
     private static void putOrRemove(StackResource r, String key, String value) {

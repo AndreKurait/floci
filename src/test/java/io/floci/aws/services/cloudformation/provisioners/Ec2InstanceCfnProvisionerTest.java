@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -95,7 +96,7 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
                 anyList(), eq("subnet-primary"), isNull(), anyList(), isNull(), isNull(), eq(false), isNull(),
                 eq(0), isNull(), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(),
-                eq(false), isNull(), isNull(), isNull(), isNull());
+                eq(false), isNull(), isNull(), isNull(), isNull(), eq(LaunchAddresses.NONE));
     }
 
     @ParameterizedTest
@@ -116,7 +117,8 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
                 anyList(), eq("subnet-primary"), isNull(), anyList(), isNull(), isNull(),
                 publicIpArgument.capture(), isNull(), eq(0), isNull(), isNull(), isNull(), isNull(),
-                eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(), isNull());
+                eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(), isNull(),
+                eq(LaunchAddresses.NONE));
         assertEquals("null".equals(publicIp) ? null : Boolean.TRUE, publicIpArgument.getValue());
     }
 
@@ -175,7 +177,8 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
                 eq(List.of("sg-primary")), eq("subnet-1"), isNull(), anyList(), isNull(), isNull(),
                 isNull(), isNull(), eq(0), isNull(), isNull(), isNull(), isNull(),
-                eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(), isNull());
+                eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(), isNull(),
+                eq(LaunchAddresses.NONE));
     }
 
     @ParameterizedTest
@@ -342,7 +345,7 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
                 anyList(), eq("subnet-1"), isNull(), anyList(), eq("boot"), isNull(), isNull(), isNull(),
                 eq(0), isNull(), isNull(), isNull(), eq("Ym9vdA=="), eq(false), isNull(), isNull(), isNull(),
-                eq(false), privateIp.capture(), isNull(), isNull(), isNull());
+                eq(false), privateIp.capture(), isNull(), isNull(), isNull(), eq(LaunchAddresses.NONE));
         assertEquals("10.0.1.50", privateIp.getValue());
     }
 
@@ -356,7 +359,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), isNull(), isNull(), isNull(), isNull());
+                anyBoolean(), any(), any(), any(), anyBoolean(), isNull(), isNull(), isNull(), isNull(),
+                eq(LaunchAddresses.NONE));
     }
 
     @Test
@@ -375,7 +379,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-from-template"), eq("m5.large"), eq(1), eq(1),
                 eq("template-key"), anyList(), any(), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -407,7 +412,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertEquals("i-nolt", r.getPhysicalId());
         verify(ec2).runInstances(eq("us-east-1"), any(), eq("t3.micro"), eq(1), eq(1), any(),
                 anyList(), any(), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -659,7 +665,7 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), eq("unlimited"),
                 any(), anyBoolean(), any(), eq("dedicated"), any(), anyBoolean(), any(), any(), any(),
-                eq("terminate"));
+                eq("terminate"), any());
     }
 
     @Test
@@ -672,7 +678,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), isNull(),
-                any(), anyBoolean(), any(), isNull(), any(), anyBoolean(), any(), any(), any(), isNull());
+                any(), anyBoolean(), any(), isNull(), any(), anyBoolean(), any(), any(), any(), isNull(),
+                eq(LaunchAddresses.NONE));
         verify(ec2, never()).setInstanceMonitoring(anyString(), anyList(), anyBoolean());
         verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
     }
@@ -1067,7 +1074,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertTrue(provisioner.hasReplacementUpdate(r));
         verify(ec2, times(1)).runInstances(anyString(), eq("ami-2"), anyString(), anyInt(), anyInt(), any(),
                 anyList(), any(), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -1455,7 +1463,8 @@ class Ec2InstanceCfnProvisionerTest {
         ArgumentCaptor<String> profile = ArgumentCaptor.forClass(String.class);
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), profile.capture(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
         assertEquals(profileArn, profile.getValue());
         assertEquals(profileArn, r.getAttributes().get("__FlociDeclaredIamInstanceProfile"));
     }
@@ -1586,38 +1595,33 @@ class Ec2InstanceCfnProvisionerTest {
 
     @Test
     void launchGivesTheDeclaredIpv6AddressCountToThePrimaryInterface() throws Exception {
-        Instance instance = instanceWithInterfaces("i-1");
-        stubLaunch(instance);
+        stubLaunch(instanceWithInterfaces("i-1"));
 
         provisioner.provision(resource("Server"),
                 props("{\"ImageId\": \"ami-1\", \"Ipv6AddressCount\": 2}"), ctx());
 
-        verify(ec2).assignIpv6Addresses("us-east-1", "eni-primary", List.of(), 2);
-        verify(ec2, never()).assignIpv6Addresses(eq("us-east-1"), eq("eni-secondary"), any(), any());
+        assertEquals(2, launchedAddresses().ipv6Count());
     }
 
     @Test
     void launchGivesTheDeclaredIpv6AddressesToThePrimaryInterface() throws Exception {
-        Instance instance = instanceWithInterfaces("i-1");
-        stubLaunch(instance);
+        stubLaunch(instanceWithInterfaces("i-1"));
 
         provisioner.provision(resource("Server"), props("""
                 {"ImageId": "ami-1", "Ipv6Addresses": [
                   {"Ipv6Address": "2600:1f18:1::10"}, {"Ipv6Address": "2600:1f18:1::11"}]}
                 """), ctx());
 
-        verify(ec2).assignIpv6Addresses("us-east-1", "eni-primary",
-                List.of("2600:1f18:1::10", "2600:1f18:1::11"), null);
+        assertEquals(List.of("2600:1f18:1::10", "2600:1f18:1::11"), launchedAddresses().ipv6());
     }
 
     @Test
-    void launchWithoutIpv6SettingsAssignsNoAddresses() throws Exception {
-        Instance instance = instanceWithInterfaces("i-1");
-        stubLaunch(instance);
+    void launchWithoutAddressSettingsLeavesThemToTheSubnet() throws Exception {
+        stubLaunch(instanceWithInterfaces("i-1"));
 
-        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"Ipv6AddressCount\": 0}"), ctx());
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
 
-        verify(ec2, never()).assignIpv6Addresses(anyString(), anyString(), any(), any());
+        assertEquals(LaunchAddresses.NONE, launchedAddresses());
     }
 
     @Test
@@ -1639,22 +1643,6 @@ class Ec2InstanceCfnProvisionerTest {
 
         assertEquals("InvalidParameterCombination", e.getErrorCode());
         runInstancesWithAnyArguments(verify(ec2, never()));
-    }
-
-    @Test
-    void aSubnetThatRefusesTheIpv6AddressesFailsTheResourceWithTheInstanceMarkedForRollback() throws Exception {
-        Instance instance = instanceWithInterfaces("i-1");
-        stubLaunch(instance);
-        when(ec2.assignIpv6Addresses("us-east-1", "eni-primary", List.of(), 1))
-                .thenThrow(new AwsException("InvalidParameterValue", "The subnet has no IPv6 block", 400));
-        StackResource r = resource("Server");
-
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                props("{\"ImageId\": \"ami-1\", \"Ipv6AddressCount\": 1}"), ctx()));
-
-        assertEquals("InvalidParameterValue", e.getErrorCode());
-        assertEquals("i-1", r.getPhysicalId());
-        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
     @Test
@@ -1696,7 +1684,6 @@ class Ec2InstanceCfnProvisionerTest {
 
         assertEquals("i-1", r.getPhysicalId());
         runInstancesWithAnyArguments(verify(ec2, times(1)));
-        verify(ec2, times(1)).assignIpv6Addresses(anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -1935,7 +1922,7 @@ class Ec2InstanceCfnProvisionerTest {
                 ArgumentCaptor.forClass(LaunchTemplateData.MetadataOptions.class);
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), launched.capture(),
-                any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+                any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
         assertEquals("required", launched.getValue().getHttpTokens());
 
         LaunchTemplateData.MetadataOptions applied = LaunchTemplateData.MetadataOptions.launchDefaults();
@@ -2649,7 +2636,7 @@ class Ec2InstanceCfnProvisionerTest {
         ArgumentCaptor<String> zone = ArgumentCaptor.forClass(String.class);
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), zone.capture(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
         return zone.getValue();
     }
 
@@ -2667,11 +2654,20 @@ class Ec2InstanceCfnProvisionerTest {
         return instance;
     }
 
-    /** The 28-argument {@code runInstances} overload with every argument matched as any. */
+    /** What the only launch gives its instance's primary interface besides its primary private address. */
+    private LaunchAddresses launchedAddresses() {
+        ArgumentCaptor<LaunchAddresses> addresses = ArgumentCaptor.forClass(LaunchAddresses.class);
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), addresses.capture());
+        return addresses.getValue();
+    }
+
+    /** The {@code runInstances} overload a launch uses with every argument matched as any. */
     private static Reservation runInstancesWithAnyArguments(Ec2Service target) {
         return target.runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
     }
     @Test
     void droppingThePrimaryInterfaceDeclarationReplacesTheInstance() throws Exception {

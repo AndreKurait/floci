@@ -51,9 +51,10 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
                         intParam(request, INTERFACE + ".Ipv6PrefixCount")));
     }
 
-    /** The primary private address among the interface specification's {@code PrivateIpAddresses}, or null. */
-    static String listedPrimary(MultivaluedMap<String, String> request) {
-        return listed(request, true).findFirst().orElse(null);
+    /** The primary private address the interface specification gives, by itself or in its list, or null. */
+    public static String primary(MultivaluedMap<String, String> request) {
+        String address = request.getFirst(INTERFACE + ".PrivateIpAddress");
+        return address != null && !address.isBlank() ? address : listed(request, true).findFirst().orElse(null);
     }
 
     private static Stream<String> listed(MultivaluedMap<String, String> request, boolean primary) {

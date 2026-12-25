@@ -88,7 +88,7 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
     }
 
     @Test
-    void aSubnetWithNoIpv6BlockFailsTheStackAndRemovesTheInstance() {
+    void aSubnetWithNoIpv6BlockFailsTheStackBeforeAnInstanceIsLaunched() {
         String marker = UUID.randomUUID().toString();
         String template = """
                 {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {
@@ -101,9 +101,7 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
         List<Instance> launched = ec2.describeInstances(request -> request.filters(
                 filter -> filter.name("tag:placement-test").values(marker)))
                 .reservations().stream().flatMap(reservation -> reservation.instances().stream()).toList();
-        assertEquals(1, launched.size());
-        assertTrue(Set.of("shutting-down", "terminated").contains(launched.getFirst().state().nameAsString()),
-                launched.getFirst().state().nameAsString());
+        assertEquals(List.of(), launched);
     }
 
     @Test
