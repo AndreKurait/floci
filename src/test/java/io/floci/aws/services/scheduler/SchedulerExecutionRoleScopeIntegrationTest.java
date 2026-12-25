@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -46,11 +47,12 @@ class SchedulerExecutionRoleScopeIntegrationTest {
     @Test
     void aTargetsCallIsCheckedInTheSchedulesAccountAndTheCallsRegion() throws Exception {
         List<String> seen = new ArrayList<>();
-        when(roleAccess.requestRefusal(anyString(), anyString(), any(SentRequest.class), anyString(), anyString(),
-                anyString())).thenAnswer(call -> {
-                    seen.add(regionResolver.getAccountId() + "/" + regionResolver.getRegion());
-                    return Optional.empty();
-                });
+        roleAccess = StubbedMocks.install(RoleResourceAccessAuthorizer.class,
+                mock -> when(mock.requestRefusal(anyString(), anyString(), any(SentRequest.class), anyString(),
+                        anyString(), anyString())).thenAnswer(call -> {
+                            seen.add(regionResolver.getAccountId() + "/" + regionResolver.getRegion());
+                            return Optional.empty();
+                        }));
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:redshiftdata:executeStatement");
         target.setRoleArn("arn:aws:iam::111122223333:role/statements");

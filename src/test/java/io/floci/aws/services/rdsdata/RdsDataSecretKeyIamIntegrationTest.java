@@ -7,6 +7,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -74,8 +75,9 @@ class RdsDataSecretKeyIamIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        when(resolver.resolve(any(), any())).thenReturn(new RdsDataResourceResolver.DatabaseTarget(CLUSTER, "orders",
-                DatabaseEngine.POSTGRES, "admin", "password", "app"));
+        resolver = StubbedMocks.install(RdsDataResourceResolver.class,
+                mock -> when(mock.resolve(any(), any())).thenReturn(new RdsDataResourceResolver.DatabaseTarget(CLUSTER,
+                        "orders", DatabaseEngine.POSTGRES, "admin", "password", "app")));
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint);
                 SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), "test",
                         Region.US_EAST_1, endpoint)) {

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.invocation.InvocationOnMock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -49,25 +51,29 @@ class StepFunctionsRdsDataIntegrationTest {
 
     @BeforeEach
     void stubExecuteStatement() {
-        when(rdsDataService.executeStatement(any(JsonNode.class), anyString(), any())).thenAnswer(invocation -> {
-            JsonNode request = invocation.getArgument(0);
-            if ("fail".equals(request.path("sql").asString())) {
-                throw new AwsException("BadRequestException", "synthetic failure", 400);
-            }
+        rdsDataService = StubbedMocks.install(RdsDataService.class,
+                mock -> when(mock.executeStatement(any(JsonNode.class), anyString(), any()))
+                        .thenAnswer(StepFunctionsRdsDataIntegrationTest::executeStatementAnswer));
+    }
 
-            ObjectNode response = OBJECT_MAPPER.createObjectNode();
-            ArrayNode records = response.putArray("records");
-            ArrayNode row = records.addArray();
-            row.addObject().put("longValue", request.path("parameters").path(0)
-                    .path("value").path("longValue").asLong());
-            row.addObject().put("stringValue", "quoted \"value\"");
-            response.putArray("columnMetadata")
-                    .addObject()
-                    .put("name", "id")
-                    .put("typeName", "BIGINT");
-            response.put("numberOfRecordsUpdated", 0);
-            return response;
-        });
+    private static ObjectNode executeStatementAnswer(InvocationOnMock invocation) {
+        JsonNode request = invocation.getArgument(0);
+        if ("fail".equals(request.path("sql").asString())) {
+            throw new AwsException("BadRequestException", "synthetic failure", 400);
+        }
+
+        ObjectNode response = OBJECT_MAPPER.createObjectNode();
+        ArrayNode records = response.putArray("records");
+        ArrayNode row = records.addArray();
+        row.addObject().put("longValue", request.path("parameters").path(0)
+                .path("value").path("longValue").asLong());
+        row.addObject().put("stringValue", "quoted \"value\"");
+        response.putArray("columnMetadata")
+                .addObject()
+                .put("name", "id")
+                .put("typeName", "BIGINT");
+        response.put("numberOfRecordsUpdated", 0);
+        return response;
     }
 
     @Test
