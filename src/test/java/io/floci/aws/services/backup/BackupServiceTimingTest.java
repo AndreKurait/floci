@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
@@ -88,6 +89,56 @@ class BackupServiceTimingTest {
         assertEquals(0, time.pendingTasks(), "A finished job leaves nothing scheduled");
     }
 
+    // A response is written from the job a read returned, while the job goes on: a job that changed underneath it would
+    // read COMPLETED without its recovery point.
+    @Test
+    void aJobThatWasReadStaysAsItWasReadWhenItCompletes() {
+        service.createBackupVault(VAULT, null, null, Map.of(), REGION);
+        BackupJob started = startJob();
+        time.advance(Duration.ofSeconds(1));
+        BackupJob described = job(started);
+        BackupJob listed = service.listBackupJobs(null, null, null, null).getFirst();
+
+        time.advance(Duration.ofSeconds(COMPLETION_DELAY_SECONDS - 1));
+
+        assertEquals("COMPLETED", job(started).getState());
+        assertEquals(List.of("CREATED", "RUNNING", "RUNNING"),
+                List.of(started.getState(), described.getState(), listed.getState()));
+        assertNull(described.getRecoveryPointArn());
+        assertNull(described.getCompletionDate());
+    }
+
+    @Test
+    void aJobThatWasReadStaysAsItWasReadWhenItFails() {
+        service.createBackupVault(VAULT, null, null, Map.of(), REGION);
+        BackupJob started = startJob();
+        time.advance(Duration.ofSeconds(1));
+        BackupJob described = job(started);
+        service.deleteBackupVault(VAULT, REGION);
+
+        time.advance(Duration.ofSeconds(COMPLETION_DELAY_SECONDS - 1));
+
+        assertEquals("FAILED", job(started).getState());
+        assertEquals("RUNNING", described.getState());
+        assertNull(described.getStatusMessage());
+    }
+
+    @Test
+    void aJobThatWasReadStaysAsItWasReadWhenItIsStopped() {
+        service.createBackupVault(VAULT, null, null, Map.of(), REGION);
+        BackupJob started = startJob();
+        time.advance(Duration.ofSeconds(1));
+        BackupJob running = job(started);
+        service.stopBackupJob(started.getBackupJobId());
+        BackupJob stopping = job(started);
+
+        time.advance(Duration.ofSeconds(1));
+
+        assertEquals("ABORTED", job(started).getState());
+        assertEquals(List.of("RUNNING", "ABORTING"), List.of(running.getState(), stopping.getState()));
+        assertNull(stopping.getCompletionDate());
+    }
+
     @Test
     void aStopTakesEffectOneSecondLaterAndTheJobNeverCompletes() {
         service.createBackupVault(VAULT, null, null, Map.of(), REGION);
@@ -139,9 +190,11 @@ class BackupServiceTimingTest {
 
         time.advance(Duration.ofSeconds(3601));
         service = newService();
+        BackupJob waiting = job(started);
         service.resumeJobs();
         time.runDue();
 
+        assertEquals("CREATED", waiting.getState());
         assertEquals("EXPIRED", job(started).getState());
         assertEquals(started.getStartBy() + 1, job(started).getCompletionDate());
         assertNull(job(started).getRecoveryPointArn());

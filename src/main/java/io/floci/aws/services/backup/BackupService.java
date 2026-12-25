@@ -46,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 @ApplicationScoped
@@ -149,10 +150,11 @@ public class BackupService {
                 synchronized (lockFor(jobLockKey(jobId))) {
                     jobStore.get(jobId).ifPresent(current -> {
                         if ("CREATED".equals(current.getState())) {
-                            current.setState("EXPIRED");
-                            current.setStatusMessage("The job did not start before its start window expired");
-                            current.setCompletionDate(clock.instant().getEpochSecond());
-                            jobStore.put(jobId, current);
+                            changeJob(jobId, current, expired -> {
+                                expired.setState("EXPIRED");
+                                expired.setStatusMessage("The job did not start before its start window expired");
+                                expired.setCompletionDate(clock.instant().getEpochSecond());
+                            });
                         }
                     });
                 }
@@ -891,9 +893,10 @@ public class BackupService {
                 throw new AwsException("InvalidRequestException",
                         "Job cannot be stopped in state: " + state, 400);
             }
-            job.setState("ABORTING");
-            job.setStatusMessage("Job stop requested");
-            jobStore.put(jobId, job);
+            changeJob(jobId, job, stopped -> {
+                stopped.setState("ABORTING");
+                stopped.setStatusMessage("Job stop requested");
+            });
             String accountId = regionResolver.getAccountId();
             String region = regionResolver.regionOf(job.getBackupVaultArn());
             scheduler.schedule(() -> RequestScopes.runAs(accountId, region, () -> abortJob(jobId)), 1, TimeUnit.SECONDS);
@@ -1052,12 +1055,24 @@ public class BackupService {
         synchronized (lockFor(jobLockKey(jobId))) {
             jobStore.get(jobId).ifPresent(job -> {
                 if ("CREATED".equals(job.getState())) {
-                    job.setState("RUNNING");
-                    job.setPercentDone("50.0");
-                    jobStore.put(jobId, job);
+                    changeJob(jobId, job, running -> {
+                        running.setState("RUNNING");
+                        running.setPercentDone("50.0");
+                    });
                 }
             });
         }
+    }
+
+    /**
+     * Stores a changed copy of the job, under the job's lock, which the caller holds. A job is handed out as it is
+     * stored, so one that a response is written from never shows a state without what came with it.
+     */
+    private BackupJob changeJob(String jobId, BackupJob job, Consumer<BackupJob> change) {
+        BackupJob changed = objectMapper.convertValue(job, BackupJob.class);
+        change.accept(changed);
+        jobStore.put(jobId, changed);
+        return changed;
     }
 
     private void completeJob(String jobId, String vaultName, String region) {
@@ -1083,10 +1098,11 @@ public class BackupService {
                         && (job.getVaultId() != null ? job.getVaultId().equals(v.getVaultId())
                         : v.getCreationDate() <= job.getCreationDate())).isPresent();
                 if (!sameVault) {
-                    job.setState("FAILED");
-                    job.setStatusMessage("Backup vault was deleted before the job completed: " + vaultName);
-                    job.setCompletionDate(now);
-                    jobStore.put(jobId, job);
+                    changeJob(jobId, job, failed -> {
+                        failed.setState("FAILED");
+                        failed.setStatusMessage("Backup vault was deleted before the job completed: " + vaultName);
+                        failed.setCompletionDate(now);
+                    });
                     return;
                 }
                 BackupVault currentVault = vault.orElseThrow();
@@ -1114,15 +1130,16 @@ public class BackupService {
                             .filter(point -> currentVault.getBackupVaultArn().equals(point.getBackupVaultArn())).count());
                 }
                 vaultStore.put(vaultKey(region, vaultName), currentVault);
-                job.setState("COMPLETED");
-                job.setPercentDone("100.0");
-                job.setCompletionDate(now);
-                job.setRecoveryPointArn(rpArn);
-                job.setBackupSizeInBytes(0L);
-                job.setBytesTransferred(0L);
-                jobStore.put(jobId, job);
+                BackupJob done = changeJob(jobId, job, completed -> {
+                    completed.setState("COMPLETED");
+                    completed.setPercentDone("100.0");
+                    completed.setCompletionDate(now);
+                    completed.setRecoveryPointArn(rpArn);
+                    completed.setBackupSizeInBytes(0L);
+                    completed.setBytesTransferred(0L);
+                });
                 LOG.infov("Backup job {0} completed, recovery point: {1}", jobId, rpArn);
-                notifyJobCompleted(job, vaultName, region, notificationKey);
+                notifyJobCompleted(done, vaultName, region, notificationKey);
             }
         });
     }
@@ -1175,9 +1192,10 @@ public class BackupService {
         synchronized (lockFor(jobLockKey(jobId))) {
             jobStore.get(jobId).ifPresent(job -> {
                 if ("ABORTING".equals(job.getState())) {
-                    job.setState("ABORTED");
-                    job.setCompletionDate(clock.instant().getEpochSecond());
-                    jobStore.put(jobId, job);
+                    changeJob(jobId, job, aborted -> {
+                        aborted.setState("ABORTED");
+                        aborted.setCompletionDate(clock.instant().getEpochSecond());
+                    });
                 }
             });
         }

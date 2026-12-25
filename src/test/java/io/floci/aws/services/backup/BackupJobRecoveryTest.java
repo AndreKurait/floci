@@ -108,8 +108,7 @@ class BackupJobRecoveryTest {
     @Test
     void deletionWaitsForCompletionMonitorAndLeavesCountConsistent() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            BackupJob first = fixture.startRunning();
-            fixture.complete(first);
+            BackupJob first = fixture.complete(fixture.startRunning());
             BackupJob second = fixture.startRunning();
             Object monitor = fixture.vaultMonitor();
             CountDownLatch entered = new CountDownLatch(1);
@@ -136,7 +135,8 @@ class BackupJobRecoveryTest {
                         () -> assertEquals(1, fixture.vault().getNumberOfRecoveryPoints()),
                         () -> assertThrows(AwsException.class,
                                 () -> fixture.service.deleteBackupVault(VAULT, REGION)));
-                fixture.service.deleteRecoveryPoint(VAULT, second.getRecoveryPointArn(), REGION);
+                fixture.service.deleteRecoveryPoint(VAULT,
+                        fixture.service.describeBackupJob(second.getBackupJobId()).getRecoveryPointArn(), REGION);
                 assertTrue(fixture.service.listRecoveryPointsByBackupVault(VAULT, REGION).isEmpty());
                 assertEquals(0, fixture.vault().getNumberOfRecoveryPoints());
                 fixture.service.deleteBackupVault(VAULT, REGION);
@@ -151,8 +151,7 @@ class BackupJobRecoveryTest {
     @Test
     void retentionReadPointDeleteAndCountReadWriteAllHoldCompletionMonitor() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            BackupJob job = fixture.startRunning();
-            fixture.complete(job);
+            BackupJob job = fixture.complete(fixture.startRunning());
             Object monitor = fixture.vaultMonitor();
             RecoveryPoint point = fixture.points.get(job.getRecoveryPointArn()).orElseThrow();
             fixture.service.putBackupVaultLockConfiguration(VAULT, REGION, 1L, null, null);
@@ -213,8 +212,7 @@ class BackupJobRecoveryTest {
     @Test
     void stablePointRetryRecountsAndRestartDoesNotDuplicateIt() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            BackupJob job = fixture.startRunning();
-            fixture.complete(job);
+            BackupJob job = fixture.complete(fixture.startRunning());
             String pointArn = job.getRecoveryPointArn();
             RecoveryPoint original = fixture.points.get(pointArn).orElseThrow();
             original.setCreationDate(42L);
@@ -289,8 +287,7 @@ class BackupJobRecoveryTest {
         for (long vaultDate : new long[]{99L, 100L}) {
             try (Fixture fixture = new Fixture()) {
                 fixture.vault().setCreationDate(vaultDate);
-                BackupJob legacy = fixture.legacy("RUNNING", 100L);
-                fixture.complete(legacy);
+                BackupJob legacy = fixture.complete(fixture.legacy("RUNNING", 100L));
                 assertEquals("COMPLETED", fixture.service.describeBackupJob(legacy.getBackupJobId()).getState());
                 assertEquals(1, fixture.vault().getNumberOfRecoveryPoints());
                 assertEquals("arn:aws:backup:" + REGION + ":" + ACCOUNT + ":recovery-point:legacy",
@@ -423,9 +420,10 @@ class BackupJobRecoveryTest {
             @SuppressWarnings("unchecked")
             ArgumentCaptor<Map<String, MessageAttributeValue>> attrs = ArgumentCaptor.forClass(Map.class);
             fixture.time.runDue();
+            String pointArn = fixture.service.describeBackupJob(job.getBackupJobId()).getRecoveryPointArn();
             verify(fixture.sns).publish(eq(TOPIC), isNull(), isNull(), eq(
                     "An AWS Backup job was completed successfully. Recovery point ARN: "
-                            + job.getRecoveryPointArn() + ". Resource ARN : " + job.getResourceArn()
+                            + pointArn + ". Resource ARN : " + job.getResourceArn()
                             + ". BackupJob ID : " + job.getBackupJobId()),
                     eq("Notification from AWS Backup"), attrs.capture(), eq(REGION));
             Map<String, MessageAttributeValue> expected = Map.of(
@@ -556,7 +554,7 @@ class BackupJobRecoveryTest {
                     job.setBackupVaultArn(job.getBackupVaultArn() + "-different");
                 }
                 fixture.jobs.put(job.getBackupJobId(), job);
-                fixture.complete(job);
+                job = fixture.complete(job);
                 assertEquals(matchingArn ? "COMPLETED" : "FAILED", job.getState());
                 assertEquals(matchingArn ? 1 : 0, fixture.points.keys().size());
                 assertEquals(matchingArn ? 1 : 0, fixture.vault().getNumberOfRecoveryPoints());
@@ -575,10 +573,11 @@ class BackupJobRecoveryTest {
             job.setExpectedCompletionDate(null);
             fixture.service.resumeJobs();
             fixture.time.runDue();
-            assertEquals("COMPLETED", fixture.service.describeBackupJob("legacy").getState());
+            BackupJob completed = fixture.service.describeBackupJob("legacy");
+            assertEquals("COMPLETED", completed.getState());
             assertEquals(1, fixture.points.keys().size());
             assertEquals(1, fixture.vault().getNumberOfRecoveryPoints());
-            assertTrue(job.getRecoveryPointArn().contains(":" + REGION + ":" + ACCOUNT + ":"));
+            assertTrue(completed.getRecoveryPointArn().contains(":" + REGION + ":" + ACCOUNT + ":"));
         }
     }
 
@@ -595,7 +594,7 @@ class BackupJobRecoveryTest {
             BackupJob finished = fixture.startRunning();
             finished.setCreationDate(base - 3600);
             fixture.jobs.put(finished.getBackupJobId(), finished);
-            fixture.complete(finished);
+            Instant finishedAt = Instant.ofEpochSecond(fixture.complete(finished).getCompletionDate());
             BackupJob unfinished = fixture.startRunning();
             unfinished.setCreationDate(base);
             fixture.jobs.put(unfinished.getBackupJobId(), unfinished);
@@ -603,7 +602,6 @@ class BackupJobRecoveryTest {
 
             List<String> both = List.of(finished.getBackupJobId(), unfinished.getBackupJobId());
             List<String> onlyFinished = List.of(finished.getBackupJobId());
-            Instant finishedAt = Instant.ofEpochSecond(finished.getCompletionDate());
 
             assertJobIds(both, listJobs(fixture, null, null, null, null));
             assertJobIds(both, listJobs(fixture, Instant.ofEpochSecond(base - 3600), null, null, null));
@@ -730,10 +728,12 @@ class BackupJobRecoveryTest {
             return job;
         }
 
-        private void complete(BackupJob job) throws Exception {
+        /** The job as it is stored once it has ended; {@code job} itself stays as it was read. */
+        private BackupJob complete(BackupJob job) throws Exception {
             Method method = BackupService.class.getDeclaredMethod("completeJob", String.class, String.class, String.class);
             method.setAccessible(true);
             method.invoke(service, job.getBackupJobId(), VAULT, REGION);
+            return service.describeBackupJob(job.getBackupJobId());
         }
 
         private Object vaultMonitor() throws Exception {
