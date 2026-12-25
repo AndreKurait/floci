@@ -38,6 +38,21 @@ class PreInitializedFunctionsTest {
         assertEquals(environments, functions.environments(function, qualifier));
     }
 
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+        "create-order, -, 0",
+        "nightly-report-eu, -, 2",
+        "nightly-report-us, -, 3",
+        "refund, live, 4",
+        "refund, -, -1"
+    })
+    void theFirstEntryThatMatchesSaysThePosition(String function, String qualifier, int position) {
+        PreInitializedFunctions functions = PreInitializedFunctions.of(List.of("create-order", " resize-* = 3 ",
+                "nightly-*-eu=2", "nightly-*=9", "", "refund:*=4"));
+
+        assertEquals(position, functions.position(function, qualifier));
+    }
+
     @Test
     void namesNothingByDefault() {
         assertEquals(0, PreInitializedFunctions.NONE.environments("create-order", null));

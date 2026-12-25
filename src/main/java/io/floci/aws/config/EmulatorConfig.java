@@ -5220,7 +5220,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * the function, with the version or alias if its calls name one, and how many environments
          * wait for calls, 1 by default. {@code *} stands for any part of a name. The first entry
          * that matches counts. They start in the background, after the environments that calls wait
-         * for, and stay until their first call. Unset starts none.
+         * for, and stay until their first call. When more wait than start at once, those of an
+         * earlier entry go first. Unset starts none.
          *
          * Env var: FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS (comma-separated)
          */

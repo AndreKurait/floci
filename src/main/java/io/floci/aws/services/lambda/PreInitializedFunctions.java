@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * The functions {@code floci.services.lambda.pre-initialized-functions} names, each with the number of environments that
@@ -49,8 +50,14 @@ final class PreInitializedFunctions {
      * @param qualifier the version or alias of the call, or null for a call without one
      */
     int environments(String functionName, String qualifier) {
+        int position = position(functionName, qualifier);
+        return position < 0 ? 0 : entries.get(position).environments();
+    }
+
+    /** Where the entry that {@link #environments} reads stands in the configuration, from 0; -1 when none matches. */
+    int position(String functionName, String qualifier) {
         String name = qualifier == null ? functionName : functionName + ":" + qualifier;
-        return entries.stream().filter(entry -> entry.name().matcher(name).matches()).findFirst()
-                .map(Entry::environments).orElse(0);
+        return IntStream.range(0, entries.size()).filter(at -> entries.get(at).name().matcher(name).matches())
+                .findFirst().orElse(-1);
     }
 }
