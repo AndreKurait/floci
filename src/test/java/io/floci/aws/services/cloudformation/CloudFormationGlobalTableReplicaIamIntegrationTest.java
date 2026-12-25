@@ -64,13 +64,14 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     @Test
     void aGlobalTableIsMadeOnlyByWhoMayAddItsReplicas() {
         String template = globalTable("", HOME, WEST);
+        String makeAndDelete = String.join(",", home(CREATE), home(DELETE));
 
-        assertCreateRefused(caller(STACKS_ONLY, home(CREATE), home(UPDATE)), template, ADD_REPLICA, arn(WEST));
+        assertCreateRefused(caller(STACKS_ONLY, makeAndDelete, home(UPDATE)), template, ADD_REPLICA, arn(WEST));
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, home(CREATE), home(UPDATE), replica(IRELAND)), template, ADD_REPLICA,
+        assertCreateRefused(caller(STACKS_ONLY, makeAndDelete, home(UPDATE), replica(IRELAND)), template, ADD_REPLICA,
                 arn(WEST));
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, home(CREATE), replica(WEST)), template, UPDATE, arn(HOME));
+        assertCreateRefused(caller(STACKS_ONLY, makeAndDelete, replica(WEST)), template, UPDATE, arn(HOME));
         deleteStack(root);
         assertEquals(List.of(), dynamoDb.listTables().tableNames());
 
@@ -84,13 +85,27 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deleteStack(root);
     }
 
+    /** The table is there before its replicas are, and the rollback deletes it only where that is allowed. */
+    @Test
+    void aGlobalTableWithoutItsReplicasIsDeletedOnlyByWhoMay() {
+        createAs(caller(STACKS_ONLY, home(CREATE), home(UPDATE)), globalTable("", HOME, WEST), null);
+
+        assertEquals("ROLLBACK_FAILED", terminal());
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + ADD_REPLICA));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + DELETE));
+        assertEquals(List.of(table), dynamoDb.listTables().tableNames());
+        deleteStack(root);
+        assertEquals(List.of(), dynamoDb.listTables().tableNames());
+    }
+
     /** The table has its tags when its replicas are added, so an Allow and a Deny on them count. */
     @Test
     void theTagsOfANewGlobalTableSayWhoMayAddItsReplicas() {
         String tagged = tagged(globalTable("", HOME, WEST), HOME, "red");
         String make = String.join(",", home(CREATE), home(TAG), replica(WEST));
 
-        assertCreateRefused(caller(STACKS_ONLY, make, home(UPDATE), ofTeamRed("Deny")), tagged, UPDATE, arn(HOME));
+        assertCreateRefused(caller(STACKS_ONLY, make, home(UPDATE), home(DELETE), ofTeamRed("Deny")), tagged, UPDATE,
+                arn(HOME));
         deleteStack(root);
         assertEquals(List.of(), dynamoDb.listTables().tableNames());
         deploy("CreateStack", caller(STACKS_ONLY, make, ofTeamRed("Allow")), tagged, "CREATE_COMPLETE");
@@ -103,8 +118,8 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     void aReplicasActionsAreCheckedAsCalledInItsRegion() {
         String make = String.join(",", home(CREATE), home(UPDATE));
 
-        assertCreateRefused(caller(STACKS_ONLY, make, calledIn(HOME, replica(WEST))), globalTable("", HOME, WEST),
-                ADD_REPLICA, arn(WEST));
+        assertCreateRefused(caller(STACKS_ONLY, make, home(DELETE), calledIn(HOME, replica(WEST))),
+                globalTable("", HOME, WEST), ADD_REPLICA, arn(WEST));
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, make, calledIn(WEST, replica(WEST))), globalTable("", HOME, WEST),
                 "CREATE_COMPLETE");
@@ -124,9 +139,9 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         String addAtHome = home(ADD_WITNESS);
         String removeAtHome = home(REMOVE_WITNESS);
 
-        assertCreateRefused(caller(STACKS_ONLY, make), strong, ADD_WITNESS, arn(HOME));
+        assertCreateRefused(caller(STACKS_ONLY, make, home(DELETE)), strong, ADD_WITNESS, arn(HOME));
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, make, addAtHome), strong, ADD_WITNESS, arn(OHIO));
+        assertCreateRefused(caller(STACKS_ONLY, make, home(DELETE), addAtHome), strong, ADD_WITNESS, arn(OHIO));
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, make, addAtHome, statement("Allow", ADD_WITNESS, arn(OHIO))), strong,
                 "CREATE_COMPLETE");
@@ -174,7 +189,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         String template = globalTable("", HOME, WEST);
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
         String other = table + "-2";
-        String make = String.join(",", home(CREATE), home(UPDATE)).replace(table, other);
+        String make = String.join(",", home(CREATE), home(UPDATE), home(DELETE)).replace(table, other);
         String renamed = template.replace(table, other);
 
         assertUpdateRefused(renamed, ADD_REPLICA, arn(WEST) + "-2", make);
