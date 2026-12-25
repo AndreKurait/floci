@@ -1,4 +1,3 @@
-AWS::Batch::ComputeEnvironment	batch-compute-environments.unmanagedvCpus = 4	UpdateComputeEnvironment has no way to take the value away, https://docs.aws.amazon.com/batch/latest/APIReference/API_UpdateComputeEnvironment.html
 AWS::Batch::JobDefinition	batch-job-definitions >> status = INACTIVE	the revision of the update stays as INACTIVE, https://docs.aws.amazon.com/batch/latest/APIReference/API_DeregisterJobDefinition.html
 AWS::DynamoDB::Table	dynamodb-tables.kinesisStreamingDestinations = []	a stream that was taken away stays listed as DISABLED, https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_KinesisDataStreamDestination.html
 AWS::DynamoDB::Table	dynamodb-tables.kinesisStreamingDestinations[].destinationStatus = DISABLED	a stream that was taken away stays listed as DISABLED, https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_KinesisDataStreamDestination.html
@@ -8,6 +7,7 @@ AWS::EC2::EC2Fleet	ec2-fleets >>	the events of the update and its rollback stay,
 AWS::EC2::VPCEndpointService	ec2-vpc-endpoint-services.payerResponsibility = ServiceOwner	stays, as on AWS: it cannot be set back to the endpoint owner, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePayerResponsibility.html
 AWS::EC2::VPCEndpointService	ec2-vpc-endpoint-services.payerResponsibility = null	stays, as on AWS: it cannot be set back to the endpoint owner, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePayerResponsibility.html
 AWS::EC2::Volume	ec2-volume-modifications >>	EC2 keeps the last modification of a volume, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeVolumesModifications.html
+AWS::IAM::ServerCertificate	iam-server-certificates.formerArns	no API answers with it; a listener made while the certificate had the ARN of the update keeps its certificate
 AWS::IoT::Thing	iot-things.version	the update and its rollback each make a new version, https://docs.aws.amazon.com/iot/latest/apireference/API_DescribeThing.html
 AWS::Kinesis::Stream	kinesis-streams >> shards[].closed = true	the shards that were split or merged stay until their records expire, https://docs.aws.amazon.com/streams/latest/dev/kinesis-using-sdk-java-after-resharding.html
 AWS::MSK::ClusterPolicy	msk-cluster-policies.currentVersion	the update and its rollback each make a new version, https://docs.aws.amazon.com/msk/1.0/apireference/clusters-clusterarn-policy.html

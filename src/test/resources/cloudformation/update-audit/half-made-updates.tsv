@@ -25,7 +25,6 @@ AWS::EKS::Cluster	eks-access-entries >>	the service makes the access entry of a 
 AWS::EKS::Cluster	eks-clusters.k3sVersion	Floci's own note of the k3s that runs, which no API answers
 AWS::EKS::Cluster	eks-clusters.version	a stack's rollback does not lower the version of a cluster, https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html
 AWS::EMR::Studio	emr-studios.subnetIds	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html
-AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	UpdateApplication has no way to take the value away, https://docs.aws.amazon.com/emr-serverless/latest/APIReference/API_UpdateApplication.html
 AWS::ElasticLoadBalancingV2::LoadBalancer	elbv2-load-balancers.<R>.attributes	written out as the default a resource has that never named it
 AWS::ElasticLoadBalancingV2::TargetGroup	elbv2-target-groups.<R>.attributes	written out as the default a resource has that never named it
 AWS::IAM::ManagedPolicy	iam-policies.versions	the update and its undo each give a policy its next version, https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreatePolicyVersion.html
