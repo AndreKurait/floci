@@ -100,6 +100,10 @@ cannot use `POINT_IN_TIME_CONSISTENT` at all, so asking for that combination fai
 `InvalidRequestException`. `UpdateTaskRequest` carries no `TaskMode`, so a task keeps the
 mode it was created with and `UpdateTask` applies the same rule against that stored mode.
 
+`CreateAgent`, `CreateLocation*`, `UpdateLocation*`, `CreateTask` and `UpdateTask` answer a request without a member
+they require with `ValidationException`, naming every such member. A list that is empty or holds only nulls counts as
+left out.
+
 ## CloudFormation
 
 A stack makes `AWS::DataSync::Agent`, `AWS::DataSync::Task` and the eleven `AWS::DataSync::Location*` types. `Ref` returns

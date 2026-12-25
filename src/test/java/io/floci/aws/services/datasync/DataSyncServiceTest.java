@@ -179,12 +179,12 @@ class DataSyncServiceTest {
     }
 
     @Test
-    void createAgentWithoutAnActivationKeyIsAnInvalidRequest() {
+    void createAgentWithoutAnActivationKeyIsAValidationException() {
         AwsException error = assertThrows(AwsException.class,
                 () -> service.createAgent(json("{\"AgentName\": \"floci\"}"), REGION));
 
-        assertEquals("InvalidRequestException", error.getErrorCode());
-        assertTrue(error.getMessage().contains("ActivationKey"));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertTrue(error.getMessage().contains("'activationKey'"));
     }
 
     @Test
@@ -279,14 +279,14 @@ class DataSyncServiceTest {
     }
 
     @Test
-    void createLocationWithoutARequiredMemberIsAnInvalidRequest() {
+    void createLocationWithoutARequiredMemberIsAValidationException() {
         AwsException error = assertThrows(AwsException.class,
                 () -> createLocation(DataSyncLocationType.S3,
                         "{\"S3Config\": {\"BucketAccessRoleArn\": \"arn:aws:iam::000000000000:role/datasync\"}}"));
 
-        assertEquals("InvalidRequestException", error.getErrorCode());
+        assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
-        assertTrue(error.getMessage().contains("S3BucketArn"));
+        assertTrue(error.getMessage().contains("'s3BucketArn'"));
     }
 
     @Test

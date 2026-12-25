@@ -461,8 +461,8 @@ class DataSyncIntegrationTest {
                 "{\"S3Config\": {\"BucketAccessRoleArn\": \"" + IAM_ROLE_ARN + "\"}}")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"))
-                .body("message", containsString("S3BucketArn"));
+                .body("__type", equalTo("ValidationException"))
+                .body("message", containsString("'s3BucketArn'"));
     }
 
     // ---- Tasks ----

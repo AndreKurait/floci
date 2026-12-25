@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequiredMembers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -61,6 +63,9 @@ public class DataSyncService implements StoredResourceArns {
     public static final String TASK_MODE_ENHANCED = "ENHANCED";
     public static final String VERIFY_MODE_POINT_IN_TIME_CONSISTENT = "POINT_IN_TIME_CONSISTENT";
     public static final String VERIFY_MODE_ONLY_FILES_TRANSFERRED = "ONLY_FILES_TRANSFERRED";
+
+    private static final RequiredMembers REQUIRED = new RequiredMembers("datasync", "ValidationException",
+            SmithyValidationErrors.Violations.QUOTED, false);
 
     private static final Set<String> TASK_MODES = Set.of(DEFAULT_TASK_MODE, TASK_MODE_ENHANCED);
 
@@ -148,12 +153,7 @@ public class DataSyncService implements StoredResourceArns {
     // ---- Locations ----
 
     public DataSyncLocation createLocation(DataSyncLocationType type, JsonNode request, String region) {
-        for (String member : type.requiredMembers()) {
-            if (!hasValue(request, member)) {
-                throw new AwsException("InvalidRequestException",
-                        member + " is required for CreateLocation" + type.operationSuffix() + ".", 400);
-            }
-        }
+        REQUIRED.check("CreateLocation" + type.operationSuffix(), member -> hasValue(request, member));
 
         ObjectNode configuration = mapper.createObjectNode();
         request.properties().forEach(member -> {
@@ -783,13 +783,12 @@ public class DataSyncService implements StoredResourceArns {
 
     private static boolean hasValue(JsonNode request, String member) {
         JsonNode value = request.get(member);
-        return value != null && !value.isNull() && !(value.isString() && JsonNodes.asText(value).isEmpty());
+        return value != null && !value.isNull() && !(value.isString() && JsonNodes.asText(value).isEmpty())
+                && !(value.isArray() && value.valueStream().allMatch(JsonNode::isNull));
     }
 
     private static String requiredText(JsonNode request, String member, String operation) {
-        if (!hasValue(request, member)) {
-            throw new AwsException("InvalidRequestException", member + " is required for " + operation + ".", 400);
-        }
+        REQUIRED.check(operation, required -> hasValue(request, required));
         return JsonNodes.asText(request.get(member));
     }
 
