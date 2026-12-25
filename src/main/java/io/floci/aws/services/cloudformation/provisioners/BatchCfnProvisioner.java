@@ -373,11 +373,13 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             update.put("priority", priorityValue);
             update.set("computeEnvironmentOrder", computeEnvironmentOrder(props, ctx));
             putJobQueueSettings(update, props, ctx);
-            batchService.updateJobQueue(update);
+            if (!ctx.changesTagsAlone(r)) {
+                batchService.updateJobQueue(update);
+            }
             arn = ctx.priorPhysicalId();
             // Tags are tag-updatable on a job queue (unlike a compute environment, where they are
             // createOnly), so a declared set is driven to the template's through the tag actions.
-            if (props != null && props.has("Tags")) {
+            if (props != null && props.has("Tags") && !ctx.leavesTags(r)) {
                 reconcileTags(arn, ctx.resolveTags(props, "Tags"));
             }
         } else {

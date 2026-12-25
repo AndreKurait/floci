@@ -142,7 +142,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "{'tags':{'team':'outside'}}"))
                         .read(rest("emr-serverless", "GET", "/applications/{id}", null), "outside")
                         .then("'IdleTimeoutMinutes':15", "'IdleTimeoutMinutes':20",
-                                "emr-serverless:UpdateApplication"));
+                                "emr-serverless:UpdateApplication"),
+                kept("AWS::Batch::JobQueue", """
+                        'JobQueueName':'{name}','Priority':1,'State':'ENABLED',
+                        'ComputeEnvironmentOrder':[{'Order':1,'ComputeEnvironment':'{name}'}]""" + MAP)
+                        .before(rest("batch", "POST", "/v1/createcomputeenvironment", """
+                                {'computeEnvironmentName':'{name}','type':'UNMANAGED','state':'ENABLED',
+                                'serviceRole':'{role}'}"""))
+                        .tags("batch:TagResource")
+                        .change(rest("batch", "POST", "/v1/updatejobqueue", "{'jobQueue':'{name}','priority':77}"))
+                        .read(rest("batch", "POST", "/v1/describejobqueues", "{'jobQueues':['{name}']}"), "77"));
     }
 
     static Stream<Kept> watchers() {
