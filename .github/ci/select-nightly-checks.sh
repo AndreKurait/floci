@@ -25,7 +25,7 @@
 # (test_select_nightly_checks.py).
 set -euo pipefail
 
-RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino|EmrZeppelin|EmrOozie)NightlyIntegrationTest$'
+RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino|EmrZeppelin|EmrOozie|EmrHue)NightlyIntegrationTest$'
 DOCKER_E2E='DockerNightlyIntegrationTest$'
 # The docker-e2e split: one job per E2E_CLASSES_PER_JOB checks, at most E2E_MAX_JOBS jobs. Each job pays about seven
 # minutes for setup and compilation, so a small selection stays in one job; the cap keeps a run well inside the
@@ -162,13 +162,13 @@ awk -F '\t' -v jobs="$e2e_jobs" -v dir="$work" '
     }' "$work/docker-e2e-by-profile.txt"
 
 # Timeouts in minutes: each group's checks run one after another, plus compilation, the image and the prefetch (see
-# nightly-checks.yml). standard and docker-runner keep their earlier limits. The docker-e2e jobs are timed from three
+# nightly-checks.yml). standard and docker-runner hold their checks' own bounds. The docker-e2e jobs are timed from three
 # runs on 2026-12-22. All 170 classes (792 tests) took 57 to 64 minutes in one job, after seven minutes of setup and
 # compilation and six to nine of Quarkus augmentation before the first class. The run that hit the 105-minute limit
 # ran 133 of them in 37 minutes, as fast as the two complete runs (37 and 41 minutes for the same 133), and then waited
 # 55 minutes for a hung Neo4j driver close: a hang, not slow checks. Cut into the jobs above, the slowest is estimated
 # at 29 minutes, so 60 is twice that, and a hung check costs one job, not the run.
-entries=(standard:359 docker-runner:332)
+entries=(standard:359 docker-runner:359)
 for ((job = 1; job <= e2e_jobs; job++)); do
     entries+=("docker-e2e-$job:$E2E_TIMEOUT")
 done

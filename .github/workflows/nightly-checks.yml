@@ -94,14 +94,15 @@ jobs:
     # EmrContainersSparkNightlyIntegrationTest's three six-minute methods, eleven-minute method, two-minute setup before
     # each and 21-minute image pull, EmrContainersGatewayNightlyIntegrationTest's twenty-four-minute, seven-minute and
     # eighteen-minute methods and 21-minute image pull, EmrTrinoNightlyIntegrationTest's six seven-minute methods
-    # and ten-minute image pull, EmrZeppelinNightlyIntegrationTest's thirty-minute method, and
-    # EmrOozieNightlyIntegrationTest's sixty-minute method, 312 minutes. docker-e2e-1 to docker-e2e-4 hold the
-    # *DockerNightlyIntegrationTest classes, split in parallel (a small selection runs in docker-e2e-1 alone):
-    # all 170 classes took 57 to 64 minutes of tests in one job on 2026-12-22, after seven minutes of setup and
-    # compilation and six to nine of Quarkus augmentation, and four jobs are estimated at 29 minutes at most. The
-    # timeouts are set by hand in select-nightly-checks.sh: a change that adds a check, or raises a bound, raises its
-    # group's timeout there too, so a slow check fails with its own message. A check that hangs past its own bounds
-    # is ended by the guard on the test run (below), ten minutes before the timeout, with results kept.
+    # and ten-minute image pull, EmrZeppelinNightlyIntegrationTest's thirty-minute method,
+    # EmrOozieNightlyIntegrationTest's sixty-minute method, and EmrHueNightlyIntegrationTest's 27-minute method,
+    # 339 minutes. docker-e2e-1 to docker-e2e-4 hold the *DockerNightlyIntegrationTest classes, split in parallel
+    # (a small selection runs in docker-e2e-1 alone): all 170 classes took 57 to 64 minutes of tests in one job on
+    # 2026-12-22, after seven minutes of setup and compilation and six to nine of Quarkus augmentation, and four jobs
+    # are estimated at 29 minutes at most. The timeouts are set by hand in select-nightly-checks.sh: a change that adds
+    # a check, or raises a bound, raises its group's timeout there too, so a slow check fails with its own message. A
+    # check that hangs past its own bounds is ended by the guard on the test run (below), ten minutes before the
+    # timeout, with results kept.
     strategy:
       fail-fast: false
       matrix:

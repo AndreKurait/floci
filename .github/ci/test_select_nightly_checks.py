@@ -244,7 +244,7 @@ class SelectNightlyChecksTest(unittest.TestCase):
         self.assertEqual(['standard', 'docker-runner'], [entry['group'] for entry in matrix[:2]])
         self.assertEqual([{'group': 'standard', 'timeout': 359,
                            'classes': 'io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'},
-                          {'group': 'docker-runner', 'timeout': 332,
+                          {'group': 'docker-runner', 'timeout': 359,
                            'classes': 'io/floci/aws/services/emr/EmrDockerRunnerNightlyIntegrationTest'}], matrix[:2])
 
     def test_theWorkflowRunsEveryDockerE2eJob(self):
