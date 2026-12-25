@@ -1102,6 +1102,21 @@ class CfnHandlerAccessTest {
             CloudTrail::Trail | cloudtrail:PutEventConfiguration \
                 | "AggregationConfigurations": [{"EventCategory": "Data", "Templates": ["API_ACTIVITY"]}] \
                 | "AggregationConfigurations": []
+            DynamoDB::Table | dynamodb:UpdateContinuousBackups \
+                | "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true} \
+                | "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": false}
+            DynamoDB::Table | dynamodb:UpdateContributorInsights \
+                | "ContributorInsightsSpecification": {"Enabled": true} \
+                | "ContributorInsightsSpecification": {"Enabled": false}
+            DynamoDB::Table | dynamodb:EnableKinesisStreamingDestination \
+                | "KinesisStreamSpecification": {"StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/s"} \
+                | "BillingMode": "PAY_PER_REQUEST"
+            DynamoDB::GlobalTable | dynamodb:UpdateContinuousBackups \
+                | "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2", "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true}}] \
+                | "Replicas": [{"Region": "us-east-1", "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": false}}]
+            DynamoDB::GlobalTable | dynamodb:EnableKinesisStreamingDestination \
+                | "Replicas": [{"Region": "us-east-1", "KinesisStreamSpecification": {"StreamArn": "a"}}] \
+                | "Replicas": [{"Region": "us-east-1"}]
             """)
     void aCreateNeedsTheActionThatGivesWhatItsRequestTakesNoMemberFor(String type, String action, String property,
                                                                       String without) {

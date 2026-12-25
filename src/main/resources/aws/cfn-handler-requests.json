@@ -10902,6 +10902,36 @@
         ]
       },
       "granting": {
+        "Replicas[Region]/ContributorInsightsSpecification": {
+          "create": [
+            {
+              "action": "dynamodb:UpdateContributorInsights",
+              "call": "dynamodb:UpdateContributorInsights",
+              "unless": "false",
+              "apart": true
+            }
+          ]
+        },
+        "Replicas[Region]/PointInTimeRecoverySpecification": {
+          "create": [
+            {
+              "action": "dynamodb:UpdateContinuousBackups",
+              "call": "dynamodb:UpdateContinuousBackups",
+              "unless": "false",
+              "apart": true
+            }
+          ]
+        },
+        "Replicas[Region]/KinesisStreamSpecification": {
+          "create": [
+            {
+              "action": "dynamodb:EnableKinesisStreamingDestination",
+              "call": "dynamodb:EnableKinesisStreamingDestination",
+              "unless": "false",
+              "apart": true
+            }
+          ]
+        },
         "Replicas[Region]/ResourcePolicy": {
           "create": [
             {
@@ -11179,6 +11209,42 @@
         ]
       },
       "granting": {
+        "ContributorInsightsSpecification": {
+          "create": [
+            {
+              "action": "dynamodb:UpdateContributorInsights",
+              "call": "dynamodb:UpdateContributorInsights",
+              "members": {
+                "TableName": "TableName"
+              },
+              "unless": "false"
+            }
+          ]
+        },
+        "PointInTimeRecoverySpecification": {
+          "create": [
+            {
+              "action": "dynamodb:UpdateContinuousBackups",
+              "call": "dynamodb:UpdateContinuousBackups",
+              "members": {
+                "TableName": "TableName"
+              },
+              "unless": "false"
+            }
+          ]
+        },
+        "KinesisStreamSpecification": {
+          "create": [
+            {
+              "action": "dynamodb:EnableKinesisStreamingDestination",
+              "call": "dynamodb:EnableKinesisStreamingDestination",
+              "members": {
+                "TableName": "TableName"
+              },
+              "unless": "false"
+            }
+          ]
+        },
         "ResourcePolicy": {
           "create": [
             {
@@ -11236,15 +11302,6 @@
         }
       },
       "creating": {
-        "ContributorInsightsSpecification": [
-          {
-            "action": "dynamodb:UpdateContributorInsights",
-            "call": "dynamodb:UpdateContributorInsights",
-            "members": {
-              "TableName": "TableName"
-            }
-          }
-        ],
         "TimeToLiveSpecification": [
           {
             "action": "dynamodb:UpdateTimeToLive",

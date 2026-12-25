@@ -617,6 +617,11 @@ REPLICA_PARTS = {"Replicas": ()} | {f"Replicas[Region]/{part}": actions for part
     "ContributorInsightsSpecification": ("dynamodb:UpdateContributorInsights",),
     "KinesisStreamSpecification": KINESIS_COPIES,
     "PointInTimeRecoverySpecification": ("dynamodb:UpdateContinuousBackups",)}.items()}
+# What CreateTable takes no member for, which a table and each of its replicas is then made with.
+NEW_TABLE = {"ContributorInsightsSpecification": ("dynamodb:UpdateContributorInsights",),
+             "KinesisStreamSpecification": ("dynamodb:EnableKinesisStreamingDestination",),
+             "PointInTimeRecoverySpecification": ("dynamodb:UpdateContinuousBackups",)}
+NEW_REPLICAS = {f"Replicas[Region]/{part}": actions for part, actions in NEW_TABLE.items()}
 # "update the connectivity settings for the MSK cluster", "update the broker type of an Amazon MSK cluster", "update the
 # storage size of the brokers of the MSK cluster", "update the EBS storage (size or provisioned throughput) associated
 # with MSK brokers", "update the number of brokers of the MSK cluster".
@@ -1048,8 +1053,8 @@ PAGES = {
     # "start table data replication to the specified Kinesis data stream", "stop replication", "update data replication
     # configurations", "update the status for contributor insights for a specific table".
     # "ImportSourceSpecification": "the properties of data being imported from the S3 bucket source to the table".
-    ("AWS::DynamoDB::Table", CREATE): reference("dynamodb", **STREAM_POLICY) | IN_STREAM | {
-        "with": {"dynamodb:ImportTable": ("ImportSourceSpecification",)}},
+    ("AWS::DynamoDB::Table", CREATE): reference("dynamodb", **STREAM_POLICY, **NEW_TABLE) | IN_STREAM | {
+        "with": {"dynamodb:ImportTable": ("ImportSourceSpecification",)}, "unless": dict.fromkeys(NEW_TABLE, "false")},
     ("AWS::DynamoDB::Table", UPDATE): reference("dynamodb", by(
         "dynamodb:UpdateContributorInsights", "ContributorInsightsSpecification") | {
             "KinesisStreamSpecification": KINESIS_COPIES}, **STREAM_POLICY) | IN_STREAM,
@@ -1082,7 +1087,9 @@ PAGES = {
     # "activate a certificate authority for an Amazon EKS cluster".
     ("AWS::EKS::Cluster", UPDATE): reference(
         "eks", by("eks:ActivateCertificateAuthority", "ActiveCertificateAuthorityId")),
-    ("AWS::DynamoDB::GlobalTable", CREATE): reference("dynamodb", **REPLICA_POLICIES) | IN_REPLICAS,
+    ("AWS::DynamoDB::GlobalTable", CREATE): reference("dynamodb", **REPLICA_POLICIES, **NEW_REPLICAS) | {
+        "elsewhere": {part: {} for part in (*REPLICA_POLICIES, *NEW_REPLICAS)},
+        "unless": dict.fromkeys(NEW_REPLICAS, "false")},
     ("AWS::DynamoDB::GlobalTable", UPDATE): reference("dynamodb", REPLICA_PARTS, **REPLICA_POLICIES) | IN_REPLICAS,
     ("AWS::MSK::Cluster", UPDATE): reference("kafka", BROKERS),
     # "register an AWS Batch job definition in your account": every change makes a revision, the other action ends one.
@@ -1590,7 +1597,7 @@ class Needs:
                                 members = page["elsewhere"][each] if operation == UPDATE else {}
                                 found.setdefault(each, {}).setdefault(kind, []).append(
                                     {"action": action, "call": call, **({"members": members} if members else {}),
-                                     "apart": True})
+                                     **({"unless": unless} if unless else {}), "apart": True})
                                 continue
                             found.setdefault(each, {}).setdefault(kind, []).append(
                                 {**self.request(resource_type, operation, action, call),
