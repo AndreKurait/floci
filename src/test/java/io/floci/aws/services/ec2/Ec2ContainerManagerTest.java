@@ -3195,6 +3195,14 @@ class Ec2ContainerManagerTest {
         assertEquals("container:" + (protectedNamespace ? "firewall-helper" : TEST_HELPER_ID), spec.networkMode());
     }
 
+    @Test
+    void anInstanceOffersItselfFirstWhenTheMachineHasNoMemoryLeft() throws Exception {
+        ResolvedAmiImage image = ResolvedAmiImage.minimal("ubuntu:24.04");
+        assertEquals(500, launchConfiguredGuest(image, Map.of("FLOCI_SERVICES_EC2_INSTANCE_OOM_SCORE_ADJ", "500"),
+                false, false, false).linuxOptions().oomScoreAdj());
+        assertNull(launchConfiguredGuest(image, Map.of(), false, false, false).linuxOptions().oomScoreAdj());
+    }
+
     /** A t3.micro, which has 1 GiB of memory, with and without a volume of 2 GiB at the image's swap device. */
     @Test
     void anInstanceSwapsAsMuchAsItsSwapVolumeHolds() throws Exception {

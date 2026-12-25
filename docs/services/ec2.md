@@ -589,6 +589,10 @@ Auto Scaling group records it as a failed activity and tries again. The default,
 - A batch gets as many instances as fit, if they are at least `MinCount`. An instance that a reservation has a place for
   is not refused.
 
+Should the memory run out all the same, the kernel ends the process that it finds largest, which can be Floci or your own
+session. With `FLOCI_SERVICES_EC2_INSTANCE_OOM_SCORE_ADJ`, for example `500`, it takes a process of an instance first, and
+the instance's own health checks or its Auto Scaling group see to the rest.
+
 ## AMI to Docker Image Mapping
 
 Floci resolves AMI IDs to Docker images from the EC2 image catalog at
