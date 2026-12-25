@@ -317,6 +317,9 @@ OpenAPI parser; their wording is not an exact AWS diagnostic catalog. YAML and e
 reference resolution are not supported. The extension's `version` is snapshot metadata;
 importing it does not create a documentation version.
 
+`CreateRestApi` without a `name` is refused with `BadRequestException`, and `CreateVpcLink` with a target that is no ARN
+with `Invalid ARN. ARN is not well formed <value>`.
+
 `UpdateMethod` refuses an unknown or immutable patch path (`httpMethod`, `methodResponses`, `methodIntegration`) with `Invalid patch path <path>`, and an operation that cannot apply to a known path (such as `remove` on `/authorizationType` or `move` anywhere) with `Invalid patch operation specified. Must be 'add'|'remove'|'replace'`; either way nothing is applied. On the scalar members `add` acts as `replace`, but an `add` or `replace` with no value on `/authorizationType`, `/apiKeyRequired` or `/requestModels/<type>` is refused with `a <op> of <path> requires a value`, and an empty `/authorizationType` with `/authorizationType must not be empty`; and `remove` clears `authorizerId`, `operationName` and `requestValidatorId`. `CUSTOM` or `COGNITO_USER_POOLS` needs an `authorizerId` on the method or in the same patch, and removing the `authorizerId` of such a method is refused. `add` or `remove` on `/authorizationScopes/<scope>` (or on `/authorizationScopes` with the scope in `value`) changes one scope; `replace` on one scope is refused.
 
 `UpdateRestApi` refuses an operation other than `replace` on what AWS's [table of patch operations](https://docs.aws.amazon.com/apigateway/latest/api/patch-operations.html) has replaced alone (`/name`, `/policy`, `/apiKeySource`, `/minimumCompressionSize`, `/disableExecuteApiEndpoint`, `/securityPolicy`, `/endpointAccessMode` and `/endpointConfiguration/types/<type>`) with `BadRequestException`, and then changes nothing. An endpoint type is spelled `REGIONAL`, `EDGE` or `PRIVATE`. `UpdateStage` adds, replaces and removes each of `/accessLogSettings/destinationArn` and `/accessLogSettings/format` on its own.
@@ -1493,6 +1496,9 @@ restores the previous integration and authorizer roles, including an absent role
 **Endpoint:** `http://localhost:4566/v2/apis/...`
 
 Both HTTP and WebSocket protocol types are fully supported, including the WebSocket data-plane (real connection handling, message routing, and the `@connections` management API).
+
+`CreateApi` without a `protocolType` of `HTTP` or `WEBSOCKET`, `ImportApi` without a `body`, and `CreateVpcLink` without
+a `name` or `subnetIds` are refused with `BadRequestException`.
 
 ### HTTP API data-plane
 

@@ -74,13 +74,17 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
 
     /**
      * The definition the REST import route takes from its body: the restJson1 envelope's text {@code body}, or else
-     * the body itself, a raw YAML or JSON definition, so a hand-rolled curl still works.
+     * the body itself, a raw YAML or JSON definition, so a hand-rolled curl still works. A JSON object that is neither,
+     * such as an envelope whose {@code body} is null, holds none.
      */
     public static String restDefinition(ObjectMapper mapper, String payload) {
         try {
             JsonNode root = mapper.readTree(payload);
             if (root != null && root.isObject() && root.hasNonNull("body") && root.get("body").isString()) {
                 return JsonNodes.asText(root.get("body"));
+            }
+            if (root != null && root.isObject() && !root.has("openapi") && !root.has("swagger")) {
+                return "";
             }
         } catch (JacksonException expected) {
             // Not JSON at all: a raw YAML or JSON OpenAPI document, which the import takes as it stands.

@@ -437,6 +437,9 @@ public class ApiGatewayController {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            if (request.get("name") == null) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull("createRestApiInput.name"));
+            }
             RestApi api = service.createRestApi(region, request);
             return Response.status(201).entity(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
         } catch (JacksonException e) {

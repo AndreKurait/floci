@@ -144,7 +144,7 @@ class ApiGatewayPageCapTest {
     private static Pager vpcLinks(ApiGatewayService service) {
         for (int i = 0; i < ITEMS; i++) {
             service.createVpcLink(REGION, Map.of("name", "capped-" + i,
-                    "targetArns", List.of("capped-target")));
+                    "targetArns", List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/net/capped/1")));
         }
         return (limit, position) -> service.getVpcLinkPage(REGION, limit, position);
     }

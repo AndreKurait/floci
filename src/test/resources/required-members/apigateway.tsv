@@ -1,0 +1,7 @@
+POST /restapis	{}	name	BadRequestException	1 validation error detected: Value null at 'createRestApiInput.name' failed to satisfy constraint: Member must not be null
+POST /vpclinks	{"name":"required-members"}	targetArns[]	BadRequestException	Invalid ARN. ARN is not well formed null
+POST /v2/apis	{"name":"required-members"}	protocolType	BadRequestException	Invalid protocol specified. Must be one of [HTTP, WEBSOCKET]
+PUT /v2/apis	{}	body	BadRequestException	Body is required for OpenAPI import
+POST /v2/vpclinks	{"subnetIds":["subnet-1"]}	name	BadRequestException	Vpc link name should not be null or empty.
+POST /v2/vpclinks	{"name":"required-members"}	subnetIds	BadRequestException	SubnetIds for a vpc link cannot be empty
+POST /v2/vpclinks	{"name":"required-members"}	subnetIds[]	BadRequestException	SubnetIds for a vpc link cannot be empty

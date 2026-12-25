@@ -7663,6 +7663,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             throw new AwsException("BadRequestException",
                     "Need at least one target arn to create a vpc link", 400);
         }
+        for (String targetArn : targetArns) {
+            if (!AwsArnUtils.isArn(targetArn)) {
+                throw new AwsException("BadRequestException", "Invalid ARN. ARN is not well formed " + targetArn, 400);
+            }
+        }
 
         VpcLink link = new VpcLink();
         link.setId(shortId(10));

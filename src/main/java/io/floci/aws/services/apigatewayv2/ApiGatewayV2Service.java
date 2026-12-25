@@ -99,7 +99,11 @@ public class ApiGatewayV2Service {
 
     public Api createApi(String region, Map<String, Object> request) {
         String name = (String) request.get("name");
-        String protocolType = (String) request.getOrDefault("protocolType", "HTTP");
+        String protocolType = (String) request.get("protocolType");
+        if (!"HTTP".equals(protocolType) && !"WEBSOCKET".equals(protocolType)) {
+            throw new AwsException("BadRequestException",
+                    "Invalid protocol specified. Must be one of [HTTP, WEBSOCKET]", 400);
+        }
         String routeSelectionExpression = (String) request.get("routeSelectionExpression");
         String description = (String) request.get("description");
         String apiKeySelectionExpression = (String) request.get("apiKeySelectionExpression");
@@ -1910,12 +1914,18 @@ public class ApiGatewayV2Service {
     // ──────────────────────────── VPC Link CRUD ────────────────────────────
 
     public VpcLink createVpcLink(String region, Map<String, Object> request) {
-        VpcLink link = new VpcLink();
-        link.setVpcLinkId(shortId(10));
-        link.setName((String) request.get("name"));
-
+        String name = (String) request.get("name");
+        if (name == null || name.isEmpty()) {
+            throw new AwsException("BadRequestException", "Vpc link name should not be null or empty.", 400);
+        }
         @SuppressWarnings("unchecked")
         List<String> subnetIds = (List<String>) request.get("subnetIds");
+        if (subnetIds == null || subnetIds.isEmpty() || subnetIds.stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("BadRequestException", "SubnetIds for a vpc link cannot be empty", 400);
+        }
+        VpcLink link = new VpcLink();
+        link.setVpcLinkId(shortId(10));
+        link.setName(name);
         link.setSubnetIds(subnetIds);
 
         @SuppressWarnings("unchecked")

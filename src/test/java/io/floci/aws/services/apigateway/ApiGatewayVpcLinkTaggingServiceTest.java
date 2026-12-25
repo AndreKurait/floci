@@ -46,7 +46,8 @@ class ApiGatewayVpcLinkTaggingServiceTest {
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(TlsCertificateManager.class),
                 new RegionResolver(REGION, ACCOUNT));
         link = service.createVpcLink(REGION, Map.of("name", "tagged-link",
-                "targetArns", List.of("target"), "tags", Map.of("owner", "network", "keep", "yes")));
+                "targetArns", List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/net/tagged/1"),
+                "tags", Map.of("owner", "network", "keep", "yes")));
     }
 
     @Test

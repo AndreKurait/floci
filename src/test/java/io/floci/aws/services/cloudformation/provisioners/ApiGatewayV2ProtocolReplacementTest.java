@@ -213,7 +213,7 @@ class ApiGatewayV2ProtocolReplacementTest {
 
     @Test
     void protocolReplacementRollbackPreservesExistingQuickCreateChildren() {
-        Api quickApi = service.createApi(REGION, Map.of("name", "quick-original",
+        Api quickApi = service.createApi(REGION, Map.of("name", "quick-original", "protocolType", "HTTP",
                 "target", "https://example.com/quick-original"));
         String originalId = quickApi.getApiId();
         service.createRoute(REGION, originalId, Map.of("routeKey", "GET /independent"));
