@@ -615,9 +615,9 @@ A document the template keeps in Amazon S3, `BodyS3Location` of an `AWS::ApiGate
 The `Policy` of an `AWS::ApiGateway::RestApi`, and the `x-amazon-apigateway-policy` of its OpenAPI document, need
 `apigateway:UpdateRestApiPolicy` on the API, as the same `CreateRestApi`, `UpdateRestApi`, `ImportRestApi` or
 `PutRestApi` request made directly does. An update needs it when it adds, changes or drops the `Policy`, or changes a
-`Body` that carries a policy, even when a `Policy` is declared, and also when the policy it ends with is not the one
-the API has: a `Policy` that resolves to another value, a document in Amazon S3 with new content, or a policy changed
-on the API since.
+`Body` that carries a policy, even when a `Policy` is declared, and also when what it writes gives the API another
+policy than it has: a `Policy` that resolves to another value, or a document in Amazon S3 with new content. A policy
+changed on the API since stays until the template changes it or its document.
 
 An `AWS::EC2::Volume` that is encrypted, an `AWS::EC2::VolumeAttachment` of such a volume and an
 `AWS::EC2::Instance` launched with one need the [AWS KMS permissions](ec2.md#kms-keys) `CreateVolume`,
@@ -2427,6 +2427,24 @@ role is refused is not created, and an update leaves it as it was.
   [Failed update rollbacks](#failed-update-rollbacks)).
 - A bucket that never declares the property stores `BucketOwnerEnforced`, as `CreateBucket` does, and
   `GetBucketOwnershipControls` answers with it.
+
+## Tags and settings an update leaves
+
+A stack update asks for the actions of the properties that the template changed, and writes only those. A setting or a
+tag that was changed outside the stack stays as it is until the template changes it. An update that changes only the
+tags of a resource writes only its tags, and one that does not change the tags leaves them.
+
+The settings that one API call takes, such as those of `ModifyDBCluster`, may be written together when the template
+changes one of them. A property with an API call of its own is told apart from them and written only when it changes
+itself: the `AssociatedRoles` of an RDS cluster, the `LoggingProperties` of a Redshift cluster, the `EnabledMfas` of a
+Cognito user pool, the `Targets` of an event rule, the `Code` of a Lambda function, the `PolicyDocument` of a VPC
+endpoint, the `AccessPolicies` of an EKS access entry or the `StreamEncryption` of a Kinesis stream.
+
+Dropping a property from the template is a change of it. An update that replaces the resource, and one that finishes a
+create that failed, write every property.
+
+A few types write more than the update changes: a stack set is given its template, its roles and its instances again
+when only its tags change, and a launch template gets a new version when only its tags change.
 
 ## S3 properties an update leaves
 
