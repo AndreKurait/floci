@@ -234,7 +234,8 @@ class CfnFailedUpdateUndoTest {
     void aReplacementThatStayedIsDeletedOnlyByWhoMay() throws Exception {
         replaceAndFail("not-allowed");
 
-        policy = allow();
+        // As for the undo of any update: what the update needed, and the delete beside it.
+        policy = allow("sqs:SetQueueAttributes");
         service.continueUpdateRollback("not-allowed", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("not-allowed").getStatus());
         assertEquals(List.of("write"), done);
