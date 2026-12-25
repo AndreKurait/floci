@@ -7034,7 +7034,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     required = required_types(upstream["action"], types)
     if namespace_of(operation) not in REQUIRED_BY_LISTS_ALONE:
         resources = with_required_made(resources, operation,
-                                       required - given_by_arn(models, operation.split(":", 1)[1], required))
+                                       required - given_by_arn(models, operation.split(":", 1)[1], required), models)
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
     resources = with_batched(resources, operation, upstream["action"], types, formats, models)
@@ -8251,17 +8251,36 @@ def given_by_arn(models: dict[str, dict], operation: str, kinds: set[str]) -> se
     return {kind for kind in kinds if stem(kind) in named}
 
 
-def with_required_made(resources: list[dict], operation: str, required: set[str]) -> list[dict]:
+def with_required_made(resources: list[dict], operation: str, required: set[str],
+                       models: dict[str, dict] | None = None) -> list[dict]:
     """The resources and, for a create (`CREATING_RE`), each type the vendored Service Authorization Reference marks
     the action as requiring (`required_types`) that no row of the operation names or makes, as one it makes: what a
     create needs and its request names nothing of is what it creates. CreateFleet requires an `instance`, which its
     request names none of, as it launches its instances; CreateImage a `snapshot`, which it makes of each of the
     instance's volumes. An operation read through its targets (`id_targets`) names the types they read: CreateFlowLogs
-    requires a `vpc-flow-log`, which it makes for each of the VPCs, subnets or interfaces it names."""
-    if not CREATING_RE.match(operation.split(":", 1)[1]):
+    requires a `vpc-flow-log`, which it makes for each of the VPCs, subnets or interfaces it names. A row naming
+    what the new resource may be made from (`names_source`) names none it makes: CreateIpamPool requires an `ipam-pool`
+    whether or not its request gives a `SourceIpamPoolId`, "The ID of the source IPAM pool. Use this option to create a
+    pool within an existing pool" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateIpamPool.html)."""
+    name = operation.split(":", 1)[1]
+    if not CREATING_RE.match(name):
         return resources
-    named = {kind for resource in resources for kind in _kinds(resource)}
-    return resources + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
+    sources = [name.startswith("Create") and names_source(resource, name, models or {}) for resource in resources]
+    named = {kind for resource, source in zip(resources, sources) if not source for kind in _kinds(resource)}
+    return [{key: value for key, value in resource.items() if key != "made"} if source and required - named
+            else resource for resource, source in zip(resources, sources)] \
+        + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
+
+
+def names_source(resource: dict, name: str, models: dict[str, dict]) -> bool:
+    """Whether the resource is named by the variable of its own type after the word `Source`, by a member that the
+    request of the operation of that name may leave out: `SourceIpamPoolId`. Which of the two a type required once is
+    where every request names a source isn't said: CreateCapacityReservationBySplitting's."""
+    optional = {member for model in models.values() if "input" in model["operations"].get(name, {})
+                for shape in [model["shapes"][model["operations"][name]["input"]["shape"]]]
+                for member in set(shape.get("members", {})) - set(shape.get("required", []))}
+    return any(member == f"Source{variable}" and member in optional
+               for variable, member in resource.get("fill", {}).items())
 
 
 def with_required_container(resources: list[dict], formats: dict[str, str], required: set[str]) -> list[dict]:

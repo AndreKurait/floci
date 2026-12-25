@@ -2045,6 +2045,33 @@ def test_a_create_makes_each_type_its_action_requires_that_its_request_names_non
     assert r.with_required_made([], "ec2:DisassociateIamInstanceProfile", {"instance"}) == []
 
 
+def test_a_create_does_not_make_what_it_may_make_its_own_from():
+    source = {"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}}
+    scope = {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}}
+    named = [dict(source, made=True), scope]
+    pool = {"type": "ipam-pool", "fill": {}, "made": True}
+
+    def models(name: str, *required: str) -> dict[str, dict]:
+        return {"ec2": {"operations": {name: {"input": {"shape": "Request"}}}, "shapes": {"Request": {
+            "type": "structure", "required": list(required), "members": {"SourceIpamPoolId": {"shape": "String"}}}}}}
+
+    kinds = {"ipam-pool", "ipam-scope"}
+    of_pool = models("CreateIpamPool", "IpamScopeId")
+    assert r.with_required_made(named, "ec2:CreateIpamPool", kinds, of_pool) == [source, scope, pool]
+    # The reference requires no pool, every request names the source, or the operation copies what it names.
+    assert r.with_required_made(named, "ec2:CreateIpamPool", {"ipam-scope"}, of_pool) == named
+    assert r.with_required_made(named, "ec2:CreateIpamPool", kinds, models("CreateIpamPool", "SourceIpamPoolId")) == named
+    assert r.with_required_made(named, "ec2:CopyIpamPool", kinds, models("CopyIpamPool")) == named
+
+
+def test_the_vendored_table_checks_a_new_ipam_pool_beside_its_source():
+    resources = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ec2:CreateIpamPool"]["resources"]
+    apis = {"apis": ["ec2/2016-11-15"]}
+    assert resources == [{"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}, **apis},
+                         {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}, **apis},
+                         {"type": "ipam-pool", "fill": {}, "made": True, **apis}]
+
+
 def test_the_vendored_table_checks_a_fleet_on_the_instances_it_launches():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     assert {"type": "instance", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
