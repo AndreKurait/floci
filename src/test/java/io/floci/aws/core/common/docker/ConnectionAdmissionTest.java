@@ -1,10 +1,16 @@
 package io.floci.aws.core.common.docker;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
@@ -14,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -29,10 +37,16 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -109,6 +123,105 @@ class ConnectionAdmissionTest {
         assertEquals(1, reads.get());
     }
 
+    /** Admits every connection a little later, after a read of Docker's networks or once an event it awaits comes. */
+    private static ConnectionAdmission later(ConnectionAdmission.Verdict verdict) {
+        Executor soon = CompletableFuture.delayedExecutor(20, TimeUnit.MILLISECONDS);
+        AtomicBoolean came = new AtomicBoolean();
+        return new ConnectionAdmission() {
+            @Override
+            public Verdict verdict(InetAddress local, InetAddress peer) {
+                return came.getAndSet(false) ? Verdict.ADMIT : verdict;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, InetAddress peer) {
+                return CompletableFuture.supplyAsync(() -> true, soon).join();
+            }
+
+            @Override
+            public CompletionStage<Boolean> awaitVerdict(InetAddress local, InetAddress peer) {
+                return CompletableFuture.supplyAsync(() -> {
+                    came.set(true);
+                    return true;
+                }, soon);
+            }
+        };
+    }
+
+    /** Where a listener's requests are held. */
+    private enum Gate {
+        REQUESTS, PREFACED_REQUESTS, ROUTING;
+
+        Handler<HttpServerRequest> before(Vertx vertx, ConnectionAdmission admission,
+                                          Handler<HttpServerRequest> next) {
+            if (this == ROUTING) {
+                Router router = Router.router(vertx);
+                router.route().handler(ConnectionAdmission.routing(vertx, admission));
+                router.route().handler(ctx -> next.handle(ctx.request()));
+                return router;
+            }
+            return this == REQUESTS ? ConnectionAdmission.requests(vertx, admission, next)
+                    : ConnectionAdmission.prefacedRequests(vertx, admission, next);
+        }
+    }
+
+    /** When a handler reads the body it echoes. */
+    private enum Reader {
+        AT_ONCE, PAUSED_AND_PIPED_LATER, PAUSED_FOR_A_WORKER;
+
+        void echo(Vertx vertx, HttpServerRequest request) {
+            request.response().putHeader("Content-Length", request.getHeader("Content-Length"));
+            if (this == AT_ONCE) {
+                request.body().onSuccess(body -> request.response().end(body));
+                return;
+            }
+            request.pause();
+            if (this == PAUSED_AND_PIPED_LATER) {
+                vertx.setTimer(5, ignored -> request.pipeTo(request.response()));
+            } else {
+                vertx.executeBlocking(() -> true).onSuccess(ignored -> {
+                    request.body().onSuccess(body -> request.response().end(body));
+                    request.resume();
+                });
+            }
+        }
+    }
+
+    private static Buffer bytes(int size) {
+        byte[] bytes = new byte[size];
+        new Random(size).nextBytes(bytes);
+        return Buffer.buffer(bytes);
+    }
+
+    private static <T> T await(Future<T> future) throws Exception {
+        return future.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    private static Stream<Arguments> waitingRequests() {
+        return Stream.of(Gate.values()).flatMap(gate -> Stream.of(Reader.values()).flatMap(reader ->
+                Stream.of(ConnectionAdmission.Verdict.READ_DOCKER, ConnectionAdmission.Verdict.AWAIT).flatMap(verdict ->
+                        Stream.of(HttpVersion.HTTP_1_1, HttpVersion.HTTP_2)
+                                .map(version -> Arguments.of(gate, reader, verdict, version)))));
+    }
+
+    // Catches: the bytes read while a request waits delivered before its handler, which may read them later, is there.
+    @ParameterizedTest
+    @MethodSource("waitingRequests")
+    void aRequestThatWaitsKeepsItsWholeBody(Gate gate, Reader reader, ConnectionAdmission.Verdict verdict,
+                                            HttpVersion version) throws Exception {
+        int port = await(vertx.createHttpServer().requestHandler(gate.before(vertx, later(verdict),
+                request -> reader.echo(vertx, request))).listen(0, "127.0.0.1")).actualPort();
+        // Qualified because the other tests' client is the JDK's.
+        io.vertx.core.http.HttpClient client = vertx.createHttpClient(new HttpClientOptions()
+                .setProtocolVersion(version).setHttp2ClearTextUpgrade(false));
+        for (int size : new int[] {1, 8192, 1 << 20}) {
+            Buffer sent = bytes(size);
+            // The answer's reader is attached on the request's own context, or it may come too late for the bytes.
+            assertEquals(sent, await(client.request(HttpMethod.POST, port, "127.0.0.1", "/")
+                    .compose(request -> request.send(sent).compose(HttpClientResponse::body))), size + " bytes");
+        }
+    }
+
     // Catches: a waiting request's connection closed, and its answer lost, because its client has nothing more to send,
     // as `printf ... | nc` has not.
     @Test
@@ -133,15 +246,9 @@ class ConnectionAdmissionTest {
         }
     }
 
-    // Catches: a connection that is not read while its request waits kept open for good, by a refusal or by a client
-    // that went away meanwhile.
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aClientThatGoesAwayWhileItsRequestWaitsLeavesNoConnection(boolean admits) throws Exception {
-        CountDownLatch waiting = new CountDownLatch(1);
-        CountDownLatch gone = new CountDownLatch(1);
-        CountDownLatch closed = new CountDownLatch(1);
-        ConnectionAdmission slow = new ConnectionAdmission() {
+    /** Counts {@code waiting} down once a connection waits, and answers {@code admits} once its client is gone. */
+    private static ConnectionAdmission heldUntil(CountDownLatch gone, CountDownLatch waiting, boolean admits) {
+        return new ConnectionAdmission() {
             @Override
             public Verdict verdict(InetAddress local, InetAddress peer) {
                 return Verdict.READ_DOCKER;
@@ -158,6 +265,17 @@ class ConnectionAdmissionTest {
                 return admits;
             }
         };
+    }
+
+    // Catches: a connection that is not read while its request waits kept open for good, by a refusal or by a client
+    // that went away meanwhile.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aClientThatGoesAwayWhileItsRequestWaitsLeavesNoConnection(boolean admits) throws Exception {
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch gone = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        ConnectionAdmission slow = heldUntil(gone, waiting, admits);
         int port = vertx.createHttpServer()
                 .connectionHandler(connection -> connection.closeHandler(ignored -> closed.countDown()))
                 .requestHandler(ConnectionAdmission.requests(vertx, slow, unanswered -> { }))
@@ -221,6 +339,63 @@ class ConnectionAdmissionTest {
     void aSocketAReadOfDockerAdmitsKeepsWhatItSentMeanwhile() throws Exception {
         assertEquals("ping", echo(echoServer(admission(ConnectionAdmission.Verdict.READ_DOCKER, true,
                 new AtomicInteger()))));
+    }
+
+    private static Stream<Arguments> waitingSockets() {
+        return Stream.of(ConnectionAdmission.Verdict.READ_DOCKER, ConnectionAdmission.Verdict.AWAIT).flatMap(verdict ->
+                Stream.of(1, 8192, 1 << 20).map(size -> Arguments.of(verdict, size)));
+    }
+
+    // Catches: no answer for a client that ended its side while its connection waited, as `nc` does once it has sent its
+    // input, and a listener told that the client is gone before it got what the client sent.
+    @ParameterizedTest
+    @MethodSource("waitingSockets")
+    void aClientThatEndedItsSideWhileItsSocketWaitedIsAnswered(ConnectionAdmission.Verdict verdict, int size)
+            throws Exception {
+        CompletableFuture<Buffer> received = new CompletableFuture<>();
+        int port = await(vertx.createNetServer().connectHandler(ConnectionAdmission.sockets(vertx, later(verdict),
+                socket -> {
+                    Buffer read = Buffer.buffer();
+                    socket.closeHandler(ignored -> received.complete(read));
+                    socket.handler(bytes -> {
+                        if (read.appendBuffer(bytes).length() == size) {
+                            socket.end(Buffer.buffer("received"));
+                        }
+                    });
+                })).listen(0, "127.0.0.1")).actualPort();
+        Buffer sent = bytes(size);
+
+        try (Socket client = new Socket("127.0.0.1", port)) {
+            client.setSoTimeout(5000);
+            client.getOutputStream().write(sent.getBytes());
+            client.shutdownOutput();
+            assertEquals("received", new String(client.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
+        }
+        assertEquals(sent, received.get(5, TimeUnit.SECONDS));
+    }
+
+    // Catches: a raw connection that is not read while it waits kept open for good, by a refusal or by a client that
+    // went away meanwhile.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aClientThatGoesAwayWhileItsSocketWaitsLeavesNoConnection(boolean admits) throws Exception {
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch gone = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        Handler<NetSocket> gated = ConnectionAdmission.sockets(vertx, heldUntil(gone, waiting, admits),
+                unanswered -> { });
+        int port = await(vertx.createNetServer().connectHandler(socket -> {
+            socket.closeHandler(ignored -> closed.countDown());
+            gated.handle(socket);
+        }).listen(0, "127.0.0.1")).actualPort();
+
+        try (Socket client = new Socket("127.0.0.1", port)) {
+            client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
+            assertTrue(waiting.await(10, TimeUnit.SECONDS));
+        }
+        gone.countDown();
+
+        assertTrue(closed.await(10, TimeUnit.SECONDS));
     }
 
     @Test

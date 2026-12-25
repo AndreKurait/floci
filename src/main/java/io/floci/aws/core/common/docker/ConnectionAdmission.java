@@ -204,19 +204,37 @@ public interface ConnectionAdmission {
      */
     private static void hold(HttpServerRequest request) {
         request.pause();
-        readConnection(request, false);
+        if (oneRequestAtATime(request)) {
+            readConnection(request.connection(), false);
+        }
     }
 
     private static void release(HttpServerRequest request) {
         request.resume();
-        readConnection(request, true);
+        if (oneRequestAtATime(request)) {
+            readConnection(request.connection(), true);
+        }
     }
 
-    /** Vert.x has no public way to stop reading a connection: pausing a request goes on reading what follows it. */
-    private static void readConnection(HttpServerRequest request, boolean read) {
-        boolean http1 = request.version() == HttpVersion.HTTP_1_1 || request.version() == HttpVersion.HTTP_1_0;
-        if (http1 && request.connection() instanceof ConnectionBase connection) {
-            connection.channel().config().setAutoRead(read);
+    private static boolean oneRequestAtATime(HttpServerRequest request) {
+        return request.version() == HttpVersion.HTTP_1_1 || request.version() == HttpVersion.HTTP_1_0;
+    }
+
+    /** As {@link #hold(HttpServerRequest)}, for a client that ends its side once it has sent what it has to say. */
+    private static void hold(NetSocket socket) {
+        socket.pause();
+        readConnection(socket, false);
+    }
+
+    private static void release(NetSocket socket) {
+        socket.resume();
+        readConnection(socket, true);
+    }
+
+    /** Vert.x has no public way to stop reading a connection: pausing what it carries goes on reading what follows. */
+    private static void readConnection(Object connection, boolean read) {
+        if (connection instanceof ConnectionBase held) {
+            held.channel().config().setAutoRead(read);
         }
     }
 
@@ -244,7 +262,7 @@ public interface ConnectionAdmission {
                     } else {
                         next.handle(admitted);
                     }
-                }, socket::pause, socket::resume);
+                }, () -> hold(socket), () -> release(socket));
     }
 
     /**
