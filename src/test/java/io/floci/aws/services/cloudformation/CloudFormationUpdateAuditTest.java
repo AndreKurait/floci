@@ -119,8 +119,9 @@ class CloudFormationUpdateAuditTest {
         GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
         GENERATED.put(Pattern.compile("\\b(AROA|AIDA|AGPA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
         GENERATED.put(Pattern.compile("\\bcar-[a-z0-9]{8}\\b"), "<id>");
-        GENERATED.put(Pattern.compile("\\b1[6-9]\\d{8}(\\d{3})?(\\.\\d+)?\\b"), "<time>");
+        // Before a time, which one of digits alone looks like.
         GENERATED.put(Pattern.compile("(?<=-)[0-9a-f]{8,13}\\b"), "<random>");
+        GENERATED.put(Pattern.compile("\\b1[6-9]\\d{8}(\\d{3})?(\\.\\d+)?\\b"), "<time>");
         GENERATED.put(Pattern.compile("\\b10\\.\\d+\\.\\d+\\.\\d+\\b(?!/)"), "<address>");
     }
 
