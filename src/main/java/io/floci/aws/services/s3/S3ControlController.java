@@ -674,11 +674,12 @@ public class S3ControlController {
         return xmlErrorResponse(e);
     }
 
-    private Response xmlErrorResponse(AwsException e) {
+    /** S3 Control's own error envelope, for the refusal the shared tag check gives one of its requests. */
+    public static Response xmlErrorResponse(AwsException e) {
         return xmlErrorResponse(e, null);
     }
 
-    private Response xmlErrorResponse(AwsException e, String accessPointName) {
+    private static Response xmlErrorResponse(AwsException e, String accessPointName) {
         String requestId = AwsRequestIds.current();
         XmlBuilder xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")

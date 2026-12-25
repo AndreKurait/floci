@@ -1,7 +1,9 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
+import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.s3.S3ControlController;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -111,7 +113,14 @@ public class ReservedTagKeyFilter implements ContainerRequestFilter {
                                      ServiceDescriptor descriptor, String service, boolean xml,
                                      ContainerRequestContext ctx) {
         if ("s3".equals(namespace)) {
+            // S3 Control's operations are read under the s3 namespace, and answer in its own envelope, not S3's.
+            if (ctx.getUriInfo().getRequestUri().getRawPath().startsWith("/v20180820/")) {
+                return S3ControlController.xmlErrorResponse(refusal.toException());
+            }
             return ProtocolErrorResponses.s3Xml(refusal.code(), refusal.message(), null, refusal.status());
+        }
+        if ("cloudfront".equals(service) && xml) {
+            return CloudFrontController.xmlErrorResponse(refusal.toException());
         }
         if (ProtocolErrorResponses.isCbor(protocol)) {
             return ProtocolErrorResponses.cbor(ctx, refusal.code(), refusal.message(), refusal.status());

@@ -3222,7 +3222,7 @@ public class CloudFrontController {
 
     record Page<T>(List<T> items, boolean truncated, String nextMarker) {}
 
-    static Response xmlErrorResponse(AwsException e) {
+    public static Response xmlErrorResponse(AwsException e) {
         String xml = new XmlBuilder()
                 .start("ErrorResponse", NS)
                 .start("Error")

@@ -93,6 +93,17 @@ class ReservedTagKeysOwnCheckIntegrationTest {
                 .body("Response.Errors.Error.Message", containsString("Value ( AWS:x ) for parameter key is invalid."));
     }
 
+    @Test
+    void anS3ControlRefusalIsAnsweredInS3ControlsOwnEnvelope() {
+        given().header("Authorization", PartitionMatrix.sigV4Auth("us-east-1", "s3"))
+                .header("x-amz-account-id", "000000000000")
+                .contentType("application/xml")
+                .body("<Tags><Tag><Key>aws:x</Key><Value>v</Value></Tag></Tags>")
+                .post("/v20180820/tags/arn:aws:s3:us-east-1:000000000000:accesspoint/rk-ap")
+                .then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidTag"));
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────
 
     private static String unique(String prefix) {
