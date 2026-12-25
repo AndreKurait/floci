@@ -518,6 +518,32 @@ class ElbV2DedicatedListenerSocketTest {
         assertNotEquals("h2", applicationProtocol(restarted, "h2.example.test"));
     }
 
+    /**
+     * A listener that joins a port of Floci's address with HTTP/2 off ends the offer its port's server made for the
+     * listeners it had, so no client of the port is answered in HTTP/2 by it any more.
+     */
+    @Test
+    void aListenerThatJoinsAPortWithHttp2OffEndsItsServersOffer() throws Exception {
+        Listener first = listener("first", "HTTPS");
+        first.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/first");
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(first.getDefaultCertificate())))
+                .thenReturn(material("first", certificate("first-1.elb.localhost.floci.io")));
+        publishRuntime(plane, first, REGION, null, List.of(fixedResponse(first, "first")));
+        plane.awaitPort(sharedPort);
+        assertEquals("h2", applicationProtocol(sharedPort, "first-1.elb.localhost.floci.io"));
+
+        Listener second = listener("second", "HTTPS");
+        second.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/second");
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(second.getDefaultCertificate())))
+                .thenReturn(material("second", certificate("second-1.elb.localhost.floci.io")));
+        plane.elbV2Service.getLoadBalancer(REGION, second.getLoadBalancerArn()).getAttributes()
+                .put("routing.http2.enabled", "false");
+        publishRuntime(plane, second, REGION, sharedPort, List.of(fixedResponse(second, "second")));
+        plane.awaitPort(sharedPort);
+
+        assertNotEquals("h2", applicationProtocol(sharedPort, "first-1.elb.localhost.floci.io"));
+    }
+
     @Test
     void aListenerWithNoBindingHasNoSocket() {
         assertEquals(-1, plane.dedicatedPort("arn:aws:elasticloadbalancing:us-east-1:000000000000:listener/app/"

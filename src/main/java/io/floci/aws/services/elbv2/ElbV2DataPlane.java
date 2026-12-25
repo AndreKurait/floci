@@ -355,6 +355,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         private long bindRetryTimer = -1;
         private long bindRetryDelay = INITIAL_BIND_RETRY_MILLIS;
         private ReloadingKeyManager tlsKeyManager;
+        /** Whether the port's server was made to offer HTTP/2 through ALPN, from the listeners it served then. */
+        private boolean http2Offered;
         /** The server listens on loopback behind the TLS proxy, which holds the public port. */
         private volatile boolean behindProxy;
         /** Its loopback port once listening, which the proxy forwards claimed SNI names to; 0 otherwise. */
@@ -859,7 +861,16 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 // by name through the shared endpoint.
                 restartPortServer(prepared.port());
             } else if (prepared.secure()) {
-                refreshTlsOptions(prepared.port(), server);
+                // The server's ALPN offer was made from the listeners it served when it started. A listener that joins
+                // with HTTP/2 off ends the offer, and the server must not answer its clients in HTTP/2.
+                PortState portState = portStates.get(prepared.port());
+                boolean offered = offersHttp2(listenersByHostAndPort.getOrDefault(prepared.port(), Map.of())
+                        .values().stream());
+                if (portState == null || portState.http2Offered != offered) {
+                    restartPortServer(prepared.port());
+                } else {
+                    refreshTlsOptions(prepared.port(), server);
+                }
             }
         }
         return true;
@@ -1459,6 +1470,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             state.tlsKeyManager = new ReloadingKeyManager(new SniKeyManager(vertx, tlsKeyCertOptions(port)));
             options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(state.tlsKeyManager));
             offerHttp2(options, listenersByHostAndPort.getOrDefault(port, Map.of()).values().stream());
+            state.http2Offered = options.isUseAlpn();
             ElbV2ClientCertificates.configure(options, () -> mutualTls().wanted(
                     servedBindings(port).map(ListenerBinding::mutual).filter(Objects::nonNull).toList()));
         }
