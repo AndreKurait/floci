@@ -71,6 +71,13 @@ class AppConfigAgentIntegrationTest {
                 List.of(flags), null);
     }
 
+    /** What a function of another account, which holds none of these configurations, reads with {@code variables}. */
+    private String readElsewhere(String profile, Map<String, String> variables) {
+        AppConfigAgent.Answer answer = agent.get(new AppConfigAgent.Scope("000000000000", "us-east-1", null, null,
+                variables), name, "prod", profile, List.of(), null);
+        return answer.status() + (answer.status() == 200 ? " " + new String(answer.body(), StandardCharsets.UTF_8) : "");
+    }
+
     private JsonNode read(String profile, String... flags) {
         AppConfigAgent.Answer answer = get(account, profile, flags);
         String body = new String(answer.body(), StandardCharsets.UTF_8);
@@ -94,6 +101,34 @@ class AppConfigAgentIntegrationTest {
         assertEquals(all.get("checkout"), read("flags", "checkout"));
         assertEquals(all, read("flags", "checkout", "beta"));
         assertEquals("{\"color\":\"blue\"}", read("flags", "checkout=color").toString());
+    }
+
+    @Test
+    void theRoleForEveryReadHasTheAgentReadItsAccount() {
+        Map<String, String> variables = Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN",
+                "arn:aws:iam::" + account + ":role/reader");
+
+        assertEquals("200 {\"limit\":7}", readElsewhere("settings", variables));
+    }
+
+    @Test
+    void aManifestsRoleIsForItsConfigurationAlone() {
+        String manifest = """
+                {"%s:prod:settings":{"credentials":{"roleArn":"arn:aws:iam::%s:role/reader","roleExternalId":"",
+                  "roleSessionName":"agent","credentialsDuration":"30m"}},
+                 "%s:prod:flags":{}}""".formatted(name, account, name);
+
+        assertEquals("200 {\"limit\":7}", readElsewhere("settings", Map.of("AWS_APPCONFIG_EXTENSION_MANIFEST", manifest)));
+        assertEquals("404", readElsewhere("flags", Map.of("AWS_APPCONFIG_EXTENSION_MANIFEST", manifest)));
+        assertEquals("200 {\"limit\":7}", readElsewhere("settings", Map.of(
+                "AWS_APPCONFIG_EXTENSION_ROLE_ARN", "arn:aws:iam::111122223333:role/first",
+                "AWS_APPCONFIG_EXTENSION_MANIFEST", manifest)));
+    }
+
+    @Test
+    void variablesThatNameNoRoleAreAnErrorAndNotAReadOfTheFunctionsAccount() {
+        assertEquals("400", readElsewhere("settings", Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", "reader")));
+        assertEquals("400", readElsewhere("settings", Map.of("AWS_APPCONFIG_EXTENSION_MANIFEST", "{\"a:b:c\"")));
     }
 
     @Test

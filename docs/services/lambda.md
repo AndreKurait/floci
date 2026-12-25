@@ -924,15 +924,19 @@ leads to the function's Runtime API connection, which only that function can use
 whatever its routes and endpoints allow. As the Runtime API's, its requests are not encrypted on the Docker network.
 Floci answers `GET /applications/{application}/environments/{environment}/configurations/{profile}` for the function's
 own account and region, with `flag=` selection on a feature flag profile. A layer of one of
-these names in any other account or region is refused as every other account's layer is. The agent's multi-account
-retrieval (`AWS_APPCONFIG_EXTENSION_ROLE_ARN`), prefetch list and poll interval are not modelled: each request reads
+these names in any other account or region is refused as every other account's layer is. With
+`AWS_APPCONFIG_EXTENSION_ROLE_ARN` the agent reads in that role's account, and with a manifest given as JSON in
+`AWS_APPCONFIG_EXTENSION_MANIFEST` it reads a configuration in the account of the role its `credentials` name. A
+manifest kept in a file or in AppConfig, the prefetch list and the poll interval are not modelled: each request reads
 the deployed configuration. Under IAM enforcement the agent reads as the function's execution role session, as the
 agent does with the function's credentials:
 - the session must be allowed `appconfig:StartConfigurationSession` and then `appconfig:GetLatestConfiguration` on
   `application/<id>/environment/<id>/configuration/<profile id>`;
 - the decision reads the session's identity, boundary and session policies and the account's SCPs, with
   `lambda:SourceFunctionArn` naming the function;
-- a function with no session, or a session refused either action, is answered 403 with nothing read;
+- a role the variables name has to be one that session may assume, with the external ID and session name they give,
+  and has to be allowed both actions itself. A manifest's role is assumed as the role for every read when there is one;
+- a function with no session, or a session or role refused, is answered 403 with nothing read;
 - the configuration is then read by the IDs that check was made on.
 
 Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayerVersion` on its layer version, which
