@@ -10,7 +10,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -35,6 +37,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /** A stack does to EC2's resources only what whoever runs it may do to them directly. */
 @QuarkusTest
@@ -639,6 +642,43 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    /**
+     * CreateVpc, CreateSubnet and CreateNetworkInterface take the tags of the template, so the request that sets an
+     * attribute after one finds them, and a policy on {@code aws:ResourceTag} decides it by them.
+     */
+    @ParameterizedTest
+    @MethodSource("newResourcesWithAnAttributeOfTheirOwn")
+    void aNewResourceHasItsTagsWhenTheRequestThatSetsItsAttributeIsChecked(String type, String action,
+                                                                          String property) {
+        String modify = "ec2:" + action;
+        String tag = "aws:ResourceTag/team";
+        String made = inNetwork(type) + property;
+        String red = resource("AWS::EC2::" + type, made + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]");
+        String blue = resource("AWS::EC2::" + type, made + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]");
+        String untagged = resource("AWS::EC2::" + type, made);
+        String make = allow("ec2:Create*", "ec2:Delete*", "ec2:Describe*");
+
+        deploy("CreateStack", caller(STACKS_ONLY, make, tagged("Allow", modify, tag, "red")), red, "CREATE_COMPLETE");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, make, tagged("Allow", modify, tag, "red")), blue, modify,
+                "arn:aws:ec2:");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow("ec2:*"), tagged("Deny", modify, tag, "red")), red, modify,
+                "arn:aws:ec2:");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"), tagged("Deny", modify, tag, "red")), blue,
+                "CREATE_COMPLETE");
+        deleteStack(root);
+
+        // A template without tags gives the resource none, so a policy that asks for one refuses it as before.
+        assertCreateRefused(caller(STACKS_ONLY, make, tagged("Allow", modify, tag, "red")), untagged, modify,
+                "arn:aws:ec2:");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"), tagged("Deny", modify, tag, "red")), untagged,
+                "CREATE_COMPLETE");
+        deleteStack(root);
+    }
+
     /** Only another interface, instance or device is attached anew, so attaching one is no change of its settings. */
     @Test
     void anAttachmentIsChangedOnlyByWhoMayModifyItsInterface() {
@@ -660,6 +700,16 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 statement("Deny", modify, arn("network-interface/" + face)));
         deploy("UpdateStack", caller(STACKS_ONLY, allow(modify)), template.formatted(true), "UPDATE_COMPLETE");
         deleteStack(root);
+    }
+
+    private static Stream<Arguments> newResourcesWithAnAttributeOfTheirOwn() {
+        return Stream.of(
+                arguments("VPC", "ModifyVpcAttribute", "\"EnableDnsHostnames\":true"),
+                arguments("VPC", "ModifyVpcAttribute", "\"EnableDnsSupport\":false"),
+                arguments("Subnet", "ModifySubnetAttribute", "\"EnableDns64\":true"),
+                arguments("NetworkInterface", "ModifyPublicIpDnsNameOptions",
+                        "\"PublicIpDnsHostnameTypeSpecification\":\"public-ipv4-dns-name\""),
+                arguments("NetworkInterface", "ModifyNetworkInterfaceAttribute", "\"SourceDestCheck\":false"));
     }
 
     /** What a VPC, or a subnet or interface in one, needs to be made. */

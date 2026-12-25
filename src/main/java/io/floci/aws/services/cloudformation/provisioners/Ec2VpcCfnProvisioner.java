@@ -108,12 +108,14 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
             if (reused && isDedicatedToDefault(vpc, desiredTenancy)) {
                 ec2Service.modifyVpcTenancy(region, vpcId, desiredTenancy);
             }
+            // CreateVpc takes the tags, so on AWS the request that sets an attribute after it finds them and a policy
+            // on aws:ResourceTag decides that request by them: the tags go on before it is asked for.
+            Ec2Tags.reconcileOwned(ec2Service, region, vpcId, ownedTags, desiredTags);
             if (!reused) {
                 requireDnsAttributes(r, vpc, dnsSupport, dnsHostnames, ctx);
             }
             ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", String.valueOf(dnsSupport));
             ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", String.valueOf(dnsHostnames));
-            Ec2Tags.reconcileOwned(ec2Service, region, vpcId, ownedTags, desiredTags);
         });
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
         if (!reused && ctx.isUpdate()) {
