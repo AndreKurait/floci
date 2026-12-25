@@ -318,10 +318,10 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	engine
 AWS::ElasticLoadBalancingV2::TargetGroup	engine
 AWS::ElasticLoadBalancingV2::TrustStore	engine
 AWS::ElasticLoadBalancingV2::TrustStoreRevocation	engine
-AWS::Events::ApiDestination	unchecked:not read yet
+AWS::Events::ApiDestination	engine
 AWS::Events::Archive	provisioner
-AWS::Events::Connection	unchecked:not read yet
-AWS::Events::EventBus	unchecked:not read yet
+AWS::Events::Connection	engine
+AWS::Events::EventBus	engine
 AWS::Events::EventBusPolicy	engine
 AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoption before applying target changes.
 AWS::EventsV2::EventBus	engine

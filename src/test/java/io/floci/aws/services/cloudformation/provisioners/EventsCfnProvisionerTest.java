@@ -918,13 +918,18 @@ class EventsCfnProvisionerTest {
     @Test
     void anEventBusUpdateComparesAgainstThePriorIdFromTheContext() {
         // provision assigns the new id as it runs, so the prior name has to come from the context.
-        // Reading it off the resource made a rename look like a create and silently switched buses.
+        // Reading it off the resource made a rename look like a create.
+        when(events.createEventBus(eq("renamed"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
         StackResource r = resource("AWS::Events::EventBus", "Bus");
 
         AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
                 r, mapper.createObjectNode().put("Name", "renamed"), ctx("orders-bus")));
 
-        assertTrue(thrown.getMessage().contains("requires resource replacement"));
+        // Another bus of that name is not the stack's, and the one the stack has stays as it is.
+        assertEquals("ResourceAlreadyExistsException", thrown.getErrorCode());
+        verify(events, never()).describeEventBus(any(), any());
+        verify(events, never()).updateEventBus(any(), any(), any(), any(), any(), any());
     }
 
     @ParameterizedTest
@@ -1844,7 +1849,7 @@ class EventsCfnProvisionerTest {
     }
 
     @Test
-    void provisionApiDestinationRejectsNameChangeOnUpdate() {
+    void anotherApiDestinationNameMakesANewDestinationAndLeavesTheOldOne() {
         StackResource r = resource("AWS::Events::ApiDestination", "MyDestination");
         ObjectNode props = mapper.createObjectNode()
                 .put("Name", "new-name")
@@ -1852,11 +1857,18 @@ class EventsCfnProvisionerTest {
                 .put("InvocationEndpoint", "https://api.example.com/orders")
                 .put("HttpMethod", "POST");
 
-        AwsException thrown = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props, ctx("old-name")));
+        ApiDestination created = new ApiDestination();
+        created.setName("new-name");
+        created.setArn("arn:aws:events:us-east-1:000000000000:api-destination/new-name/222");
+        when(events.createApiDestination(eq("new-name"), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenReturn(created);
 
-        assertEquals("ValidationError", thrown.getErrorCode());
-        assertTrue(thrown.getMessage().contains("requires resource replacement"));
+        provisioner.provision(r, props, ctx("old-name"));
+
+        assertEquals("new-name", r.getPhysicalId());
+        assertEquals(created.getArn(), r.getAttributes().get("Arn"));
+        verify(events, never()).updateApiDestination(any(), any(), any(), any(), any(), any(), any());
+        verify(events, never()).deleteApiDestination(any(), any());
     }
 
     @Test

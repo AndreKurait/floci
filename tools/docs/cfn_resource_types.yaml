@@ -680,7 +680,7 @@ notes:
   AWS::SES::ReceiptRuleSet: 'named by `RuleSetName`, else by a generated name; another name replaces it; the active rule set can''t be deleted, so its stack''s delete fails while it is the active one'
   AWS::SES::Template: '`Ref` and `Id` are the template''s name, `Template/TemplateName` or a generated one, and another name replaces it; everything else updates in place and a dropped part is removed'
   AWS::Events::Archive: '`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it'
-  AWS::Events::Connection: 'Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied'
+  AWS::Events::Connection: 'Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while dropping `AuthorizationType` or `AuthParameters` is refused; another `Name` replaces it; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied'
   AWS::EventsV2::ResourcePolicy: 'Ref returns the bus ARN'
   AWS::EventsV2::Subscriber: 'delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; `Transformer` RAW or WITH_METADATA; a target parameter takes a literal or a `$events` path'
   AWS::AppConfig::Environment: '`DeletionProtectionCheck` is accepted and not stored'

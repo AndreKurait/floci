@@ -373,7 +373,7 @@ AWS::Events::Connection	AuthorizationType	keep:refused with a ValidationError, E
 AWS::Events::Connection	Description	keep:a real AWS account leaves a dropped Description as it is; an empty one clears it
 AWS::Events::Connection	InvocationConnectivityParameters	clear	a real AWS account clears it
 AWS::Events::Connection	KmsKeyIdentifier	clear	a real AWS account clears it
-AWS::Events::Connection	Name	keep:refused with a ValidationError, a different name is a replacement, which a real AWS account performs and Floci does not
+AWS::Events::Connection	Name	create-only	a dropped name is another one: the connection is replaced and gets a generated name
 AWS::IAM::Role	AssumeRolePolicyDocument	clear	AWS requires it; without it the role gets a trust policy without statements
 AWS::IAM::Role	Description	clear	emptied, as UpdateRole can only empty it; one set outside a stack that never declared it stays
 AWS::IAM::Role	ManagedPolicyArns	clear	detaches the policies the stack attached; ones attached outside the stack stay

@@ -1270,7 +1270,7 @@ cross-resource references.
 | Verified Permissions | `PolicyStore`, `PolicyTemplate`, `Policy`, `IdentitySource`, `PolicyStoreAlias` (`Ref` returns the name; deleting it frees the name at once) |
 | ACM | `Certificate` |
 | AWS Private CA | `Certificate` (issued as by `IssueCertificate`; it stays once the resource is deleted), `CertificateAuthority`, `CertificateAuthorityActivation` (`Ref` returns the ARN of the authority, which is disabled when the resource is deleted; an authority that stays disabled takes no other certificate), `Permission` |
-| EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
+| EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while dropping `AuthorizationType` or `AuthParameters` is refused; another `Name` replaces it; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
 | Fault Injection Service | `ExperimentTemplate` (`Ref` returns the ID; another `AccountTargeting` replaces it; a dropped `LogConfiguration` or `ExperimentReportConfiguration` stays), `TargetAccountConfiguration` (`Ref` returns `<ExperimentTemplateId>|<AccountId>`; its template needs `AccountTargeting: multi-account`) |
 | Kinesis Video Streams | `Stream` (`Ref` returns the name; an update keeps a setting that the template drops and leaves the key: the API that updates a stream takes no `KmsKeyId`) |
 | CloudWatch Observability Access Manager | `Link` (`Ref` returns the ARN; made only when the sink's policy lets the account link to it), `Sink` (`Ref` returns the ARN; a Region has one sink, so a sink of another name fails while the first is there; an update keeps a `Policy` that the template drops, as no request takes it away) |
@@ -1520,14 +1520,16 @@ returns them. A `DeadLetterConfig` or `LogConfig` that is not an object, names a
 schema does not declare, or gives an `IncludeDetail` or `Level` outside its values fails with
 `ValidationError`. As in Floci's `CreateEventBus`, the key and the queue are stored as given: neither
 is looked up, so the bus takes a key or queue that does not exist, and no `kms:*` permission is
-checked. AWS models a `Name` change as
-resource replacement; Floci currently rejects that update until generic replacement handling is
-available. `Policy` is applied when the bus is created. On `UpdateStack` the template's `Tags`,
-`KmsKeyIdentifier`, `DeadLetterConfig`, and `LogConfig` are applied to the same bus in place. For the
-tags, a key the stack recorded setting and the new template drops is
-removed, and a tag added outside the stack is kept, as on AWS. A bus created before Floci recorded
-its tag keys keeps a key an older template dropped. A template that drops `KmsKeyIdentifier`,
-`DeadLetterConfig`, or `LogConfig` leaves the bus's setting as it is. When a later resource fails the
+checked. Another `Name` replaces the bus: the new one is made first, and the old one is deleted once
+the update is done, unless `UpdateReplacePolicy` keeps it. A failed update deletes the new one
+instead. The `Name` of an `AWS::Events::ApiDestination` or `AWS::Events::Connection` works the same
+way. `Policy` is applied when the bus is created. On `UpdateStack` the template's `Tags`,
+`KmsKeyIdentifier`, `DeadLetterConfig`, and `LogConfig` are applied to the same bus in place. For
+the tags, a key the stack recorded setting and the new template drops is removed, and a tag added
+outside the stack is kept, as on AWS. A bus created before Floci recorded its tag keys keeps a key
+an older template dropped. A template that drops `KmsKeyIdentifier`, `DeadLetterConfig`, or
+`LogConfig` leaves the bus's setting as it is.
+When a later resource fails the
 update, the tags and the three settings the bus had before it are put back, including removing one the
 update added. Changing `Description` or `Policy` during `UpdateStack` is
 rejected until transactional resource rollback is available; this prevents a failed stack update

@@ -117,6 +117,10 @@ class CfnReplacementIntegrationTest {
     private static final String EKS_NODEGROUP = "\"ClusterName\": {\"Ref\": \"Cluster\"},"
             + " \"Subnets\": [\"subnet-aaaa1111\"], ";
     private static final String TRUST = "'AssumeRolePolicyDocument': {'Version': '2012-10-17', 'Statement': []}";
+    private static final String API_KEY = "'AuthorizationType': 'API_KEY', 'AuthParameters': {'ApiKeyAuthParameters':"
+            + " {'ApiKeyName': 'x-key', 'ApiKeyValue': 'value'}}";
+    private static final String API_DESTINATION = "'ConnectionArn': {'Fn::GetAtt': ['Connection', 'Arn']},"
+            + " 'HttpMethod': 'POST', 'InvocationEndpoint': 'https://example.com/orders'";
     private static final String SQS_TYPE = "AWS::SQS::Queue";
     private static final String S3_TYPE = "AWS::S3::Bucket";
     private static final String DDB_KEYS = "\"BillingMode\": \"PAY_PER_REQUEST\","
@@ -264,6 +268,17 @@ class CfnReplacementIntegrationTest {
                         json("'UserName': 'repl-iam-user-@V@'"), "True", false, null),
                 createOnlyRow("IAM user Path", "", "", "AWS::IAM::User", json("'Path': '/@V@/'"),
                         json("'Path': '/@V@/'"), "False", false, null),
+                createOnlyRow("event bus Name", "", "", "AWS::Events::EventBus", json("'Name': 'repl-event-bus-@V@'"),
+                        json("'Name': 'repl-event-bus-@V@'"), "True", false, null),
+                createOnlyRow("EventBridge connection Name", "", "", "AWS::Events::Connection",
+                        json(API_KEY + ", 'Name': 'repl-connection-@V@'"),
+                        json(API_KEY + ", 'Name': 'repl-connection-@V@'"), "True", false, null),
+                createOnlyRow("EventBridge connection explicit Name removed", "", "", "AWS::Events::Connection",
+                        json(API_KEY + ", 'Name': 'repl-connection-named'"), json(API_KEY), "True", false, null),
+                createOnlyRow("API destination Name",
+                        json("'Connection': {'Type': 'AWS::Events::Connection', 'Properties': {" + API_KEY + "}}"), "",
+                        "AWS::Events::ApiDestination", json(API_DESTINATION + ", 'Name': 'repl-destination-@V@'"),
+                        json(API_DESTINATION + ", 'Name': 'repl-destination-@V@'"), "True", false, null),
                 new Row("log group given a Properties block that sets its name",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\"}}}",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\","

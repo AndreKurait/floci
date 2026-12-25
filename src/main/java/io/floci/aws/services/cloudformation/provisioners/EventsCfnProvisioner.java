@@ -8,6 +8,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.cloudformation.provisioners.ReplacementCleanup.Deleter;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
@@ -47,6 +49,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -96,9 +99,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private static final int STATEMENT_ID_MAX_LENGTH = 64;
     /** Between the bus and the statement id in an event bus policy's physical id; neither can hold it. */
     private static final char STATEMENT_ID_SEPARATOR = '|';
-    /** Connection properties an update cannot clear (EventBridge keeps an omitted field) or replace. */
-    private static final Set<String> CONNECTION_REFUSED_DROPS = Set.of(
-            "Name", "AuthorizationType", "AuthParameters");
+    /** Connection properties an update cannot clear: EventBridge keeps an omitted field. */
+    private static final Set<String> CONNECTION_REFUSED_DROPS = Set.of("AuthorizationType", "AuthParameters");
     /**
      * Connection properties a template that drops them clears. A dropped {@code Description} is not
      * among them: CloudFormation leaves it as it is, and only an explicit empty string clears it.
@@ -186,17 +188,17 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) -> {
+        return ReplacementCleanup.complete(resource, Deleter.ofResource((displaced, region) -> {
             // An older debt can become the live rule or statement under a different accepted bus alias.
-            if (!isLiveBackend(resourceType, physicalId, resource.getPhysicalId())) {
-                delete(resourceType, physicalId, region);
+            if (!isLiveBackend(displaced.getResourceType(), displaced.getPhysicalId(), resource.getPhysicalId())) {
+                delete(displaced, region);
             }
-        });
+        }));
     }
 
     @Override
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource, Deleter.ofResource(this::delete));
     }
 
     @Override
@@ -538,6 +540,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (!"AWS::Events::Rule".equals(resource.getResourceType())
+                && ReplacementCleanup.rollback(resource, Deleter.ofResource(this::delete))) {
+            return true;
+        }
         if ("AWS::Events::ApiDestination".equals(resource.getResourceType())) {
             return rollbackApiDestinationUpdate(resource);
         }
@@ -549,10 +555,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         String rawSnapshot = resource.getAttributes().get(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
         if (rawSnapshot == null) {
-            // A bus policy replaced by a changed StatementId or EventBusName: the old statement was never taken
-            // off, so rolling back takes the new one off. One updated in place has no record and is replayed.
-            return ("AWS::Events::Rule".equals(resource.getResourceType())
-                    || "AWS::Events::EventBusPolicy".equals(resource.getResourceType()))
+            // A bus policy updated in place has no record and is replayed.
+            return "AWS::Events::Rule".equals(resource.getResourceType())
                     && ReplacementCleanup.rollback(resource, this::delete);
         }
         try {
@@ -640,21 +644,32 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private void provisionEventBus(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale
         r.getAttributes().remove(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR);
+        ReplacementCleanup.endRollbackRetry(r);
         validateEventBusProperties(props);
-        String existingBusName = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
         String busName = ctx.resolveOptional(props, "Name");
         String eventSourceName = ctx.resolveOptional(props, "EventSourceName");
-        boolean sameBus = existingBusName != null && existingBusName.equals(busName);
+        boolean sameBus = ctx.isUpdate() && ctx.reusesPriorEntity(busName);
         if (eventSourceName != null || !sameBus) {
             validateEventBusName(busName, eventSourceName);
         }
-        if (sameBus) {
-            eventSourceName = busName.indexOf('/') >= 0 ? busName : null;
+        NamedChange change = ctx.changes(r.getResourceType(), props, busName, r.getLogicalId(), 256, false,
+                UnaryOperator.identity());
+        if (change.replaces()) {
+            ReplacementCleanup.replace(r, ctx,
+                    replacement -> settleEventBus(replacement, busName, eventSourceName, false, props, ctx));
+        } else {
+            settleEventBus(r, busName, sameBus ? partnerSourceOf(busName) : eventSourceName, sameBus, props, ctx);
         }
-        if (existingBusName != null && !existingBusName.equals(busName)) {
-            throw new AwsException("ValidationError",
-                    "Updating EventBus Name requires resource replacement, which is not supported.", 400);
-        }
+    }
+
+    /** A partner event bus has the name of its event source, which is a path; a custom bus has no source. */
+    private static String partnerSourceOf(String busName) {
+        return busName.indexOf('/') >= 0 ? busName : null;
+    }
+
+    /** Creates the bus, or gives the one the stack has ({@code sameBus}) what the template says. */
+    private void settleEventBus(StackResource r, String busName, String eventSourceName, boolean sameBus,
+                                JsonNode props, ProvisionContext ctx) {
         String description = ctx.resolveOptional(props, "Description");
         if (description != null && description.length() > 512) {
             throw new AwsException("ValidationError",
@@ -670,7 +685,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String deadLetterConfig = eventBusConfiguration(props, "DeadLetterConfig", EVENT_BUS_DEAD_LETTER_MEMBERS, ctx);
         String logConfig = eventBusConfiguration(props, "LogConfig", EVENT_BUS_LOG_MEMBERS, ctx);
 
-        if (ctx.isUpdate() && !eventBusExists(busName, ctx.region())) {
+        if (ctx.isUpdate() && (!sameBus || !eventBusExists(busName, ctx.region()))) {
             ctx.requireCreate(r, props);
         }
         EventBus bus;
@@ -681,8 +696,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             createdBus = true;
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         } catch (AwsException e) {
-            boolean stackAlreadyOwnsBus = existingBusName != null && existingBusName.equals(busName);
-            if (!stackAlreadyOwnsBus || !"ResourceAlreadyExistsException".equals(e.getErrorCode())) {
+            if (!sameBus || !"ResourceAlreadyExistsException".equals(e.getErrorCode())) {
                 throw e;
             }
             bus = eventBridgeService.describeEventBus(busName, ctx.region());
@@ -1310,21 +1324,27 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionApiDestination(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String name = ctx.stablePhysicalName(
-                ctx.resolveOptional(props, "Name"), r.getLogicalId(), 64, false);
-        if (ctx.isUpdate() && ctx.priorPhysicalId() != null && !ctx.priorPhysicalId().equals(name)) {
-            throw new AwsException("ValidationError",
-                    "Updating ApiDestination Name requires resource replacement, which is not supported.", 400);
+        // A snapshot describes the update in flight; one an earlier update left behind is stale
+        r.getAttributes().remove(CfnRollback.API_DESTINATION_UPDATE_SNAPSHOT_ATTR);
+        ReplacementCleanup.endRollbackRetry(r);
+        boolean stub = ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        NamedChange change = ctx.changes(r.getResourceType(), props, ctx.resolveOptional(props, "Name"),
+                r.getLogicalId(), 64, false, UnaryOperator.identity(), stub);
+        if (change.replaces()) {
+            ReplacementCleanup.replace(r, ctx,
+                    replacement -> settleApiDestination(replacement, change.name(), props, ctx));
+        } else {
+            settleApiDestination(r, change.name(), props, ctx);
         }
+    }
 
+    private void settleApiDestination(StackResource r, String name, JsonNode props, ProvisionContext ctx) {
         String connectionArn = ctx.resolveOptional(props, "ConnectionArn");
         String invocationEndpoint = ctx.resolveOptional(props, "InvocationEndpoint");
         String httpMethod = ctx.resolveOptional(props, "HttpMethod");
         String description = ctx.resolveOptional(props, "Description");
         Integer rateLimit = ctx.resolveOptionalInt(props, "InvocationRateLimitPerSecond");
 
-        // A snapshot describes the update in flight; one an earlier update left behind is stale
-        r.getAttributes().remove(CfnRollback.API_DESTINATION_UPDATE_SNAPSHOT_ATTR);
         ApiDestination destination;
         if (ctx.reusesPriorEntity(name)) {
             snapshotApiDestinationBeforeUpdate(r, eventBridgeService.describeApiDestination(name, ctx.region()),
@@ -1402,7 +1422,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
      * clears it. A dropped {@code Description} stays as it is and an empty one clears it. These
      * follow what a real AWS account does, checked against a stack. EventBridge's UpdateConnection leaves an omitted
      * {@code AuthorizationType} or {@code AuthParameters} as it is, so dropping one is refused rather
-     * than left silently stale, and a different name is a replacement, refused too. The properties are
+     * than left silently stale; a different name is a replacement. The properties are
      * read as the resource handler reads them, so an {@code ApiKeyAuthParameters} without its
      * {@code ApiKeyValue} fails the resource. A connection an older Floci stubbed names nothing that
      * exists, so an update creates it.
@@ -1411,10 +1431,18 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         // A snapshot describes the update in flight; one an earlier update left behind is stale, and
         // a check below that refuses this update would otherwise leave it for the rollback to restore
         r.getAttributes().remove(CfnRollback.CONNECTION_UPDATE_SNAPSHOT_ATTR);
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        boolean updating = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        ReplacementCleanup.endRollbackRetry(r);
+        boolean stub = ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        JsonNode props = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(CONNECTION, template);
+        NamedChange change = ctx.changes(CONNECTION, template, ctx.resolveOptional(props, "Name"),
+                r.getLogicalId(), 64, false, UnaryOperator.identity(), stub);
+        if (change.replaces()) {
+            ReplacementCleanup.replace(r, ctx,
+                    replacement -> settleConnection(replacement, change.name(), Set.of(), props, ctx));
+            return;
+        }
         Set<String> cleared = new HashSet<>();
-        if (updating) {
+        if (ctx.isUpdate()) {
             for (String dropped : ctx.changes(CONNECTION, template).dropped()) {
                 if (CONNECTION_REFUSED_DROPS.contains(dropped)) {
                     throw new AwsException("ValidationError", "Removing " + dropped
@@ -1425,14 +1453,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-        JsonNode props = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(CONNECTION, template);
-        String name = ctx.stablePhysicalName(
-                ctx.resolveOptional(props, "Name"), r.getLogicalId(), 64, false);
-        if (updating && ctx.priorPhysicalId() != null && !ctx.priorPhysicalId().equals(name)) {
-            throw new AwsException("ValidationError",
-                    "Updating Connection Name requires resource replacement, which is not supported.", 400);
-        }
+        settleConnection(r, change.name(), cleared, props, ctx);
+    }
 
+    private void settleConnection(StackResource r, String name, Set<String> cleared, JsonNode props,
+                                  ProvisionContext ctx) {
         String description = ctx.resolveOptional(props, "Description");
         String authorizationType = ctx.resolveOptional(props, "AuthorizationType");
         String authParameters = resolvedObjectAsJson(props, "AuthParameters", ctx);
@@ -1440,7 +1465,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String kmsKeyIdentifier = ctx.resolveOptional(props, "KmsKeyIdentifier");
 
         Connection connection;
-        if (updating && ctx.reusesPriorEntity(name)) {
+        if (ctx.isUpdate() && ctx.reusesPriorEntity(name)) {
             snapshotConnectionBeforeUpdate(r, eventBridgeService.describeConnection(name, ctx.region()),
                     ctx.region());
             connection = eventBridgeService.updateConnection(name, description, authorizationType,

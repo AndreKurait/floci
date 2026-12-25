@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -83,6 +84,34 @@ public final class ReplacementCleanup {
     @FunctionalInterface
     interface Deleter {
         void delete(String resourceType, String physicalId, String region);
+
+        /** As above, with the attributes the entity had in the stack, for a type that needs them to find it. */
+        default void delete(StackResource entity, String region) {
+            delete(entity.getResourceType(), entity.getPhysicalId(), region);
+        }
+
+        /** A provisioner's delete of a resource with its attributes, for a type whose physical ID alone does not do. */
+        static Deleter ofResource(BiConsumer<StackResource, String> delete) {
+            return new Deleter() {
+                @Override
+                public void delete(String resourceType, String physicalId, String region) {
+                    delete(entity(resourceType, physicalId, Map.of()), region);
+                }
+
+                @Override
+                public void delete(StackResource entity, String region) {
+                    delete.accept(entity, region);
+                }
+            };
+        }
+    }
+
+    private static StackResource entity(String resourceType, String physicalId, Map<String, String> attributes) {
+        StackResource entity = new StackResource();
+        entity.setResourceType(resourceType);
+        entity.setPhysicalId(physicalId);
+        entity.getAttributes().putAll(attributes);
+        return entity;
     }
 
     /** Why the stack operation being run may not delete an entity, whose attributes are given as far as known. */
@@ -171,7 +200,8 @@ public final class ReplacementCleanup {
             create.accept(replacement);
         } catch (RuntimeException e) {
             if ("true".equals(replacement.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
-                recordOrphan(r, replacement.getPhysicalId(), r.getResourceType(), ctx.region());
+                recordOrphan(r, replacement.getPhysicalId(), r.getResourceType(), ctx.region(),
+                        replacement.getAttributes());
             }
             throw e;
         }
@@ -296,7 +326,7 @@ public final class ReplacementCleanup {
                                              String resourceType, String replacement,
                                              Map<String, String> attributes) {
         try {
-            deleter.delete(resourceType, replacement, region(cleanup));
+            deleter.delete(entity(resourceType, replacement, attributes), region(cleanup));
         } catch (RuntimeException deleteFailure) {
             addDisplaced(cleanup, replacement, resourceType, region(cleanup), false, attributes);
             cleanup.put("undeletedReplacement", replacement);
@@ -537,8 +567,8 @@ public final class ReplacementCleanup {
             int entryAttempts = JsonNodes.asInt(entry.path("cleanupAttempts"), 0);
             if (entryAttempts < MAX_ATTEMPTS) {
                 try {
-                    deleter.delete(JsonNodes.asText(entry.path("resourceType"), r.getResourceType()), physicalId,
-                            JsonNodes.asText(entry.path("region"), null));
+                    deleter.delete(entity(JsonNodes.asText(entry.path("resourceType"), r.getResourceType()), physicalId,
+                            attributes(entry.path("attributes"))), JsonNodes.asText(entry.path("region"), null));
                     continue;
                 } catch (RuntimeException deleteFailure) {
                     adoptNotesMadeDuringDelete(r, entry);

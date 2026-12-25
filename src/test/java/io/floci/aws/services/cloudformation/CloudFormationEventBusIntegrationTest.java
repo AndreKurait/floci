@@ -484,7 +484,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
-    void explicitBusNameChangeFailsWithoutReplacingOwnedBus() {
+    void anotherBusNameReplacesTheBusAndAMissingOneIsRefused() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String originalName = "original-bus-" + suffix;
         String replacementName = "replacement-bus-" + suffix;
@@ -493,23 +493,22 @@ class CloudFormationEventBusIntegrationTest {
         createStack(stackName, eventBusOnlyTemplate(originalName, "original"));
         assertStackStatus(stackName, "CREATE_COMPLETE");
 
-        updateStack(stackName, eventBusOnlyTemplate(replacementName, "replacement"));
-        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 200);
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + replacementName + "\"}", 400);
-        String activeTemplate = getTemplate(stackName);
-        if (!activeTemplate.contains(originalName) || activeTemplate.contains(replacementName)) {
-            throw new AssertionError("failed update replaced the active template: " + activeTemplate);
-        }
-
         updateStack(stackName, eventBusOnlyTemplate(null, "missing"));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
         callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 200);
+        String activeTemplate = getTemplate(stackName);
+        if (!activeTemplate.contains(originalName) || activeTemplate.contains("missing")) {
+            throw new AssertionError("failed update replaced the active template: " + activeTemplate);
+        }
+
+        updateStack(stackName, eventBusOnlyTemplate(replacementName, "replacement"));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 400);
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + replacementName + "\"}", 200);
 
         deleteStack(stackName);
         CfnStackWaits.awaitStackDeleted(stackName);
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 400);
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + replacementName + "\"}", 400);
     }
 
     @Test
