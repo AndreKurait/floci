@@ -2336,15 +2336,17 @@ public class IamPolicyEvaluator {
     }
 
     /**
-     * The values {@code key} may be read as holding: each spelling's ({@link Spellings}), or each value alone where the
-     * request gives several of a key AWS types as holding one ({@link IamConditionContextResolver#holdsOneValue}), as a
-     * StartTask naming two container instances does {@code ecs:container-instances}. The IAM User Guide: "Single-valued
+     * The values {@code key} may be read as holding: each spelling's ({@link Spellings}), or each value of every spelling
+     * alone where AWS types the key as holding one ({@link IamConditionContextResolver#holdsOneValue}), as a StartTask
+     * naming two container instances gives {@code ecs:container-instances} two. The IAM User Guide: "Single-valued
      * condition context keys have at most one value in the request context". Read by its first value alone, such a key
      * would let the others through whatever a policy says of them.
      */
     private static List<List<String>> readings(String key, List<String> values) {
-        return values != null && values.size() > 1 && IamConditionContextResolver.holdsOneValue(key)
-                ? values.stream().map(List::of).toList() : Spellings.of(values);
+        List<List<String>> spellings = Spellings.of(values);
+        return values == null || !IamConditionContextResolver.holdsOneValue(key) ? spellings
+                : spellings.stream().flatMap(spelling -> spelling.isEmpty()
+                        ? Stream.of(spelling) : spelling.stream().map(List::of)).toList();
     }
 
     /**

@@ -15,6 +15,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -2010,6 +2012,26 @@ class IamPolicyEvaluatorTest {
                 startTask("Deny", "ArnNotEquals", own)));
         assertEquals(Decision.ALLOW, startTaskOn(List.of(own, own), ALLOW_ALL,
                 startTask("Deny", "ArnNotEquals", own)));
+    }
+
+    /** A simulation can give such a key in two spellings; the values of both are read. */
+    @ParameterizedTest
+    @CsvSource({
+            "ArnEquals, a b, c, DENY",
+            "ArnEquals, a, b c, DENY",
+            "ArnEquals, a b, d, ALLOW",
+            "ForAnyValue:ArnEquals, a b, c, DENY",
+            "ForAnyValue:ArnEquals, a, b c, DENY",
+            "ForAnyValue:ArnEquals, a b, d, ALLOW"})
+    void aKeyOfOneValueGivenInTwoSpellingsIsReadInBoth(String operator, String first, String second,
+                                                       Decision decision) {
+        String prefix = "arn:aws:ecs:us-east-1:000000000000:container-instance/shop/";
+        Map<String, List<String>> context = new LinkedHashMap<>();
+        context.put("ecs:container-instances", Arrays.stream(first.split(" ")).map(prefix::concat).toList());
+        context.put("ecs:Container-Instances", Arrays.stream(second.split(" ")).map(prefix::concat).toList());
+
+        assertEquals(decision, evaluator.simulateCustomPolicy(
+                List.of(ALLOW_ALL, startTask("Deny", operator, prefix + "c")), "ecs:StartTask", "*", context));
     }
 
     /** A key AWS types as a list of values keeps the set operators' reading of the whole list. */
