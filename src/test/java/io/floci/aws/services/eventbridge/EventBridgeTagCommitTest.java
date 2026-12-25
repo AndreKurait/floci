@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
@@ -55,6 +56,33 @@ class EventBridgeTagCommitTest {
                 super.put(key, value);
             }
         };
+    }
+
+    @Test
+    void aBusAndARuleAreHeldWithTagsAndWithout() {
+        EventBridgeService service = service(new InMemoryStorage<>(), new InMemoryStorage<>());
+        String root = "arn:aws:events:us-east-1:000000000000:";
+        assertEquals(Optional.of(true), service.holds(root + "event-bus/default"));
+        assertEquals(Map.of(), service.storedTags(root + "event-bus/default"));
+
+        service.createEventBus("orders", null, null, tags(), REGION);
+        service.createEventBus("plain", null, null, null, REGION);
+        for (String bus : List.of("default", "orders")) {
+            service.putRule("tagged", bus, "{\"source\":[\"x\"]}", null, RuleState.ENABLED, null, null, tags(), REGION);
+            service.putRule("plain", bus, "{\"source\":[\"x\"]}", null, RuleState.ENABLED, null, null, null, REGION);
+        }
+        for (String held : List.of("event-bus/orders", "event-bus/plain", "rule/tagged", "rule/plain",
+                "rule/orders/tagged", "rule/orders/plain")) {
+            assertEquals(Optional.of(true), service.holds(root + held), held);
+            assertEquals(Optional.of(false), service.holds((root + held).replace(REGION, "eu-central-1")), held);
+        }
+        for (String absent : List.of("event-bus/absent", "rule/absent", "rule/orders/absent", "rule/plain/tagged")) {
+            assertEquals(Optional.of(false), service.holds(root + absent), absent);
+        }
+        for (String unknown : List.of(root + "rule/default/plain", root + "archive/plain", root + "connection/plain/1",
+                root.replace("arn:aws:", "arn:aws-cn:") + "rule/plain", "arn:aws:sqs:us-east-1:000000000000:plain")) {
+            assertEquals(Optional.empty(), service.holds(unknown), unknown);
+        }
     }
 
     @Test

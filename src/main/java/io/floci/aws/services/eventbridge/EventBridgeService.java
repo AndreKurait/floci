@@ -2821,6 +2821,38 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /**
+     * {@inheritDoc}
+     *
+     * <p>Of a bus or a rule, read in place in the account and Region the ARN names. The default bus is there in every
+     * account and Region, whether or not a request has made Floci store it. Of any other resource it can't tell.
+     */
+    @Override
+    public Optional<Boolean> holds(String resourceArn) {
+        if (!AwsArnUtils.isArnFor(resourceArn, "events")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        String resource = arn.resource();
+        if (arn.accountId().isBlank() || arn.region().isBlank() || !regionResolver.inRegionPartition(arn)) {
+            return Optional.empty();
+        }
+        if (EventBridgeResourceType.EVENT_BUS.resource("default").equals(resource)) {
+            return Optional.of(true);
+        }
+        if (resource.startsWith(EventBridgeResourceType.EVENT_BUS.prefix())) {
+            String name = resource.substring(EventBridgeResourceType.EVENT_BUS.prefix().length());
+            return StoredResourceArns.held(readInAccount(busStore, arn.accountId(), busKey(arn.region(), name)),
+                    bus -> resourceArn.equals(bus.getArn()));
+        }
+        if (resource.startsWith(EventBridgeResourceType.RULE.prefix())) {
+            RuleRef ref = parseRuleResource(resource);
+            return StoredResourceArns.held(readInAccount(ruleStore, arn.accountId(),
+                    ruleKey(arn.region(), ref.busName(), ref.ruleName())), rule -> resourceArn.equals(rule.getArn()));
+        }
+        return StoredResourceArns.super.holds(resourceArn);
+    }
+
+    /**
      * What a resource stored in the account and Region {@code arn} names records in {@code member}, as botocore names
      * it: the account that created a rule, for {@code CreatedBy} of {@code DescribeRule}'s output, and the secret a
      * connection held under that whole ARN keeps its credentials in, for {@code SecretArn} of

@@ -991,6 +991,40 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * "If you are updating an existing rule, any tags you specify in the PutRule operation are ignored": they are a
+     * new rule's own alone, as they are a new bus's.
+     */
+    @ParameterizedTest
+    @CsvSource({"CreateEventBus, DeleteEventBus, Description", "PutRule, DeleteRule, ScheduleExpression"})
+    void aBusOrARuleIsCheckedWithTheTagsOfItsRequestAsItsOwnOnlyWhereItIsMade(String create, String delete,
+                                                                              String member) {
+        User user = user("tag-" + create);
+        String action = "events:" + create;
+        String made = "tag-event-" + suffix();
+        String untagged = "tag-event-" + suffix();
+        for (String name : List.of(made, untagged)) {
+            cleanup.register(() -> admin("events").header("X-Amz-Target", "AWSEvents." + delete)
+                    .contentType("application/x-amz-json-1.1").body("{\"Name\":\"" + name + "\"}").post("/"));
+        }
+        String untaggedBody = "{\"Name\":\"%s\",\"" + member + "\":\"rate(1 day)\"}";
+        String body = untaggedBody.replace("}", ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"%s\"}]}");
+        admin("events").header("X-Amz-Target", "AWSEvents." + create).contentType("application/x-amz-json-1.1")
+                .body(untaggedBody.formatted(untagged)).post("/").then().statusCode(200);
+
+        user.policy(onTeam("Allow", action, "blue") + "," + onTeam("Allow", "events:TagResource", "blue"));
+        refusedJson(user.json("events", "AWSEvents." + create, "1.1").body(body.formatted(made, "red")).post("/")
+                .then(), action);
+        user.json("events", "AWSEvents." + create, "1.1").body(body.formatted(made, "blue")).post("/").then()
+                .statusCode(200);
+        refusedJson(user.json("events", "AWSEvents." + create, "1.1").body(body.formatted(untagged, "blue")).post("/")
+                .then(), action);
+
+        user.policy(allow(action) + "," + allow("events:TagResource") + "," + onTeam("Deny", action, "red"));
+        refusedJson(user.json("events", "AWSEvents." + create, "1.1").body(body.formatted("tag-event-" + suffix(),
+                "red")).post("/").then(), action);
+    }
+
+    /**
      * PutMetricAlarm "creates or updates an alarm": the tags it carries are not those of an alarm that is there
      * already, so they don't meet a policy requiring one of it. A new alarm is made with them, so they meet it, and a
      * Deny on one refuses it.

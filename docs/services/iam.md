@@ -5523,8 +5523,8 @@ floci populates:
   `cloudwatch:PutMetricAlarm` updates (`mayExist`). Where Floci's service can't tell whether it holds the resource, the
   request is checked with its tags as the resource's and without them, and both must be allowed. SQS, SNS, Step
   Functions, ECS, Transfer Family and Service Catalog can tell, as can CloudWatch of an alarm, a dashboard or a metric
-  stream; elsewhere a create that names what it makes isn't allowed
-  by an `Allow` that requires the tag, while a `Deny` on it holds. A request that names another resource of the type and
+  stream and EventBridge of an event bus or a rule; elsewhere a create that names what it makes isn't allowed by an
+  `Allow` that requires the tag, while a `Deny` on it holds. A request that names another resource of the type and
   doesn't say which it makes, such as a copy, is checked both ways too (`namesExisting`). None of this holds for EC2's
   creates that the reference lists with the type they make and without the key, nor for an S3 bucket, whose tags count
   "only after you enable ABAC on your bucket".
