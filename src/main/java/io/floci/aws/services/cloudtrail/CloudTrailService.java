@@ -54,6 +54,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
@@ -238,15 +239,42 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                 withSettings(existing, true, s3KeyPrefix, null, null, null, null, null, null, null, null, null)));
     }
 
+    /** The trail as it is stored, which {@link #restoreTrail} puts back. */
+    public CloudTrailEntry storedTrail(String region, String trailNameOrArn) {
+        Trail trail = findTrailOrThrow(region, trailNameOrArn);
+        return store.get(regionKey(trail.homeRegion(), trail.name())).orElseThrow(() -> new AwsException(
+                "TrailNotFoundException", "Unknown trail: " + trailNameOrArn, 400));
+    }
+
+    /**
+     * Undoes what changed on a trail since it was {@code before}, and with {@code logging} also whether it logs. It
+     * keeps when it last delivered.
+     */
+    public void restoreTrail(String region, String trailNameOrArn, CloudTrailEntry before, boolean logging) {
+        rewriteEntry(region, trailNameOrArn, entry -> {
+            CloudTrailEntry restored = entry.withSettingsOf(before);
+            if (!logging || before.logging() == entry.logging()) {
+                return restored;
+            }
+            long now = System.currentTimeMillis();
+            return before.logging() ? restored.startLogging(now) : restored.stopLogging(now);
+        });
+    }
+
     /** Reads the stored trail under its lock, stores what {@code change} returns for it, and returns that. */
     private Trail rewriteTrail(String region, String trailNameOrArn, Function<Trail, Trail> change) {
+        return rewriteEntry(region, trailNameOrArn, entry -> entry.withTrail(change.apply(entry.trail()))).trail();
+    }
+
+    private CloudTrailEntry rewriteEntry(String region, String trailNameOrArn,
+                                         UnaryOperator<CloudTrailEntry> change) {
         Trail resolved = findTrailOrThrow(region, trailNameOrArn);
         String key = regionKey(resolved.homeRegion(), resolved.name());
         return withTrailLock(key, () -> {
             CloudTrailEntry entry = store.get(key).orElseThrow(() -> new AwsException(
                     "TrailNotFoundException", "Unknown trail: " + trailNameOrArn, 400));
-            Trail updated = change.apply(entry.trail());
-            store.put(key, entry.withTrail(updated));
+            CloudTrailEntry updated = change.apply(entry);
+            store.put(key, updated);
             return updated;
         });
     }

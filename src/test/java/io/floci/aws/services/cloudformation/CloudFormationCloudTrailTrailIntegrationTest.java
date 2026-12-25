@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.cloudtrail.CloudTrailEntry;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.testing.CfnRequests;
@@ -8,16 +9,18 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a stack does with the {@code S3KeyPrefix}, the tags, the key and the log delivery of an
- * {@code AWS::CloudTrail::Trail}.
+ * {@code AWS::CloudTrail::Trail}, and what it leaves of a trail when its update fails.
  */
 @QuarkusTest
 class CloudFormationCloudTrailTrailIntegrationTest {
@@ -135,6 +138,48 @@ class CloudFormationCloudTrailTrailIntegrationTest {
         assertNull(cleared.cloudWatchLogsRoleArn());
         assertTrue(trails.listTags(cleared.trailArn()).isEmpty());
         CfnStackWaits.deleteStack(name, CFN_AUTH);
+    }
+
+    @Test
+    void anUpdateThatFailsPutsTheTrailBackAsItWas() {
+        String name = "cfn-trail-undo-" + Long.toString(System.nanoTime(), 36);
+        String settings = """
+                , "S3KeyPrefix": "first/", "IncludeGlobalServiceEvents": true, "IsMultiRegionTrail": true,
+                "EnableLogFileValidation": true, "IsLogging": true, "KMSKeyId": "alias/trail-key",
+                "EventSelectors": [{"ReadWriteType": "WriteOnly"}], "Tags": [{"Key": "team", "Value": "a"}]""";
+        String others = """
+                , "S3KeyPrefix": "second/", "IncludeGlobalServiceEvents": false, "IsMultiRegionTrail": false,
+                "EnableLogFileValidation": false, "IsLogging": false, "KMSKeyId": "alias/other-key",
+                "AdvancedEventSelectors": [{"FieldSelectors": [{"Field": "eventCategory", "Equals": ["Management"]}]}],
+                "Tags": [{"Key": "team", "Value": "b"}, {"Key": "env", "Value": "dev"}]""";
+        deploy("CreateStack", name, trailTemplate(name, "bucket-a", settings), "CREATE_COMPLETE");
+        CloudTrailEntry before = trails.storedTrail(REGION, name);
+        assertTrue(before.logging());
+        for (String update : List.of(others, "")) {
+            deploy("UpdateStack", name, failing(trailTemplate(name, "bucket-b", update)), "UPDATE_ROLLBACK_COMPLETE");
+            CloudTrailEntry after = trails.storedTrail(REGION, name);
+            assertEquals(before.trail(), after.trail());
+            assertEquals(before.selectors(), after.selectors());
+            assertEquals(before.advancedSelectors(), after.advancedSelectors());
+            assertEquals(before.tags(), after.tags());
+            assertTrue(after.logging());
+        }
+
+        // A stopped trail is put back stopped, and one whose own update fails is put back too.
+        deploy("UpdateStack", name, trailTemplate(name, "bucket-b", others), "UPDATE_COMPLETE");
+        Trail changed = trails.getTrail(REGION, name);
+        deploy("UpdateStack", name, failing(trailTemplate(name, "bucket-a", settings)), "UPDATE_ROLLBACK_COMPLETE");
+        assertFalse(trails.storedTrail(REGION, name).logging());
+        deploy("UpdateStack", name, trailTemplate(name, "bucket-a", settings
+                + ", \"AdvancedEventSelectors\": [{\"FieldSelectors\": []}]"), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(changed, trails.getTrail(REGION, name));
+        CfnStackWaits.deleteStack(name, CFN_AUTH);
+    }
+
+    /** {@code template} with an instance made after its trail, which fails the stack. */
+    private static String failing(String template) {
+        return template.replace("\"Resources\": {", "\"Resources\": {"
+                + CfnStackWaits.failingResourceAfter("Trail").stripLeading().substring(1) + ",");
     }
 
     private static void deploy(String action, String stackName, String template, String expectedStatus) {

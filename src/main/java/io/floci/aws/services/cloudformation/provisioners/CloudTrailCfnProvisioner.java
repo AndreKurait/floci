@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudtrail.CloudTrailEntry;
 import io.floci.aws.services.cloudtrail.CloudTrailSelectorJson;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.model.AdvancedEventSelector;
@@ -11,7 +13,9 @@ import io.floci.aws.services.cloudtrail.model.Trail;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -22,6 +26,9 @@ import java.util.function.Predicate;
 public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String CLOUDTRAIL_TRAIL = "AWS::CloudTrail::Trail";
+    /** The region of a trail and the trail as an update found it, a {@link CloudTrailEntry}. */
+    private static final String SNAPSHOT = "__FlociTrailUpdateSnapshot";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudTrailService trailService;
 
@@ -60,7 +67,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             boolean isOrganizationTrail = JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false);
             boolean startsLogging = JsonNodes.asBoolean(resolved.path("IsLogging"), false);
             if (startsLogging) {
-                requireLogging(resource, name, true, ctx);
+                ctx.requireCall(resource, loggingAction(true), loggingRequest(name));
             }
             trail = trailService.createTrail(ctx.region(), name, s3BucketName, s3KeyPrefix, snsTopicName,
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
@@ -89,8 +96,13 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
                     && logs != trailService.getTrailStatus(ctx.region(), previousPhysicalId).logging();
             if (switchesLogging) {
                 String trailName = previousPhysicalId.substring(previousPhysicalId.lastIndexOf('/') + 1);
-                requireLogging(resource, trailName, logs, ctx);
+                ctx.requireUpdateCall(resource, loggingAction(logs), loggingRequest(trailName));
+                ctx.undoneBy(resource, loggingAction(!logs), loggingRequest(trailName));
             }
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region())
+                    .put("switchesLogging", switchesLogging);
+            snapshot.set("trail", MAPPER.valueToTree(trailService.storedTrail(ctx.region(), previousPhysicalId)));
+            resource.getAttributes().put(SNAPSHOT, snapshot.toString());
             Set<String> dropped = ctx.changes(CLOUDTRAIL_TRAIL, props).dropped();
             // UpdateTrail keeps a setting given as null and removes one given as an empty string, so a key or a
             // log group the template drops is cleared, and one nobody declared or changed stays.
@@ -144,10 +156,53 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * An update makes several requests, so one that failed may have changed the trail already: the engine keeps that
+     * attempt for {@link #rollbackUpdate}.
+     */
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT);
+    }
+
+    /**
+     * Puts the trail back as the update found it. One that recorded nothing changed nothing. Whether the trail logs is
+     * put back only where the update changed it: no right to start or stop the trail was asked for otherwise.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        if (snapshot != null) {
+            trailService.restoreTrail(CfnRollback.snapshotText(snapshot, "region"), resource.getPhysicalId(),
+                    MAPPER.treeToValue(snapshot.path("trail"), CloudTrailEntry.class),
+                    JsonNodes.asBoolean(snapshot.path("switchesLogging"), false));
+            resource.getAttributes().remove(SNAPSHOT);
+        }
+        return true;
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        ReplacementCleanup.clear(resource);
+    }
+
     /** Starting and stopping a trail are requests with an action each, which no other change of the trail covers. */
-    private static void requireLogging(StackResource resource, String trailName, boolean logs, ProvisionContext ctx) {
-        ctx.requireCall(resource, logs ? "cloudtrail:StartLogging" : "cloudtrail:StopLogging",
-                JsonNodeFactory.instance.objectNode().put("Name", trailName));
+    private static String loggingAction(boolean logs) {
+        return logs ? "cloudtrail:StartLogging" : "cloudtrail:StopLogging";
+    }
+
+    private static ObjectNode loggingRequest(String trailName) {
+        return JsonNodeFactory.instance.objectNode().put("Name", trailName);
     }
 
     private static String clearedWhenDropped(String declared, boolean dropped) {

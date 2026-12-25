@@ -61,6 +61,10 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
             deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudtrail:UpdateTrail"), statement("Allow", stop, arn)),
                     trail(name, "two", false), "UPDATE_COMPLETE");
             assertEquals(false, trails.getTrailStatus(request -> request.name(name)).isLogging());
+
+            assertUndoRefused(caller(STACKS_ONLY, statement("Allow", start, arn)), trail(name, "two", true), stop);
+            continueRollback(caller(STACKS_ONLY, statement("Allow", stop, arn)), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(false, trails.getTrailStatus(request -> request.name(name)).isLogging());
         }
         deleteStack(root);
     }

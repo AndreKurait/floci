@@ -90,6 +90,12 @@ public record CloudTrailEntry(
                 startLoggingTime, stopLoggingTime, tags, time, null);
     }
 
+    /** This trail with the settings, the selectors and the tags of {@code other}, which logs and delivers as it does. */
+    CloudTrailEntry withSettingsOf(CloudTrailEntry other) {
+        return new CloudTrailEntry(other.trail, other.selectors, other.advancedSelectors, logging,
+                startLoggingTime, stopLoggingTime, other.tags, latestDeliveryTime, latestDeliveryError);
+    }
+
     private Trail withHasCustomSelectors(boolean hasCustomSelectors) {
         return new Trail(
                 trail.name(), trail.trailArn(), trail.s3BucketName(), trail.s3KeyPrefix(),

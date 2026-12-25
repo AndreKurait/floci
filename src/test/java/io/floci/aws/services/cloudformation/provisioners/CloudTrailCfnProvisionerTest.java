@@ -12,6 +12,8 @@ import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -274,6 +276,25 @@ class CloudTrailCfnProvisionerTest {
         Trail stored = real.getTrail("us-east-1", "audit");
         assertEquals("dest-bucket", stored.s3BucketName());
         assertEquals(topicBefore, stored.snsTopicArn());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRollbackLeavesATrailThatWasStartedOrStoppedSinceTheUpdate(boolean started) throws Exception {
+        CloudTrailService real = realTrails();
+        String template = WITH_PREFIX.replace("{", "{\"IsLogging\":" + !started + ",");
+        StackResource r = deployTrail(real, template);
+        updateTrail(real, r, template, template.replace("orig/", "changed/"));
+        if (started) {
+            real.startLogging("us-east-1", "audit");
+        } else {
+            real.stopLogging("us-east-1", "audit");
+        }
+
+        assertTrue(new CloudTrailCfnProvisioner(real).rollbackUpdate(r));
+
+        assertEquals("orig/", real.getTrail("us-east-1", "audit").s3KeyPrefix());
+        assertEquals(started, real.getTrailStatus("us-east-1", "audit").logging());
     }
 
     // --- dropped EnableLogFileValidation and EventSelectors ---

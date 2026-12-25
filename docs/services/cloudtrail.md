@@ -47,6 +47,11 @@ and `AWS::S3::Object` data resource ARNs in any of these forms:
 - `arn:aws:s3:::bucket/prefix` — keys with the given prefix
 - `arn:aws:s3:::bucket/prefix/key` — exact key match
 
+## Stacks
+
+A stack update that fails puts its `AWS::CloudTrail::Trail` back as it was: the settings, the event selectors, the tags
+and, where the update started or stopped the trail, whether it logs.
+
 ## Caller identity
 
 A request signed with an STS role session is recorded with `userIdentity.type: "AssumedRole"`, the session ARN,
