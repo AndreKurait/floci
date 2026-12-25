@@ -1,0 +1,103 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.testing.AwsTestClients;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+
+import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * An EC2 request a service sends for a role or a stack is checked on what the same request made directly is: what its
+ * launch template gives it too, each resource it makes with the keys that resource will hold.
+ */
+@QuarkusTest
+class SentEc2RequestChecksTest {
+
+    private static final String ACCOUNT = "555566668138";
+    private static final String ARNS = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
+
+    @Inject
+    RoleResourceAccessAuthorizer authorizer;
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    private Ec2Client ec2;
+    private String group;
+    private String template;
+
+    @BeforeEach
+    void makeTemplate() {
+        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+        String name = "sent-" + UUID.randomUUID();
+        group = ec2.createSecurityGroup(r -> r.groupName(name).description("sent")).groupId();
+        template = ec2.createLaunchTemplate(r -> r.launchTemplateName(name).launchTemplateData(data -> data
+                .imageId("ami-12345678").instanceType("t3.small").securityGroupIds(group))).launchTemplate()
+                .launchTemplateId();
+    }
+
+    @AfterEach
+    void close() {
+        ec2.close();
+    }
+
+    @Test
+    void aLaunchIsCheckedOnWhatItsTemplateGivesIt() {
+        Map<String, Map<String, List<String>>> checks = checks("ec2:RunInstances", Map.of("MinCount", "1",
+                "MaxCount", "1", "InstanceType", "t3.large", "LaunchTemplate.LaunchTemplateId", template));
+
+        Map<String, List<String>> instance = checks.get("ec2:RunInstances " + ARNS + "instance/*");
+        assertEquals(List.of("t3.large"), instance.get("ec2:InstanceType"));
+        assertEquals(List.of(ARNS + "launch-template/" + template), instance.get("ec2:LaunchTemplate"));
+        assertEquals(List.of("true"), checks.get("ec2:RunInstances " + ARNS + "security-group/" + group)
+                .get("ec2:IsLaunchTemplateResource"));
+        assertTrue(checks.containsKey("ec2:RunInstances " + ARNS + "network-interface/*"), checks.toString());
+    }
+
+    @Test
+    void aFleetsLaunchIsCheckedAsALaunchToo() {
+        String config = "LaunchTemplateConfigs.1.";
+        Map<String, String> fleet = Map.of("Type", "instant", "TargetCapacitySpecification.TotalTargetCapacity", "1",
+                config + "LaunchTemplateSpecification.LaunchTemplateId", template,
+                config + "LaunchTemplateSpecification.Version", "1", config + "Overrides.1.InstanceType", "t3.large");
+        Map<String, Map<String, List<String>>> checks = checks("ec2:CreateFleet", fleet);
+
+        assertEquals(List.of("t3.large"), checks.get("ec2:CreateFleet " + ARNS + "instance/*")
+                .get("ec2:InstanceType"));
+        String taken = "ec2:RunInstances " + ARNS + "security-group/" + group;
+        assertEquals(List.of(ARNS + "launch-template/" + template), checks.get(taken).get("ec2:LaunchTemplate"));
+        assertEquals(Optional.of(taken), refusal("ec2:CreateFleet", fleet, (check, context) ->
+                Optional.of(check.action() + " " + check.resource()).filter(taken::equals)));
+    }
+
+    /** The condition keys of each check, by its action and resource. */
+    private Map<String, Map<String, List<String>>> checks(String operation, Map<String, String> form) {
+        Map<String, Map<String, List<String>>> checks = new LinkedHashMap<>();
+        assertEquals(Optional.empty(), refusal(operation, form, (check, context) -> {
+            checks.put(check.action() + " " + check.resource(), context);
+            return Optional.empty();
+        }));
+        return checks;
+    }
+
+    private Optional<String> refusal(String operation, Map<String, String> form,
+                                     RoleResourceAccessAuthorizer.CheckDecision decision) {
+        return authorizer.requestRefusalAs(operation, new SentRequest(null, form), "aws", "us-east-1", ACCOUNT,
+                decision);
+    }
+}

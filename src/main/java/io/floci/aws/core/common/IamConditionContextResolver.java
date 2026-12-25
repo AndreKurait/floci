@@ -4404,6 +4404,24 @@ public class IamConditionContextResolver {
         return result;
     }
 
+    /**
+     * As {@link #withInheritedKeys(String, String, ContainerRequestContext, String, String, Map)}, for the Query
+     * {@code form} of a request a service sends another.
+     */
+    public Map<String, List<String>> withInheritedKeys(String operation, String resource, Map<String, String> form,
+                                                       String region, String accountId,
+                                                       Map<String, List<String>> context) {
+        if (!RequestResources.takesParameters(operation) || !AwsArnUtils.isArn(resource)) {
+            return context;
+        }
+        Map<String, List<String>> result = new LinkedHashMap<>(context);
+        RequestResources.inheritance(operation, form, regionResolver.partitionForRegion(region), region, accountId,
+                        storedResourceFinder(operation.substring(0, operation.indexOf(':'))))
+                .ifPresent(inheritance ->
+                        result.putAll(RequestResources.inheritedKeys(operation, resource, inheritance)));
+        return result;
+    }
+
     /** What a request takes from the thing whose parameters it takes, null for none, kept on it once read. */
     private record Inherited(RequestResources.Inheritance inheritance) {
     }
@@ -4512,8 +4530,18 @@ public class IamConditionContextResolver {
      */
     public Map<String, List<String>> withEc2EntryContext(String action, String resource, String region,
                                                         String accountId, Map<String, List<String>> context) {
+        return withEc2EntryContext(action, resource, region, accountId, Map.of(), context);
+    }
+
+    /**
+     * As {@link #withEc2EntryContext(String, String, String, String, Map)}, for a check of a request whose Query
+     * {@code form} gives a resource it makes its keys ({@link #withMadeResourceKeys}).
+     */
+    public Map<String, List<String>> withEc2EntryContext(String action, String resource, String region,
+                                                        String accountId, Map<String, String> form,
+                                                        Map<String, List<String>> context) {
         return region == null || accountId == null ? context
-                : withEc2ArnContext(action, resource, region, accountId, Map.of(), context);
+                : withEc2ArnContext(action, resource, region, accountId, form, context);
     }
 
     private Map<String, List<String>> withEc2ArnContext(String action, String resource, String region,

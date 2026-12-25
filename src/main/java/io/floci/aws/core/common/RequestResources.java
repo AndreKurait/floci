@@ -25,6 +25,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -604,6 +605,20 @@ public final class RequestResources {
                 partition, region, accountId, stored);
     }
 
+    /**
+     * As {@link #inheritance(String, ContainerRequestContext, String, String, String, StoredResourceArns)}, for a
+     * Query request's form that is no HTTP request of its own ({@link SentRequest}).
+     */
+    static Optional<Inheritance> inheritance(String operation, Map<String, String> sent, String partition,
+                                             String region, String accountId, StoredResourceArns stored) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        if (!takesParameters(operation) || !readable(table, operation)) {
+            return Optional.empty();
+        }
+        return inheritance(table, operation, routedAt(table.operations().get(operation), null), sent,
+                readForm(table, operation, sent), null, partition, region, accountId, stored);
+    }
+
     private static Optional<Inheritance> inheritance(RequestResourceMembers.Table table, String operation,
                                                      List<RequestResourceMembers.Resource> resources,
                                                      Map<String, String> sent, Map<String, String> form,
@@ -683,14 +698,33 @@ public final class RequestResources {
      */
     public static List<Launch> launches(String operation, ContainerRequestContext ctx, String partition, String region,
                                         String accountId, StoredResourceArns stored) {
+        return launches(operation, (action, resources) -> served(action, resources, ctx),
+                () -> IamConditionContextResolver.formParameters(ctx), partition, region, accountId, stored);
+    }
+
+    /**
+     * As {@link #launches(String, ContainerRequestContext, String, String, String, StoredResourceArns)}, for a Query
+     * request's form that is no HTTP request of its own ({@link SentRequest}).
+     */
+    public static List<Launch> launches(String operation, Map<String, String> sent, String partition, String region,
+                                        String accountId, StoredResourceArns stored) {
+        return launches(operation, (action, resources) -> routedAt(resources, null), () -> sent, partition, region,
+                accountId, stored);
+    }
+
+    private static List<Launch> launches(
+            String operation,
+            BiFunction<String, List<RequestResourceMembers.Resource>, List<RequestResourceMembers.Resource>> served,
+            Supplier<Map<String, String>> sent, String partition, String region, String accountId,
+            StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.InheritedAs as = operation == null ? null : table.inheritedAs().get(operation);
         if (as == null || stored == null || !readable(table, operation)) {
             return List.of();
         }
         RequestResourceMembers.Inherits inherits = table.inherits().get(as.action());
-        List<RequestResourceMembers.Resource> resources = served(as.action(), table.operations().get(as.action()),
-                ctx);
+        List<RequestResourceMembers.Resource> resources = served.apply(as.action(),
+                table.operations().get(as.action()));
         if (resources == null) {
             return List.of();
         }
@@ -702,8 +736,7 @@ public final class RequestResources {
         List<RequestResourceMembers.Resource> uses = resources.stream()
                 .filter(resource -> resource.used() && as.uses().contains(resource.types().getFirst())).toList();
         List<Launch> launches = new ArrayList<>();
-        for (StoredResourceArns.Launch launch : stored.launches(operation, as.type(),
-                IamConditionContextResolver.formParameters(ctx), region)) {
+        for (StoredResourceArns.Launch launch : stored.launches(operation, as.type(), sent.get(), region)) {
             String thing = named(as.action(), things, formats, Map.of(), naming(inherits, launch.names()), partition,
                     region, accountId, stored).stream().findFirst().orElse(null);
             Set<String> taken = new LinkedHashSet<>(taken(as.action(), inheritable, formats, launch.parameters(),
@@ -1167,6 +1200,15 @@ public final class RequestResources {
                 : withKeyed(named(operation, resources, formats(table, operation), form, body, partition, region,
                         accountId, stored), keyed(table, operation, api -> Api.sends(api, !sent.isEmpty()), form,
                         body, new SentRequest(body, sent), partition, region, accountId, stored));
+        if (resources != null && !sent.isEmpty()) {
+            // What a launch takes from its template and uses beside what it names, as {@link #rows} reads them.
+            Set<String> all = new LinkedHashSet<>(rows);
+            inheritance(table, operation, resources, sent, form, body, partition, region, accountId, stored)
+                    .ifPresent(inheritance -> all.addAll(inheritance.taken()));
+            all.addAll(used(operation, resources, formats(table, operation), sent, form, body, partition, region,
+                    accountId, stored));
+            rows = List.copyOf(all);
+        }
         if (targets == null) {
             return rows;
         }

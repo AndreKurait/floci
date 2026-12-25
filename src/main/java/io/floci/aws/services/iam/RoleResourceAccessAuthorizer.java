@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StsResourceType;
@@ -113,7 +114,8 @@ public class RoleResourceAccessAuthorizer {
                 (action, part) -> conditionContext.jsonPartConditions(action, operation, part, region, accountId);
         return checksRefusal(operation, request, region, accountId,
                 resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling,
-                        passedRoles), decision);
+                        passedRoles), decision)
+                .or(() -> launchRefusal(operation, request, partition, region, accountId, decision));
     }
 
     /**
@@ -313,8 +315,9 @@ public class RoleResourceAccessAuthorizer {
         RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
         List<RequestChecks.Check> checks = resourceArns.requestChecksOfForm(operation, request, partition, region,
                 accountId, spelling, passedRoles);
-        return checksRefusal(operation, request == null ? SentRequest.json(null) : SentRequest.form(request),
-                region, accountId, checks, decision);
+        SentRequest sent = request == null ? SentRequest.json(null) : SentRequest.form(request);
+        return checksRefusal(operation, sent, region, accountId, checks, decision)
+                .or(() -> launchRefusal(operation, sent, partition, region, accountId, decision));
     }
 
     /** The registered namespace spelling used by other internal callers of the same generated request checks. */
@@ -382,16 +385,29 @@ public class RoleResourceAccessAuthorizer {
      * network interface's {@code ec2:Vpc} or a VPC peering connection's {@code ec2:AccepterVpc}. A Resource Groups
      * Tagging API write's check has the keys the direct request's has
      * ({@link io.floci.aws.core.common.IamEnforcementFilter#taggingEntryRefusal}), each set of tags the resource may
-     * have among them, every one of which {@code decision} must pass.
+     * have among them, every one of which {@code decision} must pass. What a Query request to EC2 makes is checked on
+     * the keys it will hold, an instance's {@code ec2:InstanceType}, once for each such resource, and what a launch
+     * reads from a template on the template's keys.
      */
     private Optional<String> checkRefusal(String operation, SentRequest request, String region, String accountId,
                                           RequestChecks.Check check, CheckDecision decision) {
         boolean taggingApiWrite = RequestChecks.isTaggingApiWrite(operation);
-        for (Map<String, List<String>> requestKeys : checkContexts(operation, request, region, accountId, check)) {
-            Map<String, List<String>> keys = taggingApiWrite || check.action().startsWith("ec2:")
-                    ? conditionContext.withEc2EntryContext(check.action(), check.resource(), region, accountId,
-                            requestKeys)
-                    : requestKeys;
+        boolean ec2Query = operation.startsWith("ec2:") && !request.form().isEmpty();
+        List<Map<String, List<String>>> carried = checkContexts(operation, request, region, accountId, check);
+        List<Map<String, List<String>>> made = !ec2Query ? carried
+                : RequestScopes.callInAccount(accountId, region, () -> conditionContext.withMadeResources("ec2",
+                        operation, check.resource(), region, accountId, request.form(), carried));
+        for (Map<String, List<String>> requestKeys : made) {
+            Map<String, List<String>> keys = requestKeys;
+            if (ec2Query) {
+                keys = RequestScopes.callInAccount(accountId, region, () -> conditionContext.withInheritedKeys(
+                        operation, check.resource(), request.form(), region, accountId,
+                        conditionContext.withEc2EntryContext(operation, check.resource(), region, accountId,
+                                request.form(), requestKeys)));
+            } else if (taggingApiWrite || check.action().startsWith("ec2:")) {
+                keys = conditionContext.withEc2EntryContext(check.action(), check.resource(), region, accountId,
+                        requestKeys);
+            }
             List<Map<String, List<String>>> contexts = taggingApiWrite
                     ? conditionContext.withTaggingApiResourceContext(keys, check.action(), check.resource(), region,
                             accountId)
@@ -404,6 +420,37 @@ public class RoleResourceAccessAuthorizer {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Why {@code decision} refuses a launch the request makes from a thing it names, as the filter decides the same
+     * request made directly: a fleet's launches, each as {@code ec2:RunInstances} on what its launch template gives it
+     * and on what it uses beside that ({@link ResourceArnBuilder#launches}).
+     */
+    private Optional<String> launchRefusal(String operation, SentRequest request, String partition, String region,
+                                           String accountId, CheckDecision decision) {
+        return RequestScopes.callInAccount(accountId, region, () -> {
+            for (RequestResources.Launch launch : resourceArns.launches(operation, request, partition, region,
+                    accountId)) {
+                List<String> resources = new ArrayList<>(launch.inheritance().taken());
+                resources.addAll(launch.used());
+                for (String resource : resources) {
+                    RequestChecks.Check check = new RequestChecks.Check(launch.action(), resource,
+                            RequestResources.inheritedKeys(launch.action(), resource, launch.inheritance()));
+                    for (Map<String, List<String>> keys : conditionContext.withMade("ec2", launch.action(), resource,
+                            region, accountId, type -> launch.made().getOrDefault(type, List.of()),
+                            List.of(check.context()))) {
+                        Optional<String> refused = decision.refusal(check, conditionContext.withResourceContext(
+                                conditionContext.withEc2EntryContext(launch.action(), resource, region, accountId,
+                                        keys), launch.action(), resource));
+                        if (refused.isPresent()) {
+                            return refused;
+                        }
+                    }
+                }
+            }
+            return Optional.empty();
+        });
     }
 
     /**

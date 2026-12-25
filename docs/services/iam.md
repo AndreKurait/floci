@@ -5566,6 +5566,8 @@ floci populates:
   `tools/aws/regen_iam_request_resources.py` from botocore, the Service Reference and the reference's rows, which
   `tools/aws/fetch_ec2_conditions.py` copies. `ec2:LaunchTemplate` is given where the table reads the template's ARN:
   from its `LaunchTemplateId`, or the template EC2 finds by its `LaunchTemplateName` where the launch gives no id.
+  A launch or fleet requested with an API Gateway integration's role, or a fleet of a stack, is checked on the same
+  resources, launches and keys as the request made directly.
 - A launch template named by its name: botocore documents a `LaunchTemplateId` and a `LaunchTemplateName` beside it in
   one structure as given instead of each other ("You must specify either the launch template ID or the launch template
   name, but not both"), so `RunInstances` naming its template by `LaunchTemplate.LaunchTemplateName` is checked on the

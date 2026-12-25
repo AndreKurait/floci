@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -83,6 +84,12 @@ public final class CfnResourceAccesses {
         when(conditions.withResourceContext(any(), anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
         when(conditions.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(call -> call.getArgument(4));
+        when(conditions.withMadeResources(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap(),
+                any())).thenAnswer(call -> call.getArgument(6));
+        when(conditions.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), anyMap(), any()))
+                .thenAnswer(call -> call.getArgument(5));
+        when(conditions.withInheritedKeys(anyString(), anyString(), anyMap(), anyString(), anyString(), any()))
+                .thenAnswer(call -> call.getArgument(5));
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> Collections.emptyIterator());
         return new CfnResourceAccess(enforcement, callers, new RoleResourceAccessAuthorizer(iam,

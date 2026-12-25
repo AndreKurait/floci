@@ -40,6 +40,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -97,6 +98,12 @@ class RoleResourceAccessAuthorizerTest {
                 .thenAnswer(call -> call.getArgument(0));
         when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(call -> call.getArgument(4));
+        when(conditionContext.withMadeResources(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyMap(), any())).thenAnswer(call -> call.getArgument(6));
+        when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), anyMap(),
+                any())).thenAnswer(call -> call.getArgument(5));
+        when(conditionContext.withInheritedKeys(anyString(), anyString(), anyMap(), anyString(), anyString(), any()))
+                .thenAnswer(call -> call.getArgument(5));
         when(conditionContext.withTaggingApiResourceContext(any(), anyString(), anyString(), anyString(),
                 anyString())).thenAnswer(call -> List.of(call.<Map<String, List<String>>>getArgument(0)));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),

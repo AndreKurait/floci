@@ -641,6 +641,16 @@ public class ResourceArnBuilder {
     }
 
     /**
+     * As {@link #launches(String, String, ContainerRequestContext, String, String, String)}, for a request a service
+     * sends another, which is no HTTP request of its own. Only a Query request makes such launches.
+     */
+    public List<RequestResources.Launch> launches(String operation, SentRequest request, String partition,
+                                                  String region, String accountId) {
+        return request.form().isEmpty() ? List.of() : RequestResources.launches(operation, request.form(), partition,
+                region, accountId, storedResourceArns(operation.substring(0, operation.indexOf(':'))));
+    }
+
+    /**
      * The resources a request reaches through a thing it names that its route checks as an action of its own (see
      * {@link RequestResources#routed}): a Converse naming one of some models' cross-Region inference profiles, the
      * account's default project as {@code bedrock:InvokeModel}. Empty for every other operation.
