@@ -4542,6 +4542,20 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).setHttpEndpoint(any(), any(), anyBoolean());
     }
 
+    /** Groups set outside the stack are neither checked nor changed until the template changes its own. */
+    @Test
+    void anUpdateAndItsRollbackLeaveTheGroupsThatTheTemplateDoesNotChange() {
+        String template = "{\"Engine\":\"postgres\",\"VPCSecurityGroups\":[\"sg-first\"],\"BackupRetentionPeriod\":%d}";
+        StackResource r = updateInstance(createInstance(template.formatted(2), "sg-outside"), template.formatted(3));
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals(1, modifyCalls());
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService, never()).requireVpcSecurityGroupsFit(any(), any(), any(), any());
+        verify(rdsService, never()).setDbInstanceVpcSecurityGroups(any(), any(), any());
+    }
+
     @Test
     void droppedGroupsPutTheInstanceOnItsVpcsDefaultGroupAndARollbackPutsThemBack() {
         vpcDefaultGroups(List.of("sg-default"));
@@ -4765,6 +4779,22 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).modifyDbInstance(eq(created.id()), any(), any(), any(), any(), any(), any(), any(),
                 any(DbInstanceSettings.class), eq(sent), any(), any(), any());
+    }
+
+    /** Dropped or as it was, deletion protection is not sent, and the instance keeps what it has. */
+    @ParameterizedTest
+    @CsvSource({"true, , ", "true, true, ", "false, false, ", ", , ", "true, false, false", "false, true, true",
+            ", true, true"})
+    void anUpdateSendsDeletionProtectionOnlyWhenItsTemplateChangesIt(String before, String after, Boolean sent) {
+        String setting = ",\"DeletionProtection\":";
+        Created created = createInstance("{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":2"
+                + (before == null ? "" : setting + before) + "}");
+
+        updateInstance(created, "{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":3"
+                + (after == null ? "" : setting + after) + "}");
+
+        verify(rdsService).modifyDbInstance(eq(created.id()), any(), any(), any(), any(), any(), any(), any(),
+                any(DbInstanceSettings.class), any(), any(), eq(sent), any());
     }
 
     /** Dropped or as it was, the password is not sent, and the instance keeps what it has. */

@@ -1209,8 +1209,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // which it can.
         // The settings all go to ModifyDBInstance, so an update that changes none of them leaves each as it is.
         boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_INSTANCE_NOT_MODIFIED);
-        // A member Floci made before it applied the groups has none on file, and is given its template's all the same.
-        boolean regroups = modifies || (!created && instance.getVpcSecurityGroupIds().isEmpty());
+        // As AWS's handler, which sends the groups when the template changed them. A subnet group of another VPC takes
+        // them along, and an instance Floci made before it applied the groups has none on file and is given them.
+        boolean regroups = !created && (instance.getVpcSecurityGroupIds().isEmpty()
+                || !ctx.leaves(r.getResourceType(), props, "VPCSecurityGroups", "DBSubnetGroupName"));
         List<String> desiredGroups = !regroups ? null
                 : desiredVpcSecurityGroups(vpcSecurityGroups, clusterMember, id, subnetGroupName, ctx);
         if (desiredGroups != null) {
@@ -1231,7 +1233,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             DbInstanceSettings changes = changedInstanceSettings(props, ctx, instance)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
-            // None of the three is sent when the template leaves it as it was or drops it, as AWS's handler does it.
+            // None of the four is sent when the template leaves it as it was or drops it, as AWS's handler does it.
+            Boolean protection = ctx.leaves(r.getResourceType(), props, "DeletionProtection")
+                    ? null : deletionProtection;
             Boolean publicAccess = ctx.leaves(r.getResourceType(), props, "PubliclyAccessible")
                     ? null : publiclyAccessible;
             Boolean iamAuthentication = ctx.leaves(r.getResourceType(), props, "EnableIAMDatabaseAuthentication")
@@ -1259,9 +1263,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         iamAuthentication,
                         subnetGroupName, null, changedValue(props, "OptionGroupName", ctx), region,
                         changedBoolean(props, "AutoMinorVersionUpgrade", ctx), changes, publicAccess,
-                        changedScaling(props, ctx),
-                        // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
-                        deletionProtection, changedValue(props, "DBParameterGroupName", ctx));
+                        changedScaling(props, ctx), protection, changedValue(props, "DBParameterGroupName", ctx));
             }
         } else if (copies) {
             DbInstanceSettings settings = instanceSettings(props, engine, true)
@@ -1587,8 +1589,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * previous template declared and this one drops puts a standalone instance on the default security
      * group of the VPC {@code subnetGroupName} leaves it in, as AWS's handler does, and leaves them
      * when there is no such group, as there; a
-     * cluster member keeps its groups, as there too. A list the stack never declared leaves groups set
-     * outside it alone.
+     * cluster member keeps its groups, as there too. A list the stack never declared, or that the update
+     * does not change, leaves groups set outside it alone.
      */
     private List<String> desiredVpcSecurityGroups(List<String> declared, String clusterMember, String id,
                                                   String subnetGroupName, ProvisionContext ctx) {

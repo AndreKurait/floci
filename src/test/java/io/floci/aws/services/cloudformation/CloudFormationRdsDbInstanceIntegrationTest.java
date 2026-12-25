@@ -233,6 +233,33 @@ class CloudFormationRdsDbInstanceIntegrationTest {
     }
 
     @Test
+    void anUpdateChangesTheGroupsAndDeletionProtectionOnlyWhenItsTemplateDoes() {
+        String settings = ", \"BackupRetentionPeriod\": %d, \"DeletionProtection\": %s"
+                + ", \"VPCSecurityGroups\": [{\"Fn::GetAtt\": [\"%s\", \"GroupId\"]}]";
+        Stack created = stack.create(withSettings(settings.formatted(2, false, "First"), false));
+        String id = output(created, "DbId");
+        List<String> outside = List.of(output(created, "SecondId"));
+        rds().modifyDBInstance(request -> request.dbInstanceIdentifier(id).deletionProtection(true)
+                .vpcSecurityGroupIds(outside).applyImmediately(true));
+
+        stack.update(withSettings(settings.formatted(3, false, "First"), false), "UPDATE_COMPLETE");
+        assertProtectionAndGroups(id, 3, true, outside);
+        stack.update(withSettings(settings.formatted(4, false, "First"), true), "UPDATE_ROLLBACK_COMPLETE");
+        assertProtectionAndGroups(id, 3, true, outside);
+
+        // Changed to something else and back, both follow the template again.
+        stack.update(withSettings(settings.formatted(3, true, "Second"), false), "UPDATE_COMPLETE");
+        stack.update(withSettings(settings.formatted(3, false, "First"), false), "UPDATE_COMPLETE");
+        assertProtectionAndGroups(id, 3, false, List.of(output(created, "FirstId")));
+    }
+
+    private void assertProtectionAndGroups(String id, int retention, boolean protection, List<String> groups) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of(retention, protection, groups), List.of(instance.backupRetentionPeriod(),
+                instance.deletionProtection(), vpcSecurityGroupIds(rds(), id)));
+    }
+
+    @Test
     void anUpdateChangesIamSignInOnlyWhenItsTemplateDoes() {
         String iam = ", \"EnableIAMDatabaseAuthentication\": ";
         String retention = ", \"BackupRetentionPeriod\": ";

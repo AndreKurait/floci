@@ -2196,9 +2196,10 @@ changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBIn
 or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
 changes. `AWS::RDS::DBCluster` sends `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and update. An
 update that drops `PubliclyAccessible`, `DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the
-stored setting stays, as the cluster's does. An unchanged `PubliclyAccessible`, `EnableIAMDatabaseAuthentication` or
-`MasterUserPassword` of an instance is not sent either, so one changed outside the stack stays until the template
-changes it. The source is AWS's public handler, archived since October 2025, which
+stored setting stays, as the cluster's does. An unchanged `PubliclyAccessible`, `DeletionProtection`,
+`EnableIAMDatabaseAuthentication`, `MasterUserPassword` or `VPCSecurityGroups` of an instance is not sent either, so one
+changed outside the stack stays until the template changes it. The source is AWS's public handler, archived since
+October 2025, which
 [sends only what the template changes](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L452-L590).
 A changed `DBInstanceClass`, `AllocatedStorage` or `EngineVersion` is applied at once. A smaller storage fails the
 update. A rollback keeps the larger storage and the newer engine version, as AWS's handler sends neither, and is
@@ -2358,8 +2359,8 @@ create-only.
   update replaces. A replaced security group is not rolled back yet, so that last update ends in
   `UPDATE_ROLLBACK_FAILED`. When the previous template declared groups and the new one does not, a
   standalone instance is put on its VPC's default security group, as AWS's handler does; a cluster
-  member, or an instance whose VPC has no default group, keeps its groups. While the template never
-  declares groups, groups set outside the stack are kept.
+  member, or an instance whose VPC has no default group, keeps its groups. Groups set outside the
+  stack are kept until the template changes its own.
 - A rollback puts back what the failed update changed and the previous template declares: the groups, instance class,
   settings, master password and IAM authentication. What only the failed template declared stays on the instance, IAM
   authentication and a password included, as AWS's handler
