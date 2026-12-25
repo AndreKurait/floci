@@ -76,6 +76,28 @@ class ServiceRoleRequestKeysTest {
         assertTrue(refusal(PODS, Map.of(NAMESPACE_KEY, List.of("blocked"))).isPresent());
     }
 
+    // Catches: session tags sent to a role whose trust policy does not let the service pass any.
+    @Test
+    void sessionTagsNeedTagSessionInTheTrustPolicy() {
+        Map<String, List<String>> tags = Map.of(NAMESPACE_KEY, List.of("workloads"));
+        role("""
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"pods.eks.amazonaws.com"},
+                "Action":"sts:AssumeRole"}}
+                """);
+        assertTrue(refusal(PODS, tags).isPresent());
+        assertTrue(refusal(PODS, Map.of()).isEmpty(), "without session tags");
+        assertTrue(refusal(PODS, Map.of("sts:ExternalId", List.of("id"))).isEmpty(), "with another key");
+
+        role("""
+                {"Statement":[{"Effect":"Allow","Principal":{"Service":"pods.eks.amazonaws.com"},
+                "Action":["sts:AssumeRole","sts:TagSession"]},
+                {"Effect":"Deny","Principal":{"Service":"pods.eks.amazonaws.com"},"Action":"sts:TagSession",
+                "Condition":{"StringEquals":{"aws:RequestTag/kubernetes-namespace":"blocked"}}}]}
+                """);
+        assertTrue(refusal(PODS, tags).isEmpty());
+        assertTrue(refusal(PODS, Map.of(NAMESPACE_KEY, List.of("blocked"))).isPresent());
+    }
+
     @Test
     void theRolesOwnTagsStillApplyBesideTheRequestKeys() {
         IamRole role = role("""

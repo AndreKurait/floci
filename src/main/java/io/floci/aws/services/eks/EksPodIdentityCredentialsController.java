@@ -3,6 +3,8 @@ package io.floci.aws.services.eks;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -25,6 +27,8 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
@@ -170,7 +174,8 @@ public class EksPodIdentityCredentialsController {
         }
 
         PodIdentityAssociation association = maybeAssociation.get();
-        Optional<String> refusal = podIdentityRefusal(serviceRoleAuthorizer, cluster, callerAccountId, association);
+        Optional<String> refusal = podIdentityRefusal(serviceRoleAuthorizer, cluster, callerAccountId, association,
+                verified.claims().path("kubernetes.io").path("pod"));
         if (refusal.isPresent()) {
             return error(400, "AccessDeniedException: The role of the association cannot be assumed: "
                     + refusal.get() + "\n");
@@ -183,34 +188,39 @@ public class EksPodIdentityCredentialsController {
     /**
      * Why Pod Identity may not assume the role of {@code association} on {@code cluster}, or empty when it may: in the
      * cluster's own account, trusting {@code pods.eks.amazonaws.com}, with the session tags it sends (which a trust
-     * condition may name) unless the association turns them off.
+     * condition may name) unless the association turns them off. For no pod in particular, so without a pod's tags.
      */
     static Optional<String> podIdentityRefusal(ServiceRoleAuthorizer serviceRoles, Cluster cluster, String accountId,
                                                PodIdentityAssociation association) {
+        return podIdentityRefusal(serviceRoles, cluster, accountId, association, MissingNode.getInstance());
+    }
+
+    private static Optional<String> podIdentityRefusal(ServiceRoleAuthorizer serviceRoles, Cluster cluster,
+                                                       String accountId, PodIdentityAssociation association,
+                                                       JsonNode pod) {
         return serviceRoles.refusalWithRequestKeys(association.roleArn(), accountId, POD_IDENTITY_PRINCIPAL, null, null,
-                sessionTagKeys(cluster, association), List.of());
+                IamConditionContextResolver.requestTagKeys(sessionTags(cluster, association, pod)), List.of());
     }
 
     /**
-     * The {@code aws:RequestTag} keys of the session tags Pod Identity sends with the assume: the cluster's ARN and
-     * name, and the namespace and service account of the association. None when the association disables session tags.
+     * The session tags Pod Identity sends with the assume
+     * (https://docs.aws.amazon.com/eks/latest/userguide/pod-id-abac.html): the cluster's ARN and name, the namespace
+     * and service account of the association, and the name and UID of {@code pod}, the token's claim. None when the
+     * association disables session tags.
      */
-    private static Map<String, List<String>> sessionTagKeys(Cluster cluster, PodIdentityAssociation association) {
-        Map<String, List<String>> keys = new LinkedHashMap<>();
+    private static Map<String, String> sessionTags(Cluster cluster, PodIdentityAssociation association, JsonNode pod) {
         if (Boolean.TRUE.equals(association.disableSessionTags())) {
-            return keys;
+            return Map.of();
         }
-        putSessionTag(keys, "eks-cluster-arn", cluster.getArn());
-        putSessionTag(keys, "eks-cluster-name", cluster.getName());
-        putSessionTag(keys, "kubernetes-namespace", association.namespace());
-        putSessionTag(keys, "kubernetes-service-account", association.serviceAccount());
-        return keys;
-    }
-
-    private static void putSessionTag(Map<String, List<String>> keys, String tag, String value) {
-        if (value != null && !value.isBlank()) {
-            keys.put("aws:RequestTag/" + tag, List.of(value));
-        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        tags.put("eks-cluster-arn", cluster.getArn());
+        tags.put("eks-cluster-name", cluster.getName());
+        tags.put("kubernetes-namespace", association.namespace());
+        tags.put("kubernetes-service-account", association.serviceAccount());
+        tags.put("kubernetes-pod-name", JsonNodes.asText(pod.path("name"), null));
+        tags.put("kubernetes-pod-uid", JsonNodes.asText(pod.path("uid"), null));
+        tags.values().removeIf(value -> value == null || value.isBlank());
+        return tags;
     }
 
     /**

@@ -54,7 +54,7 @@ public class RoleResourceAccessAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(RoleResourceAccessAuthorizer.class);
     private static final String ANY_RESOURCE = "*";
-    private static final String REQUEST_TAG = "aws:RequestTag/";
+    static final String REQUEST_TAG = "aws:RequestTag/";
     private static final String RESOURCE_TAG = "aws:ResourceTag/";
 
     private final IamService iamService;

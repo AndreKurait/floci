@@ -129,7 +129,11 @@ public class ServiceRoleAuthorizer {
         return Optional.empty();
     }
 
-    /** Whether the trust policy of {@code role} lets the service assume it, given the role tags and request keys. */
+    /**
+     * Whether the trust policy of {@code role} lets the service assume it, given the role tags and request keys. An
+     * assume that passes session tags needs {@code sts:TagSession} too: "For roles without this permission in the trust
+     * policy, the AssumeRole operation fails" (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html).
+     */
     private boolean trusts(IamRole role, String servicePrincipal, String sourceArn, String sourceAccountId,
                            Map<String, List<String>> requestKeys) {
         if (requestKeys == null || requestKeys.isEmpty()) {
@@ -141,7 +145,14 @@ public class ServiceRoleAuthorizer {
             keys.putAll(tags);
         }
         keys.putAll(requestKeys);
-        return trustEvaluator.allowsService(role.getAssumeRolePolicyDocument(), servicePrincipal, sourceArn,
-                sourceAccountId, keys, null);
+        String trust = role.getAssumeRolePolicyDocument();
+        if (!trustEvaluator.allowsService(trust, servicePrincipal, sourceArn, sourceAccountId, keys, null)) {
+            return false;
+        }
+        boolean passesTags = requestKeys.keySet().stream()
+                .anyMatch(key -> key.startsWith(RoleResourceAccessAuthorizer.REQUEST_TAG));
+        return !passesTags || IamConditionContextResolver.taggingActions("sts:AssumeRole").stream()
+                .allMatch(action -> trustEvaluator.allowsServiceCompanion(action, trust, servicePrincipal, sourceArn,
+                        sourceAccountId, keys));
     }
 }

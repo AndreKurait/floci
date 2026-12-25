@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -329,13 +330,23 @@ class EksPodIdentityCredentialsControllerTest {
     void asksTheRolesTrustWithTheSessionTagsPodIdentitySends() throws Exception {
         cluster.setArn("arn:aws:eks:us-east-1:" + ACCOUNT_ID + ":cluster/" + CLUSTER_NAME);
 
-        assertEquals(200, controller.getCredentials("Bearer " + validToken()).getStatus());
+        assertEquals(200, controller.getCredentials(signRs256(keyPair.getPrivate(), """
+                {"iss":"%s","aud":["pods.eks.amazonaws.com"],"sub":"system:serviceaccount:%s:%s","exp":%d,
+                 "kubernetes.io":{"namespace":"%s","pod":{"name":"app-0","uid":"uid-0"}}}
+                """.formatted(ISSUER, NAMESPACE, SERVICE_ACCOUNT, Instant.now().getEpochSecond() + 3600, NAMESPACE)))
+                .getStatus());
 
-        assertEquals(Map.of(
-                "aws:RequestTag/eks-cluster-arn", List.of(cluster.getArn()),
-                "aws:RequestTag/eks-cluster-name", List.of(CLUSTER_NAME),
-                "aws:RequestTag/kubernetes-namespace", List.of(NAMESPACE),
-                "aws:RequestTag/kubernetes-service-account", List.of(SERVICE_ACCOUNT)), requestKeysAsked());
+        Map<String, List<String>> asked = requestKeysAsked();
+        Map<String, String> tags = Map.of(
+                "eks-cluster-arn", cluster.getArn(),
+                "eks-cluster-name", CLUSTER_NAME,
+                "kubernetes-namespace", NAMESPACE,
+                "kubernetes-service-account", SERVICE_ACCOUNT,
+                "kubernetes-pod-name", "app-0",
+                "kubernetes-pod-uid", "uid-0");
+        tags.forEach((key, value) -> assertEquals(List.of(value), asked.get("aws:RequestTag/" + key), key));
+        assertEquals(tags.keySet(), Set.copyOf(asked.get("aws:TagKeys")));
+        assertEquals(tags.size() + 1, asked.size());
     }
 
     @Test
