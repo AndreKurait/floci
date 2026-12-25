@@ -66,6 +66,12 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
                 .filter(Ec2QueryProtocol::isSet);
     }
 
+    /** What {@code template} gives the primary interface of an instance launched from it. */
+    public static LaunchAddresses of(LaunchTemplateData template) {
+        LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
+        return primary == null ? NONE : of(primary);
+    }
+
     /** What a launch template's primary interface gives. */
     public static LaunchAddresses of(LaunchTemplateData.NetworkInterface template) {
         return new LaunchAddresses(listed(template, false).toList(), template.getSecondaryPrivateIpAddressCount(),

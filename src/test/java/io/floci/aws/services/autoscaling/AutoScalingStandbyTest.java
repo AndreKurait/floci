@@ -133,7 +133,7 @@ class AutoScalingStandbyTest {
                 .thenReturn(List.of(template));
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
                 anyList(), any(), any(), any(), isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), isNull(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull()))
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
                 .thenAnswer(invocation -> {
                     String id = "i-replacement-" + launches.incrementAndGet();
                     ec2States.put(id, InstanceState.running());
@@ -996,7 +996,7 @@ class AutoScalingStandbyTest {
     private void assertNoLaunch() {
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
                 any(), anyList(), any(), any(), any(), isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), isNull(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
     }
 
     private static AsgInstance member(String id) {

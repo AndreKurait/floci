@@ -366,6 +366,13 @@ public class LaunchTemplateData {
         return primary == null ? null : primary.getAssociatePublicIpAddress();
     }
 
+    /** Whether the primary interface a launch from this template creates goes with its instance, or null. */
+    @JsonIgnore
+    public Boolean effectiveDeleteInterfaceOnTermination() {
+        NetworkInterface primary = primaryNetworkInterface();
+        return primary == null ? null : primary.getDeleteOnTermination();
+    }
+
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class IamInstanceProfile {

@@ -402,7 +402,7 @@ class AutoScalingReconcilerTest {
         verify(service).completeInstanceRefreshIfSettled("us-east-1", "bad-data");
         verify(ec2, never()).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
     }
 
     static Stream<Arguments> templateUserData() {
@@ -470,7 +470,7 @@ class AutoScalingReconcilerTest {
                 anyList(), eq(expectedText),
                 eq("arn:aws:iam::000000000000:instance-profile/app-profile"), eq(null),
                 isNull(), eq(0), isNull(), eq(metadata), isNull(), eq(expectedEncoding),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -484,7 +484,7 @@ class AutoScalingReconcilerTest {
                 tags.capture(), eq(expectedText),
                 eq("arn:aws:iam::000000000000:instance-profile/app-profile"), eq(null),
                 isNull(), eq(0), isNull(), eq(metadata), isNull(), eq(expectedEncoding),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
         assertEquals(storedText, version.getData().getUserData());
         assertEquals(storedEncoding, version.getData().getEncodedUserData());
         assertEquals(propagatedTags.size(), tags.getValue().size());
@@ -518,7 +518,7 @@ class AutoScalingReconcilerTest {
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
                 .thenReturn(reservation(ec2Instance("i-tagged", InstanceState.pending())));
 
         reconciler.reconcile(asg);
@@ -526,7 +526,7 @@ class AutoScalingReconcilerTest {
         ArgumentCaptor<List<Tag>> tags = ArgumentCaptor.captor();
         verify(ec2Service).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), tags.capture(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(),
-                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any());
         assertEquals(Map.of("aws:autoscaling:groupName", "app-asg", "shared", "group-value", "template-only", "kept"),
                 tags.getValue().stream().collect(Collectors.toMap(Tag::getKey, Tag::getValue)));
         assertEquals("spoofed-group", asg.getTags().get("aws:autoscaling:groupName"));
@@ -545,7 +545,7 @@ class AutoScalingReconcilerTest {
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), any()))
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "no reserved capacity", 400))
                 .thenReturn(reservation(ec2Instance("i-fallback", InstanceState.pending())));
 
@@ -554,7 +554,7 @@ class AutoScalingReconcilerTest {
         ArgumentCaptor<List<Tag>> tags = ArgumentCaptor.captor();
         verify(ec2Service, times(2)).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), tags.capture(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(),
-                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), any());
+                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), any(), any(), any(), any());
         for (List<Tag> launchTags : tags.getAllValues()) {
             assertEquals(Map.of("aws:autoscaling:groupName", "app-asg"),
                     launchTags.stream().collect(Collectors.toMap(Tag::getKey, Tag::getValue)));
@@ -580,7 +580,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null), onlyGroupNameTag("app-asg"),
                 eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -609,14 +609,15 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
         ArgumentCaptor<List<LaunchTemplateData.BlockDeviceMapping>> mappings = ArgumentCaptor.captor();
         verify(ec2Service).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), mappings.capture(), eq(false), isNull(), isNull());
+                anyBoolean(), any(), any(), mappings.capture(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         assertEquals(List.of(root), mappings.getValue());
     }
 
@@ -646,14 +647,15 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), eq(capacity))).thenReturn(reservation);
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), eq(capacity), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
         ArgumentCaptor<LaunchTemplateData.CapacityReservationSpecification> specification = ArgumentCaptor.captor();
         verify(ec2Service).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), specification.capture());
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), specification.capture(),
+                any(), any(), any());
         assertEquals(capacity, specification.getValue());
     }
 
@@ -675,7 +677,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null), onlyGroupNameTag("app-asg"),
                 eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -696,7 +698,7 @@ class AutoScalingReconcilerTest {
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
                 .thenReturn(reservation(ec2Instance("i-new", InstanceState.pending())));
 
         reconciler.reconcile(asg);
@@ -743,14 +745,15 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), anyList(), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(associatePublicIp),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
         verify(ec2Service).runInstances(eq("us-east-1"), eq("ami-lc"), eq("t3.micro"),
                 eq(1), eq(1), eq(null), anyList(), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(associatePublicIp),
-                isNull(), eq(0), isNull(), isNull(), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                isNull(), eq(0), isNull(), isNull(), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
     }
 
     @Test
@@ -785,7 +788,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -854,7 +857,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -869,7 +872,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
     }
 
     static Stream<Arguments> launchTemplateVersionSelections() {
@@ -934,7 +937,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq("#!/bin/bash\necho hi\n"), eq(null), eq(null),
                 isNull(), eq(0), isNull(), eq(metadata), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -946,7 +949,8 @@ class AutoScalingReconcilerTest {
         verify(ec2Service).runInstances(eq("us-east-1"), eq("ami-version-3"), eq("t3.small"),
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq("#!/bin/bash\necho hi\n"), eq(null), eq(null),
-                isNull(), eq(0), isNull(), eq(metadata), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                isNull(), eq(0), isNull(), eq(metadata), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         assertNull(version.getData().getUserData());
     }
 
@@ -1018,7 +1022,7 @@ class AutoScalingReconcilerTest {
                 ArgumentMatchers.anyBoolean(),
                 ArgumentMatchers.isNull(),
                 ArgumentMatchers.isNull(),
-                ArgumentMatchers.any(), eq(false), isNull(), isNull());
+                ArgumentMatchers.any(), eq(false), isNull(), isNull(), any(), any(), any());
     }
 
     @Test

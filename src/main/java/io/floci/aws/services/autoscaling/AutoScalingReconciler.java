@@ -21,6 +21,7 @@ import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
+import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -998,7 +999,8 @@ public class AutoScalingReconciler {
                     launchSource.encodedUserData() != null ? launchSource.encodedUserData()
                             : encodeLegacyUserData(launchSource.userData()),
                     false, null, null, launchSource.blockDeviceMappings(), false, null,
-                    capacitySpecification);
+                    capacitySpecification, launchSource.deleteInterface(), launchSource.shutdownBehavior(),
+                    launchSource.addresses());
         }
         // "Amazon EC2 Auto Scaling tries to launch an instance that has an encrypted EBS volume, but the service-linked
         // role does not have access to the AWS KMS customer managed key used to encrypt it."
@@ -1320,7 +1322,8 @@ public class AutoScalingReconciler {
                     // subnet's MapPublicIpOnLaunch, and only null means
                     // "fall back to the subnet default".
                     lc.getAssociatePublicIpAddress(),
-                    launchConfigurationBlockDevices(lc), lc.getMetadataOptions(), null);
+                    launchConfigurationBlockDevices(lc), lc.getMetadataOptions(), null, null, null,
+                    LaunchAddresses.NONE);
         }
 
         LaunchTemplate launchTemplate = resolveLaunchTemplate(asg);
@@ -1352,7 +1355,9 @@ public class AutoScalingReconciler {
                     resolvedVersion,
                     version.getData().effectiveAssociatePublicIpAddress(),
                     version.getData().getBlockDeviceMappings(), version.getData().getMetadataOptions(),
-                    version.getData().getCapacityReservationSpecification());
+                    version.getData().getCapacityReservationSpecification(),
+                    version.getData().effectiveDeleteInterfaceOnTermination(),
+                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()));
         }
 
         MixedInstancesPolicy.LaunchTemplateSpecification specification =
@@ -1390,7 +1395,9 @@ public class AutoScalingReconciler {
                         resolvedVersion,
                         version.getData().effectiveAssociatePublicIpAddress(),
                         version.getData().getBlockDeviceMappings(), version.getData().getMetadataOptions(),
-                    version.getData().getCapacityReservationSpecification());
+                    version.getData().getCapacityReservationSpecification(),
+                    version.getData().effectiveDeleteInterfaceOnTermination(),
+                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()));
             }
         }
 
@@ -1538,7 +1545,10 @@ public class AutoScalingReconciler {
             Boolean associatePublicIpAddress,
             List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings,
             LaunchTemplateData.MetadataOptions metadataOptions,
-            LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification) {}
+            LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification,
+            Boolean deleteInterface,
+            String shutdownBehavior,
+            LaunchAddresses addresses) {}
 
     // Override for describeAutoScalingGroups with null region (all regions)
     // The service only filters by region when non-null; null means all.

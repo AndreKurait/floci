@@ -69,7 +69,7 @@ class AutoScalingCapacitySuspensionTest {
                 .thenReturn(List.of(template));
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
                 anyList(), any(), any(), any(), isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), isNull(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull()))
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
                 .thenReturn(reservation("i-replacement"));
     }
 
@@ -86,7 +86,7 @@ class AutoScalingCapacitySuspensionTest {
             verify(ec2, never()).terminateInstances(anyString(), anyList());
             verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(),
                     any(), any(), anyList(), any(), any(), any(), isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), isNull(),
-                    anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                    anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
             assertEquals(List.of("i-original"), group.getInstances().stream()
                     .map(AsgInstance::getInstanceId).toList());
             service.resumeProcesses(REGION, "suspended-group", processes);
@@ -98,7 +98,7 @@ class AutoScalingCapacitySuspensionTest {
         } else {
             verify(ec2).runInstances(eq(REGION), any(), any(), eq(1), eq(1), any(), anyList(),
                     any(), any(), anyList(), any(), any(), any(), isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), isNull(),
-                    anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                    anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
         }
     }
 
@@ -168,7 +168,7 @@ class AutoScalingCapacitySuspensionTest {
             reconciler.reconcile(group);
             verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(),
                     any(), any(), anyList(), any(), any(), any(), isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), isNull(),
-                    anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                    anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
             verify(ec2, never()).terminateInstances(anyString(), anyList());
         } finally {
             releaseOperation.countDown();
@@ -191,7 +191,7 @@ class AutoScalingCapacitySuspensionTest {
         reconciler.reconcile(group);
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), isNull(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
         if (recreate) {
             assertTrue(service.describeAutoScalingGroups(REGION, List.of("suspended-group"))
                     .getFirst().getInstances().isEmpty());

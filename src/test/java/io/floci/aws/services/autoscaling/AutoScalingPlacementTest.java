@@ -371,7 +371,7 @@ class AutoScalingPlacementTest {
             });
             when(ec2.runInstances(any(), any(), any(), anyInt(), anyInt(), any(), any(), any(), any(),
                     any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                    anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenAnswer(call -> {
+                    anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenAnswer(call -> {
                         if (allocations >= failAfter) {
                             if (deleteOnFailure) {
                                 groupPresent = false;

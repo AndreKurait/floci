@@ -566,7 +566,8 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 launch.keyName(), launch.securityGroupIds(), from.subnetId(), null, launch.tags().instances(),
                 launch.userData(), launch.iamInstanceProfileArn(), launch.associatePublicIpAddress(), null, 0,
                 from.availabilityZone(), launch.metadataOptions(), null, launch.encodedUserData(), false, null, null,
-                launch.blockDeviceMappings(), spot, null, launch.capacityReservationSpecification());
+                launch.blockDeviceMappings(), spot, null, launch.capacityReservationSpecification(),
+                launch.deleteInterface(), launch.shutdownBehavior(), launch.addresses());
         try {
             // AWS: "For instant fleet types, you can tag volumes that are attached to On-Demand Instances and Spot
             // Instances. You can also tag network interfaces for instant fleet types. For request or maintain fleet
@@ -622,7 +623,8 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 launchTags(taken, given),
                 override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
                         : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
-                taken.getCapacityReservationSpecification());
+                taken.getCapacityReservationSpecification(), template.effectiveDeleteInterfaceOnTermination(),
+                template.getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(template));
     }
 
     private static Ec2FleetTags launchTags(LaunchTemplateData taken, Ec2FleetTags given) {
@@ -656,6 +658,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                                LaunchTemplateData.MetadataOptions metadataOptions,
                                List<String> securityGroupIds, Ec2FleetTags tags,
                                List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings,
-                               LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification) {
+                               LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification,
+                               Boolean deleteInterface, String shutdownBehavior, LaunchAddresses addresses) {
     }
 }

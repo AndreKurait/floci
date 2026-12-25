@@ -8,7 +8,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.DefaultTargetCapacityType;
 import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.FleetType;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceIpv4Prefix;
 import software.amazon.awssdk.services.ec2.model.InstanceIpv6Address;
@@ -206,6 +208,30 @@ class Ec2LaunchAddressesIntegrationTest {
         assertEquals(List.of("10.173.0.20", "10.173.0.21"), ipv4(taken));
         assertEquals(List.of(ipv6 + ":1::/80"), taken.ipv6Prefixes().stream().map(InstanceIpv6Prefix::ipv6Prefix)
                 .toList());
+    }
+
+    @Test
+    void aFleetsInstancesGetTheirTemplatesAddresses() {
+        String template = ec2.createLaunchTemplate(request -> request.launchTemplateName("fleet-addresses")
+                .launchTemplateData(data -> data.imageId("ami-amazonlinux2023").instanceType(InstanceType.T3_SMALL)
+                        .networkInterfaces(specification -> specification.deviceIndex(0).subnetId(subnet)
+                                .secondaryPrivateIpAddressCount(1).ipv6PrefixCount(1)))).launchTemplate()
+                .launchTemplateId();
+        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
+
+        List<String> launched = ec2.createFleet(request -> request.type(FleetType.INSTANT)
+                .targetCapacitySpecification(capacity -> capacity.totalTargetCapacity(2)
+                        .defaultTargetCapacityType(DefaultTargetCapacityType.ON_DEMAND))
+                .launchTemplateConfigs(config -> config.launchTemplateSpecification(specification -> specification
+                        .launchTemplateId(template).version("1")))).instances().stream()
+                .flatMap(each -> each.instanceIds().stream()).toList();
+        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(launched)));
+        List<InstanceNetworkInterface> held = ec2.describeInstances(request -> request.instanceIds(launched))
+                .reservations().stream().flatMap(each -> each.instances().stream())
+                .map(instance -> instance.networkInterfaces().getFirst()).toList();
+        assertEquals(List.of(2, 2), held.stream().map(each -> ipv4(each).size()).toList());
+        assertEquals(2, held.stream().flatMap(each -> each.ipv6Prefixes().stream())
+                .map(InstanceIpv6Prefix::ipv6Prefix).distinct().count());
     }
 
     private void refused(String code, int count, Consumer<InstanceNetworkInterfaceSpecification.Builder> primary) {

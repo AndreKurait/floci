@@ -2632,10 +2632,7 @@ the template's values; devices only one side maps apply as given. A request entr
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same
-way. CloudFormation does not pass them yet: an `AWS::EC2::Instance` launches without the
-`BlockDeviceMappings` it or its launch template declares, and an `AWS::EC2::LaunchTemplate` or
-`AWS::AutoScaling::LaunchConfiguration` stores none, so instances launched from what a stack
-creates get the AMI's devices alone. A mapping naming a `VolumeType` outside the service model's
+way, and so does an instance of a stack. A mapping naming a `VolumeType` outside the service model's
 enum fails with `InvalidParameterValue`, as `ModifyVolume` does; one with `NoDevice` set creates no
 device, so its `VolumeType` is not checked. Template versions are not checked when they are stored,
 so a template naming an unknown `VolumeType` is accepted by `CreateLaunchTemplate` and fails at
@@ -2724,9 +2721,10 @@ Two behaviours worth calling out, because they are what Terraform reads back:
   device index 0; when that interface names no subnet, `CreateFleet` still uses the first
   interface that does. A `RunInstances` launch whose template interface at device index 0 names
   an existing `NetworkInterfaceId` launches on that interface, in its subnet, as a request
-  naming it would. `RunInstances` and an `AWS::EC2::Instance` also give the interface they create the
-  addresses and prefixes the template's interface names or numbers. Auto Scaling launches take only its `AssociatePublicIpAddress`, since the
-  group's `VPCZoneIdentifier` places them. Network interfaces, on the `RunInstances` request or
+  naming it would. A launch also gives the interface it creates the addresses and prefixes the
+  template's interface names or numbers, and its `DeleteOnTermination`; Fleet and Auto Scaling
+  launches leave out its primary private address. A group's `VPCZoneIdentifier`, not the template,
+  places its instances. Network interfaces, on the `RunInstances` request or
   in its launch template, cannot be combined with an instance-level `SubnetId`
   (`InvalidParameterCombination`); place the subnet on the primary network interface instead.
 
