@@ -5612,6 +5612,20 @@ floci populates:
   for launches from a template allows it on `instance/*` "only if a tag with owner=dev is used in the request".
   A launch or fleet requested with an API Gateway integration's role, or a fleet of a stack, is checked on the same
   resources, launches and keys as the request made directly.
+- A group that launches from a launch template: the EC2 Auto Scaling User Guide says "When a user calls the
+  CreateAutoScalingGroup, UpdateAutoScalingGroup, or StartInstanceRefresh APIs, Amazon EC2 Auto Scaling checks their
+  permissions against the version of the launch template that is the latest or default version at that time before
+  proceeding with the request", by "an Amazon EC2 RunInstances dry run call". So the caller needs what `RunInstances`
+  from each launch template the request names needs (`ec2:RunInstances` on each resource, `ec2:CreateTags` for the
+  template's tags, `iam:PassRole` for its instance profile), in each subnet of the group, or else each of its
+  Availability Zones, and with the instance type of each override that names one: the guide's example policies limit
+  the subnet, the security group, the image and the instance type of a group's launches, and want a tag on the
+  instance. The instance has the template's tags with the group's `PropagateAtLaunch` tags over them, as the group's
+  value "takes precedence"; only the template's need `ec2:CreateTags`. The call is made for the
+  caller, so `aws:ViaAWSService` is true. An update or a refresh that names no launch template is checked for the
+  group's own where the group is at its latest or default version; the guide says nothing of a group at a numbered
+  one. A launch configuration needs none of this, nor do the launches the group makes later, which use the
+  service-linked role. A stack's `AWS::AutoScaling::AutoScalingGroup` is checked the same way.
 - A launch template named by its name: botocore documents a `LaunchTemplateId` and a `LaunchTemplateName` beside it in
   one structure as given instead of each other ("You must specify either the launch template ID or the launch template
   name, but not both"), so `RunInstances` naming its template by `LaunchTemplate.LaunchTemplateName` is checked on the

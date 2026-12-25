@@ -2,13 +2,13 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.QueryConstraintCheck;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.CloudFormationExecutionScope;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
-import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -186,10 +186,10 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
-     * Requires what the Query request {@code operation} needs that creates the resource, for a provisioner that knows
-     * all of it: right before it is made, on a create as on an update.
+     * Requires what the Query {@code request} for {@code operation} needs that creates the resource, for a provisioner
+     * that knows all of it: right before it is made, on a create as on an update.
      */
-    void requireCreateRequest(String operation, MultivaluedMap<String, String> request) {
+    void requireCreateRequest(String operation, SentRequest request) {
         if (handlerWork != null) {
             handlerWork.requireCreateRequest(operation, request, this);
         }

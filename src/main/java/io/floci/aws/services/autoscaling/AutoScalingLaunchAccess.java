@@ -1,0 +1,111 @@
+package io.floci.aws.services.autoscaling;
+
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.autoscaling.AutoScalingLaunchRequests.Template;
+import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Requires of who makes a group launch from a launch template that they may launch from it themselves, as the Auto
+ * Scaling User Guide says: "When a user calls the {@code CreateAutoScalingGroup}, {@code UpdateAutoScalingGroup}, or
+ * {@code StartInstanceRefresh} APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch
+ * template that is the latest or default version at that time before proceeding with the request." The launches after
+ * it are the service-linked role's. An update or a refresh is checked for the launch template it names, and for the
+ * group's own where that is at its latest or default version. A launch configuration needs no such right. With IAM
+ * enforcement off nothing is checked.
+ *
+ * @see AutoScalingLaunchRequests
+ */
+@ApplicationScoped
+public class AutoScalingLaunchAccess {
+
+    /** What a refresh gives its group, under the names a group's own request gives them. */
+    private static final String DESIRED = "DesiredConfiguration.";
+
+    private final ForwardedRequestAuthorizer requests;
+    private final AutoScalingService autoScaling;
+    private final RegionResolver regionResolver;
+
+    @Inject
+    public AutoScalingLaunchAccess(ForwardedRequestAuthorizer requests, AutoScalingService autoScaling,
+                                   RegionResolver regionResolver) {
+        this.requests = requests;
+        this.autoScaling = autoScaling;
+        this.regionResolver = regionResolver;
+    }
+
+    /**
+     * Refuses {@code caller} the request for {@code action} with the parameters {@code request} in {@code region}
+     * where they may not make a launch it has the group make.
+     */
+    public void require(Caller caller, String action, MultivaluedMap<String, String> request, String region) {
+        for (SentRequest launch : launches(action, request, region)) {
+            requests.madeForRefusal(caller, null, "ec2:RunInstances", launch,
+                    regionResolver.partitionForRegion(region), region, regionResolver.getAccountId())
+                    .ifPresent(refusal -> {
+                        throw AutoScalingLaunchRequests.notAuthorized(launch, refusal);
+                    });
+        }
+    }
+
+    private List<SentRequest> launches(String action, MultivaluedMap<String, String> request, String region) {
+        return switch (action) {
+            case "CreateAutoScalingGroup" -> placed(AutoScalingLaunchRequests.of(request, ""), request, null);
+            case "UpdateAutoScalingGroup" -> {
+                AutoScalingGroup group = group(request, region);
+                List<Template> named = AutoScalingLaunchRequests.of(request, "");
+                yield placed(!named.isEmpty() || request.getFirst("LaunchConfigurationName") != null ? named
+                        : moving(group), request, group);
+            }
+            case "StartInstanceRefresh" -> {
+                AutoScalingGroup group = group(request, region);
+                List<Template> named = refreshed(group, request);
+                yield placed(named.isEmpty() ? moving(group) : named, request, group);
+            }
+            default -> List.of();
+        };
+    }
+
+    /** The launch templates the desired configuration of a refresh has {@code group} launch from, if it has one. */
+    private List<Template> refreshed(AutoScalingGroup group, MultivaluedMap<String, String> request) {
+        Template desired = AutoScalingLaunchRequests.template(request, DESIRED + "LaunchTemplate.", null);
+        return group == null || !desired.isNamed() && desired.version() == null
+                ? AutoScalingLaunchRequests.of(request, DESIRED)
+                : List.of(autoScaling.refreshedFrom(group, desired)).stream().filter(Template::isNamed).toList();
+    }
+
+    /** A group there is none of is the operation's to refuse. */
+    private AutoScalingGroup group(MultivaluedMap<String, String> request, String region) {
+        String name = request.getFirst("AutoScalingGroupName");
+        return name == null || name.isBlank() ? null : autoScaling.findGroup(region, name);
+    }
+
+    private static List<Template> moving(AutoScalingGroup group) {
+        return group == null ? List.of()
+                : AutoScalingLaunchRequests.of(group).stream().filter(Template::isMoving).toList();
+    }
+
+    /**
+     * The launches from {@code templates} where the request places the group's instances, or else the group does, with
+     * the tags a request creating it, or else the group, gives them.
+     */
+    private static List<SentRequest> placed(List<Template> templates, MultivaluedMap<String, String> request,
+                                            AutoScalingGroup group) {
+        Map<String, String> tags = templates.isEmpty() ? Map.of() : group == null
+                ? AutoScalingQueryHandler.propagatedTags(request)
+                : AutoScalingLaunchRequests.propagated(group.getTags(), group.getTagPropagateAtLaunch());
+        List<String> subnets = AutoScalingQueryHandler.commaList(request.getFirst("VPCZoneIdentifier"));
+        List<String> zones = AutoScalingQueryHandler.memberList(request, "AvailabilityZones");
+        return AutoScalingLaunchRequests.launches(templates,
+                subnets.isEmpty() && group != null ? group.getSubnetIds() : subnets,
+                zones.isEmpty() && group != null ? group.getAvailabilityZones() : zones, tags);
+    }
+}

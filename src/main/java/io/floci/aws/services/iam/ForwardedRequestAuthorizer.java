@@ -209,7 +209,9 @@ public class ForwardedRequestAuthorizer {
 
     /**
      * As {@link #requestRefusal}, for a request that {@code service}, a principal, makes for {@code caller} with a
-     * forward access session: it has the keys of such a call ({@link IamEnforcementFilter#withForwardedCall}), and
+     * forward access session: it has the keys of such a call ({@link IamEnforcementFilter#withForwardedCall}; for a
+     * {@code service} of null, one no AWS page says how {@code aws:CalledVia} names, those of
+     * {@link IamEnforcementFilter#withUnnamedForwardedCall}), and
      * {@code aws:RequestedRegion} is {@code region}, whichever Region the caller's own request was sent to. A caller
      * who is nobody known is refused.
      */
@@ -224,7 +226,8 @@ public class ForwardedRequestAuthorizer {
         }
         return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
                 refusal(caller, check.action(), check.resource(), region, IamConditionContextResolver.invokedIn(
-                        IamEnforcementFilter.withForwardedCall(context, service), region), request.body()));
+                        service == null ? IamEnforcementFilter.withUnnamedForwardedCall(context)
+                                : IamEnforcementFilter.withForwardedCall(context, service), region), request.body()));
     }
 
     /** Why the policies refuse {@code caller} the {@code request}'s {@code action} on {@code resource}, or nothing. */

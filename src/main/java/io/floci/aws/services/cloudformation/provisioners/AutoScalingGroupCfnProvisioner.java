@@ -4,6 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.autoscaling.AutoScalingLaunchRequests;
+import io.floci.aws.services.autoscaling.AutoScalingLaunchRequests.Template;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.AutoScalingService.TrafficSourceIdentifier;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
@@ -623,6 +626,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         r.getLogicalId(), e.getMessage());
             }
 
+            if (ctx.writes(GROUP, props)) {
+                requireLaunches(props, ctx, subnetIds, availabilityZones);
+            }
             autoScalingService.updateAutoScalingGroup(region, name,
                     blankToNull(launchConfigName),
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
@@ -647,6 +653,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             asg = requireAutoScalingGroup(region, name);
         } else {
             ctx.requireCreate(r, props);
+            requireLaunches(props, ctx, subnetIds, availabilityZones);
             asg = autoScalingService.createAutoScalingGroup(region, name,
                     blankToNull(launchConfigName), instanceId,
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
@@ -672,6 +679,43 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("AutoScalingGroupARN", asg.getAutoScalingGroupArn());
         r.getAttributes().put("Arn", asg.getAutoScalingGroupArn());
         ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && change.replaces());
+    }
+
+    /**
+     * Requires each launch from the launch templates the group names, as Auto Scaling does of who creates a group or
+     * updates it ({@link AutoScalingLaunchRequests}), before the group is written. A tag of the stack may be on the
+     * instances too, so it is none of the tags that are given here.
+     */
+    private void requireLaunches(JsonNode props, ProvisionContext ctx, List<String> subnetIds,
+                                 List<String> availabilityZones) {
+        if (props == null) {
+            return;
+        }
+        CloudFormationTemplateEngine engine = ctx.engine();
+        JsonNode mixed = props.path("MixedInstancesPolicy").path("LaunchTemplate");
+        List<Template> overrides = new ArrayList<>();
+        for (JsonNode override : mixed.path("Overrides")) {
+            overrides.add(launchTemplate(override.path("LaunchTemplateSpecification"),
+                    engine.resolve(override.path("InstanceType")), engine));
+        }
+        AutoScalingLaunchRequests.launches(AutoScalingLaunchRequests.launched(
+                        launchTemplate(props.path("LaunchTemplate"), null, engine),
+                        launchTemplate(mixed.path("LaunchTemplateSpecification"), null, engine), overrides),
+                subnetIds, availabilityZones, AutoScalingLaunchRequests.propagated(resolveAsgTags(props, engine),
+                        resolveAsgTagPropagation(props, engine))).forEach(launch -> requireLaunch(launch, ctx));
+    }
+
+    private static void requireLaunch(SentRequest launch, ProvisionContext ctx) {
+        try {
+            ctx.requireCreateRequest("ec2:RunInstances", launch);
+        } catch (AwsException refused) {
+            throw AutoScalingLaunchRequests.notAuthorized(launch, refused.getMessage());
+        }
+    }
+
+    private static Template launchTemplate(JsonNode named, String instanceType, CloudFormationTemplateEngine engine) {
+        return new Template(engine.resolve(named.path("LaunchTemplateId")),
+                engine.resolve(named.path("LaunchTemplateName")), engine.resolve(named.path("Version")), instanceType);
     }
 
     private static List<String> priorList(JsonNode priorProps, String name, ProvisionContext ctx) {

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -326,7 +327,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         MultivaluedMap<String, String> request = Ec2CfnLaunchRequest.of(
                 property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
                 launchZone, tags, Boolean.TRUE.equals(propagateTags));
-        ctx.requireCreateRequest("ec2:RunInstances", request);
+        ctx.requireCreateRequest("ec2:RunInstances", SentRequest.form(request));
         String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
         Boolean deleteInterface = null;
         if (ltData != null) {

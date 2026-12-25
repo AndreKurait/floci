@@ -16,13 +16,21 @@ import java.util.Map;
  * value as a Query handler reads it. The tables read it as the enforcement filter reads the same request made
  * directly, from its form where it has one and from its body otherwise.
  *
- * @param body the JSON body, or null for a Query request
- * @param form the Query form, or empty for a JSON request
+ * @param body  the JSON body, or null for a Query request
+ * @param form  the Query form, or empty for a JSON request
+ * @param added parameters of a Query request that give what it makes the tags the service sending it puts there itself,
+ *              or empty: the request's own action is checked with them over those of {@code form}, and no tagging
+ *              action is needed for them, as for the tags an Auto Scaling group gives its instances
  */
-public record SentRequest(JsonNode body, Map<String, String> form) {
+public record SentRequest(JsonNode body, Map<String, String> form, Map<String, String> added) {
 
     public SentRequest {
         form = Map.copyOf(form);
+        added = Map.copyOf(added);
+    }
+
+    public SentRequest(JsonNode body, Map<String, String> form) {
+        this(body, form, Map.of());
     }
 
     /** A JSON request of {@code body}. */
@@ -39,6 +47,11 @@ public record SentRequest(JsonNode body, Map<String, String> form) {
             }
         });
         return new SentRequest(null, form);
+    }
+
+    /** This request with {@code added} too. */
+    public SentRequest adding(Map<String, String> added) {
+        return new SentRequest(body, form, added);
     }
 
     /**
@@ -75,7 +88,7 @@ public record SentRequest(JsonNode body, Map<String, String> form) {
                     kept.put(name, value);
                 }
             });
-            return new SentRequest(null, kept);
+            return new SentRequest(null, kept, added);
         }
         ObjectNode kept = JsonNodeFactory.instance.objectNode();
         for (String member : members) {

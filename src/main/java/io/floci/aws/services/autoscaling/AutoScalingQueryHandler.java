@@ -1923,7 +1923,7 @@ public class AutoScalingQueryHandler {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private List<String> memberList(MultivaluedMap<String, String> p, String prefix) {
+    static List<String> memberList(MultivaluedMap<String, String> p, String prefix) {
         List<String> result = new ArrayList<>();
         for (int i = 1; ; i++) {
             String val = p.getFirst(prefix + ".member." + i);
@@ -1933,7 +1933,7 @@ public class AutoScalingQueryHandler {
         return result;
     }
 
-    private List<String> commaList(String value) {
+    static List<String> commaList(String value) {
         if (value == null || value.isBlank()) {
             return List.of();
         }
@@ -2151,7 +2151,13 @@ public class AutoScalingQueryHandler {
                 .toList();
     }
 
-    private ParsedTags parseTags(MultivaluedMap<String, String> p) {
+    /** Of the tags a request creating a group gives it those the group gives the instances it launches too. */
+    static Map<String, String> propagatedTags(MultivaluedMap<String, String> p) {
+        ParsedTags parsed = parseTags(p);
+        return AutoScalingLaunchRequests.propagated(parsed.tags(), parsed.propagateAtLaunch());
+    }
+
+    private static ParsedTags parseTags(MultivaluedMap<String, String> p) {
         Map<String, String> tags = new LinkedHashMap<>();
         Map<String, Boolean> propagateAtLaunch = new LinkedHashMap<>();
         for (TagRequest tag : parseTagRequests(p)) {
@@ -2179,7 +2185,7 @@ public class AutoScalingQueryHandler {
         return message.toString();
     }
 
-    private List<TagRequest> parseTagRequests(MultivaluedMap<String, String> p) {
+    private static List<TagRequest> parseTagRequests(MultivaluedMap<String, String> p) {
         List<TagRequest> result = new ArrayList<>();
         for (IndexedMember member : AwsQueryLists.members(p, "Tags", null)) {
             String prefix = member.prefix();

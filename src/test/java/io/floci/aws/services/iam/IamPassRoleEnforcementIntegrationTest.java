@@ -72,6 +72,8 @@ class IamPassRoleEnforcementIntegrationTest {
     private static final String DMS = "dms.amazonaws.com";
     private static final String SSM = "ssm.amazonaws.com";
     private static final String SERVICE_CATALOG = "servicecatalog.amazonaws.com";
+    /** What a group's launches from a launch template need beside the role they pass. */
+    private static final String LAUNCHES = allow("ec2:RunInstances", "*");
     private static final String SERVICE_LINKED_ROLES =
             "arn:aws:iam::" + ACCOUNT + ":role/aws-service-role/autoscaling.amazonaws.com/";
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
@@ -1535,7 +1537,7 @@ class IamPassRoleEnforcementIntegrationTest {
         String role = role("asg-default");
         String templateId = launchTemplate(instanceProfile(roleName(role)), null);
         User user = user("passrole-asg-default");
-        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*"));
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*") + "," + LAUNCHES);
         String name = "passrole-default-" + suffix();
         cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
                 .formParam("AutoScalingGroupName", name).formParam("ForceDelete", "true").post("/"));
@@ -1550,7 +1552,8 @@ class IamPassRoleEnforcementIntegrationTest {
                 .body("DescribeAutoScalingGroupsResponse.DescribeAutoScalingGroupsResult.AutoScalingGroups.member.size()",
                         equalTo(0));
 
-        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*") + "," + LAUNCHES + ","
+                + passRole(role, "ec2.amazonaws.com"));
         group(user, "CreateAutoScalingGroup", name).formParam("LaunchTemplate.LaunchTemplateId", templateId)
                 .post("/").then().statusCode(200);
     }
@@ -1560,7 +1563,7 @@ class IamPassRoleEnforcementIntegrationTest {
         String role = role("asg-latest-only");
         String templateId = launchTemplate(null, instanceProfile(roleName(role)));
         User user = user("passrole-asg-plain-default");
-        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*"));
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*") + "," + LAUNCHES);
         String name = "passrole-plain-default-" + suffix();
         cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
                 .formParam("AutoScalingGroupName", name).formParam("ForceDelete", "true").post("/"));
@@ -1579,7 +1582,7 @@ class IamPassRoleEnforcementIntegrationTest {
         String group = "passrole-asg-" + suffix();
         String actions = allow("autoscaling:CreateAutoScalingGroup", "*") + ","
                 + allow("autoscaling:UpdateAutoScalingGroup", "*") + ","
-                + allow("autoscaling:StartInstanceRefresh", "*");
+                + allow("autoscaling:StartInstanceRefresh", "*") + "," + LAUNCHES;
 
         user.policy(actions);
         denied(group(user, "CreateAutoScalingGroup", group).formParam("LaunchTemplate.LaunchTemplateId", templateId)
@@ -1621,7 +1624,7 @@ class IamPassRoleEnforcementIntegrationTest {
         User user = user("passrole-refresh");
 
         // A template named without a version keeps the group's version 2, not the template's latest.
-        user.policy(allow("autoscaling:StartInstanceRefresh", "*"));
+        user.policy(allow("autoscaling:StartInstanceRefresh", "*") + "," + LAUNCHES);
         denied(user.autoscaling("StartInstanceRefresh").formParam("AutoScalingGroupName", group)
                 .formParam("DesiredConfiguration.LaunchTemplate.LaunchTemplateId", privileged).post("/").then());
 
@@ -1632,7 +1635,8 @@ class IamPassRoleEnforcementIntegrationTest {
         denied(user.autoscaling("StartInstanceRefresh").formParam("AutoScalingGroupName", group)
                 .formParam("DesiredConfiguration.LaunchTemplate.Version", "2").post("/").then());
 
-        user.policy(allow("autoscaling:StartInstanceRefresh", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        user.policy(allow("autoscaling:StartInstanceRefresh", "*") + "," + LAUNCHES + ","
+                + passRole(role, "ec2.amazonaws.com"));
         user.autoscaling("StartInstanceRefresh").formParam("AutoScalingGroupName", group)
                 .formParam("DesiredConfiguration.LaunchTemplate.Version", "2").post("/").then().statusCode(200);
     }

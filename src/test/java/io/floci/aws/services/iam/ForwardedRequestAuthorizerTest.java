@@ -26,8 +26,10 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -229,6 +231,23 @@ class ForwardedRequestAuthorizerTest {
         assertEquals(Optional.of("The request names no caller."), madeFor(null, request));
         when(filter.enforces()).thenReturn(false);
         assertEquals(Optional.empty(), madeFor(null, request));
+    }
+
+    /** No AWS page says how {@code aws:CalledVia} names some services: for those, what names one is unknown. */
+    @Test
+    void aRequestOfAServiceNoPageNamesHasAnUnknownCaller() {
+        when(roles.requestRefusalAs(any(), any(), any(), any(), any(), any())).thenAnswer(call -> call
+                .getArgument(5, RoleResourceAccessAuthorizer.CheckDecision.class)
+                .refusal(new RequestChecks.Check(REGISTER, "*", Map.of()), Map.of()));
+        when(roles.refusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.of("refused"));
+
+        assertEquals(Optional.of("refused"), authorizer.madeForRefusal(Caller.role(ROLE), null, REGISTER,
+                SentRequest.json(JsonNodeFactory.instance.objectNode()), "aws", REGION, "111111111111"));
+
+        ArgumentCaptor<Map<String, List<String>>> keys = ArgumentCaptor.captor();
+        verify(roles).refusal(any(), any(), any(), any(), keys.capture(), any());
+        assertTrue(keys.getValue().get(IamPolicyEvaluator.UNKNOWN_KEYS).contains("aws:CalledVia"));
+        assertFalse(keys.getValue().containsKey("aws:CalledVia"));
     }
 
     private Optional<String> madeFor(Caller caller, SentRequest request) {

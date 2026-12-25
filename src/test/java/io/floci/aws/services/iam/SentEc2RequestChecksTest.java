@@ -155,6 +155,28 @@ class SentEc2RequestChecksTest {
                 with(fleet, "TagSpecification.1.ResourceType", "fleet"), "volume/*", "network-interface/*"));
     }
 
+    /** The tags the sender puts on what the launch makes are the launch's, and need no right to tag. */
+    @Test
+    void whatTheSenderTagsItselfNeedsNoRightToTag() {
+        Map<String, String> launch = Map.of("MinCount", "1", "MaxCount", "1", "ImageId", "ami-12345678",
+                "TagSpecification.1.ResourceType", "instance", "TagSpecification.1.Tag.1.Key", "team",
+                "TagSpecification.1.Tag.1.Value", "red", "TagSpecification.1.Tag.2.Key", "cost",
+                "TagSpecification.1.Tag.2.Value", "7");
+        Map<String, Map<String, List<String>>> checks = new LinkedHashMap<>();
+        authorizer.requestRefusalAs("ec2:RunInstances", new SentRequest(null, launch).adding(Map.of(
+                "TagSpecification.1.ResourceType", "instance", "TagSpecification.1.Tag.1.Key", "team",
+                "TagSpecification.1.Tag.1.Value", "blue")), "aws", "us-east-1", ACCOUNT, (check, context) -> {
+                    checks.put(check.action() + " " + check.resource(), context);
+                    return Optional.empty();
+                });
+
+        Map<String, List<String>> instance = checks.get("ec2:RunInstances " + ARNS + "instance/*");
+        assertEquals(List.of("blue"), instance.get("aws:RequestTag/team"));
+        assertEquals(List.of("7"), instance.get("aws:RequestTag/cost"));
+        assertEquals(List.of("red"), checks.get("ec2:CreateTags " + ARNS + "instance/*").get("aws:RequestTag/team"));
+        assertFalse(checks.get("ec2:RunInstances " + ARNS + "volume/*").containsKey("aws:RequestTag/team"));
+    }
+
     @Test
     void theRoleOfALaunchTemplatesInstanceProfileIsPassed() {
         String role = "sent-" + UUID.randomUUID();

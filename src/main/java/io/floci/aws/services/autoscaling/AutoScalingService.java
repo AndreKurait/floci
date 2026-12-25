@@ -1737,11 +1737,7 @@ public class AutoScalingService implements PassedRoleLookup {
     static List<Tag> propagatedInstanceTags(AutoScalingGroup asg, List<Tag> templateTags) {
         Map<String, String> tags = new LinkedHashMap<>();
         templateTags.forEach(tag -> tags.put(tag.getKey(), tag.getValue()));
-        asg.getTags().forEach((key, value) -> {
-            if (asg.getTagPropagateAtLaunch().getOrDefault(key, false)) {
-                tags.put(key, value);
-            }
-        });
+        tags.putAll(AutoScalingLaunchRequests.propagated(asg.getTags(), asg.getTagPropagateAtLaunch()));
         tags.put(GROUP_NAME_TAG, asg.getAutoScalingGroupName());
         return tags.entrySet().stream().map(entry -> new Tag(entry.getKey(), entry.getValue())).toList();
     }
@@ -4014,6 +4010,14 @@ public class AutoScalingService implements PassedRoleLookup {
                 replacesTemplate ? templateName : asg.getLaunchTemplateName(),
                 version != null ? version : asg.getLaunchTemplateVersion(),
                 replacesTemplate);
+    }
+
+    /** The launch template {@code group} launches from once a refresh naming {@code desired} is applied to it. */
+    AutoScalingLaunchRequests.Template refreshedFrom(AutoScalingGroup group,
+                                                     AutoScalingLaunchRequests.Template desired) {
+        DesiredLaunchTemplate launched =
+                desiredLaunchTemplate(group, desired.id(), desired.name(), desired.version());
+        return new AutoScalingLaunchRequests.Template(launched.id(), launched.name(), launched.version(), null);
     }
 
     /**

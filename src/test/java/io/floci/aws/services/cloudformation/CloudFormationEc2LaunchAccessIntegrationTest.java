@@ -25,6 +25,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -256,6 +257,55 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         assertEquals(List.of(groups.get(2)), ec2.describeInstances(request -> request.instanceIds(instances()))
                 .reservations().getFirst().instances().getFirst().securityGroups().stream()
                 .map(held -> held.groupId()).toList());
+    }
+
+    /**
+     * A stack makes a group, or changes it, only where whoever runs it may launch from the templates it names, as Auto
+     * Scaling requires of the same request made directly.
+     */
+    @Test
+    void aGroupIsCheckedForTheLaunchesFromTheTemplatesItNames() {
+        String first = arn("security-group/" + groups.getFirst());
+        String second = arn("security-group/" + groups.get(1));
+        String own = "\"LaunchTemplate\":{\"LaunchTemplateId\":\"" + template + "\",\"Version\":\"%s\"}";
+        String mixed = "\"MixedInstancesPolicy\":{\"LaunchTemplate\":{\"LaunchTemplateSpecification\":{"
+                + "\"LaunchTemplateId\":\"" + template + "\",\"Version\":\"1\"},"
+                + "\"Overrides\":[{\"InstanceType\":\"t3.small\"},{\"InstanceType\":\"m5.large\"}]}}";
+        Map<String, String> notFirst = launcher(allow("autoscaling:*"), statement("Deny", RUN, first));
+        assertCreateRefused(notFirst, scaling(own.formatted("1"), 1), RUN, first);
+        deleteStack(root);
+        assertCreateRefused(notFirst, scaling(mixed, 1), RUN, first);
+        deleteStack(root);
+        assertCreateRefused(launcher(allow("autoscaling:*"), conditional("Deny", "instance/*", "StringEquals",
+                "ec2:InstanceType", "m5.large")), scaling(mixed, 1), RUN, arn("instance/*"));
+        deleteStack(root);
+
+        Map<String, String> notSecond = launcher(allow("autoscaling:*"), statement("Deny", RUN, second));
+        deploy("CreateStack", notSecond, scaling(own.formatted("1"), 1), "CREATE_COMPLETE");
+        deploy("UpdateStack", notSecond, scaling(own.formatted("2"), 1), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), allOf(
+                containsString("You are not authorized to use launch template: " + template),
+                containsString("is not authorized to perform: " + RUN + " on resource: " + second)));
+        deploy("UpdateStack", notSecond, scaling(own.formatted("1"), 2), "UPDATE_COMPLETE");
+    }
+
+    /** The launches of a stack's group have the tags it gives its instances. */
+    @Test
+    void aGroupsLaunchHasTheTagsItsInstancesGet() {
+        String group = "\"LaunchTemplate\":{\"LaunchTemplateId\":\"" + template + "\",\"Version\":\"1\"},"
+                + "\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\",\"PropagateAtLaunch\":%s}]";
+        Map<String, String> caller = caller(STACKS_ONLY, allow("autoscaling:*"), "{\"Effect\":\"Allow\",\"Action\":\""
+                + RUN + "\",\"NotResource\":\"" + arn("instance/*") + "\"}",
+                conditional("Allow", "instance/*", "StringEquals", "aws:RequestTag/team", "red"));
+
+        assertCreateRefused(caller, scaling(group.formatted("false"), 1), RUN, arn("instance/*"));
+        deleteStack(root);
+        deploy("CreateStack", caller, scaling(group.formatted("true"), 1), "CREATE_COMPLETE");
+    }
+
+    private String scaling(String template, int most) {
+        return resource("AWS::AutoScaling::AutoScalingGroup", template + ",\"MinSize\":\"0\",\"MaxSize\":\"" + most
+                + "\",\"DesiredCapacity\":\"0\",\"VPCZoneIdentifier\":[\"" + subnet + "\"]");
     }
 
     /** The instances of the account that were not terminated. */

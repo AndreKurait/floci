@@ -110,8 +110,8 @@ public final class RequestChecks {
     public static List<Check> of(String operation, SentRequest request, String partition, String region,
                                  String accountId, StoredResourceArns stored, PassedRoleLookups roles,
                                  ContextReader conditionKeys, RequestConditionSpelling spelling) {
-        return readChecks(operation, request.body(), request.form().isEmpty() ? null : request.form(), partition,
-                region, accountId, stored, roles, conditionKeys, spelling);
+        return readChecks(operation, request.body(), request.form().isEmpty() ? null : request.form(),
+                request.added(), partition, region, accountId, stored, roles, conditionKeys, spelling);
     }
 
     /** The same checks, with the request condition keys its service can resolve from stored metadata. */
@@ -124,7 +124,8 @@ public final class RequestChecks {
     public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
                                  StoredResourceArns stored, PassedRoleLookups roles, ContextReader conditionKeys,
                                  RequestConditionSpelling spelling) {
-        return readChecks(operation, body, null, partition, region, accountId, stored, roles, conditionKeys, spelling);
+        return readChecks(operation, body, null, Map.of(), partition, region, accountId, stored, roles, conditionKeys,
+                spelling);
     }
 
     /**
@@ -144,7 +145,8 @@ public final class RequestChecks {
                                      RequestConditionSpelling spelling) {
         Map<String, String> form = parameters == null ? Map.of()
                 : IamConditionContextResolver.firstValues(parameters);
-        return readChecks(operation, null, form, partition, region, accountId, stored, roles, conditionKeys, spelling);
+        return readChecks(operation, null, form, Map.of(), partition, region, accountId, stored, roles, conditionKeys,
+                spelling);
     }
 
     /**
@@ -170,12 +172,12 @@ public final class RequestChecks {
      * service acts as a role of this account.
      */
     private static List<Check> readChecks(String operation, JsonNode body, Map<String, String> form,
-                                          String partition, String region, String accountId,
+                                          Map<String, String> added, String partition, String region, String accountId,
                                           StoredResourceArns stored, PassedRoleLookups roles,
                                           ContextReader conditionKeys, RequestConditionSpelling spelling) {
         Objects.requireNonNull(roles);
-        return RequestScopes.callInAccount(accountId, region, () -> checksOf(operation, body, form, partition, region,
-                accountId, stored, roles, conditionKeys, spelling));
+        return RequestScopes.callInAccount(accountId, region, () -> checksOf(operation, body, form, added, partition,
+                region, accountId, stored, roles, conditionKeys, spelling));
     }
 
     /**
@@ -191,7 +193,7 @@ public final class RequestChecks {
      * all of them.
      */
     private static List<Check> checksOf(String operation, JsonNode body, Map<String, String> form,
-                                        String partition, String region, String accountId,
+                                        Map<String, String> added, String partition, String region, String accountId,
                                         StoredResourceArns stored, PassedRoleLookups roles,
                                         ContextReader conditionKeys, RequestConditionSpelling spelling) {
         if (!RequestResources.reads(operation)) {
@@ -211,11 +213,14 @@ public final class RequestChecks {
                 : TagOnCreate.withTaken(operation, TagOnCreate.ofForm(operation, form), RequestResources.inheritance(
                         operation, form, partition, region, accountId, stored)
                         .map(RequestResources.Inheritance::parameters).orElse(null));
+        // Those the sender puts there itself are over them for the operation's own action (SentRequest#added).
+        Optional<TagOnCreate.Tagging> given = added.isEmpty() ? tagging
+                : TagOnCreate.over(TagOnCreate.ofForm(operation, added), tagging);
         // The operation's own action takes the tags where the table says it does, once for each reading of them.
-        List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
+        List<Map<String, List<String>>> contexts = given.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).filter(found -> !found.isEmpty()).orElse(List.of(Map.of()));
         Map<String, List<Map<String, List<String>>>> checkedApart =
-                tagging.map(TagOnCreate::checkedApart).orElse(Map.of());
+                given.map(TagOnCreate::checkedApart).orElse(Map.of());
         List<RequestResources.Target> targets = !checkedApart.isEmpty()
                 ? checkedApart.keySet().stream()
                         .map(each -> new RequestResources.Target(each, resources, null)).toList()
@@ -228,7 +233,7 @@ public final class RequestChecks {
                     .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
         }
         // As the filter, which gives a request checked by its parts the tags of the whole.
-        Map<String, List<Map<String, List<String>>>> ownTags = tagging.filter(TagOnCreate.Tagging::requestTags)
+        Map<String, List<Map<String, List<String>>>> ownTags = given.filter(TagOnCreate.Tagging::requestTags)
                 .filter(tags -> checkedApart.isEmpty() && !RequestResources.checkedByParts(operation))
                 .map(tags -> ownTags(tags, operation, body, form, partition, region, accountId, resources, stored))
                 .orElse(Map.of());

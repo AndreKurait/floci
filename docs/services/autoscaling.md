@@ -585,7 +585,11 @@ execution text retain that text through a UTF-8 fallback.
 
 For direct and mixed launch templates, omitting the version selects `$Default`.
 Explicit `$Default`, `$Latest`, and numeric versions keep their requested selection.
-Image validation and instance-profile authorization use that same version selection.
+Image validation and instance-profile authorization use that same version selection, as does the check
+that the caller may launch from the template: with [IAM enforcement](iam.md) on, who creates, updates or
+refreshes a group with a launch template needs `ec2:RunInstances` on what it launches with, and
+`ec2:CreateTags` for the tags the template gives. A condition on `aws:RequestTag/<key>` of `ec2:RunInstances`
+reads the tags the instances get: the template's, with the group's `PropagateAtLaunch` tags over them.
 
 Auto Scaling groups preserve either a launch configuration, a top-level launch template, or a `MixedInstancesPolicy`. These launch sources are mutually exclusive in create/update requests. A create request may instead name an EC2 `InstanceId`: Floci makes a launch configuration from that instance, as `CreateLaunchConfiguration` does, and names it after the group. The launch configuration copies the instance's image, instance type, key pair, security groups, user data, instance profile, and public IP setting (`AssociatePublicIpAddress`, from whether the instance was launched with one). When the request names neither `VPCZoneIdentifier` nor `AvailabilityZones`, the group takes the subnet and Availability Zone of the instance; naming either one keeps the request's own placement. Floci refuses the instance with `ValidationError`, before storing the group or its launch configuration, when it is not in the `running` state, when it already belongs to another Auto Scaling group, or when the image it was launched from no longer exists. An unknown instance fails with `InvalidInstanceID.NotFound`, and no launch configuration is left behind. When a mixed instances policy is supplied, Floci stores and returns:
 

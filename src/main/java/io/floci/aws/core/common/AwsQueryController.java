@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.autoscaling.AutoScalingLaunchAccess;
 import io.floci.aws.services.autoscaling.AutoScalingQueryHandler;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsQueryHandler;
@@ -11,6 +12,7 @@ import io.floci.aws.services.elasticache.ElastiCacheQueryHandler;
 import io.floci.aws.services.elasticbeanstalk.ElasticBeanstalkQueryHandler;
 import io.floci.aws.services.elb.ElbClassicQueryHandler;
 import io.floci.aws.services.elbv2.ElbV2QueryHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamQueryHandler;
 import io.floci.aws.services.iam.StsCloudTrailEvents;
 import io.floci.aws.services.iam.StsQueryHandler;
@@ -94,6 +96,7 @@ public class AwsQueryController {
     private final ElbV2QueryHandler elbV2QueryHandler;
     private final ElbClassicQueryHandler elbClassicQueryHandler;
     private final AutoScalingQueryHandler autoScalingQueryHandler;
+    private final AutoScalingLaunchAccess autoScalingLaunchAccess;
     private final ElasticBeanstalkQueryHandler elasticBeanstalkQueryHandler;
     private final RedshiftQueryHandler redshiftQueryHandler;
     private final AwsQueryServiceResolver serviceResolver;
@@ -120,6 +123,7 @@ public class AwsQueryController {
                               ElbV2QueryHandler elbV2QueryHandler,
                               ElbClassicQueryHandler elbClassicQueryHandler,
                               AutoScalingQueryHandler autoScalingQueryHandler,
+                              AutoScalingLaunchAccess autoScalingLaunchAccess,
                               ElasticBeanstalkQueryHandler elasticBeanstalkQueryHandler,
                               RedshiftQueryHandler redshiftQueryHandler,
                               AwsQueryServiceResolver serviceResolver,
@@ -146,6 +150,7 @@ public class AwsQueryController {
         this.elbV2QueryHandler = elbV2QueryHandler;
         this.elbClassicQueryHandler = elbClassicQueryHandler;
         this.autoScalingQueryHandler = autoScalingQueryHandler;
+        this.autoScalingLaunchAccess = autoScalingLaunchAccess;
         this.elasticBeanstalkQueryHandler = elasticBeanstalkQueryHandler;
         this.redshiftQueryHandler = redshiftQueryHandler;
         this.serviceResolver = serviceResolver;
@@ -349,7 +354,10 @@ public class AwsQueryController {
             case "elasticloadbalancing" -> isElbClassicRequest(action, formParams)
                     ? elbClassicQueryHandler.handle(action, formParams, region)
                     : elbV2QueryHandler.handle(action, formParams, region);
-            case "autoscaling" -> autoScalingQueryHandler.handle(action, formParams, region);
+            case "autoscaling" -> {
+                autoScalingLaunchAccess.require(Caller.signer(authorization), action, formParams, region);
+                yield autoScalingQueryHandler.handle(action, formParams, region);
+            }
             case "elasticbeanstalk" -> elasticBeanstalkQueryHandler.handle(action, formParams, region);
             case "redshift" -> redshiftQueryHandler.handle(action, formParams, authorization);
             default -> xmlErrorResponse("UnknownService",

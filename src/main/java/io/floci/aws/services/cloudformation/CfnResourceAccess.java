@@ -83,20 +83,19 @@ public class CfnResourceAccess {
      * @throws AwsException {@code AccessDenied} when it may not be made
      */
     public void requireForm(String operation, Map<String, String> form, String region) {
-        requireForm(operation, form, List.of(), region);
+        requireForm(operation, new SentRequest(null, form), List.of(), region);
     }
 
     /**
-     * As {@link #requireForm(String, Map, String)}, for a request that may have more tags than {@code form} gives it:
+     * As {@link #requireForm(String, Map, String)}, for a Query {@code request} that may have more tags than it gives:
      * {@code open} names the condition keys of those as {@link IamPolicyEvaluator#OPEN_KEYS} does, and
-     * {@code aws:TagKeys} among them where the form's tags are not every key it has.
+     * {@code aws:TagKeys} among them where the request's tags are not every key it has.
      */
-    void requireForm(String operation, Map<String, String> form, List<String> open, String region) {
+    void requireForm(String operation, SentRequest request, List<String> open, String region) {
         if (!enforces()) {
             return;
         }
         String partition = AwsRegions.partitionFor(region);
-        SentRequest request = new SentRequest(null, form);
         RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, region, request);
         refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
                 open.isEmpty() ? decision : (check, context) -> {

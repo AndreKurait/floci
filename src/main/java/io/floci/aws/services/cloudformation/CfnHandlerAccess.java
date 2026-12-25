@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
@@ -151,16 +152,16 @@ public final class CfnHandlerAccess {
     }
 
     /**
-     * Requires what the Query request {@code operation} with the parameters {@code form}, which creates a resource of a
-     * stack, needs when it is made directly in {@code region}. The provisioner gives the whole of it but for the tags
-     * of the stack, which may be in it too.
+     * Requires what the Query {@code request} for {@code operation}, which creates a resource of a stack, needs when it
+     * is made directly in {@code region}. The provisioner gives the whole of it but for the tags of the stack, which
+     * may be in it too.
      *
      * @param stackTagKeys the keys of the stack's own tags, or null when they are not known
      * @throws AwsException {@code AccessDenied} when it is not allowed
      */
-    public void requireCreateRequest(String operation, Map<String, String> form, Set<String> stackTagKeys,
+    public void requireCreateRequest(String operation, SentRequest request, Set<String> stackTagKeys,
                                      String region) {
-        access.requireForm(operation, form, openTags(stackTagKeys), region);
+        access.requireForm(operation, request, openTags(stackTagKeys), region);
     }
 
     /** The condition keys of the tags a create may have beside those the template gives the resource. */

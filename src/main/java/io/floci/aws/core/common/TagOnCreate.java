@@ -241,13 +241,20 @@ final class TagOnCreate {
      */
     static Optional<Tagging> withTaken(String operation, Optional<Tagging> sent, JsonNode taken) {
         // A launch applies each set its template holds, however the parameters spell it.
-        Optional<Tagging> given = taken == null ? Optional.empty() : ofBody(operation, taken, header -> null)
-                .map(tagging -> tagging.with(tagging.checked(), List.of()));
-        if (given.isEmpty() || sent.isEmpty()) {
-            return given.isEmpty() ? sent : given;
+        return over(sent, taken == null ? Optional.empty() : ofBody(operation, taken, header -> null)
+                .map(tagging -> tagging.with(tagging.checked(), List.of())));
+    }
+
+    /**
+     * The tags of {@code first} over those of {@code under}, both of one operation: of a resource type both give
+     * tags, key by key, and of one only {@code under} does, those.
+     */
+    static Optional<Tagging> over(Optional<Tagging> first, Optional<Tagging> under) {
+        if (first.isEmpty() || under.isEmpty()) {
+            return under.isEmpty() ? first : under;
         }
-        Tagging own = sent.get();
-        List<TagSet> held = given.get().checked();
+        Tagging own = first.get();
+        List<TagSet> held = under.get().checked();
         List<TagSet> sets = new ArrayList<>(over(held, own.sets()));
         held.stream().filter(set -> own.sets().stream().noneMatch(each -> sameType(each, set))).forEach(sets::add);
         return Optional.of(own.with(List.copyOf(sets), over(held, own.otherSpellings())));
