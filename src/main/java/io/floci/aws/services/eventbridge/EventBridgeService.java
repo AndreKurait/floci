@@ -662,6 +662,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
         String key = ruleKey(region, effectiveBus, name);
         Rule rule;
+        boolean tagged;
         synchronized (ruleLock(region, effectiveBus, name)) {
             Optional<Rule> stored = ruleStore.get(key);
             if (stored.isPresent() && !effectiveBus.equals(stored.get().getEventBusName())) {
@@ -683,7 +684,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             rule.setState(state != null ? state : RuleState.ENABLED);
             rule.setDescription(description);
             rule.setRoleArn(roleArn);
-            if (tags != null) {
+            // Only a new rule takes the request's tags, as in AWS; TagResource changes those of an existing one.
+            tagged = stored.isEmpty() && tags != null && !tags.isEmpty();
+            if (tagged) {
                 rule.setTags(TagCommits.with(rule.getTags(), tags));
             }
             if (rule.getCreatedAt() == null) {
@@ -695,7 +698,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             ruleStore.put(key, rule);
         }
 
-        if (tags != null && !tags.isEmpty()) {
+        if (tagged) {
             resourceGroupsTaggingService.tagResources(List.of(rule.getArn()), tags, region);
         }
 

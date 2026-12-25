@@ -929,6 +929,23 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void putRuleTagsOnlyARuleItCreates() {
+        String pattern = "{\"source\":[\"my.app\"]}";
+        Rule created = service.putRule("tagged", null, pattern, null, RuleState.ENABLED, null, null,
+                Map.of("owner", "first"), REGION);
+        service.putRule("untagged", null, pattern, null, RuleState.ENABLED, null, null, null, REGION);
+
+        Rule updated = service.putRule("tagged", null, pattern, null, RuleState.ENABLED, "changed", null,
+                Map.of("owner", "second", "added", "value"), REGION);
+        Rule other = service.putRule("untagged", null, pattern, null, RuleState.ENABLED, null, null,
+                Map.of("owner", "second"), REGION);
+
+        assertEquals("changed", updated.getDescription());
+        assertEquals(Map.of("owner", "first"), service.listTagsForResource(created.getArn(), REGION));
+        assertEquals(Map.of(), service.listTagsForResource(other.getArn(), REGION));
+    }
+
+    @Test
     void putRuleIsIdempotent() {
         service.putRule("my-rule", null, null, "rate(5 minutes)", RuleState.ENABLED,
                 null, null, null, REGION);

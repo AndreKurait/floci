@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.*;
 
 import static io.restassured.RestAssured.given;
@@ -505,6 +506,34 @@ class EventBridgeTagResourceIntegrationTest {
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", "AWSEvents.DeleteEventBus")
             .body("{\"Name\":\"" + busName + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+    }
+
+    @Test
+    void putRuleOnAnExistingRuleIgnoresTheTags() {
+        String body = """
+                {"Name": "tags-of-an-existing-rule", "EventPattern": "{\\"source\\":[\\"my.app\\"]}",
+                 "Tags": [{"Key": "%s", "Value": "value"}]}
+                """;
+        String ruleArn = events("AWSEvents.PutRule", body.formatted("created-with")).extract().path("RuleArn");
+        events("AWSEvents.PutRule", body.formatted("updated-with"));
+
+        events("AWSEvents.ListTagsForResource", "{\"ResourceARN\":\"" + ruleArn + "\"}")
+            .body("Tags.Key", contains("created-with"));
+        events("ResourceGroupsTaggingAPI_20170126.GetResources", "{\"ResourceARNList\":[\"" + ruleArn + "\"]}")
+            .body("ResourceTagMappingList[0].Tags.Key", contains("created-with"));
+
+        events("AWSEvents.DeleteRule", "{\"Name\":\"tags-of-an-existing-rule\"}");
+    }
+
+    private static ValidatableResponse events(String target, String body) {
+        return given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", target)
+            .body(body)
         .when()
             .post("/")
         .then()
