@@ -422,6 +422,19 @@ class SigV4HeaderSignatureIntegrationTest {
 
     @Test
     @Order(12)
+    void apiGatewaysManagementApiTakesNoSignatureMadeForADeployedApi() {
+        for (String path : List.of("/restapis", "/v2/apis")) {
+            given().filter(AwsRequestSigner.signedAs("test", "test", "apigateway"))
+                    .when().get(path).then().statusCode(200);
+            given().filter(AwsRequestSigner.signedAs("test", "test", "execute-api"))
+                    .when().get(path).then().statusCode(403)
+                    .header("x-amzn-ErrorType", startsWith("InvalidSignatureException"))
+                    .body(containsString("Credential should be scoped to correct service: 'apigateway'"));
+        }
+    }
+
+    @Test
+    @Order(12)
     void aServiceThatSharesItsSigningNameIsServedUnderIt() {
         given().filter(AwsRequestSigner.signedAs("test", "test", "apigateway"))
                 .when().get("/v2/apis").then().statusCode(200);
