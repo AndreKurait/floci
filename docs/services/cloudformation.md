@@ -743,7 +743,13 @@ are all it may need, more than one request takes, so Floci asks for less:
   A create that turns the check off needs the same action.
   `MapPublicIpOnLaunch` of an `AWS::EC2::Subnet` needs
   [`ec2:ModifySubnetAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html),
-  also on a create that turns it on.
+  also on a create that turns it on. So does each of `AssignIpv6AddressOnCreation`, `EnableDns64`,
+  `EnableLniAtDeviceIndex` and the options in `PrivateDnsNameOptionsOnLaunch` that a create sets to another value than
+  a new subnet has, in a request of its own with its `ec2:Attribute/` key. An `AWS::EC2::VPC` made with
+  `EnableDnsSupport` off or `EnableDnsHostnames` on needs
+  [`ec2:ModifyVpcAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcAttribute.html) for
+  it, and an `AWS::EC2::NetworkInterface` made with a `PublicIpDnsHostnameTypeSpecification`
+  [`ec2:ModifyPublicIpDnsNameOptions`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyPublicIpDnsNameOptions.html).
 - [API Gateway's actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html) are
   the methods of its calls, so a REST API needs `apigateway:POST` on `/restapis` to be created and `apigateway:PATCH` or
   `apigateway:PUT` to be changed. An HTTP API with a `Body` or `BodyS3Location` is imported, which is

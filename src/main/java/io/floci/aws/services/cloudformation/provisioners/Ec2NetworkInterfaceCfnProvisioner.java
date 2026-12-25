@@ -95,6 +95,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         List<Tag> interfaceTags = Ec2Tags.validatedTags(tags);
         Ec2Service.validateNewResourceTags(interfaceTags);
+        boolean unchecked = Boolean.FALSE.equals(ctx.resolveOptionalBoolean(props, "SourceDestCheck"));
+        String hostnameType = ctx.resolveOptionalWritten(props, "PublicIpDnsHostnameTypeSpecification");
 
         NetworkInterface made = ec2.createNetworkInterface(region, ctx.resolveOptional(props, "SubnetId"),
                 ctx.resolveOptional(props, "Description"), primary != null ? primary : named.primary(),
@@ -104,15 +106,19 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         r.setPhysicalId(id);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         publish(r, made);
-        if (Boolean.FALSE.equals(ctx.resolveOptionalBoolean(props, "SourceDestCheck"))) {
-            CfnRollback.guarded(r, ctx, true, () -> ec2.deleteNetworkInterface(region, id), () -> { }, () -> {
-                // CreateNetworkInterface has no such member, so it takes a request of its own.
+        // CreateNetworkInterface has a member for neither, so each takes a request of its own.
+        CfnRollback.guarded(r, ctx, true, () -> ec2.deleteNetworkInterface(region, id), () -> { }, () -> {
+            if (hostnameType != null) {
+                ctx.requireCall(r, "ec2:ModifyPublicIpDnsNameOptions", JsonNodeFactory.instance.objectNode()
+                        .put("NetworkInterfaceId", id).put("HostnameType", hostnameType));
+            }
+            if (unchecked) {
                 ctx.requireCall(r, "ec2:ModifyNetworkInterfaceAttribute", JsonNodeFactory.instance.objectNode()
                         .put("NetworkInterfaceId", id)
                         .set("SourceDestCheck", JsonNodeFactory.instance.objectNode().put("Value", false)));
                 modify(region, id, List.of(), null, false);
-            });
-        }
+            }
+        });
     }
 
     private void updateInterface(StackResource r, JsonNode props, ProvisionContext ctx) {

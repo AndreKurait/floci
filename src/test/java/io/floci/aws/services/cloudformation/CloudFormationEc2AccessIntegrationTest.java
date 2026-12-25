@@ -573,6 +573,58 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    /** What makes one has no member for these, so each is given by a request of its own, with the key of its value. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            VPC | ModifyVpcAttribute | EnableDnsHostnames | true | false | "EnableDnsHostnames":%s
+            VPC | ModifyVpcAttribute | EnableDnsSupport | false | true | "EnableDnsSupport":%s
+            Subnet | ModifySubnetAttribute | AssignIpv6AddressOnCreation | true | false | "AssignIpv6AddressOnCreation":%s
+            Subnet | ModifySubnetAttribute | EnableDns64 | true | false | "EnableDns64":%s
+            Subnet | ModifySubnetAttribute | EnableLniAtDeviceIndex | 1 | 2 | "EnableLniAtDeviceIndex":%s
+            Subnet | ModifySubnetAttribute | PrivateDnsHostnameTypeOnLaunch | resource-name | ip-name | "PrivateDnsNameOptionsOnLaunch":{"HostnameType":"%s"}
+            Subnet | ModifySubnetAttribute | EnableResourceNameDnsARecordOnLaunch | true | false | "PrivateDnsNameOptionsOnLaunch":{"EnableResourceNameDnsARecord":%s}
+            Subnet | ModifySubnetAttribute | EnableResourceNameDnsAAAARecordOnLaunch | true | false | "PrivateDnsNameOptionsOnLaunch":{"EnableResourceNameDnsAAAARecord":%s}
+            NetworkInterface | ModifyPublicIpDnsNameOptions | HostnameType | public-ipv4-dns-name | public-dual-stack-dns-name | "PublicIpDnsHostnameTypeSpecification":"%s"
+            """)
+    void anAttributeThatNoCreateTakesIsGivenOnlyByWhoMayGiveIt(String type, String action, String attribute,
+                                                               String value, String other, String property) {
+        String template = resource("AWS::EC2::" + type, inNetwork(type) + property.formatted(value));
+        String modify = "ec2:" + action;
+        String key = "ec2:Attribute/" + attribute;
+
+        assertCreateRefused(caller(STACKS_ONLY, allow("ec2:Create*", "ec2:Delete*")), template, modify, "arn:aws:ec2:");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow("ec2:*"), tagged("Deny", modify, key, value)), template, modify,
+                "arn:aws:ec2:");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"), tagged("Deny", modify, key, other)), template,
+                "CREATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** "You can only modify one attribute at a time", so no request has the keys of two. */
+    @Test
+    void eachAttributeOfANewSubnetIsInARequestOfItsOwn() {
+        String modify = "ec2:ModifySubnetAttribute";
+        String both = "{\"Effect\":\"Deny\",\"Action\":\"" + modify + "\",\"Resource\":\"*\",\"Condition\":{\"Null\":{"
+                + "\"ec2:Attribute/EnableDns64\":\"false\",\"ec2:Attribute/PrivateDnsHostnameTypeOnLaunch\":\"false\"}}}";
+
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"), both), resource("AWS::EC2::Subnet",
+                inNetwork("Subnet") + "\"EnableDns64\":true,\"PrivateDnsNameOptionsOnLaunch\":{\"HostnameType\":"
+                        + "\"resource-name\"}"), "CREATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** What a VPC, or a subnet or interface in one, needs to be made. */
+    private String inNetwork(String type) {
+        if ("VPC".equals(type)) {
+            return "\"CidrBlock\":\"10.8.0.0/16\",";
+        }
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.9.0.0/16")).vpc().vpcId();
+        return "Subnet".equals(type) ? "\"CidrBlock\":\"10.9.1.0/24\",\"VpcId\":\"" + vpc + "\","
+                : "\"SubnetId\":\"" + subnet(vpc, "10.9.1.0/24", "us-east-1a") + "\",";
+    }
+
     /** What makes one has no member for the source/destination check, so a request of its own turns it off. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', textBlock = """
