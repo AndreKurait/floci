@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -291,6 +292,33 @@ public final class RequestResources {
         return operation == null || !reads(operation) ? Set.of() : RequestResourceMembers.table().operations()
                 .get(operation).stream().flatMap(resource -> resource.defaults().keySet().stream())
                 .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
+     * The members that name what a request of {@code operation} makes and that its JSON {@code body} leaves out, as
+     * {@code DatabaseInput.Name} of a Glue database: a request known in part has it named elsewhere. None where the
+     * body names it by other members, or where the table doesn't read it from any, and none that stands for the
+     * service's default when it is left out ({@link #defaulted}). None either for an operation on one type alone: a
+     * request that names nothing is on any resource of that.
+     */
+    public static Set<String> unnamed(String operation, JsonNode body) {
+        if (operation == null || !reads(operation) || arnFormatsOf(operation).size() == 1) {
+            return Set.of();
+        }
+        Map<List<String>, List<RequestResourceMembers.Resource>> made = RequestResourceMembers.table().operations()
+                .get(operation).stream().filter(resource -> resource.made() && !resource.fill().isEmpty())
+                .collect(Collectors.groupingBy(RequestResourceMembers.Resource::types));
+        Set<String> unnamed = new TreeSet<>();
+        for (List<RequestResourceMembers.Resource> ways : made.values()) {
+            List<Set<String>> missing = ways.stream().map(resource -> resource.fill().values().stream()
+                    .filter(member -> values(Map.of(), body, member).isEmpty())
+                    .map(RequestResourceMembers.Member::path)
+                    .filter(member -> !resource.defaults().containsKey(member)).collect(Collectors.toSet())).toList();
+            if (missing.stream().noneMatch(Set::isEmpty)) {
+                missing.forEach(unnamed::addAll);
+            }
+        }
+        return unnamed;
     }
 
     /** The table's own spelling of an operation named in any case, or null for one it does not read. */

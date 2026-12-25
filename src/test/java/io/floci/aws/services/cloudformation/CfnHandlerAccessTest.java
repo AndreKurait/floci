@@ -28,8 +28,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1102,6 +1104,107 @@ class CfnHandlerAccessTest {
         }
         assertTrue(asked > 100, asked + " checks");
         return unchecked;
+    }
+
+    /** A database whose name the template leaves to CloudFormation is checked on its kind, beside the catalog. */
+    @Test
+    void aDatabaseWithoutANameIsCheckedOnTheDatabaseToo() {
+        String type = "AWS::Glue::Database";
+        String action = "glue:CreateDatabase";
+        String own = "arn:aws:glue:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String unnamed = "{\"DatabaseInput\": {\"Description\": \"Orders\"}}";
+        String catalog = on("Allow", action, own + "catalog");
+        String all = statement("Allow", action) + ",";
+
+        AwsException refused = assertRefused(() -> create(catalog, type, unnamed));
+        assertTrue(refused.getMessage().contains(action + " on resource: " + own + "database/"), refused.getMessage());
+        assertDoesNotThrow(() -> create(catalog + "," + on("Allow", action, own + "database/shop-*"), type, unnamed));
+        assertRefused(() -> create(all + on("Deny", action, own + "database/*"), type, unnamed));
+        assertDoesNotThrow(() -> create(all + on("Deny", action, own + "database/shop"), type, unnamed));
+    }
+
+    /**
+     * Every type of the table whose template may leave the name to CloudFormation: a Deny on every resource of the kind
+     * its create makes refuses one without it, whatever that names beside it.
+     */
+    @Test
+    void everyCreateIsCheckedOnWhatItMakesWithoutAName() throws Exception {
+        JsonNode types = json("/aws/cfn-handler-requests.json").path("types");
+        JsonNode shapes = json("/aws/cfn-property-types.json").path("shapes");
+        JsonNode table = json("/aws/iam-request-resources.json");
+        JsonNode keys = json("/aws/request-condition-keys.json").path("members");
+        Set<String> unchecked = new TreeSet<>();
+        Set<String> asked = new TreeSet<>();
+        for (String type : types.propertyNames()) {
+            for (Need create : CfnHandlerRequests.needs(type, Work.CREATE)) {
+                JsonNode operation = table.path("operations").path(String.valueOf(create.call()));
+                if (operation.path("types").size() < 2) {
+                    continue;
+                }
+                JsonNode resources = operation.path("resources");
+                Set<String> beside = members(resources.valueStream().filter(resource -> !resource.has("made")));
+                Set<String> read = read(keys.path(create.call()));
+                Set<String> named = new TreeSet<>();
+                ObjectNode properties = JacksonConfig.jsonMapper().createObjectNode();
+                create.members().forEach((member, property) -> {
+                    if (beside.contains(member) || isRequired(shapes, type, property)) {
+                        named.add(member);
+                    }
+                    if (named.contains(member) && !create.without().contains(property)) {
+                        CfnHandlerRequests.add(properties, property.split("\\|")[0].replace('/', '.'),
+                                JsonNodeFactory.instance.stringNode("orders"));
+                    }
+                });
+                resources.valueStream().filter(resource -> resource.has("made")
+                        && !named.containsAll(members(Stream.of(resource)))).forEach(resource -> {
+                    // An open name would be the value of a condition key that reads it.
+                    assertTrue(Collections.disjoint(read, members(Stream.of(resource))), type);
+                    String kind = resource.path("type").asString();
+                    String format = table.path("arnFormats").path(create.call().split(":")[0]).path(kind).asString();
+                    String denied = on("Deny", create.action(), format.replaceAll("\\$\\{\\w+}", "*"));
+                    asked.add(type);
+                    try {
+                        create(statement("Allow", "*") + "," + denied, type, properties.toString());
+                        unchecked.add(type + " " + kind);
+                    } catch (AwsException refused) {
+                        assertTrue(refused.getMessage().contains(create.action()), refused.getMessage());
+                    }
+                });
+            }
+        }
+        assertEquals(Set.of(), unchecked);
+        assertTrue(asked.size() > 25, asked.size() + " types: " + asked);
+        assertTrue(asked.containsAll(List.of("AWS::Glue::Database", "AWS::IoT::Thing", "AWS::RDS::DBInstance")),
+                asked.toString());
+    }
+
+    /** The members naming {@code resources}. */
+    private static Set<String> members(Stream<JsonNode> resources) {
+        return resources.flatMap(resource -> resource.path("fill").valueStream()).map(JsonNode::asString)
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    /** The members that condition keys read, by {@code keys}. */
+    private static Set<String> read(JsonNode keys) {
+        return keys.valueStream().flatMap(JsonNode::valueStream).map(JsonNode::asString).collect(Collectors.toSet());
+    }
+
+    /** Whether a template of {@code type} always gives {@code property}, or the first of several, a part of one too. */
+    private static boolean isRequired(JsonNode shapes, String type, String property) {
+        String shape = type;
+        for (String part : property.split("\\|")[0].split("/")) {
+            if (shapes.path(shape).path("required").valueStream().noneMatch(name -> part.equals(name.asString()))) {
+                return false;
+            }
+            shape = shapes.path(shape).path("members").path(part).asString("");
+        }
+        return true;
+    }
+
+    private static JsonNode json(String resource) throws IOException {
+        try (InputStream table = CfnHandlerAccessTest.class.getResourceAsStream(resource)) {
+            return JacksonConfig.jsonMapper().readTree(table);
+        }
     }
 
     @Test

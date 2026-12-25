@@ -124,7 +124,7 @@ public final class CfnHandlerAccess {
         known.remove(TAG_KEYS);
         List<String> open = tags.isEmpty() ? ANY_TAGS : openTags(stackTagKeys);
         refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(), known,
-                mayHave(need, open, given)), bodies(need, given, region), region)));
+                mayHave(need, open, given)), bodiesOfNew(need, given, region), region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
         for (String property : CfnHandlerRequests.granting(resourceType)) {
@@ -564,15 +564,23 @@ public final class CfnHandlerAccess {
     }
 
     /**
-     * The requests of {@code need} as far as {@code properties} give them: one, or one for each value of a property
-     * that lists what a request names one of, as the queues of a policy.
+     * The requests of {@code need}, which makes a resource. Its name is open where the template leaves it to
+     * CloudFormation: AWS checks the request on what it makes too, not only on what it names beside that.
      */
-    private static List<ObjectNode> bodies(Need need, Function<String, JsonNode> properties, String region) {
+    private static List<ObjectNode> bodiesOfNew(Need need, Function<String, JsonNode> properties, String region) {
         List<ObjectNode> bodies = bodies(need, properties);
-        bodies.forEach(body -> CfnHandlerRequests.addBucketRegion(body, need.call(), region));
+        for (ObjectNode body : bodies) {
+            CfnHandlerRequests.addBucketRegion(body, need.call(), region);
+            RequestResources.unnamed(need.call(), body).forEach(member ->
+                    CfnHandlerRequests.add(body, member, JsonNodeFactory.instance.stringNode(OPEN)));
+        }
         return bodies;
     }
 
+    /**
+     * The requests of {@code need} as far as {@code properties} give them: one, or one for each value of a property
+     * that lists what a request names one of, as the queues of a policy.
+     */
     private static List<ObjectNode> bodies(Need need, Function<String, JsonNode> properties) {
         Optional<String> listed = need.members().values().stream().filter(property -> lists(properties.apply(property)))
                 .findFirst();
