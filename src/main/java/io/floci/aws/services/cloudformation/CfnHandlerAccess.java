@@ -128,14 +128,14 @@ public final class CfnHandlerAccess {
             if (values.stream().anyMatch(value -> gives(value)
                     && granting.stream().noneMatch(need -> value.asString("").equals(need.unless())))) {
                 refuse(anyRefusal(granting, need -> refusal(new Needed(create.action(), need.apart() ? null : call,
-                        need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, given), region)));
+                        need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, need, given), region)));
             }
         }
         CfnHandlerRequests.creating(resourceType).forEach((property, own) -> {
             JsonNode value = given.apply(property);
             if (value != null && CfnPropertyValues.sets(value)) {
                 refuse(anyRefusal(own, need -> refusal(new Needed(create.action(), need.apart() ? null : call,
-                        need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, given), region)));
+                        need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, need, given), region)));
             }
         });
         // Tags that cannot be read, as two of one key, are tags too.
@@ -431,6 +431,21 @@ public final class CfnHandlerAccess {
             }
         }
         bodies.forEach(body -> need.fixed().forEach(body::put));
+        return bodies;
+    }
+
+    /**
+     * The requests of {@code create}, each with what else the condition keys of {@code need}, asked with it, read: one
+     * for each entry of a list where {@code need} takes them one by one, as the subscriptions of a topic.
+     */
+    private static List<ObjectNode> bodies(Need create, Need need, Function<String, JsonNode> properties) {
+        List<ObjectNode> bodies = new ArrayList<>();
+        for (Function<String, JsonNode> each : CfnHandlerRequests.oneByOne(need.conditions(), properties)) {
+            for (ObjectNode body : bodies(create, properties)) {
+                CfnHandlerRequests.addConditions(body, need.conditions(), each);
+                bodies.add(body);
+            }
+        }
         return bodies;
     }
 

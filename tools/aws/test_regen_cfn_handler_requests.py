@@ -164,6 +164,20 @@ def test_a_page_gives_the_property_that_a_member_a_condition_key_reads_is_not_na
     assert not r.said_apart(resource_type, r.DELETE, {member})
 
 
+@pytest.mark.parametrize("resource_type, property_name, member, given", [
+    ("AWS::CodeBuild::Project", "Visibility", "projectVisibility", "Visibility"),
+    ("AWS::EC2::Subnet", "MapPublicIpOnLaunch", "MapPublicIpOnLaunch.Value", "MapPublicIpOnLaunch"),
+    ("AWS::Events::Rule", "Targets", "Targets", "Targets"),
+    ("AWS::S3::Bucket", "InventoryConfigurations", "InventoryConfiguration.OptionalFields[]",
+     "InventoryConfigurations[]/OptionalFields"),
+    ("AWS::SNS::Topic", "Subscription", "Protocol", "Subscription[]/Protocol")])
+def test_a_further_request_of_a_create_has_the_members_its_own_condition_keys_read(resource_type, property_name,
+                                                                                    member, given):
+    entry = json.loads(r.OUTPUT.read_text())["types"][resource_type]
+    need, = entry.get("creating", {}).get(property_name) or entry["granting"][property_name][r.CREATE]
+    assert need["conditions"][member] == given
+
+
 def test_a_key_of_a_field_of_a_json_document_is_given_the_document():
     keys = {"events:source": ["EventPattern#source.*"], "events:detail-type": ["EventPattern#detail-type.*"],
             "kms:Attestation": ["Recipient.Document#pcrs.0"]}

@@ -432,8 +432,38 @@ public final class CfnHandlerRequests {
     public static ObjectNode body(Map<String, String> members, Map<String, String> conditions,
                                   Function<String, JsonNode> value, Function<String, JsonNode> given) {
         ObjectNode body = body(members, value);
-        conditions.forEach((member, property) -> add(body, member, property, given));
+        addConditions(body, conditions, given);
         return body;
+    }
+
+    /** Adds each of {@code conditions}, the members condition keys read, that {@code given} gives its property. */
+    static void addConditions(ObjectNode body, Map<String, String> conditions, Function<String, JsonNode> given) {
+        conditions.forEach((member, property) -> add(body, member, property, given));
+    }
+
+    /**
+     * What gives {@code conditions} their properties, for each request: one for each entry of a list one of them is in
+     * a structure of, as {@code Subscription[]/Protocol} of the member {@code Protocol}, and else {@code given} alone.
+     */
+    static List<Function<String, JsonNode>> oneByOne(Map<String, String> conditions,
+                                                     Function<String, JsonNode> given) {
+        String list = conditions.entrySet().stream().filter(condition -> !isEntry(condition.getKey()))
+                .map(condition -> ENTRY_PROPERTY.split(condition.getValue(), 2)).filter(steps -> steps.length == 2)
+                .map(steps -> steps[0]).findFirst().orElse(null);
+        ArrayNode entries = list == null ? null : CfnPropertyValues.entries(given.apply(list));
+        if (entries == null || entries.isEmpty()) {
+            return List.of(given);
+        }
+        String prefix = list + LIST_MEMBER + "/";
+        return entries.valueStream().<Function<String, JsonNode>>map(entry -> {
+            Function<String, JsonNode> own = CfnPropertyValues.given(entry, UnaryOperator.identity());
+            return property -> property.startsWith(prefix) ? own.apply(property.substring(prefix.length()))
+                    : given.apply(property);
+        }).toList();
+    }
+
+    private static boolean isEntry(String member) {
+        return ENTRY_MEMBER.matcher(member).find();
     }
 
     /**
@@ -443,7 +473,7 @@ public final class CfnHandlerRequests {
      */
     static void add(ObjectNode body, String member, String property, Function<String, JsonNode> given) {
         String[] listed = ENTRY_PROPERTY.split(property, 2);
-        if (listed.length == 1) {
+        if (listed.length == 1 || !isEntry(member)) {
             add(body, member, member.endsWith(LIST_MEMBER) ? CfnPropertyValues.entries(given.apply(property))
                     : given.apply(property));
             return;

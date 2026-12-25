@@ -7490,6 +7490,9 @@
             "call": "codebuild:UpdateProjectVisibility",
             "members": {
               "projectArn": "Name"
+            },
+            "changed": {
+              "projectVisibility": "Visibility"
             }
           },
           {
@@ -7557,6 +7560,9 @@
             {
               "action": "codebuild:UpdateProjectVisibility",
               "call": "codebuild:UpdateProjectVisibility",
+              "conditions": {
+                "projectVisibility": "Visibility"
+              },
               "unless": "PRIVATE"
             }
           ],
@@ -7566,6 +7572,9 @@
               "call": "codebuild:UpdateProjectVisibility",
               "members": {
                 "projectArn": "Name"
+              },
+              "changed": {
+                "projectVisibility": "Visibility"
               }
             }
           ],
@@ -7575,6 +7584,9 @@
               "call": "codebuild:UpdateProjectVisibility",
               "members": {
                 "projectArn": "Name"
+              },
+              "changed": {
+                "projectVisibility": "Visibility"
               }
             }
           ]
@@ -13324,7 +13336,8 @@
               "SubnetId": "SubnetId"
             },
             "changed": {
-              "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
+              "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
+              "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
             }
           },
           {
@@ -13394,7 +13407,8 @@
                 "SubnetId": "SubnetId"
               },
               "conditions": {
-                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
+                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
+                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
               },
               "unless": "false"
             }
@@ -13407,7 +13421,8 @@
                 "SubnetId": "SubnetId"
               },
               "changed": {
-                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
+                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
+                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
               },
               "unless": "false"
             }
@@ -13420,7 +13435,8 @@
                 "SubnetId": "SubnetId"
               },
               "changed": {
-                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
+                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex",
+                "MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"
               },
               "unless": "false"
             }
@@ -31733,6 +31749,9 @@
             "call": "s3:PutBucketInventoryConfiguration",
             "members": {
               "Bucket": "BucketName"
+            },
+            "conditions": {
+              "InventoryConfiguration.OptionalFields[]": "InventoryConfigurations[]/OptionalFields"
             }
           }
         ],
@@ -33266,6 +33285,10 @@
               "call": "sns:Subscribe",
               "members": {
                 "TopicArn": "TopicArn"
+              },
+              "conditions": {
+                "Endpoint": "Subscription[]/Endpoint",
+                "Protocol": "Subscription[]/Protocol"
               }
             }
           ]

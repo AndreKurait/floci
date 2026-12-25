@@ -249,7 +249,8 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # create has one when it makes this request, and `without` those of which it has none then. `elsewhere`: the
 # properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
 # actions of an update of which any one writes a property where no request says so, none where a part of it decides.
-# `reads`: the property giving a member of the request that a condition key reads, where the two are named apart.
+# `reads`: the property giving a member of the request that a condition key reads, where the two are named apart, for
+# `Subscription[]/Protocol` in the request of each entry.
 STORED_QUERY = {
     # "QueryName": "The name of the query."
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-storedquery.html",
@@ -339,7 +340,8 @@ SUBNET_ATTRIBUTES = {
     # "MapPublicIpOnLaunch": "Specify true to indicate that network interfaces attached to instances created in the
     # specified subnet should be assigned a public IPv4 address." CreateSubnet has no such member.
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html",
-    "own": {"MapPublicIpOnLaunch": ("ec2:ModifySubnetAttribute",)}, "unless": {"MapPublicIpOnLaunch": "false"}}
+    "own": {"MapPublicIpOnLaunch": ("ec2:ModifySubnetAttribute",)}, "unless": {"MapPublicIpOnLaunch": "false"},
+    "reads": {"MapPublicIpOnLaunch.Value": "MapPublicIpOnLaunch"}}
 ORGANIZATION_POLICY = "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/" \
                       "aws-resource-organizations-policy.html"
 TRANSIT_GATEWAY_ATTACHMENT = {
@@ -391,10 +393,12 @@ KEYS = reference("transfer", SshPublicKeys=("transfer:ImportSshPublicKey", "tran
 # "create an ActiveMQ user", "update the information for an ActiveMQ user", "delete an ActiveMQ user".
 MQ_USERS = reference("mq", Users=("mq:CreateUser", "mq:UpdateUser", "mq:DeleteUser"))
 # "change the public visibility of a project and its builds". A create without it is private.
-VISIBILITY = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",))
+VISIBILITY = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",)) | {
+    # "Specifies the visibility of the project's builds", in the template and in the request.
+    "reads": {"projectVisibility": "Visibility"}}
 # "create webhook", "update the webhook", "delete webhook". Triggers that turn Webhook off count as giving one.
 PROJECT = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",), Triggers=(
-    "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:DeleteWebhook"))
+    "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:DeleteWebhook")) | {"reads": VISIBILITY["reads"]}
 # "associate an additional Amazon VPC with a private hosted zone", "disassociate an Amazon Virtual Private Cloud from
 # a Route 53 private hosted zone", "create a configuration for DNS query logging", "delete [one]", "update the comment
 # for a specified hosted zone". CreateHostedZone takes the first VPC.
@@ -596,9 +600,12 @@ PAGES = {
     # "if you specify an access control list (ACL) and set it to public-read, public-read-write, authenticated-read, or if
     # you explicitly specify any other custom ACLs, both s3:CreateBucket and s3:PutBucketAcl permissions are required.
     # [...] if you set the ACL to private, or if you don't specify any ACLs, only the s3:CreateBucket permission".
+    # An inventory's own request has the fields it includes: "Contains the optional fields that are included in the
+    # inventory results", in the template and in the request.
     ("AWS::S3::Bucket", CREATE): {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html",
-        "own": {"AccessControl": ("s3:PutBucketAcl",)}, "unless": {"AccessControl": "Private"}},
+        "own": {"AccessControl": ("s3:PutBucketAcl",)}, "unless": {"AccessControl": "Private"},
+        "reads": {"InventoryConfiguration.OptionalFields[]": "InventoryConfigurations[]/OptionalFields"}},
     ("AWS::S3::Bucket", UPDATE): {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
         "own": {"AccessControl": ("s3:PutBucketAcl",)},
@@ -935,7 +942,10 @@ PAGES = {
     ("AWS::RDS::EventSubscription", UPDATE): reference("rds", {"SourceIds": EVENT_SOURCES}),
     ("AWS::KMS::Key", UPDATE): KEY | KEY_IS_ON,
     ("AWS::KMS::ReplicaKey", UPDATE): reference("kms", KEY_STATE) | KEY_IS_ON,
-    ("AWS::SNS::Topic", CREATE): reference("sns", Subscription=("sns:Subscribe",)),
+    # Of the endpoint and of the protocol of each: "For more information, see the Protocol parameter of the Subscribe
+    # action in the Amazon SNS API Reference."
+    ("AWS::SNS::Topic", CREATE): reference("sns", Subscription=("sns:Subscribe",)) | {"reads": {
+        "Endpoint": "Subscription[]/Endpoint", "Protocol": "Subscription[]/Protocol"}},
     ("AWS::SNS::Topic", UPDATE): TOPIC,
     ("AWS::CloudFormation::StackSet", CREATE): reference(
         "cloudformation", StackInstancesGroup=("cloudformation:CreateStackInstances",)),

@@ -773,6 +773,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   secret with the Regions of its `ReplicaRegions`. An EventBridge rule is checked with what its `EventPattern` matches,
   as `events:source` and `events:detail-type`.
   A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
+- A further request that a create needs is checked with what its own condition keys read: `events:PutTargets` with the
+  ARN of each of the `Targets`, `codebuild:UpdateProjectVisibility` with the `Visibility`,
+  `ec2:ModifySubnetAttribute` with `MapPublicIpOnLaunch`, `kms:EnableKeyRotation` with the `RotationPeriodInDays`,
+  `s3:PutInventoryConfiguration` with the `OptionalFields` of each inventory, and `sns:Subscribe` with the `Protocol`
+  and the `Endpoint` of each `Subscription` of a topic.
 - The lock of a backup vault is checked with its days, as `backup:MinRetentionDays`, `backup:MaxRetentionDays` and
   `backup:ChangeableForDays`, on a create and on an update that changes it.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function

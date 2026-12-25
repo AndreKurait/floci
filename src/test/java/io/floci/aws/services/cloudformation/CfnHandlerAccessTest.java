@@ -777,6 +777,7 @@ class CfnHandlerAccessTest {
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:secondarySources.location | {"Name": "p", "SecondarySources": [{"Location": "other"}, {"Location": "%s"}]}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:vpcConfig.subnets | {"Name": "p", "VpcConfig": {"Subnets": ["other", "%s"]}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionKey | {"ExportConfig": {"S3Destination": {"EncryptionKey": "%s"}}}
+            AWS::CodeBuild::Project | codebuild:UpdateProjectVisibility | codebuild:projectVisibility | {"Name": "p", "Visibility": "%s"}
             AWS::DSQL::Cluster | dsql:CreateCluster | dsql:WitnessRegion | {"MultiRegionProperties": {"WitnessRegion": "%s"}}
             AWS::ECS::Cluster | ecs:CreateCluster | ecs:capacity-provider | {"ClusterName": "c", "DefaultCapacityProviderStrategy": [{"CapacityProvider": "arn:aws:ecs:us-east-1:000000000000:capacity-provider/%s"}]}
             AWS::ECS::Service | ecs:CreateService | ecs:subnet | {"ServiceName": "s", "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": ["other", "%s"]}}}
@@ -786,11 +787,13 @@ class CfnHandlerAccessTest {
             AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
             AWS::Events::Rule | events:PutRule | events:detail.service | {"Name": "r", "EventPattern": {"detail": {"service": ["other", "%s"]}}}
             AWS::Events::Rule | events:PutRule | events:source | {"Name": "r", "EventPattern": "{\\"source\\": [\\"%s\\"]}"}
+            AWS::Events::Rule | events:PutTargets | events:TargetArn | {"Name": "r", "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000:other"}, {"Id": "b", "Arn": "arn:aws:sqs:us-east-1:000000000000:%s"}]}
             AWS::Lambda::NetworkConnector | lambda:CreateNetworkConnector | lambda:SecurityGroupIds | {"Name": "n", "Configuration": {"VpcEgressConfiguration": {"SecurityGroupIds": ["%s"]}}}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:KMSKeyArn | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "%s"}}
             AWS::S3Vectors::Index | s3vectors:CreateIndex | s3vectors:kmsKeyArn | {"VectorBucketName": "b", "IndexName": "i", "EncryptionConfiguration": {"SseType": "aws:kms", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}
             AWS::S3Vectors::VectorBucket | s3vectors:CreateVectorBucket | s3vectors:sseType | {"VectorBucketName": "b", "EncryptionConfiguration": {"SseType": "%s"}}
+            AWS::SNS::Topic | sns:Subscribe | sns:Endpoint | {"TopicName": "t", "Subscription": [{"Protocol": "email", "Endpoint": "%s"}]}
             """)
     void aKeyOfAMemberInsideAStructureIsCheckedWithIt(String type, String action, String key, String properties) {
         String deny = statement("Allow", "*") + """
@@ -1063,6 +1066,32 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(statement("Allow", "*") + "," + on("Deny", "ec2:ModifySubnetAttribute",
                 "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":subnet/*"), "AWS::EC2::Subnet",
                 subnet.formatted("true")));
+
+        String condition = """
+                ,{"Effect":"%s","Action":"ec2:ModifySubnetAttribute","Resource":"*",
+                 "Condition":{"Bool":{"ec2:Attribute/MapPublicIpOnLaunch":"true"}}}""";
+        assertRefused(() -> create(statement("Allow", "*") + condition.formatted("Deny"), "AWS::EC2::Subnet",
+                subnet.formatted("true")));
+        assertDoesNotThrow(() -> create(create + condition.formatted("Allow"), "AWS::EC2::Subnet",
+                subnet.formatted("true")));
+    }
+
+    /** A topic's handler subscribes one endpoint after another. */
+    @Test
+    void eachSubscriptionOfATopicIsARequestOfItsOwn() {
+        String topic = """
+                {"TopicName": "t", "Subscription": [{"Protocol": "email", "Endpoint": "a@example.com"},
+                 {"Protocol": "%s", "Endpoint": "b@example.com"}]}""";
+        String only = statement("Allow", "sns:CreateTopic") + """
+                ,{"Effect":"Allow","Action":"sns:Subscribe","Resource":"*",
+                 "Condition":{"StringEquals":{"sns:Protocol":"email"}}}""";
+        assertDoesNotThrow(() -> create(only, "AWS::SNS::Topic", topic.formatted("email")));
+        assertRefused(() -> create(only, "AWS::SNS::Topic", topic.formatted("email-json")));
+        String deny = statement("Allow", "*") + """
+                ,{"Effect":"Deny","Action":"sns:Subscribe","Resource":"*",
+                 "Condition":{"StringEquals":{"sns:Protocol":"email-json"}}}""";
+        assertDoesNotThrow(() -> create(deny, "AWS::SNS::Topic", topic.formatted("email")));
+        assertRefused(() -> create(deny, "AWS::SNS::Topic", topic.formatted("email-json")));
     }
 
     /** An endpoint takes several lists, each of which names what the caller needs permission for. */
