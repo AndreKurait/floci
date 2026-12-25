@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.SubnetAddresses;
+import org.jboss.logging.Logger;
 
 import java.util.Collection;
 import java.util.HashSet;
@@ -28,6 +29,7 @@ import java.util.stream.Collectors;
  */
 final class ElbV2MappedAddresses {
 
+    private static final Logger LOG = Logger.getLogger(ElbV2MappedAddresses.class);
     private static final String INVALID = "InvalidConfigurationRequest";
 
     private ElbV2MappedAddresses() {
@@ -109,8 +111,64 @@ final class ElbV2MappedAddresses {
         }
     }
 
+    /**
+     * Takes from the {@code zones} that a load balancer goes back to after a failed change the addresses that were
+     * released or given to another resource since it left them. Those of a subnet in {@code served} are still on its
+     * own interface. Called with EC2's addresses held and while the load balancer has the zones of the change.
+     */
+    static void dropTaken(Ec2Service ec2, LoadBalancer balancer, List<AvailabilityZone> zones, Set<String> served,
+                          Collection<LoadBalancer> balancers) {
+        String region = balancer.getRegion();
+        for (AvailabilityZone zone : zones) {
+            String subnetId = zone.getSubnetId();
+            String allocationId = zone.getAllocationId();
+            if (allocationId != null && !isFree(balancer, zone, allocationId,
+                    () -> requireElasticIp(ec2, balancer, allocationId))) {
+                zone.setAllocationId(null);
+                zone.setIpAddress(null);
+                zone.setAssociationId(null);
+            }
+            if (served.contains(subnetId)) {
+                continue;
+            }
+            String ipv4 = zone.getPrivateIpv4Address();
+            if (ipv4 != null && !isFree(balancer, zone, ipv4, () -> free(balancer, balancers, subnetId,
+                    () -> ec2.requireFreePrivateIp(region, subnetId, ipv4, null)))) {
+                zone.setPrivateIpv4Address(null);
+            }
+            String ipv6 = zone.getIpv6Address();
+            if (ipv6 != null && !isFree(balancer, zone, ipv6, () -> free(balancer, balancers, subnetId,
+                    () -> ec2.requireFreeIpv6Address(region, subnetId, ipv6, null)))) {
+                zone.setIpv6Address(null);
+            }
+        }
+    }
+
+    private static boolean isFree(LoadBalancer balancer, AvailabilityZone zone, String address,
+                                  Supplier<String> request) {
+        try {
+            request.get();
+            return true;
+        } catch (AwsException refusal) {
+            LOG.warnv("Load balancer {0} goes back to subnet {1} without {2}, which it can no longer have: {3}",
+                    balancer.getLoadBalancerArn(), zone.getSubnetId(), address, refusal.getMessage());
+            return false;
+        }
+    }
+
     private static void giveElasticIp(Ec2Service ec2, LoadBalancer balancer, AvailabilityZone zone,
                                       String allocationId) {
+        String publicIp = requireElasticIp(ec2, balancer, allocationId);
+        zone.setAllocationId(allocationId);
+        zone.setIpAddress(publicIp);
+        zone.setAssociationId(balancer.getAvailabilityZones().stream()
+                .filter(had -> allocationId.equals(had.getAllocationId())
+                        && zone.getSubnetId().equals(had.getSubnetId()))
+                .map(AvailabilityZone::getAssociationId).findFirst().orElseGet(ElbV2MappedAddresses::associationId));
+    }
+
+    /** The public address of an Elastic IP that is the load balancer's already or that nothing uses. */
+    private static String requireElasticIp(Ec2Service ec2, LoadBalancer balancer, String allocationId) {
         String region = balancer.getRegion();
         String publicIp = ec2.describeAddresses(region, List.of(allocationId), Map.of()).stream().findFirst()
                 .orElseThrow(() -> new AwsException("AllocationIdNotFound", "The allocation ID '" + allocationId
@@ -122,12 +180,7 @@ final class ElbV2MappedAddresses {
         if (!own.contains(allocationId) && ec2.isElasticIpTaken(region, allocationId)) {
             throw new AwsException("ResourceInUse", "The allocation IDs are not available for use", 400);
         }
-        zone.setAllocationId(allocationId);
-        zone.setIpAddress(publicIp);
-        zone.setAssociationId(balancer.getAvailabilityZones().stream()
-                .filter(had -> allocationId.equals(had.getAllocationId())
-                        && zone.getSubnetId().equals(had.getSubnetId()))
-                .map(AvailabilityZone::getAssociationId).findFirst().orElseGet(ElbV2MappedAddresses::associationId));
+        return publicIp;
     }
 
     /**

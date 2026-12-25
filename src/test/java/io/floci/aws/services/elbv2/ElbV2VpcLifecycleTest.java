@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -14,6 +16,7 @@ import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -60,6 +63,10 @@ class ElbV2VpcLifecycleTest {
             call.<Runnable>getArgument(1).run();
             return null;
         }).when(ec2).runWithSubnetReferencesHeld(eq(REGION), any());
+        doAnswer(call -> {
+            call.<Runnable>getArgument(0).run();
+            return null;
+        }).when(ec2).runWithAddressesHeld(any());
         List<Subnet> subnets = List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"));
         ElbV2ServiceTest.stubSecurityGroups(ec2, subnets.getFirst().getVpcId());
         when(ec2.describeSubnets(REGION, List.of("subnet-a", "subnet-b"), Map.of())).thenReturn(subnets);
@@ -309,6 +316,92 @@ class ElbV2VpcLifecycleTest {
                 .map(AvailabilityZone::getSubnetId).toList());
         assertEquals("ipv4", balancer.getIpAddressType());
         assertNull(balancer.getEnablePrefixForIpv6SourceNat());
+    }
+
+    /** Whoever was given an Elastic IP while the load balancer had left it keeps it. */
+    @Test
+    void aFailedSubnetChangeGoesBackToTheElasticIpsThatAreStillFree() {
+        for (String allocation : List.of("eipalloc-kept", "eipalloc-taken", "eipalloc-released")) {
+            Address elasticIp = new Address();
+            elasticIp.setPublicIp("203.0.113.10");
+            when(ec2.describeAddresses(REGION, List.of(allocation), Map.of())).thenReturn(List.of(elasticIp));
+        }
+        Map<String, SubnetAddresses> addresses = Map.of("subnet-a", new SubnetAddresses("eipalloc-kept", null, null),
+                "subnet-b", new SubnetAddresses("eipalloc-taken", null, null),
+                "subnet-c", new SubnetAddresses("eipalloc-released", null, null));
+        LoadBalancer balancer = networkLoadBalancer("internet-facing", "ipv4", addresses);
+        String association = balancer.getAvailabilityZones().getFirst().getAssociationId();
+        failsOn("subnet-d", () -> {
+            when(ec2.isElasticIpTaken(REGION, "eipalloc-taken")).thenReturn(true);
+            when(ec2.describeAddresses(REGION, List.of("eipalloc-released"), Map.of())).thenReturn(List.of());
+        });
+
+        assertThrows(IllegalStateException.class,
+                () -> service.setSubnets(REGION, balancer.getLoadBalancerArn(), List.of("subnet-d")));
+
+        assertEquals(Map.of("subnet-a", addresses.get("subnet-a")), ElbV2Service.subnetAddresses(balancer));
+        AvailabilityZone kept = balancer.getAvailabilityZones().getFirst();
+        assertEquals("203.0.113.10", kept.getIpAddress());
+        assertEquals(association, kept.getAssociationId());
+        for (AvailabilityZone zone : balancer.getAvailabilityZones().subList(1, 3)) {
+            assertNull(zone.getIpAddress());
+            assertNull(zone.getAssociationId());
+        }
+        assertEquals("active", balancer.getState());
+    }
+
+    @Test
+    void aFailedSubnetChangeGoesBackToTheSubnetAddressesThatAreStillFreeOrOnItsInterface() {
+        AwsException inUse = new AwsException("InvalidIPAddress.InUse", "is in use.", 400);
+        Map<String, SubnetAddresses> addresses = Map.of(
+                "subnet-a", new SubnetAddresses(null, "10.0.1.10", "2001:db8:1::10"),
+                "subnet-b", new SubnetAddresses(null, "10.0.2.10", "2001:db8:2::10"),
+                "subnet-c", new SubnetAddresses(null, "10.0.3.10", "2001:db8:3::10"));
+        addresses.forEach((subnet, given) -> {
+            when(ec2.requireFreePrivateIp(REGION, subnet, given.privateIpv4Address(), null))
+                    .thenReturn(given.privateIpv4Address());
+            when(ec2.requireFreeIpv6Address(REGION, subnet, given.ipv6Address(), null))
+                    .thenReturn(given.ipv6Address());
+        });
+        LoadBalancer balancer = networkLoadBalancer("internal", "dualstack", addresses);
+        failsOn("subnet-d", () -> {
+            when(networks.subnetsServed(eq(balancer), any())).thenReturn(Set.of("subnet-a"));
+            when(ec2.requireFreePrivateIp(REGION, "subnet-a", "10.0.1.10", null)).thenThrow(inUse);
+            when(ec2.requireFreeIpv6Address(REGION, "subnet-a", "2001:db8:1::10", null)).thenThrow(inUse);
+            when(ec2.requireFreePrivateIp(REGION, "subnet-b", "10.0.2.10", null)).thenThrow(inUse);
+            when(ec2.requireFreeIpv6Address(REGION, "subnet-c", "2001:db8:3::10", null)).thenThrow(inUse);
+        });
+
+        assertThrows(IllegalStateException.class,
+                () -> service.setSubnets(REGION, balancer.getLoadBalancerArn(), List.of("subnet-d")));
+
+        assertEquals(Map.of("subnet-a", addresses.get("subnet-a"),
+                        "subnet-b", new SubnetAddresses(null, null, "2001:db8:2::10"),
+                        "subnet-c", new SubnetAddresses(null, "10.0.3.10", null)),
+                ElbV2Service.subnetAddresses(balancer));
+    }
+
+    /** One zone in each of the subnets a, b and c, and a subnet d to move to. */
+    private LoadBalancer networkLoadBalancer(String scheme, String ipAddressType,
+                                             Map<String, SubnetAddresses> addresses) {
+        for (String letter : List.of("a", "b", "c", "d")) {
+            when(ec2.requireSubnet(REGION, "subnet-" + letter)).thenReturn(subnet("subnet-" + letter, REGION + letter));
+        }
+        when(ec2.describeSubnets(eq(REGION), any(), eq(Map.of()))).thenAnswer(call -> call.<List<String>>getArgument(1)
+                .stream().map(id -> ec2.requireSubnet(REGION, id)).toList());
+        return service.createLoadBalancerRequest(REGION, "static", scheme, "network", ipAddressType,
+                List.of("subnet-a", "subnet-b", "subnet-c"), List.of(), Map.of(), null, addresses);
+    }
+
+    private void failsOn(String subnet, Runnable meanwhile) {
+        doAnswer(call -> {
+            if (call.<LoadBalancer>getArgument(0).getAvailabilityZones().stream()
+                    .anyMatch(zone -> subnet.equals(zone.getSubnetId()))) {
+                meanwhile.run();
+                throw new IllegalStateException("No namespace capacity");
+            }
+            return null;
+        }).when(networks).reconcile(any(), any());
     }
 
     @Test
