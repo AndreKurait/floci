@@ -20,6 +20,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.ServerSSLOptions;
@@ -804,6 +805,7 @@ class ElbV2ListenerOwnershipTest {
             plane.register(router);
             RoutingContext context = mock(RoutingContext.class);
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(context.request()).thenReturn(request);
             when(request.getHeader("Host")).thenReturn(authority);
@@ -822,6 +824,7 @@ class ElbV2ListenerOwnershipTest {
 
         private void serves(int port, String body) {
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(request.getHeader("Host")).thenReturn(HOST);
             when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(port, "127.0.0.1"));
