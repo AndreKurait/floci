@@ -69,6 +69,10 @@ the property.
 
 ## Stacks
 
+`Ref` of an `AWS::CloudTrail::Trail` returns the trail's name, and `Fn::GetAtt` with `Arn` its ARN. Another `TrailName`
+[replaces the trail](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudtrail-trail.html):
+the new one is made with all the settings of the template, and the old one is deleted once the stack update is done.
+
 A stack update that fails puts its `AWS::CloudTrail::Trail` back as it was: the settings, the event and Insights
 selectors, the event aggregation, the tags and, where the update started or stopped the trail, whether it logs.
 

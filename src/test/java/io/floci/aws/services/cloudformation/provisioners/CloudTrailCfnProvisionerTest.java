@@ -299,6 +299,92 @@ class CloudTrailCfnProvisionerTest {
         assertEquals(started, real.getTrailStatus("us-east-1", "audit").logging());
     }
 
+    // --- another TrailName ---
+
+    private static final String LOGGING_AUDIT = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket","IsLogging":true,
+             "EventSelectors":[{"ReadWriteType":"ReadOnly","IncludeManagementEvents":false}],
+             "InsightSelectors":[{"InsightType":"ApiCallRateInsight"}]}
+            """;
+    private static final String LOGGING_OTHER = LOGGING_AUDIT.replace("audit", "other");
+
+    private StackResource renamed(CloudTrailService real, String previous, String current) throws Exception {
+        StackResource r = deployTrail(real, LOGGING_AUDIT);
+        return ProvisionContexts.provisionUpdate(new CloudTrailCfnProvisioner(real), r, mapper.readTree(current),
+                ProvisionContexts.update("us-east-1", "111122223333", "stack", r.getPhysicalId(), previous));
+    }
+
+    private static boolean exists(CloudTrailService real, String name) {
+        return !real.describeTrails("us-east-1", List.of(name)).isEmpty();
+    }
+
+    /** Also where the last template named the other trail already and the stack still has the first one. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anotherNameMakesAnotherTrailWithEverySettingAndTheFirstGoesAtTheEnd(boolean changed) throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = renamed(real, changed ? LOGGING_AUDIT : LOGGING_OTHER, LOGGING_OTHER);
+
+        assertEquals("arn:aws:cloudtrail:us-east-1:111122223333:trail/other", r.getPhysicalId());
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Arn"));
+        assertEquals("ReadOnly", real.getEventSelectors("us-east-1", "other").getFirst().readWriteType());
+        assertEquals("ApiCallRateInsight", real.getInsightSelectors("us-east-1", "other").getFirst().insightType());
+        assertTrue(real.getTrailStatus("us-east-1", "other").logging());
+        assertTrue(real.getTrailStatus("us-east-1", "audit").logging());
+
+        assertTrue(new CloudTrailCfnProvisioner(real).completeUpdate(r).complete());
+        assertFalse(exists(real, "audit"));
+        assertTrue(exists(real, "other"));
+    }
+
+    @Test
+    void theRollbackOfAnotherNameDeletesTheNewTrailAndKeepsTheFirst() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = renamed(real, LOGGING_AUDIT, LOGGING_OTHER);
+
+        assertTrue(new CloudTrailCfnProvisioner(real).rollbackUpdate(r));
+
+        assertFalse(exists(real, "other"));
+        assertTrue(real.getTrailStatus("us-east-1", "audit").logging());
+        assertEquals("arn:aws:cloudtrail:us-east-1:111122223333:trail/audit", r.getPhysicalId());
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Arn"));
+    }
+
+    @Test
+    void aReplacementThatFailsAfterItsCreateLeavesNoTrailBehind() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, LOGGING_AUDIT);
+
+        assertThrows(AwsException.class, () -> updateTrail(real, r, LOGGING_AUDIT, LOGGING_OTHER.replaceFirst("[{]",
+                "{\"AdvancedEventSelectors\":[{\"FieldSelectors\":[{\"Field\":\"eventCategory\","
+                        + "\"Equals\":[\"Data\"]}]}],")));
+
+        assertFalse(exists(real, "other"));
+        assertTrue(exists(real, "audit"));
+    }
+
+    @Test
+    void aNameThatIsTakenIsRefusedAndItsTrailStays() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, LOGGING_AUDIT);
+        real.createTrail("us-east-1", "other", "their-bucket", null, null, true, false, false, false);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> updateTrail(real, r, LOGGING_AUDIT, LOGGING_OTHER));
+
+        assertEquals("TrailAlreadyExistsException", refused.getErrorCode());
+        assertEquals("their-bucket", real.getTrail("us-east-1", "other").s3BucketName());
+        assertTrue(exists(real, "audit"));
+    }
+
+    @Test
+    void refAndTheResponsesOfCloudFormationGiveTheName() {
+        String arn = "arn:aws:cloudtrail:us-east-1:111122223333:trail/audit";
+        assertEquals("audit", provisioner.referenceValue(arn));
+        assertEquals("audit", provisioner.publicPhysicalId(arn));
+        assertNull(provisioner.publicPhysicalId(null));
+    }
+
     // --- dropped EnableLogFileValidation and EventSelectors ---
 
     private static final String WITH_VALIDATION = """

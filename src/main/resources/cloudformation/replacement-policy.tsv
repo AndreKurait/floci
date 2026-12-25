@@ -127,7 +127,7 @@ AWS::CloudFront::PublicKey	engine
 AWS::CloudFront::RealtimeLogConfig	engine
 AWS::CloudFront::ResponseHeadersPolicy	engine
 AWS::CloudFront::VpcOrigin	engine
-AWS::CloudTrail::Trail	unchecked:not read yet
+AWS::CloudTrail::Trail	engine
 AWS::CloudWatch::Alarm	engine
 AWS::CloudWatch::AnomalyDetector	engine
 AWS::CloudWatch::CompositeAlarm	provisioner

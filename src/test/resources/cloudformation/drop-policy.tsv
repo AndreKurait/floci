@@ -160,7 +160,7 @@ AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored 
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
 AWS::CloudTrail::Trail	Tags	clear
-AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
+AWS::CloudTrail::Trail	TrailName	create-only
 AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	keep:removing the property does not change the stored value
 AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
 AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty

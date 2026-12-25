@@ -373,6 +373,9 @@ class CfnReplacementIntegrationTest {
                         json("'Compute': {'Type': 'AWS::Batch::ComputeEnvironment', 'Properties': {'Type': 'UNMANAGED'}}"),
                         "", "AWS::Batch::JobQueue", json("'JobQueueType': 'ECS', " + JOB_QUEUE),
                         json("'JobQueueType': 'EKS', " + JOB_QUEUE), "True", false, null),
+                createOnlyRow("trail TrailName", "", "", "AWS::CloudTrail::Trail",
+                        json("'TrailName': 'repl-trail-@V@', 'S3BucketName': 'repl-trail-logs'"),
+                        json("'TrailName': 'repl-trail-@V@', 'S3BucketName': 'repl-trail-logs'"), "True", false, null),
                 createOnlyRow("flow log TrafficType",
                         json("'Vpc': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.74.0.0/16'}}"), "",
                         "AWS::EC2::FlowLog", json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"
