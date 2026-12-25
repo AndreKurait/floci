@@ -99,6 +99,17 @@ class CfnHandlerAccessTest {
                 .contains(named));
     }
 
+    @Test
+    void aNewWorkspacesTagsAreCheckedWhereTheCreateRequestsAre() {
+        String type = "AWS::APS::Workspace";
+        String tagged = "{\"Tags\": [{\"Key\": \"team\", \"Value\": \"metrics\"}]}";
+        String create = statement("Allow", "aps:CreateWorkspace") + ",";
+        String arn = "arn:aws:aps:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+
+        assertDoesNotThrow(() -> create(create + on("Allow", "aps:TagResource", arn + "/workspaces"), type, tagged));
+        assertRefused(() -> create(create + on("Allow", "aps:TagResource", arn + "workspace/*"), type, tagged));
+    }
+
     /** The template names the workspace by its ARN and the request by its ID, which the rule group's ARN has too. */
     @Test
     void theIdOfWhatAResourceIsPartOfIsReadFromTheArnTheTemplateGives() {

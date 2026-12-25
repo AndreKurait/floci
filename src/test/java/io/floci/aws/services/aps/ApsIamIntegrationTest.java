@@ -246,6 +246,32 @@ class ApsIamIntegrationTest {
     }
 
     /**
+     * A new workspace has no ID when its tags are checked: this policy of AWS's grants tagging one on
+     * {@code arn:aws:aps:*:*:/workspaces}, where both the request and the workspace have the tag.
+     */
+    @Test
+    void aNewWorkspacesTagsAreCheckedOnTheWorkspacesPath() throws Exception {
+        String tags = "{\"tags\":{\"SageMaker\":\"true\"}}";
+        String onWorkspaces = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"aps:CreateWorkspace\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"aps:TagResource\","
+                + "\"Resource\":\"arn:aws:aps:*:*:workspace/*\"}]}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-");
+                SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "aps-iam-", "access", onWorkspaces)) {
+            Map<String, String> managed = Map.of("UserName", user.name(), "PolicyArn",
+                    "arn:aws:iam::aws:policy/AmazonSageMakerHyperPodObservabilityAdminAccess");
+            SignedIamUsers.iam(endpoint, "AttachUserPolicy", managed).then().statusCode(200);
+            try {
+                deleteWorkspace(send(user, "POST", "/workspaces", tags).then().statusCode(202)
+                        .body("tags.SageMaker", equalTo("true")).extract().path("workspaceId"));
+            } finally {
+                SignedIamUsers.iam(endpoint, "DetachUserPolicy", managed).then().statusCode(200);
+            }
+            denied(send(other, "POST", "/workspaces", tags), "aps:TagResource");
+        }
+    }
+
+    /**
      * A workspace naming a customer managed key has AMP make the requests the AMP user guide's "Encryption at rest"
      * page has it make to AWS KMS as the caller, DescribeKey and the CreateGrant giving AMP's endpoint in the Region
      * the key's GenerateDataKey, Decrypt and DescribeKey, each decided on the caller's policies. A caller refused

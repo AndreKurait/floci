@@ -590,13 +590,18 @@ public final class RequestChecks {
      * to set a part of it), is checked on: those the request makes, where the action takes a resource of their type.
      * For a request known in part, which may not name what it makes, that is any resource of the one type it can be,
      * or {@code *} for one of several. None where AWS checks the tags on what the operation itself is checked on
-     * ({@link TagOnCreate.Tagging#onOperation}), and none where the table reads nothing the request makes.
+     * ({@link TagOnCreate.Tagging#onOperation}), and none where the table reads nothing the request makes. The ARN
+     * AWS checks the tags on while what the request makes has no ID, where it has one for that
+     * ({@link TagOnCreateMembers.Entry#taggedOn}).
      */
     public static List<String> made(String operation, String action, SentRequest request, String partition,
                                     String region, String accountId) {
         TagOnCreateMembers.Entry tagged = TagOnCreateMembers.table().entries().get(operation);
         if (tagged != null && tagged.onOperation() && tagged.tagging().contains(action)) {
             return List.of();
+        }
+        if (tagged != null && tagged.taggedOn() != null && tagged.tagging().contains(action)) {
+            return List.of(tagged.taggedOn().in(partition, region, accountId));
         }
         List<String> formats = RequestResources.arnFormatsOf(action);
         List<String> created = RequestResources.created(operation, action, request, partition, region, accountId)

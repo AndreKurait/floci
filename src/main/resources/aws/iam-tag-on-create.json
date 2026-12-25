@@ -162,7 +162,7 @@
     "aps:CreateQueryLoggingConfiguration": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "aps:CreateRuleGroupsNamespace": {"tagging": ["aps:TagResource"], "requestTags": true, "tags": [{"member": "tags{}"}]},
     "aps:CreateScraper": {"tagging": ["aps:TagResource"], "requestTags": true, "tags": [{"member": "tags{}"}]},
-    "aps:CreateWorkspace": {"tagging": ["aps:TagResource"], "requestTags": true, "tags": [{"member": "tags{}"}]},
+    "aps:CreateWorkspace": {"tagging": ["aps:TagResource"], "requestTags": true, "taggedOn": {"arn": "arn:${Partition}:aps:${Region}:${Account}:/workspaces", "tagKeys": ["aws:ResourceTag/"]}, "tags": [{"member": "tags{}"}]},
     "aps:DeleteAlertManagerDefinition": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "aps:DeleteAnomalyDetector": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "aps:DeleteLoggingConfiguration": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},

@@ -92,6 +92,14 @@ it as the first when none may. Where the reference lists no tagging action for a
 must have the s3:TagResource permission to create a general purpose bucket with tags", its `tagging` names the ones of
 its own namespace the sentence names, and Floci checks them as it checks those the reference lists.
 
+The resource a create makes may have no ID yet when AWS checks its tags. Where a managed policy AWS writes grants the
+create's tagging action on the path of the create's own request, the operation's `taggedOn` is that ARN, and Floci checks
+the tags there: AmazonSageMakerHyperPodObservabilityAdminAccess lets its user tag the workspace a `POST /workspaces` of
+Amazon Managed Service for Prometheus makes by `aps:TagResource` on `arn:aws:aps:*:*:/workspaces`. Its statement also
+asks for `aws:ResourceTag/SageMaker`, so `taggedOn` names that key, and Floci gives it the tags of the request there: the
+IAM User Guide says of `aws:ResourceTag` that it is in the context "in requests that create a resource with an attached
+tag".
+
 An operation whose tagging action takes the namespace's `CreateAction` condition key, as EC2's
 `ec2:CreateTags` does, is marked `createAction`, and Floci gives that key the operation's name. One
 whose own action takes `aws:RequestTag/${TagKey}` or `aws:TagKeys`, for the action or for a resource
@@ -362,6 +370,12 @@ MEASURED_ON_OPERATION: dict[str, tuple[str, str]] = {
         "naming the table bucket. https://github.com/floci-io/floci/issues/11031#issuecomment-7805545423",
     ),
 }
+
+# The documents of the managed policies AWS writes, which tools/aws/regen_managed_policies.py copies. One granting a
+# create's tagging action on the path of the create's own request, which is the ARN of no resource type, says what AWS
+# checks the tags on while the resource has no ID (`tagged_on`).
+MANAGED_POLICIES = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
+OWN_TAGS = "aws:ResourceTag/"
 
 NO_TAGS = "no member of the request carries tags"
 # For a request whose only tags are in a member nested deeper than the ones this file reads.
@@ -1010,6 +1024,44 @@ def checked_as(operation: str) -> dict[str, str] | None:
     return None
 
 
+@functools.cache
+def granted_paths(source: Path) -> dict[str, dict[str, set[str]]]:
+    """The paths the managed policies grant each action on, each as its ARN in the request's partition, Region and
+    account, with the keys of a resource's own tags the grants on it ask for, as prefixes (`aws:ResourceTag/`)."""
+    found: dict[str, dict[str, set[str]]] = {}
+    for document in json.loads(source.read_text(encoding="utf-8")).values():
+        for statement in listed_values(document["Statement"]):
+            own = {OWN_TAGS for keys in statement.get("Condition", {}).values() for key in keys
+                   if key.lower().startswith(OWN_TAGS.lower())}
+            for arn in listed_values(statement.get("Resource", [])) if statement["Effect"] == "Allow" else []:
+                path = arn.split(":", 5)[-1]
+                if path.startswith("/") and "*" not in path:
+                    granted = "arn:${Partition}:" + arn.split(":")[2] + ":${Region}:${Account}:" + path
+                    for action in listed_values(statement.get("Action", [])):
+                        found.setdefault(action, {}).setdefault(granted, set()).update(own)
+    return found
+
+
+def listed_values(value: object) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+def tagged_on(operation: str, tagging: list[str], models: dict[str, dict]) -> dict | None:
+    """What AWS checks the tags of a create on whose resource has no ID yet: the path of the create's own request, where
+    a managed policy grants its tagging action on that. AmazonSageMakerHyperPodObservabilityAdminAccess lets its user
+    tag the workspace that `POST /workspaces` makes by `aps:TagResource` on `arn:aws:aps:*:*:/workspaces`, where its
+    `aws:ResourceTag/SageMaker` is `true`."""
+    name = operation.split(":", 1)[1]
+    paths = {model["operations"][name].get("http", {}).get("requestUri") for model in models.values()
+             if name in model["operations"]}
+    found = {arn: keys for action in tagging for arn, keys in granted_paths(MANAGED_POLICIES).get(action, {}).items()
+             if arn.split(":", 5)[-1] in paths}
+    if len(found) != 1:
+        return None
+    [(arn, keys)] = found.items()
+    return {"arn": arn, **({"tagKeys": sorted(keys)} if keys else {})}
+
+
 def entry_for(operation: str, upstream: dict, models: dict[str, dict],
               listed: Callable[[str], set[str]] | None = None) -> dict:
     """What the file says for one operation, from its tagging actions, the models of its namespace, and the actions
@@ -1082,6 +1134,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
         if upstream["tagging"] != [action]:
             raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from MEASURED_ON_OPERATION")
         head["onOperation"] = True
+    on = tagged_on(operation, upstream["tagging"], models)
+    if on is not None:
+        head["taggedOn"] = on
     # Which of several tagging actions checks the tags is a question only for tags the request carries.
     if len(upstream["tagging"]) > 1:
         needed, either = vendored_tagging(operation), vendored_either(operation)
@@ -1776,7 +1831,8 @@ def validate(document: dict) -> list[str]:
                             f"for tagging actions it checks")
             continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "madeTagKeys", "requestTagNames",
-                          "anyResource", "anyTagging", "onOperation", "taggedThrough", "sharedKeys", "checkedAs", *kinds}
+                          "anyResource", "anyTagging", "onOperation", "taggedOn", "taggedThrough", "sharedKeys",
+                          "checkedAs", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
@@ -1806,6 +1862,11 @@ def validate(document: dict) -> list[str]:
         if (entry.get("onOperation", False) is not (measured is not None)
                 or measured is not None and (tagging != [measured[0]] or "tags" not in kinds)):
             problems.append(f"{operation} tagging scope differs from MEASURED_ON_OPERATION")
+        if "taggedOn" in entry and ("tags" not in kinds or "onOperation" in entry or entry["taggedOn"] not in [
+                {"arn": arn, **({"tagKeys": sorted(keys)} if keys else {})} for action in tagging
+                for arn, keys in granted_paths(MANAGED_POLICIES).get(action, {}).items()]):
+            problems.append(f"{operation} has its tags checked on {entry['taggedOn']!r}, no path with the keys a managed "
+                            f"policy grants its tagging action on")
         granted = (vendored_entry(operation) or {}).get("grantedOn") if "tags" in kinds else None
         if entry.get("anyResource", False) != (granted == "*"):
             problems.append(f"{operation} is {'' if entry.get('anyResource') else 'not '}checked on any resource, "

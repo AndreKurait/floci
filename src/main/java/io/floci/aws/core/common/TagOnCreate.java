@@ -1242,14 +1242,14 @@ final class TagOnCreate {
     /** {@code request}'s tags as the request's, and {@code resource}'s as those of the resource it makes. */
     private static Map<String, List<String>> madeContext(Tagging tagging, TagSet request, TagSet resource) {
         Map<String, List<String>> context = requestTagContext(tagging, tagging.ownTagKeys(), request);
-        context.putAll(madeKeys(tagging, resource));
+        context.putAll(madeKeys(tagging.madeTagKeys(), resource));
         return context;
     }
 
-    /** {@code resource}'s tags as those of the resource the request makes with them. */
-    private static Map<String, List<String>> madeKeys(Tagging tagging, TagSet resource) {
+    /** {@code resource}'s tags as those of the resource the request makes with them, under each of {@code prefixes}. */
+    private static Map<String, List<String>> madeKeys(List<String> prefixes, TagSet resource) {
         Map<String, List<String>> keys = new HashMap<>();
-        tagging.madeTagKeys().forEach(prefix -> resource.tags().forEach((key, value) ->
+        prefixes.forEach(prefix -> resource.tags().forEach((key, value) ->
                 keys.put(prefix + key, List.of(value))));
         return keys;
     }
@@ -1262,14 +1262,17 @@ final class TagOnCreate {
      * {@code tagAction} for each of {@code sets}, as the filter and a state machine's task check it: on the resources
      * each set goes to ({@link #resources}) and with its condition keys ({@link #conditionContext}). A create normally
      * checks tagging on the resources it makes. Use the operation's own resources when AWS checks tagging
-     * there ({@link Tagging#onOperation}) or when the request names no created resources. An entry's tags go to what
+     * there ({@link Tagging#onOperation}) or when the request names no created resources, and the ARN the table gives
+     * where AWS checks it on that ({@link TagOnCreateMembers.TaggedOn}). An entry's tags go to what
      * that entry names, which {@code entries} gives for each. A resource made with the tags has them as its own where
      * the operation's do ({@link #madeChecks}).
      */
     static List<TagCheck> checks(Tagging tagging, String operation, String tagAction, List<TagSet> sets,
                                  List<String> created, List<String> resources, List<Set<String>> entries,
                                  String partition, String region, String accountId) {
-        List<String> targets = tagging.onOperation() || created.isEmpty() ? resources : created;
+        TagOnCreateMembers.TaggedOn on = TagOnCreateMembers.taggedOn(operation).orElse(null);
+        List<String> targets = on != null ? List.of(on.in(partition, region, accountId))
+                : tagging.onOperation() || created.isEmpty() ? resources : created;
         List<TagCheck> checks = new ArrayList<>();
         for (TagSet set : sets) {
             if (!tagging.madeTagKeys().isEmpty()) {
@@ -1278,14 +1281,18 @@ final class TagOnCreate {
                 for (String resource : tagged) {
                     Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
                     if (created.contains(resource) || madeByEntry(resource)) {
-                        context.putAll(madeKeys(tagging, set));
+                        context.putAll(madeKeys(tagging.madeTagKeys(), set));
                     }
                     checks.add(new TagCheck(List.of(resource), context));
                 }
                 continue;
             }
+            Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
+            if (on != null) {
+                context.putAll(madeKeys(on.tagKeys(), set));
+            }
             checks.add(new TagCheck(resources(tagging, operation, set, partition, region, accountId, targets),
-                    conditionContext(tagging, tagAction, set, operation)));
+                    context));
         }
         return checks;
     }
@@ -1322,7 +1329,6 @@ final class TagOnCreate {
         }
         String arn = TagOnCreateMembers.table().resourceArns()
                 .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of()).get(set.resourceType());
-        return arn == null ? resources : List.of(arn.replace("${Partition}", partition)
-                .replace("${Region}", region).replace("${Account}", accountId));
+        return arn == null ? resources : List.of(TagOnCreateMembers.placed(arn, partition, region, accountId));
     }
 }

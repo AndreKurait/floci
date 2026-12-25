@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -144,13 +145,27 @@ final class TagOnCreateMembers {
      * operation's own action: {@code sts:TagSession} takes an AssumeRole's {@code sts:TransitiveTagKeys}.
      * {@code checkedAs} gives the actions checked in place of the operation's own, null for most. {@code madeTagKeys}
      * are the keys of a resource's own tags, as prefixes, that act on the tags in the request for a resource it makes
-     * ({@code aws:ResourceTag/} for a Marketplace change set and an entity it makes), none for most.
+     * ({@code aws:ResourceTag/} for a Marketplace change set and an entity it makes), none for most. {@code taggedOn}
+     * is where AWS checks the tagging action while what the operation makes has no ID yet, null where that is what it
+     * makes.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  List<String> ownTagKeys, RequestTagNames requestTagNames, boolean anyResource,
                  boolean anyTagging, boolean onOperation, List<Member> members,
                  List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys,
-                 CheckedAs checkedAs, List<String> madeTagKeys) {
+                 CheckedAs checkedAs, List<String> madeTagKeys, TaggedOn taggedOn) {
+    }
+
+    /**
+     * What AWS checks a create's tagging action on while the resource has no ID: {@code arn}, as {@link Table} holds
+     * ARNs, {@code /workspaces} for a Prometheus workspace. {@code tagKeys} are the keys of a resource's own tags, as
+     * prefixes, that act there on the tags in the request ({@code aws:ResourceTag/}).
+     */
+    record TaggedOn(String arn, List<String> tagKeys) {
+
+        String in(String partition, String region, String accountId) {
+            return placed(arn, partition, region, accountId);
+        }
     }
 
     /**
@@ -202,6 +217,28 @@ final class TagOnCreateMembers {
 
     static Table table() {
         return Holder.TABLE;
+    }
+
+    /** What AWS checks the tagging action of {@code operation} on in place of what it makes; empty for most. */
+    static Optional<TaggedOn> taggedOn(String operation) {
+        return Optional.ofNullable(operation).map(TagOnCreateMembers::of).map(Entry::taggedOn);
+    }
+
+    /** An ARN of the table in {@code partition}, {@code region} and {@code accountId}. */
+    static String placed(String arn, String partition, String region, String accountId) {
+        return arn.replace("${Partition}", partition).replace("${Region}", region).replace("${Account}", accountId);
+    }
+
+    private static TaggedOn taggedOn(String operation, JsonNode entry) {
+        if (!entry.has("taggedOn")) {
+            return null;
+        }
+        String arn = JsonNodes.asText(entry.path("taggedOn").path("arn"), "");
+        if (!arn.startsWith("arn:${Partition}:") || JsonNodes.asBoolean(entry.path("onOperation"), false)) {
+            throw new IllegalStateException(RESOURCE_NAME + " has the tags of " + operation + " checked on "
+                    + entry.path("taggedOn") + ", no ARN or one beside the operation's own resources");
+        }
+        return new TaggedOn(arn, requestTagKeys(operation, entry.path("taggedOn").path("tagKeys"), true));
     }
 
     /**
@@ -278,7 +315,8 @@ final class TagOnCreateMembers {
                                 JsonNodes.asBoolean(entry.path("anyTagging"), false)),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys")),
                         checkedAs(operation.getKey(), entry, requestTags),
-                        requestTagKeys(operation.getKey(), entry.path("madeTagKeys"), requestTags)));
+                        requestTagKeys(operation.getKey(), entry.path("madeTagKeys"), requestTags),
+                        taggedOn(operation.getKey(), entry)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
@@ -287,7 +325,7 @@ final class TagOnCreateMembers {
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys")),
-                        checkedAs(operation.getKey(), entry, true), List.of()));
+                        checkedAs(operation.getKey(), entry, true), List.of(), null));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }

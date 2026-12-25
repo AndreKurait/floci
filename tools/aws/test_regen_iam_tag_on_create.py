@@ -568,6 +568,54 @@ def test_an_unmeasured_operation_cannot_claim_the_operation_scope(corrections):
     assert r.validate(document) == ["svc:A tagging scope differs from MEASURED_ON_OPERATION"]
 
 
+def granting(tmp_path, monkeypatch, *resources, effect="Allow", condition=None):
+    path = tmp_path / "policies.json"
+    path.write_text(json.dumps({"Example": {"Statement": [
+        {"Effect": effect, "Action": "svc:TagResource", "Resource": list(resources),
+         **({"Condition": condition} if condition else {})}]}}), encoding="utf-8")
+    monkeypatch.setattr(r, "MANAGED_POLICIES", path)
+
+
+def things(uri):
+    served = model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})
+    served["operations"]["CreateThing"]["http"] = {"method": "POST", "requestUri": uri}
+    return {"svc": served}
+
+
+def test_a_creates_tags_are_checked_on_the_path_of_its_request_a_managed_policy_grants(tmp_path, monkeypatch):
+    granting(tmp_path, monkeypatch, "arn:aws:svc:*:*:/things", "arn:aws:svc:*:*:thing/*")
+    on = "arn:${Partition}:svc:${Region}:${Account}:/things"
+
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/things"))["taggedOn"] == {"arn": on}
+    # Another path, another action, and one no request names are of no use.
+    assert "taggedOn" not in r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/others"))
+    assert "taggedOn" not in r.entry_for("svc:CreateThing", upstream("svc:TagThing"), things("/things"))
+
+
+def test_the_tags_of_the_resource_the_policy_asks_for_are_those_of_the_request(tmp_path, monkeypatch):
+    granting(tmp_path, monkeypatch, "arn:aws:svc:*:*:/things", condition={"StringEquals": {
+        "aws:RequestTag/team": "metrics", "aws:ResourceTag/team": "metrics"}})
+
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/things"))["taggedOn"] == {
+        "arn": "arn:${Partition}:svc:${Region}:${Account}:/things", "tagKeys": ["aws:ResourceTag/"]}
+
+
+@pytest.mark.parametrize("arn, effect", [("arn:aws:svc:*:*:/*", "Allow"), ("*", "Allow"),
+                                         ("arn:aws:svc:*:*:/things", "Deny")])
+def test_a_wider_grant_or_a_deny_does_not_say_where_a_creates_tags_are_checked(tmp_path, monkeypatch, arn, effect):
+    granting(tmp_path, monkeypatch, arn, effect=effect)
+
+    assert "taggedOn" not in r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/things"))
+
+
+def test_an_arn_no_managed_policy_grants_the_tagging_action_on_is_refused(corrections):
+    on = "arn:${Partition}:svc:${Region}:${Account}:/things"
+    document = good_document()
+    document["operations"]["svc:A"]["taggedOn"] = {"arn": on}
+    assert r.validate(document) == [f"svc:A has its tags checked on {{'arn': {on!r}}}, no path with the keys a managed "
+                                    f"policy grants its tagging action on"]
+
+
 @pytest.mark.parametrize("evidence", [
     "",
     "The parent grant succeeded.",

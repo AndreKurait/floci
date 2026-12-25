@@ -4435,7 +4435,11 @@ one id variable, whatever its format names it: Marketplace's `StartChangeSet`, w
 `<Catalog>/ChangeSet/*`, and Bedrock's `CreateGuardrail` and Timestream for InfluxDB's `CreateDbCluster`
 have their tags checked on `guardrail/*` and `db-cluster/*`, not on the profile or parameter group they
 name. So is the resource a create makes whose response answers its ARN, all but its id known: ECS's `RunTask` is
-checked on its task definition, and its tags on `task/<cluster>/*`. A create making a type its tagging action does
+checked on its task definition, and its tags on `task/<cluster>/*`. Where an AWS managed policy grants the tagging
+action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
+Prometheus's `CreateWorkspace` on `/workspaces`, as the policy
+[`AmazonSageMakerHyperPodObservabilityAdminAccess`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSageMakerHyperPodObservabilityAdminAccess.html)
+has it. The tags fill `aws:ResourceTag/<key>` there, which that policy asks for. A create making a type its tagging action does
 not take has its tags checked on
 the narrower type of it the action takes, the variables that type adds open: Batch's
 `RegisterJobDefinition` is checked on `job-definition/<name>`, and its tags, which `batch:TagResource`
