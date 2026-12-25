@@ -681,6 +681,11 @@ account a statement naming the caller's role or user, or `*`, can allow a call o
 naming only the account leaves it to the caller's identity policies, and an explicit `Deny` in either
 refuses it. Across accounts the bus policy and the caller's identity policies both have to allow it.
 
+`PutPermission` writes over a statement with the same `StatementId`. A stack does not: an
+`AWS::Events::EventBusPolicy` whose `StatementId` the bus's policy has already, set outside the stack or by
+another resource, fails with `AlreadyExists` and the statement stays as it is, since
+"[each `StatementId` must be unique](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-events-eventbuspolicy.html)".
+
 ## The Event Bus's KMS Key
 
 With `floci.services.iam.enforcement-enabled` on, a rule operation on an event bus encrypted with a customer managed KMS

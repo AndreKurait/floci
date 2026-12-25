@@ -1429,6 +1429,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         changePolicy(busName, statementId, region, bus -> withStatement(bus.getPolicy(), statementId, named));
     }
 
+    /** Whether the bus's policy has a statement of that ID. */
+    public boolean hasStatement(String busName, String statementId, String region) {
+        String policy = describeEventBus(nonPartnerBusName(busName), region).getPolicy();
+        if (policy == null || policy.isBlank()) {
+            return false;
+        }
+        for (JsonNode statement : objectMapper.readTree(policy).path("Statement")) {
+            if (statementId.equals(JsonNodes.asText(statement.path("Sid"), null))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private String withStatement(String currentPolicy, String statementId, ObjectNode statement) {
         ObjectNode policy;
         if (currentPolicy != null && !currentPolicy.isBlank()) {

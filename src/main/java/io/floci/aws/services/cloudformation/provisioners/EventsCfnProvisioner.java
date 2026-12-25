@@ -1216,6 +1216,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             // may not take the old one off cannot leave it on the bus for good.
             requireStatementAccess("RemovePermission", statementBusOf(prior), statementIdOf(prior), ctx.region());
         }
+        // PutPermission writes over a statement of the same ID. One this resource did not put says who else may use
+        // the bus, so it stays as it is.
+        if (!physicalId.equals(prior) && eventBridgeService.hasStatement(busName, statementId, ctx.region())) {
+            throw CfnExceptions.alreadyExists(r.getResourceType(), physicalId);
+        }
 
         if (props != null && props.has("Statement") && props.get("Statement").isObject()) {
             // Statement form: merge the full statement into the bus policy, keyed by Sid,

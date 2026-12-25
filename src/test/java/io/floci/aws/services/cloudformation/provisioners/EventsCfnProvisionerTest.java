@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -735,6 +736,23 @@ class EventsCfnProvisionerTest {
         order.verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null,
                 REGION);
         assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    // Catches: a stack writing over a statement it did not put, then taking it off with its own delete.
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"orders-bus|sid-0", "other-bus|sid-1"})
+    void aStatementOfTheSameIdOnTheBusIsLeftAlone(String prior) {
+        when(events.hasStatement("orders-bus", "sid-1", REGION)).thenReturn(true);
+        StackResource policy = resource("AWS::Events::EventBusPolicy", "Policy");
+        policy.setPhysicalId(prior);
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.provision(policy, policyProps("sid-1"), ctx(prior)));
+
+        assertEquals("AlreadyExists", thrown.getErrorCode());
+        assertEquals(prior, policy.getPhysicalId());
+        verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

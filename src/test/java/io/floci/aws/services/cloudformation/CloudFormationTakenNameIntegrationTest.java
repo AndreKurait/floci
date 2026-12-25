@@ -247,6 +247,36 @@ class CloudFormationTakenNameIntegrationTest {
         }
     }
 
+    @Test
+    void aStatementIsLeftAlone() {
+        String name = stack.name();
+        String bus = name + "-bus";
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+        events.createEventBus(r -> r.name(bus));
+        try {
+            events.putPermission(r -> r.eventBusName(bus).statementId(name).action("events:PutEvents")
+                    .principal("111122223333"));
+
+            assertLeftAlone("AWS::Events::EventBusPolicy", "StatementId", """
+                    "EventBusName": "%s", "Action": "events:PutEvents", "Principal": "444455556666"
+                    """.formatted(bus),
+                    "Resource of type 'AWS::Events::EventBusPolicy' with identifier '" + bus + "|" + name
+                            + "' already exists.",
+                    () -> statement(events.describeEventBus(r -> r.name(bus)).policy(), name));
+        } finally {
+            events.deleteEventBus(r -> r.name(bus));
+        }
+    }
+
+    private static String statement(String policy, String sid) {
+        for (JsonNode statement : JacksonConfig.jsonMapper().readTree(policy).path("Statement")) {
+            if (sid.equals(statement.path("Sid").asString())) {
+                return statement.toString();
+            }
+        }
+        throw new AssertionError("No statement " + sid + " in " + policy);
+    }
+
     /**
      * @param nameProperty the property of {@code type} that takes the name
      * @param properties   the other properties of the resource
