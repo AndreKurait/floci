@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -28,7 +29,8 @@ import java.util.function.BiConsumer;
  * <p>A table bucket's {@code Ref} and {@code Fn::GetAtt TableBucketARN} are its ARN. A namespace has
  * no attribute, and its {@code Ref} is the schema's composite primary identifier, the bucket ARN and
  * the namespace name joined by {@code |}. Both types are createOnly in every property that names
- * them, so a changed name is refused as a replacement. A table bucket's tags, encryption
+ * them, so a changed name makes another one, and the old one is deleted once the stack update is done: one
+ * that is not empty refuses that and stays. A table bucket's tags, encryption
  * configuration, storage class, metrics configuration and unreferenced file removal update in place and
  * are restored when the update rolls back. A StorageClassConfiguration that an update removes leaves the
  * class as it was, as the API has no call that clears it; a MetricsConfiguration that an update removes,
@@ -69,6 +71,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         r.getAttributes().remove(SNAPSHOT_ATTR);
         switch (r.getResourceType()) {
             case BUCKET_TYPE -> provisionBucket(r, props, ctx);
@@ -86,8 +89,9 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> removal = unreferencedFileRemoval(props, ctx);
 
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
-        if (ctx.isUpdate() && !stub) {
-            updateBucketInPlace(r, props, ctx, name, tags, encryption, storageClass, metrics, removal);
+        // The name is the last part of the bucket's ARN.
+        if (ctx.isUpdate() && !stub && name.equals(AwsArnUtils.afterLastSlash(ctx.priorPhysicalId()))) {
+            updateBucketInPlace(r, props, ctx, tags, encryption, storageClass, metrics, removal);
             return;
         }
         ObjectNode request = MAPPER.createObjectNode().put("name", name);
@@ -100,26 +104,27 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             request.set("tags", MAPPER.valueToTree(tags));
         }
-        ctx.requireCall(r, "s3tables:CreateTableBucket", request);
+        ctx.requireUpdateCall(r, "s3tables:CreateTableBucket", request);
         String arn = service.bucketArn(ctx.region(), name);
         if (removal != null) {
-            ctx.requireCall(r, PUT_MAINTENANCE, removing(arn, removal));
+            ctx.requireUpdateCall(r, PUT_MAINTENANCE, removing(arn, removal));
         }
         if (metrics) {
-            ctx.requireCall(r, "s3tables:PutTableBucketMetricsConfiguration",
+            ctx.requireUpdateCall(r, "s3tables:PutTableBucketMetricsConfiguration",
                     MAPPER.createObjectNode().put("tableBucketARN", arn));
         }
         TableBucket created = service.createTableBucket(name, encryption, storageClass, tags, ctx.region());
         recordBucket(r, created);
-        if (stub) {
-            recordCreatedFromStub(r, ctx);
-        }
-        if (removal != null) {
-            service.putTableBucketMaintenance(created.getArn(), UNREFERENCED_FILE_REMOVAL, removal, ctx.region());
-        }
-        if (metrics) {
-            service.putTableBucketMetricsConfiguration(created.getArn(), ctx.region());
-        }
+        CfnRollback.guarded(r, ctx, true, () -> delete(BUCKET_TYPE, created.getArn(), ctx.region()), () -> { },
+                () -> {
+                    if (removal != null) {
+                        service.putTableBucketMaintenance(created.getArn(), UNREFERENCED_FILE_REMOVAL, removal,
+                                ctx.region());
+                    }
+                    if (metrics) {
+                        service.putTableBucketMetricsConfiguration(created.getArn(), ctx.region());
+                    }
+                });
     }
 
     /**
@@ -128,14 +133,11 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
      * outside the stack fails the update. A property that the update leaves as it was, or that neither
      * template declares, is not written.
      */
-    private void updateBucketInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String name,
+    private void updateBucketInPlace(StackResource r, JsonNode props, ProvisionContext ctx,
                                      Map<String, String> tags, Map<String, String> encryption,
                                      Map<String, String> storageClass, boolean metrics,
                                      Map<String, Object> removal) {
         TableBucket bucket = service.getTableBucket(ctx.priorPhysicalId(), ctx.region());
-        if (!bucket.getName().equals(name)) {
-            throw replacementNotSupported("TableBucketName");
-        }
         Map<String, String> heldClass = storageClass == null ? null
                 : service.getTableBucketStorageClass(bucket.getArn(), ctx.region());
         boolean reclasses = storageClass != null && !ctx.leaves(BUCKET_TYPE, props, "StorageClassConfiguration")
@@ -311,19 +313,13 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         String namespace = required(ctx.resolveOptional(props, "Namespace"), "Namespace", NAMESPACE_TYPE);
         String id = bucketArn + NAMESPACE_SEPARATOR + namespace;
 
-        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
-        if (ctx.isUpdate() && !stub) {
-            if (!ctx.reusesPriorEntity(id)) {
-                throw replacementNotSupported("Namespace and TableBucketARN");
-            }
+        if (ctx.isUpdate() && ctx.reusesPriorEntity(id)) {
             service.getNamespace(bucketArn, namespace, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             service.createNamespace(bucketArn, List.of(namespace), ctx.region());
         }
         r.setPhysicalId(id);
-        if (stub) {
-            recordCreatedFromStub(r, ctx);
-        }
     }
 
     /**
@@ -430,17 +426,6 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
                 changed -> service.tagResource(arn, changed, region));
     }
 
-    /**
-     * The dispatcher drops the stub's {@code Arn} once this provision returns, so the snapshot keeps it:
-     * a rolled back resource has to read as a stub again.
-     */
-    private static void recordCreatedFromStub(StackResource r, ProvisionContext ctx) {
-        CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
-        ObjectNode snapshot = (ObjectNode) CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
-        snapshot.put("stubArn", r.getAttributes().get("Arn"));
-        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
-    }
-
     private static Map<String, String> tagsOf(TableBucket bucket) {
         return bucket.getTags() == null ? Map.of() : new LinkedHashMap<>(bucket.getTags());
     }
@@ -507,20 +492,17 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the bucket settings the update started from, or deletes what an update from a stub
-     * created. Nothing is written without a snapshot, so without one there is nothing to undo. The
-     * snapshot is spent only once the undo succeeded.
+     * Deletes what replaced the prior bucket or namespace, or puts back the bucket settings the update
+     * started from. Nothing is written in place without a snapshot, so without one there is nothing to undo.
+     * The snapshot is spent only once the undo succeeded.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot == null) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, null,
-                (createdId, region) -> delete(resource.getResourceType(), createdId, region))) {
-            resource.getAttributes().remove("TableBucketARN");
-            resource.getAttributes().put("Arn", CfnRollback.snapshotText(snapshot, "stubArn"));
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (snapshot == null) {
             return true;
         }
         restore(snapshot);
@@ -538,11 +520,6 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", property + " is required for " + type + ".", 400);
         }
         return value;
-    }
-
-    private static AwsException replacementNotSupported(String property) {
-        return new AwsException("ValidationError",
-                "Updating " + property + " requires resource replacement, which is not supported.", 400);
     }
 
     /**

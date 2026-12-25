@@ -131,8 +131,8 @@ AWS::Route53::HealthCheck	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSet	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSetGroup	update not yet on the engine's changes (#6606)
 AWS::S3::BucketPolicy	update not yet on the engine's changes (#6606)
-AWS::S3Tables::Namespace	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::S3Tables::TableBucket	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
+AWS::S3Tables::Namespace	compares the physical ID, which holds both create-only properties
+AWS::S3Tables::TableBucket	compares the name in the physical ID, the only create-only property
 AWS::S3Vectors::Index	update not yet on the engine's changes (#6606)
 AWS::S3Vectors::VectorBucket	update not yet on the engine's changes (#6606)
 AWS::SES::ConfigurationSetEventDestination	update not yet on the engine's changes (#6606)

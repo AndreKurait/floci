@@ -160,6 +160,10 @@ name of a table and, for a policy, the ARN of the table or table bucket it belon
 
 - [A changed `TableName` or `Namespace`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3tables-table.html)
   renames the table, which keeps its ARN and its data.
+- [A changed `TableBucketName`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3tables-tablebucket.html)
+  or a namespace with [another `Namespace` or `TableBucketARN`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3tables-namespace.html)
+  is another table bucket or namespace. The old one is deleted once the update is done. One that still holds a namespace
+  or table made outside the stack refuses that and stays.
 - A table that drops `Compaction` or `SnapshotManagement` keeps the settings it has.
 - A table bucket's `UnreferencedFileRemoval` is put as its `icebergUnreferencedFileRemoval` maintenance configuration,
   once, when the bucket is made or when the template changes it. A bucket that drops it keeps the configuration it has.
