@@ -463,6 +463,36 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * The ElastiCache User Guide's policy for creating clusters with a Project tag alone
+     * (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/IAM.ConditionKeys.html) asks for the tag on the cluster
+     * and allows what the cluster is made with in a statement of its own. The replication group a read replica is made
+     * in never has the tag, so a statement requiring it doesn't allow that. The request asks for two nodes of an engine
+     * that has one, which ElastiCache refuses once the request is allowed.
+     */
+    @Test
+    void theElastiCacheGuidesPolicyCreatesClustersOnlyWithTheirTag() {
+        User user = user("tag-cache");
+        String create = "\"elasticache:CreateCacheCluster\"";
+        String cache = "\"arn:aws:elasticache:*:*:";
+        String tagged = "{\"Effect\":\"Allow\",\"Action\":[" + create + ",\"elasticache:AddTagsToResource\"],"
+                + "\"Resource\":%s,\"Condition\":{\"StringEquals\":{\"aws:RequestTag/Project\":"
+                + "[\"Dev\",\"Prod\",\"QA\"]}}}";
+        user.policy("{\"Effect\":\"Allow\",\"Action\":[" + create + "],\"Resource\":[" + cache + "parametergroup:*\","
+                + cache + "subnetgroup:*\"," + cache + "securitygroup:*\"," + cache + "replicationgroup:*\"]},"
+                + "{\"Effect\":\"Deny\",\"Action\":[" + create + "],\"Resource\":[" + cache + "cluster:*\"],"
+                + "\"Condition\":{\"Null\":{\"aws:RequestTag/Project\":\"true\"}}},"
+                + tagged.formatted(cache + "cluster:*\""));
+        refused(createReadReplica(user, null).then(), "elasticache:CreateCacheCluster");
+        refused(createReadReplica(user, "Other").then(), "elasticache:CreateCacheCluster");
+        createReadReplica(user, "Dev").then().statusCode(400).body(containsString("NumCacheNodes should be 1"));
+
+        user.policy(tagged.formatted("\"*\""));
+        createReadReplica(user, "Dev").then().statusCode(403).body(containsString("not authorized to perform: "
+                + "elasticache:CreateCacheCluster on resource: arn:aws:elasticache:us-east-1:" + ACCOUNT
+                + ":replicationgroup:tag-cache"));
+    }
+
+    /**
      * The Service Reference gives CreateSecurityGroup the keys for a request's tags on the group alone, and the VPC
      * User Guide's policy requiring a tag asks for it there and allows the VPC in a statement of its own. So a
      * condition on the tag is met by the group, never by the VPC it is made in.
@@ -1570,6 +1600,15 @@ class IamTagOnCreateEnforcementIntegrationTest {
         return tagSpecifications(user.query("ec2", "RunInstances").formParam("ImageId", IMAGE)
                 .formParam("InstanceType", "t3.micro").formParam("MinCount", "1").formParam("MaxCount", "1"),
                 typesAndTeams).post("/");
+    }
+
+    /** A cluster of the replication group {@code tag-cache} with the tag {@code Project}, or none where it is null. */
+    private static Response createReadReplica(User user, String project) {
+        RequestSpecification create = user.query("elasticache", "CreateCacheCluster")
+                .formParam("CacheClusterId", "tag-cache-" + suffix()).formParam("ReplicationGroupId", "tag-cache")
+                .formParam("Engine", "redis").formParam("NumCacheNodes", "2");
+        return (project == null ? create : create.formParam("Tags.Tag.1.Key", "Project")
+                .formParam("Tags.Tag.1.Value", project)).post("/");
     }
 
     /** A security group of {@code vpc} with the tag {@code Stack}. */

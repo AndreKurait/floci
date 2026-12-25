@@ -81,6 +81,34 @@ class Ec2SnapshotImageTagsIamIntegrationTest {
         }
     }
 
+    /** The same policy allows a volume with the cluster tag alone, and the snapshot it is made from without one. */
+    @Test
+    void theEbsCsiDriverPolicyCreatesAVolumeFromASnapshotOnlyWithItsClusterTag() {
+        String user = "ebs-volumes-" + UUID.randomUUID();
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
+                auth("000000000000", "iam"), user);
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "000000000000", Region.US_EAST_1, endpoint);
+             Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "000000000000", Region.US_EAST_1, endpoint);
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            iam.attachUserPolicy(r -> r.userName(user)
+                    .policyArn("arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"));
+            String source = admin.createVolume(r -> r.availabilityZone("us-east-1a").size(1)).volumeId();
+            String snapshot = admin.createSnapshot(r -> r.volumeId(source)).snapshotId();
+            try {
+                assertAwsError("UnauthorizedOperation", 403, () -> client.createVolume(r -> r
+                        .availabilityZone("us-east-1a").snapshotId(snapshot)));
+                String restored = client.createVolume(r -> r.availabilityZone("us-east-1a").snapshotId(snapshot)
+                        .tagSpecifications(TagSpecification.builder().resourceType("volume").tags(clusterTag())
+                                .build())).volumeId();
+                client.deleteVolume(r -> r.volumeId(restored));
+            } finally {
+                admin.deleteSnapshot(r -> r.snapshotId(snapshot));
+                admin.deleteVolume(r -> r.volumeId(source));
+            }
+        }
+    }
+
     /** An image is deregistered under a condition on its stored tags as a snapshot is deleted under one. */
     @Test
     void anImageIsDeregisteredOnlyWhileItCarriesTheTagThePolicyNames() {

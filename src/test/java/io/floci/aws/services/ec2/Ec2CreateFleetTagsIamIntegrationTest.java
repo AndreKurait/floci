@@ -96,7 +96,7 @@ class Ec2CreateFleetTagsIamIntegrationTest {
             "Condition":{"StringEquals":{"aws:RequestTag/kubernetes.io/cluster/web":"owned",
             "aws:RequestTag/eks:eks-cluster-name":"web","ec2:CreateAction":["RunInstances","CreateFleet",
             "CreateLaunchTemplate"]},"StringLike":{"aws:RequestTag/karpenter.sh/nodepool":"*"}}},
-            {"Effect":"Allow","Action":"iam:PassRole","Resource":"arn:aws:iam::000000000000:role/fleet-tags-*",
+            {"Effect":"Allow","Action":"iam:PassRole","Resource":"arn:aws:iam::000000000000:role/ecsInstanceRole-*",
             "Condition":{"StringEquals":{"iam:PassedToService":["ec2.amazonaws.com","ec2.amazonaws.com.cn"]}}}]}
             """;
 
@@ -104,6 +104,8 @@ class Ec2CreateFleetTagsIamIntegrationTest {
     URI endpoint;
 
     private final String name = "fleet-tags-" + UUID.randomUUID().toString().substring(0, 8);
+    /** Named as AWS's managed policy for ECS Managed Instances lets the role of an instance be. */
+    private final String role = "ecsInstanceRole-" + name;
     private final List<String> templates = new ArrayList<>();
     private Ec2Client admin;
     private IamClient iam;
@@ -112,17 +114,17 @@ class Ec2CreateFleetTagsIamIntegrationTest {
     void makeInstanceProfile() {
         admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
         iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint);
-        iam.createRole(r -> r.roleName(name).assumeRolePolicyDocument(TRUST));
+        iam.createRole(r -> r.roleName(role).assumeRolePolicyDocument(TRUST));
         iam.createInstanceProfile(r -> r.instanceProfileName(name));
-        iam.addRoleToInstanceProfile(r -> r.instanceProfileName(name).roleName(name));
+        iam.addRoleToInstanceProfile(r -> r.instanceProfileName(name).roleName(role));
     }
 
     @AfterEach
     void deleteWhatWasMade() {
         templates.forEach(template -> admin.deleteLaunchTemplate(r -> r.launchTemplateId(template)));
-        iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(name));
+        iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(role));
         iam.deleteInstanceProfile(r -> r.instanceProfileName(name));
-        iam.deleteRole(r -> r.roleName(name));
+        iam.deleteRole(r -> r.roleName(role));
         iam.close();
         admin.close();
     }
@@ -137,6 +139,23 @@ class Ec2CreateFleetTagsIamIntegrationTest {
     void aControllersPolicyLaunchesNodesOnlyWithTheirTags() throws Exception {
         assertLaunchesOnlyTagged(CONTROLLER, Map.of(CLUSTER_KEY, "web", "kubernetes.io/cluster/web", "owned",
                 "karpenter.sh/nodepool", "default"));
+    }
+
+    /**
+     * AWS's managed policy AmazonECSInfrastructureRolePolicyForManagedInstances, whole: it names each type a launch
+     * makes with the tag, and those it only uses without.
+     */
+    @Test
+    void theManagedPolicyForEcsInstancesLaunchesThemOnlyWithTheirTag() throws Exception {
+        String policy = "arn:aws:iam::aws:policy/AmazonECSInfrastructureRolePolicyForManagedInstances";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-tags-")) {
+            iam.attachUserPolicy(r -> r.userName(user.name()).policyArn(policy));
+            try {
+                assertLaunchesOnlyTagged(user, "AmazonECSManaged", Map.of("AmazonECSManaged", "true"));
+            } finally {
+                iam.detachUserPolicy(r -> r.userName(user.name()).policyArn(policy));
+            }
+        }
     }
 
     /** A Deny on a tag holds for what a launch makes with it, whether the template gives the tag or the request. */
@@ -163,17 +182,23 @@ class Ec2CreateFleetTagsIamIntegrationTest {
         }
     }
 
-    /**
-     * A user with {@code policy}, tagged as the cluster's, makes a launch template and an instant fleet that launches
-     * a node from it, each with {@code tags} on what they make, and none that lacks them on one of these.
-     */
+    /** {@link #assertLaunchesOnlyTagged(SignedIamUsers.User, String, Map)} for a cluster's user with {@code policy}. */
     private void assertLaunchesOnlyTagged(String policy, Map<String, String> tags) throws Exception {
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-tags-", "launch", policy)) {
+            iam.tagUser(r -> r.userName(user.name()).tags(tag -> tag.key(CLUSTER_KEY).value("web")));
+            assertLaunchesOnlyTagged(user, CLUSTER_KEY, tags);
+        }
+    }
+
+    /**
+     * {@code user} makes a launch template and an instant fleet that launches a node from it, each with {@code tags}
+     * on what they make, and none that lacks them, or has another value of {@code key}, on one of these.
+     */
+    private void assertLaunchesOnlyTagged(SignedIamUsers.User user, String key, Map<String, String> tags) {
         TagSpecification[] all = {tags("instance", tags), tags("volume", tags), tags("fleet", tags)};
         Map<String, String> foreign = new HashMap<>(tags);
-        foreign.put(CLUSTER_KEY, "other");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-tags-", "launch", policy);
-                Ec2Client caller = client(user)) {
-            iam.tagUser(r -> r.userName(user.name()).tags(tag -> tag.key(CLUSTER_KEY).value("web")));
+        foreign.put(key, "other");
+        try (Ec2Client caller = client(user)) {
             String template = template(caller, tags, "network-interface", tags);
             String untagged = template(caller, tags, "network-interface", Map.of());
 
