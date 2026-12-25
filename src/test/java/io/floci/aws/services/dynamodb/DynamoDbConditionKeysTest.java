@@ -9,10 +9,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -65,6 +68,47 @@ class DynamoDbConditionKeysTest {
 
         assertEquals(List.of("payload", "PK"), result.attributes());
         assertTrue(body.at("/Parameters/0").has("N"));
+    }
+
+    // Conditions compared with conditions, each level written out twice when evaluated: three levels are small,
+    // fourteen are past what a statement may expand to.
+    private static String comparedConditions(int levels) {
+        String condition = "(a = 1)";
+        for (int level = 0; level < levels; level++) {
+            condition = "(" + condition + " = (b" + level + " = 1))";
+        }
+        return "SELECT PK FROM FgacTable WHERE PK = 'x' AND " + condition;
+    }
+
+    private DynamoDbConditionKeys.Result partiqlSelectKeys(String statement) {
+        JsonNode body = mapper.createObjectNode().put("Statement", statement).set("Parameters", json("[]"));
+        return DynamoDbConditionKeys.extract("dynamodb:PartiQLSelect", body, table);
+    }
+
+    @Test
+    void partiqlAttributesIncludeTheLeavesOfConditionsComparedWithConditions() {
+        DynamoDbConditionKeys.Result result = partiqlSelectKeys(comparedConditions(3));
+
+        assertEquals(Set.of("PK", "a", "b0", "b1", "b2"), new HashSet<>(result.attributes()));
+        assertNull(result.select());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {14, 25})
+    void partiqlAttributesLeaveOutAStatementWhoseConditionsExpandPastTheLimit(int levels) {
+        DynamoDbConditionKeys.Result result = partiqlSelectKeys(comparedConditions(levels));
+
+        assertTrue(result.attributes().isEmpty());
+        assertNull(result.select());
+    }
+
+    @Test
+    void partiqlAttributesLeaveOutAStatementNestedTooDeeply() {
+        DynamoDbConditionKeys.Result result = partiqlSelectKeys(
+                "SELECT PK FROM FgacTable WHERE " + "(".repeat(2_000) + "PK = 'x'" + ")".repeat(2_000));
+
+        assertTrue(result.attributes().isEmpty());
+        assertNull(result.select());
     }
 
     @ParameterizedTest
