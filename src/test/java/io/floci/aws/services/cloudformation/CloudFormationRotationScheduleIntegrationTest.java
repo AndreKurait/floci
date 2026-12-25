@@ -92,10 +92,28 @@ class CloudFormationRotationScheduleIntegrationTest extends CloudFormationEnforc
 
         assertCreateRefused(caller, template(",\"RotateImmediatelyOnUpdate\":true"), "secretsmanager:RotateSecret",
                 ":secret:" + secret);
+        deleteStack(root);
         assertCreateRefused(caller, later.replace(function, function + "-other"), "secretsmanager:RotateSecret",
                 ":secret:" + secret);
+        deleteStack(root);
         deploy("CreateStack", caller, later, "CREATE_COMPLETE");
         described().body("RotationEnabled", equalTo(true)).body("RotationLambdaARN", equalTo(function));
+    }
+
+    /** RotateSecret takes the role that rotates a secret held outside AWS, which a policy may name. */
+    @Test
+    void aScheduleIsCheckedWithTheRoleOfAnExternalSecret() {
+        String role = "arn:aws:iam::" + account + ":role/external";
+        String more = ",\"ExternalSecretRotationRoleArn\":\"%s\"";
+        Map<String, String> caller = caller(STACKS_ONLY, """
+                {"Effect":"Allow","Action":"secretsmanager:RotateSecret","Resource":"*","Condition":{
+                 "ArnEquals":{"secretsmanager:ExternalSecretRotationRoleArn":"%s"}}}""".formatted(role),
+                "{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"*\"}", invoke("*"));
+
+        assertCreateRefused(caller, template(more.formatted(role + "-other")), "secretsmanager:RotateSecret",
+                ":secret:" + secret);
+        deleteStack(root);
+        deploy("CreateStack", caller, template(more.formatted(role)), "CREATE_COMPLETE");
     }
 
     private static String invoke(String functionArn) {

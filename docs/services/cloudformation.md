@@ -717,7 +717,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   gets as `s3:x-amz-acl`, `public-read` for `PublicRead`, and a rollback with the one it puts back.
   [`CreateSecret`](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html) with
   `ReplicaRegions` needs `secretsmanager:ReplicateSecretToRegions`. A rotation schedule is checked as the `RotateSecret`
-  it makes, with its function, its rules and `RotateImmediatelyOnUpdate`.
+  it makes, with its function, its rules, `RotateImmediatelyOnUpdate` and `ExternalSecretRotationRoleArn`, a role that
+  needs `iam:PassRole`.
 - What a resource is joined to counts the same where AWS has an action to add it and one to take it away: the
   `SshPublicKeys` of a Transfer user, the `Targets` of a target group, the `AssociatedRoles` of a database, the `Users`
   of a broker or the `VPCs` of a hosted zone. A create needs that action too where its own request does not take the

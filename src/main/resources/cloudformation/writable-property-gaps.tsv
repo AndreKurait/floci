@@ -300,7 +300,6 @@ AWS::SageMaker::Endpoint	RetainAllVariantProperties	accepted and ignored: Floci 
 AWS::SageMaker::Endpoint	RetainDeploymentConfig	accepted and ignored: Floci replaces the container of an endpoint at once
 AWS::SageMaker::EndpointConfig	CrossRegionTrafficConfig	accepted and ignored: the SageMaker API that Floci has does not know it
 AWS::SecretsManager::RotationSchedule	ExternalSecretRotationMetadata	accepted and ignored
-AWS::SecretsManager::RotationSchedule	ExternalSecretRotationRoleArn	accepted and ignored
 AWS::SecurityHub::Standard	DisabledStandardsControls	accepted and ignored: controls are not evaluated
 AWS::ServiceCatalog::PortfolioPrincipalAssociation	AcceptLanguage	the language of messages; Floci answers in one
 AWS::ServiceCatalog::PortfolioProductAssociation	AcceptLanguage	the language of messages; Floci answers in one

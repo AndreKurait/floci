@@ -28,6 +28,7 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
     private static final Logger LOG = Logger.getLogger(SecretRotationScheduleCfnProvisioner.class);
     private static final String TYPE = "AWS::SecretsManager::RotationSchedule";
     private static final String SNAPSHOT_ATTR = "__FlociRotationScheduleUpdateSnapshot";
+    private static final String EXTERNAL_ROLE = "ExternalSecretRotationRoleArn";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SecretsManagerService secrets;
@@ -75,6 +76,8 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
                 if (ctx.priorProperties() != null) {
                     snapshot.set("immediately", ctx.priorEngine().resolveNodeOmittingNoValue(
                             ctx.priorProperties().get("RotateImmediatelyOnUpdate")));
+                    snapshot.set("role", ctx.priorEngine().resolveNodeOmittingNoValue(
+                            ctx.priorProperties().get(EXTERNAL_ROLE)));
                 }
                 snapshot.set("settings", MAPPER.valueToTree(earlier));
                 r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
@@ -93,7 +96,7 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
                     ctx.resolveOptional(written, "Duration"), ctx.resolveOptional(written, "ScheduleExpression"));
         }
         String immediately = ctx.resolveOptional(props, "RotateImmediatelyOnUpdate");
-        requireRotate(arn, function, rules, immediately, ctx.region());
+        requireRotate(arn, function, rules, immediately, ctx.resolveOptional(props, EXTERNAL_ROLE), ctx.region());
         secrets.rotateSecret(arn, null, function, rules, immediately == null || Boolean.parseBoolean(immediately),
                 ctx.region(), functionArn -> access.require("lambda:Invoke",
                         MAPPER.createObjectNode().put("FunctionName", functionArn), ctx.region()));
@@ -108,7 +111,7 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
     }
 
     private void requireRotate(String arn, String function, Secret.RotationRules rules, String immediately,
-                               String region) {
+                               String role, String region) {
         ObjectNode request = secretRequest(arn);
         if (function != null) {
             request.put("RotationLambdaARN", function);
@@ -118,6 +121,9 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
         }
         if (immediately != null) {
             request.put("RotateImmediately", Boolean.parseBoolean(immediately));
+        }
+        if (role != null) {
+            request.put(EXTERNAL_ROLE, role);
         }
         access.require("secretsmanager:RotateSecret", request, region);
     }
@@ -153,7 +159,8 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
             String region = CfnRollback.snapshotText(snapshot, "region");
             RotationSettings earlier = MAPPER.treeToValue(snapshot.path("settings"), RotationSettings.class);
             requireRotate(resource.getPhysicalId(), earlier.functionArn(), earlier.rules(),
-                    CfnRollback.snapshotText(snapshot, "immediately"), region);
+                    CfnRollback.snapshotText(snapshot, "immediately"), CfnRollback.snapshotText(snapshot, "role"),
+                    region);
             secrets.restoreRotation(resource.getPhysicalId(), earlier, region);
             resource.getAttributes().remove(SNAPSHOT_ATTR);
         }
