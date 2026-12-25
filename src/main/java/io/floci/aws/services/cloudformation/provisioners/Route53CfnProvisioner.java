@@ -1226,13 +1226,17 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     /** Requires what each network an update gives the zone and each it takes away needs, before anything is written. */
     private void requireNetworks(StackResource resource, String id, List<VpcAssociation> vpcs, JsonNode prior,
                                  ProvisionContext ctx) {
+        List<VpcAssociation> priorVpcs = parseVpcs(prior.path("VPCs"));
+        if (vpcs.isEmpty() && priorVpcs.isEmpty()) {
+            return;
+        }
         List<VpcAssociation> held = Optional.ofNullable(route53Service.getHostedZone(id).getVpcAssociations())
                 .orElse(List.of());
         vpcs.stream().filter(vpc -> !holds(held, vpc)).forEach(vpc -> {
             ctx.requireUpdateCall(resource, ASSOCIATE_VPC, zoneAndVpc(id, vpc));
             ctx.undoneBy(resource, DISASSOCIATE_VPC, zoneAndVpc(id, vpc));
         });
-        parseVpcs(prior.path("VPCs")).stream().filter(vpc -> !holds(vpcs, vpc) && holds(held, vpc)).forEach(vpc -> {
+        priorVpcs.stream().filter(vpc -> !holds(vpcs, vpc) && holds(held, vpc)).forEach(vpc -> {
             ctx.requireUpdateCall(resource, DISASSOCIATE_VPC, zoneAndVpc(id, vpc));
             ctx.undoneBy(resource, ASSOCIATE_VPC, zoneAndVpc(id, vpc));
         });
