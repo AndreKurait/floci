@@ -73,9 +73,10 @@ class Ec2OwnUsageTest {
                 "/volumes/usage/_data/i-1/loadavg", "/proc/loadavg",
                 "/volumes/usage/_data/i-1/meminfo", "/proc/meminfo",
                 "/volumes/usage/_data/i-1/swaps", "/proc/swaps",
-                "/volumes/usage/_data/i-1/diskstats", "/proc/diskstats"),
+                "/volumes/usage/_data/i-1/diskstats", "/proc/diskstats",
+                "/volumes/usage/_data/i-1/block", "/sys/block"),
                 usage.files("i-1", small, null, 0, List.of()));
-        assertEquals(5, usage.files("i-2", null, null, 0, List.of()).size());
+        assertEquals(6, usage.files("i-2", null, null, 0, List.of()).size());
         verify(containers).createAndStart(any());
 
         when(containers.isContainerRunning("helper")).thenReturn(false);
@@ -99,7 +100,8 @@ class Ec2OwnUsageTest {
                 names.add(entry.getName());
             }
         }
-        assertTrue(names.containsAll(List.of("i-1/diskstats", "i-1/volumes/", "i-1/volumes/vol-1")), names.toString());
+        assertTrue(names.containsAll(List.of("i-1/diskstats", "i-1/block/", "i-1/volumes/", "i-1/volumes/vol-1")),
+                names.toString());
 
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper", 0L, "", "");
         usage.attached("i-1", "vol-2");

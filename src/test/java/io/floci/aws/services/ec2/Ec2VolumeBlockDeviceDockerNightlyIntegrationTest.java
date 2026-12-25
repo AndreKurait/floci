@@ -362,7 +362,7 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         assertEquals(60, metric("VolumeIdleTime", instance.getRootVolumeId(), minute));
     }
 
-    /** In its own /proc/diskstats, which Docker lays over that of the Docker host. */
+    /** In a /proc/diskstats and a /sys/block of its own, which Docker lays over those of the Docker host. */
     @Test
     void anInstanceSeesItsOwnVolumesAmongTheDisksOfTheDockerHost() {
         Assumptions.assumeTrue(Files.exists(Path.of("/sys/fs/cgroup/cgroup.controllers")), "needs cgroup v2");
@@ -414,7 +414,13 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
     /** A line for each loop device that the instance sees: its name, and the sectors written to it. */
     private String writtenSectors(Instance instance) {
-        return successfulOutput(instance, "awk '$3 ~ /^loop/ { print $3, $10 }' /proc/diskstats");
+        String counted = successfulOutput(instance, "awk '$3 ~ /^loop/ { print $3, $10 }' /proc/diskstats | sort");
+        // The two are made one after the other.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                successfulOutput(instance, "awk '$3 ~ /^loop/ { print $3 }' /proc/diskstats | sort"),
+                successfulOutput(instance, "cd /sys/block && for disk in loop*; do"
+                        + " [ ! -e $disk/stat ] || echo $disk; done")));
+        return counted;
     }
 
     private double metric(String name, String volumeId, Instant minute) {
