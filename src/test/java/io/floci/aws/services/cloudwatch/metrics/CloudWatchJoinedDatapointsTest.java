@@ -9,7 +9,6 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
-import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -19,11 +18,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /** Datapoints of a metric in one hour share an entry once they are five minutes old, and no answer changes by it. */
 class CloudWatchJoinedDatapointsTest {
@@ -163,19 +169,44 @@ class CloudWatchJoinedDatapointsTest {
         assertEquals(2, accounts.keysForAccount(ACCOUNT).size());
     }
 
-    /** A store in memory copies all of its entries for a batch, so there cannot be one for each metric. */
+    /** A store on a disk syncs each batch, so there cannot be one for each metric. */
     @Test
+    @SuppressWarnings("unchecked")
     void manyMetricsOfManyAccountsAreJoinedInOneBatch() {
-        AtomicInteger batches = new AtomicInteger();
-        InMemoryStorage<String, MetricDatum> counting = new InMemoryStorage<>() {
-            @Override
-            public synchronized void apply(StorageBatch<String, MetricDatum> batch) {
-                batches.incrementAndGet();
-                super.apply(batch);
-            }
-        };
-        CloudWatchMetricsService shared =
-                service(new AccountAwareStorageBackend<>(counting, null, "000000000000"));
+        StorageBackend<String, MetricDatum> disk = mock(StorageBackend.class, delegatesTo(store));
+        CloudWatchMetricsService shared = service(new AccountAwareStorageBackend<>(disk, null, "000000000000"));
+        putThreeOfEachMetric(shared);
+
+        shared.joinSettledDatapoints();
+
+        verify(disk, times(1)).apply(any());
+        assertEquals(600, store.keys().size());
+    }
+
+    /** A batch copies all datapoints in memory, and every publication waits for that: half a second for a million. */
+    @Test
+    void inMemoryTheOthersAreNeitherCopiedNorReadToJoinOrToDropSome() {
+        InMemoryStorage<String, MetricDatum> memory = spy(new InMemoryStorage<>());
+        CloudWatchMetricsService shared = service(new AccountAwareStorageBackend<>(memory, null, "000000000000"));
+        putThreeOfEachMetric(shared);
+
+        shared.joinSettledDatapoints();
+        assertEquals(600, memory.keys().size());
+        shared.deleteOldestMetricData("Shop", 20);
+
+        assertEquals(20 * 18, memory.keys().size());
+        verify(memory, never()).apply(any());
+
+        shared.putMetricDataForAccount(ACCOUNT, "Shop",
+                List.of(MetricDatum.of("Orders", "Count", 1, DIMENSIONS, clock.instant().getEpochSecond())), REGION);
+        clearInvocations(memory);
+        shared.deleteMetricDataBefore("Shop", clock.instant().minusSeconds(60));
+        verify(memory, never()).keys();
+        assertEquals(1, memory.keys().size());
+    }
+
+    /** Of 600 metrics in 20 accounts, all of them old enough to be joined. */
+    private void putThreeOfEachMetric(CloudWatchMetricsService shared) {
         for (int metric = 0; metric < 600; metric++) {
             String account = "%012d".formatted(metric % 20);
             for (int second = 0; second < 3; second++) {
@@ -184,11 +215,6 @@ class CloudWatchJoinedDatapointsTest {
             }
         }
         clock.advance(Duration.ofMinutes(6));
-
-        shared.joinSettledDatapoints();
-
-        assertEquals(1, batches.get());
-        assertEquals(600, counting.keys().size());
     }
 
     /** As in a store that somebody has changed by hand. */
