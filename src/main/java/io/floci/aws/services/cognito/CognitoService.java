@@ -3176,6 +3176,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return names;
     }
 
+    /**
+     * A client gives values to the attributes its WriteAttributes names and to the pool's required ones: "All app
+     * clients can write user pool required attributes" (Cognito Developer Guide). A blank value deletes, so it needs
+     * the list.
+     */
+    private void requireWritableByClient(UserPool pool, UserPoolClient client, Map<String, String> attributes) {
+        requireWritableByClient(client, attributes.keySet().stream()
+                .filter(name -> blankToNull(attributes.get(name)) == null || !isRequiredInPool(pool, name))
+                .toList());
+    }
+
     /** A client whose WriteAttributes names attributes writes only those; an unset or empty list writes all. */
     private static void requireWritableByClient(UserPoolClient client, Iterable<String> attributeNames) {
         List<String> writable = client == null ? null : client.getWriteAttributes();
@@ -3211,6 +3222,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static boolean isImmutableInPool(UserPool pool, String name) {
         return CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
                 .anyMatch(attribute -> Objects.equals(name, attribute.get("Name")) && isImmutable(attribute));
+    }
+
+    private static boolean isRequiredInPool(UserPool pool, String name) {
+        return CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
+                .anyMatch(attribute -> Objects.equals(name, attribute.get("Name")) && isRequired(attribute));
     }
 
     // A template may give both flags as text.
@@ -4537,7 +4553,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
         requireMutableAttributes(resolvedAttributes.keySet());
-        requireWritableByClient(client, resolvedAttributes.keySet());
+        requireWritableByClient(pool, client, resolvedAttributes);
         requireNoVerificationFlag(resolvedAttributes);
         String canonicalUsername = username;
         if (aliasPool) {
@@ -5914,8 +5930,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
         requireMutableAttributes(attributes.keySet());
-        requireMutableInPool(describeUserPool(token.poolId()), attributes.keySet());
-        requireWritableByClient(describeUserPoolClient(token.clientId()), attributes.keySet());
+        UserPool pool = describeUserPool(token.poolId());
+        requireMutableInPool(pool, attributes.keySet());
+        requireWritableByClient(pool, describeUserPoolClient(token.clientId()), attributes);
         requireNoVerificationFlag(attributes);
         return changeUserAttributes(token.poolId(), token.username(), token.clientId(), attributes, clientMetadata);
     }
@@ -5924,8 +5941,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     void validateNewPasswordAttributes(String userPoolId, UserPoolClient client, String username,
                                        Map<String, String> attributes) {
         requireMutableAttributes(attributes.keySet());
-        requireWritableByClient(client, attributes.keySet());
         UserPool pool = describeUserPool(userPoolId);
+        requireWritableByClient(pool, client, attributes);
         CognitoUser user = adminGetUser(userPoolId, username);
         requireNewPasswordAttributes(pool, user, attributes);
         validateAttributeChange(pool, user, attributes);

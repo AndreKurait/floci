@@ -6736,6 +6736,29 @@ class CognitoServiceTest {
         assertEquals("Leo", service.adminGetUser(pool.getId(), "leo").getAttributes().get("given_name"));
     }
 
+    /** Cognito's guide on WriteAttributes: "All app clients can write user pool required attributes." */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aClientWithAWriteListWritesThePoolsRequiredAttributesToo() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "RequiredWritePool",
+                "Schema", List.of(Map.of("Name", "given_name", "AttributeDataType", "String", "Required", true))),
+                "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "name-writer", false);
+        client.setWriteAttributes(List.of("name"));
+
+        service.signUp(client.getClientId(), "mia", "Pass1234!", Map.of("given_name", "Mia", "name", "Mia"),
+                Map.of(), Map.of());
+
+        assertEquals("Mia", service.adminGetUser(pool.getId(), "mia").getAttributes().get("given_name"));
+        service.adminConfirmSignUp(pool.getId(), "mia");
+        String token = (String) ((Map<String, Object>) service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "mia", "PASSWORD", "Pass1234!")).get("AuthenticationResult")).get("AccessToken");
+        service.updateUserAttributes(token, Map.of("given_name", "Maria"));
+        assertThrows(AwsException.class, () -> service.updateUserAttributes(token, Map.of("given_name", "")));
+        assertThrows(AwsException.class, () -> service.deleteUserAttributes(token, List.of("given_name")));
+        assertEquals("Maria", service.adminGetUser(pool.getId(), "mia").getAttributes().get("given_name"));
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void oidcProfileInAWriteListStandsForTheProfileAttributesOnly() {
