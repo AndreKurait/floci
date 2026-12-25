@@ -20,6 +20,11 @@ PAGE = ('<html><body><div id="main-col-body"><h1>DynamoDB global tables security
         '<p>You must have the following permissions on the table resource in the Regions for the replicas to be '
         'added:</p>' + listed("dynamodb:CreateTable", "dynamodb:CreateTableReplica", "dynamodb:Query")
         + '<pre class="programlisting">{"Action": ["dynamodb:Scan"]}</pre>'
+        '<p>The following policy allows you to create a table with a witness in us-west-2.</p>'
+        '<div class="code-block"><span>JSON</span><pre class="programlisting"><code class="json">{\n  "Version":'
+        '"2012-10-17",\n  "Statement": [{"Effect": "Allow", "Action": "dynamodb:CreateTable", "Resource": "*"}]\n}'
+        '</code></pre></div>'
+        '<pre class="programlisting">aws dynamodb update-table --table-name users</pre>'
         '<h3 id="globaltables-update-iam">Updating global tables</h3>'
         '<div class="itemizedlist"><ul class="itemizedlist"><li class="listitem"><p>To update Time to Live settings '
         'with the <a href="x"><code class="code">UpdateTimeToLive</code></a> API, you must have the following '
@@ -44,11 +49,17 @@ def test_each_sentence_naming_an_action_or_before_a_list_of_them_is_copied_with_
          "text": "To update Time to Live settings with the UpdateTimeToLive API, you must have the following "
                  "permission on the table resource in all Regions containing replicas:",
          "code": ["UpdateTimeToLive"], "actions": ["dynamodb:UpdateTimeToLive"]},
-        # The paragraph's second sentence names no action, and the policy and the next section are not read.
+        # The paragraph's second sentence names no action, and the next section is not read.
         {"section": "Disassociating a replica",
          "text": "To disassociate a replica, you need both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica "
                  "on its table.",
-         "code": ["dynamodb:UpdateTable", "dynamodb:DisassociateTableReplica"], "actions": []}]}
+         "code": ["dynamodb:UpdateTable", "dynamodb:DisassociateTableReplica"], "actions": []}],
+        # A listing that is no policy, a statement's action or a command, is left out.
+        "policies": [
+            {"section": "Permissions for creating global tables",
+             "text": "The following policy allows you to create a table with a witness in us-west-2.",
+             "policy": {"Version": "2012-10-17", "Statement": [
+                 {"Effect": "Allow", "Action": "dynamodb:CreateTable", "Resource": "*"}]}}]}
 
 
 def test_a_page_whose_layout_changed_is_refused():

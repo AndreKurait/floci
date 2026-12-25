@@ -493,7 +493,7 @@ public final class RequestChecks {
             if (companion.checkedInRegions()) {
                 List<String> own = RequestResources.ofTypes(operation, companion.types(), resources, request,
                         partition, region, accountId);
-                for (String where : companion.regionsNamed(request.values(companion.member()))) {
+                for (String where : companion.regionsNamed(request.values(companion.regionMember()))) {
                     for (String resource : RequestResources.inRegion(own, where, partition)) {
                         contexts.forEach(context -> {
                             Map<String, List<String>> keyed = new HashMap<>(context);

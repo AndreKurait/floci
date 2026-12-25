@@ -479,14 +479,15 @@ class IamAuthorizedActionsTest {
      * A DynamoDB UpdateTable adding a replica needs, in the Region of each replica it adds, the action botocore says
      * that request invokes there, dynamodb:CreateTableReplica, and those the global tables security page lists beside
      * it; one updating a replica needs dynamodb:UpdateTable in the replica's Region, and one removing a replica
-     * dynamodb:DeleteTableReplica and dynamodb:DeleteTable. Each value that is not blank is the Region itself, one no
-     * Region table lists included, and a companion of this kind also giving Regions, or naming no path or types, is
-     * refused.
+     * dynamodb:DeleteTableReplica and dynamodb:DeleteTable. One adding or removing a witness needs its action where it
+     * is sent and in the Regions of the replicas it adds or removes with it. Each value that is not blank is the Region
+     * itself, one no Region table lists included, and a companion of this kind also giving Regions, or naming no path
+     * or types, is refused.
      */
     @Test
     void aReplicaUpdateNeedsItsActionsInTheReplicasRegion() throws IOException {
         List<IamAuthorizedActions.Companion> placed = IamAuthorizedActions.companions("dynamodb:UpdateTable").stream()
-                .filter(IamAuthorizedActions.Companion::checkedInRegions).toList();
+                .filter(companion -> companion.checkedInRegions() && companion.regionsAt() == null).toList();
         assertEquals(List.of("dynamodb:CreateTableReplica", "dynamodb:CreateTable", "dynamodb:Query", "dynamodb:Scan",
                 "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem",
                 "dynamodb:BatchWriteItem", "dynamodb:UpdateTable", "dynamodb:DeleteTableReplica",
@@ -499,6 +500,7 @@ class IamAuthorizedActionsTest {
                 default -> "Create";
             };
             assertEquals("ReplicaUpdates.*." + update + ".RegionName", companion.member());
+            assertEquals(companion.member(), companion.regionMember());
             assertTrue(companion.namesRegion());
             assertEquals(Map.of(), companion.regions());
             assertEquals(List.of(), companion.values());
@@ -506,6 +508,15 @@ class IamAuthorizedActionsTest {
             assertEquals(Map.of(), companion.keys());
             assertEquals(List.of("eu-west-1", "us-fake-1", "US-EAST-2"),
                     companion.regionsNamed(List.of("eu-west-1", "us-fake-1", " ", "US-EAST-2", "eu-west-1")));
+        }
+
+        for (String deed : List.of("Create", "Delete")) {
+            List<IamAuthorizedActions.Companion> witness = IamAuthorizedActions.companions("dynamodb:UpdateTable")
+                    .stream().filter(each -> each.action().equals("dynamodb:" + deed + "GlobalTableWitness")).toList();
+            assertEquals(List.of(false, true),
+                    witness.stream().map(IamAuthorizedActions.Companion::checkedInRegions).toList());
+            witness.forEach(each -> assertEquals("GlobalTableWitnessUpdates.*." + deed + ".RegionName", each.member()));
+            assertEquals("ReplicaUpdates.*." + deed + ".RegionName", witness.getLast().regionMember());
         }
 
         String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
@@ -522,6 +533,12 @@ class IamAuthorizedActionsTest {
                         + "\"types\": [\"table\"], \"keys\": {}}",
                 "{\"action\": \"dynamodb:A\", \"member\": \"b\", \"namesRegion\": true, \"types\": [\"table\"], "
                         + "\"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"regionsAt\": \"b\", "
+                        + "\"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"regionsAt\": \"a.b\", "
+                        + "\"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"regionsAt\": \"a.c\", \"types\": [\"table\"], \"keys\": {}}",
                 "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"keys\": {}}")) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
                     companion);

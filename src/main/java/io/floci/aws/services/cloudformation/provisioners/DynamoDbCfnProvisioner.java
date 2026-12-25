@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
@@ -1597,27 +1598,41 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * function, so it is the stack that has to be allowed to.
      */
     private void requireReplicaUpdates(String tableName, List<String> add, List<String> remove, String region) {
-        access.require("dynamodb:UpdateTable", replicaUpdates(tableName, add, remove), region);
+        access.require("dynamodb:UpdateTable", replicaUpdates(tableName, add, remove, DynamoDbConsistencyChange.NONE),
+                region);
     }
 
     /**
-     * Requires what the {@code UpdateTable} request needs that gives a global table the declared replicas, an added
-     * one's actions in its own Region among it. The rollback that puts the replicas back is not asked for it.
+     * Requires what the {@code UpdateTable} request needs that gives a global table the declared replicas and witness,
+     * an added replica's actions in its own Region among it. The rollback that puts the replicas back is not asked for
+     * it.
      */
     private static void requireReplicaChanges(StackResource r, TableDefinition table,
                                               DynamoDbCfnReplicas.Regions declared, ProvisionContext ctx) {
         DynamoDbCfnReplicas.Changes changes = DynamoDbCfnReplicas.changes(table, declared);
-        if (!changes.isEmpty()) {
+        DynamoDbConsistencyChange consistency = DynamoDbCfnReplicas.consistency(table, declared);
+        if (!changes.isEmpty() || !consistency.equals(DynamoDbConsistencyChange.NONE)) {
             ctx.requireUpdateCall(r, "dynamodb:UpdateTable",
-                    replicaUpdates(table.getTableName(), changes.added(), changes.removed()));
+                    replicaUpdates(table.getTableName(), changes.added(), changes.removed(), consistency));
         }
     }
 
-    private static ObjectNode replicaUpdates(String tableName, List<String> add, List<String> remove) {
+    private static ObjectNode replicaUpdates(String tableName, List<String> add, List<String> remove,
+                                             DynamoDbConsistencyChange consistency) {
         ObjectNode request = MAPPER.createObjectNode().put("TableName", tableName);
         ArrayNode updates = request.putArray("ReplicaUpdates");
         remove.forEach(replica -> updates.addObject().putObject("Delete").put("RegionName", replica));
         add.forEach(replica -> updates.addObject().putObject("Create").put("RegionName", replica));
+        if (consistency.mode() != null) {
+            request.put("MultiRegionConsistency", consistency.mode());
+        }
+        if (consistency.witnessAdded() != null) {
+            request.putArray("GlobalTableWitnessUpdates").addObject().putObject("Create")
+                    .put("RegionName", consistency.witnessAdded());
+        } else if (consistency.witnessRemoved() != null) {
+            request.putArray("GlobalTableWitnessUpdates").addObject().putObject("Delete")
+                    .put("RegionName", consistency.witnessRemoved());
+        }
         return request;
     }
 

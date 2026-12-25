@@ -15,13 +15,16 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.MultiRegionConsistency;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
 import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.dynamodb.model.UpdateTableRequest;
 
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -139,6 +142,57 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
             assertEquals(List.of("us-east-1", "us-west-2"), admin.describeTable(r -> r.tableName(table)).table()
                     .replicas().stream().map(ReplicaDescription::regionName).sorted().toList());
         }
+    }
+
+    /** The policies that page gives for a witness allow its action on the two replicas' tables, not in its Region. */
+    @Test
+    void aWitnessNeedsItsActionOnTheReplicasTables() {
+        String table = tableName();
+        List<String> replica = Stream.concat(REPLICA_ACTIONS.stream(),
+                Stream.of("dynamodb:DeleteTable", "dynamodb:DeleteTableReplica")).toList();
+        List<String> witness = List.of("dynamodb:CreateGlobalTableWitness", "dynamodb:DeleteGlobalTableWitness");
+        String common = allow(List.of("dynamodb:UpdateTable"), arn("us-east-1", table)) + ","
+                + allow(replica, arn("us-east-2", table)) + ",";
+        User none = userWith(common + allow(witness, arn("us-west-2", table)));
+        User home = userWith(common + allow(witness, arn("us-east-1", table)));
+        User both = userWith(common + allow(witness, arn("us-east-1", table)) + ","
+                + allow(witness, arn("us-east-2", table)));
+        try (DynamoDbClient admin = admin();
+             DynamoDbClient asNone = none.client();
+             DynamoDbClient asHome = home.client();
+             DynamoDbClient asBoth = both.client()) {
+            create(admin, table);
+            assertDenied(none, "dynamodb:CreateGlobalTableWitness", arn("us-east-1", table),
+                    () -> asNone.updateTable(withWitness(table)));
+            assertDenied(home, "dynamodb:CreateGlobalTableWitness", arn("us-east-2", table),
+                    () -> asHome.updateTable(withWitness(table)));
+            asBoth.updateTable(withWitness(table));
+            assertEquals("us-west-2", admin.describeTable(r -> r.tableName(table)).table().globalTableWitnesses()
+                    .getFirst().regionName());
+
+            assertDenied(none, "dynamodb:DeleteGlobalTableWitness", arn("us-east-1", table),
+                    () -> asNone.updateTable(withoutWitness(table)));
+            assertDenied(home, "dynamodb:DeleteGlobalTableWitness", arn("us-east-2", table),
+                    () -> asHome.updateTable(withoutWitness(table)));
+            asBoth.updateTable(withoutWitness(table));
+            assertEquals(List.of(), admin.describeTable(r -> r.tableName(table)).table().globalTableWitnesses());
+        }
+    }
+
+    private static Consumer<UpdateTableRequest.Builder> withWitness(String table) {
+        return request -> request.tableName(table).multiRegionConsistency(MultiRegionConsistency.STRONG)
+                .replicaUpdates(created("us-east-2"))
+                .globalTableWitnessUpdates(update -> update.create(witness -> witness.regionName("us-west-2")));
+    }
+
+    private static Consumer<UpdateTableRequest.Builder> withoutWitness(String table) {
+        return request -> request.tableName(table).replicaUpdates(deleted("us-east-2"))
+                .globalTableWitnessUpdates(update -> update.delete(witness -> witness.regionName("us-west-2")));
+    }
+
+    private static String allow(List<String> actions, String resource) {
+        return "{\"Effect\":\"Allow\",\"Action\":[\"" + String.join("\",\"", actions) + "\"],\"Resource\":\""
+                + resource + "\"}";
     }
 
     /**

@@ -31,11 +31,14 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
 
     private static final String HOME = "us-east-1";
     private static final String WEST = "us-west-2";
+    private static final String OHIO = "us-east-2";
     private static final String IRELAND = "eu-west-1";
     private static final String CREATE = "dynamodb:CreateTable";
     private static final String UPDATE = "dynamodb:UpdateTable";
     private static final String ADD_REPLICA = "dynamodb:CreateTableReplica";
     private static final String REMOVE_REPLICA = "dynamodb:DeleteTableReplica";
+    private static final String ADD_WITNESS = "dynamodb:CreateGlobalTableWitness";
+    private static final String REMOVE_WITNESS = "dynamodb:DeleteGlobalTableWitness";
     private static final String TTL = "dynamodb:UpdateTimeToLive";
 
     private final String table = "global-" + suffix;
@@ -103,6 +106,32 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), calledIn(WEST, removed(WEST))), globalTable("", HOME),
                 "UPDATE_COMPLETE");
         assertEquals(Set.of(), replicas());
+        deleteStack(root);
+    }
+
+    /** AWS's page gives the witness's action on the tables of the two replicas. */
+    @Test
+    void aWitnessComesAndGoesOnlyAsTheCallerMay() {
+        String strong = globalTable("\"MultiRegionConsistency\":\"STRONG\",\"GlobalTableWitnesses\":[{\"Region\":\""
+                + WEST + "\"}],", HOME, OHIO);
+        String make = String.join(",", home(CREATE), home(UPDATE), replica(OHIO), removed(OHIO));
+        String addAtHome = home(ADD_WITNESS);
+        String removeAtHome = home(REMOVE_WITNESS);
+
+        assertCreateRefused(caller(STACKS_ONLY, make), strong, ADD_WITNESS, arn(HOME));
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, make, addAtHome), strong, ADD_WITNESS, arn(OHIO));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, make, addAtHome, statement("Allow", ADD_WITNESS, arn(OHIO))), strong,
+                "CREATE_COMPLETE");
+        assertEquals(1, witnesses());
+
+        assertUpdateRefused(globalTable("", HOME), REMOVE_WITNESS, arn(HOME), make);
+        assertUpdateRefused(globalTable("", HOME), REMOVE_WITNESS, arn(OHIO), make, removeAtHome);
+        assertEquals(1, witnesses());
+        deploy("UpdateStack", caller(STACKS_ONLY, make, removeAtHome, statement("Allow", REMOVE_WITNESS, arn(OHIO))),
+                globalTable("", HOME), "UPDATE_COMPLETE");
+        assertEquals(0, witnesses());
         deleteStack(root);
     }
 
@@ -194,6 +223,10 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     private String removed(String region) {
         return statement("Allow", REMOVE_REPLICA, arn(region)) + ","
                 + statement("Allow", "dynamodb:DeleteTable", arn(region));
+    }
+
+    private int witnesses() {
+        return dynamoDb.describeTable(request -> request.tableName(table)).table().globalTableWitnesses().size();
     }
 
     /** The Regions of the table's replicas beside its own. */

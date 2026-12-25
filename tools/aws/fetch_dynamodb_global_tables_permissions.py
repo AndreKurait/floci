@@ -15,8 +15,9 @@ give each sentence before the actions it lists:
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables_MA_security.html
 
 This script copies each sentence of the pages' section on IAM that names an action as code or ends a paragraph a list
-of actions follows, with the heading it is under, the names it sets as code and the actions of that list, as they
-stand. Nothing in the output is written by hand, and the generator reads it against botocore's requests.
+of actions follows, with the heading it is under, the names it sets as code and the actions of that list, and each
+example policy of that section with the paragraph before it, as they stand. Nothing in the output is written by hand,
+and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_dynamodb_global_tables_permissions.py           # rewrite the vendored file from the pages
@@ -24,6 +25,7 @@ Run from anywhere in the repo:
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -76,6 +78,10 @@ class _Element:
         joined = re.sub(r"(" + CODE_START + r"|\()\s+", r"\1", joined)
         return re.sub(r"\s+([.,:)])", r"\1", joined)
 
+    def raw(self) -> str:
+        """The element's text as it stands, its lines and spaces kept."""
+        return "".join(child if isinstance(child, str) else child.raw() for child in self.children)
+
     def text(self) -> str:
         return MARKED_RE.sub(r"\1", self.marked())
 
@@ -124,9 +130,19 @@ def listed_actions(element: _Element | None) -> list[str]:
     return actions if items and all(ACTION_RE.match(action) for action in actions) else []
 
 
+def example_policy(element: _Element) -> dict | None:
+    """The IAM policy a program listing of a page holds; None for a listing of anything else."""
+    try:
+        policy = json.loads(element.raw())
+    except ValueError:
+        return None
+    return policy if isinstance(policy, dict) and "Statement" in policy else None
+
+
 def read_page(page: str, url: str) -> dict:
     """Each sentence of the page's section on IAM (`SECTION`) naming an action as code or ending a paragraph a list of
-    actions follows: the heading it is under, its text, the names it sets as code, and the actions of that list."""
+    actions follows: the heading it is under, its text, the names it sets as code, and the actions of that list. And
+    each example policy of the section, with the heading it is under and the paragraph before it."""
     headings = [element for element in _Tree(page).root.walk() if element.tag == "h2" and element.text() == SECTION]
     if len(headings) != 1:
         raise ValueError(f"{url} has {len(headings)} sections headed '{SECTION}', not one: its layout changed")
@@ -134,16 +150,23 @@ def read_page(page: str, url: str) -> dict:
     after = siblings[siblings.index(headings[0]) + 1:]
     section = after[:next((index for index, element in enumerate(after) if element.tag == "h2"), len(after))]
     requirements: list[dict] = []
-    heading = [SECTION]
+    policies: list[dict] = []
+    heading, before = [SECTION], [""]
 
     def visit(elements: list[_Element]) -> None:
         listed: set[int] = set()
         for index, element in enumerate(elements):
-            if index in listed or element.tag == "pre":
+            if index in listed:
+                continue
+            if element.tag == "pre":
+                policy = example_policy(element)
+                if policy is not None:
+                    policies.append({"section": heading[0], "text": before[0], "policy": policy})
                 continue
             if element.tag in ("h3", "h4"):
                 heading[0] = element.text()
             elif element.tag == "p":
+                before[0] = element.text()
                 actions = listed_actions(elements[index + 1] if index + 1 < len(elements) else None)
                 if actions:
                     listed.add(index + 1)
@@ -158,7 +181,7 @@ def read_page(page: str, url: str) -> dict:
     visit(section)
     if not requirements:
         raise ValueError(f"{url}'s section '{SECTION}' names no permission: its layout changed")
-    return {"page": url, "requirements": requirements}
+    return {"page": url, "requirements": requirements, "policies": policies}
 
 
 def build(fetch) -> dict:
@@ -169,7 +192,8 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each sentence of the pages' section on IAM that names an action as code or ends a paragraph a "
                     "list of actions follows, with the heading it is under, the names it sets as code and the "
-                    "actions of that list, copied as they stand.",
+                    "actions of that list, and each example policy of the section with the paragraph before it, "
+                    "copied as they stand.",
         },
         "pages": [read_page(fetch(url), url) for url in SOURCES],
     }
@@ -189,7 +213,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, SOURCES, FIELDS, fetch, build,
                                 "the Amazon DynamoDB developer guide", "iam-authorized-actions-sync",
                                 lambda built: f"{sum(len(page['requirements']) for page in built['pages'])} "
-                                              f"requirements")
+                                              f"requirements and "
+                                              f"{sum(len(page['policies']) for page in built['pages'])} policies")
 
 
 if __name__ == "__main__":

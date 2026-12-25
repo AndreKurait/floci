@@ -11066,7 +11066,7 @@
     "dynamodb:RestoreTableFromBackup": {"dynamodb:BatchWriteItem": "listed", "dynamodb:DeleteItem": "listed", "dynamodb:GetItem": "listed", "dynamodb:PutItem": "listed", "dynamodb:Query": "listed", "dynamodb:Scan": "listed", "dynamodb:UpdateItem": "listed"},
     "dynamodb:RestoreTableToPointInTime": {"dynamodb:AssociateTableReplica": "listed", "dynamodb:BatchWriteItem": "listed", "dynamodb:CreateTableReplica": "listed", "dynamodb:DeleteItem": "listed", "dynamodb:GetItem": "listed", "dynamodb:PutItem": "listed", "dynamodb:Query": "listed", "dynamodb:Scan": "listed", "dynamodb:UpdateItem": "listed"},
     "dynamodb:Scan": {"dynamodb:ReadDataForReplication": "listed"},
-    "dynamodb:UpdateTable": {"dynamodb:CreateGlobalTableWitness": "listed", "dynamodb:DeleteGlobalTableWitness": "listed", "dynamodb:ReplicateSettings": "listed", "dynamodb:WriteDataForReplication": "listed"},
+    "dynamodb:UpdateTable": {"dynamodb:ReplicateSettings": "listed", "dynamodb:WriteDataForReplication": "listed"},
     "dynamodb:UpdateTimeToLive": {"dynamodb:ReplicateSettings": "listed", "dynamodb:WriteDataForReplication": "listed"},
     "ecr:BatchGetImage": {"ecr:BatchImportUpstreamImage": "listed", "ecr:CreateRepository": "listed"},
     "ecr:CreateRepositoryCreationTemplate": {"ecr:CreateRepository": "listed", "ecr:PutLifecyclePolicy": "listed", "ecr:SetRepositoryPolicy": "listed"},

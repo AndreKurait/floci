@@ -7469,6 +7469,10 @@ REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
 DESTINATION_REGION_RE = re.compile(r"\b(?:This|The) request invokes the (?P<action>[A-Z][A-Za-z0-9]+) action in the "
                                    r"destination Region\b")
 REGION_MEMBER_RE = re.compile(r"(?:^|[a-z])Region(?:Name)?$")
+# What the vendored global tables pages say of an action needed in every Region of the global table a request makes or
+# deletes, and of where the witness of a policy they give is (`_participating_companions`).
+PARTICIPATING_RE = re.compile(r"\bin all participating Regions\b")
+WITNESS_PLACED_RE = re.compile(r"\ba witness in (?P<region>[a-z]{2}(?:-[a-z]+)+-[0-9]+)\b")
 
 
 def _request_structures(shapes: dict, spec: dict):
@@ -7508,12 +7512,14 @@ def destination_region_companions(documents: list[dict], source: dict | None,
     replica's deletion invokes, for none, and the pages list it with DeleteTable ("You need the following permissions
     on the table resource in each Region where you're removing a replica"). A sentence naming no member of its
     structure, or more than one, or a member with no one member naming a Region, fails the generation: botocore's
-    documentation or its model changed."""
+    documentation or its model changed. And the actions a page says a request needs "in all participating Regions"
+    (`_participating_companions`)."""
     requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
     found: dict[str, dict[str, list[dict]]] = {}
     for namespace, actions, name, listed, requests in _extra_requests(documents, models):
         allowed = {*listed, name}
         needed: list[dict] = []
+        placed: dict[str, str] = {}
         for shapes, spec in requests:
             for path, structure in _request_structures(shapes, spec):
                 members = structure.get("members") or {}
@@ -7530,7 +7536,7 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                     if len(naming) != 1:
                         raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
                                          f"Region, not one")
-                    member = f"{path}.{asking[0]}.{naming[0]}"
+                    member = placed[asking[0]] = f"{path}.{asking[0]}.{naming[0]}"
                     paged = [] if invoked == name else [
                         action.split(":", 1)[1] for requirement in requirements
                         if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
@@ -7543,9 +7549,58 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                             continue
                         needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
                                        "types": types, "keys": {}, "callerPolicyWhenChained": False})
+        if placed:
+            needed.extend(_participating_companions(namespace, name, actions, listed, requests, placed, source))
         if needed:
             found.setdefault(namespace, {})[name] = needed
     return found
+
+
+def _participating_companions(namespace: str, name: str, actions: dict[str, dict], listed: list[str],
+                              requests: list[tuple[dict, dict]], placed: dict[str, str], source: dict | None
+                              ) -> list[dict]:
+    """The actions the vendored pages say a request of the operation needs "in all participating Regions" for what one
+    of its members makes or deletes (`source`: "When creating a Multi-Region Strong Consistency (MRSC) global table
+    with a witness Region, you must have the following permission on the table resource in all participating Regions
+    (including both replica Regions and the witness Region): dynamodb:CreateGlobalTableWitness"). The member is the
+    one whose own name and its structure's member name together are the action's (`Create` of
+    `GlobalTableWitnessUpdates`), and the request needs the action, where it gives that member, on the operation's own
+    resources of its types, and on them in each Region it names for the replicas it asks the same for (`regionsAt`,
+    of `placed`: `ReplicaUpdates.*.Create.RegionName`). Not in the witness's own Region, whatever the sentence says:
+    the policy the page gives for a table "with replicas in us-east-1 and us-east-2 and a witness in us-west-2" allows
+    it on the tables in the first two alone, and the one for its deletion in the replicas' too. A page whose policy
+    allows such an action on a resource in the Region it says the witness is in fails the generation, as the action is
+    then to be checked there too. So does an action the reference does not list for the operation, or gives none of
+    its types, or no one member of the request is named by: the pages, the reference or botocore's model changed."""
+    needed: list[dict] = []
+    pages = (source or {}).get("pages", [])
+    for action in dict.fromkeys(action for page in pages for requirement in page["requirements"]
+                                if PARTICIPATING_RE.search(requirement["text"])
+                                for action in requirement["actions"] if action.split(":", 1)[0] == namespace):
+        said = f"the global tables pages say {namespace}:{name} needs {action} in all participating Regions"
+        for policy in (policy for page in pages for policy in page.get("policies", [])):
+            witness = WITNESS_PLACED_RE.search(policy["text"])
+            for statement in policy["policy"]["Statement"] if witness else []:
+                given, on = ([value] if isinstance(value, str) else value
+                             for value in (statement.get("Action", []), statement.get("Resource", [])))
+                if action in given and any(f":{witness['region']}:" in resource for resource in on):
+                    raise ValueError(f"{said}, and a policy of theirs now gives it in the witness's Region")
+        invoked = action.split(":", 1)[1]
+        members = {(asking, f"{path}.{asking}") for shapes, spec in requests
+                   for path, structure in _request_structures(shapes, spec) for asking in structure.get("members") or {}
+                   if invoked == asking + re.sub(r"Updates$", "", path.removesuffix(".*").rsplit(".", 1)[-1])}
+        types = _own_types(actions, invoked, name)[1]
+        if len(members) != 1 or invoked not in listed or not types:
+            raise ValueError(f"{said}, which the reference does not list for it on its own resources, or "
+                             f"{len(members)} members of its request are named by, not one")
+        asking, path = members.pop()
+        if asking not in placed:
+            raise ValueError(f"{said}, but its request names no Region of a replica it asks {asking} for")
+        member = f"{path}.{placed[asking].rsplit('.', 1)[-1]}"
+        needed.append({"action": action, "member": member, "types": types, "callerPolicyWhenChained": False})
+        needed.append({"action": action, "member": member, "namesRegion": True, "regionsAt": placed[asking],
+                       "types": types, "keys": {}, "callerPolicyWhenChained": False})
+    return needed
 
 
 def _plain(html: str) -> str:
@@ -9152,9 +9207,15 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types) \
             and _companion_keys_hold(companion["keys"])
     # Or one whose member's value is the Region itself, whichever it is (`namesRegion`): a DynamoDB UpdateTable adding a
-    # replica needs dynamodb:CreateTableReplica on the table in the Region its replica's RegionName gives.
-    if fields == {"member", "namesRegion", "types", "keys"}:
+    # replica needs dynamodb:CreateTableReplica on the table in the Region its replica's RegionName gives. The Regions
+    # may be those another member names (`regionsAt`): one adding a witness needs dynamodb:CreateGlobalTableWitness on
+    # the table in the Regions of the replicas it adds.
+    if fields - {"regionsAt"} == {"member", "namesRegion", "types", "keys"}:
         types = companion["types"]
+        if "regionsAt" in fields and not (COMPANION_MEMBER_RE.match(str(companion["regionsAt"]))
+                                          and "." in str(companion["regionsAt"])
+                                          and companion["regionsAt"] != companion["member"]):
+            return False
         return companion["namesRegion"] is True and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
             and "." in str(companion["member"]) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \

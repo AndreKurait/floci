@@ -58,6 +58,9 @@ table of that name, the one DynamoDB acts on.
   that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
   `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region, and
   one removing a replica as `dynamodb:DeleteTableReplica`, which its request invokes there, and `dynamodb:DeleteTable`.
+  One that adds or removes a witness is also checked as `dynamodb:CreateGlobalTableWitness` or
+  `dynamodb:DeleteGlobalTableWitness`, on the table where it is sent and in the Region of each replica it adds or removes
+  with the witness. The page's text names the witness's Region too, but its policies do not, so it is not checked there.
   `aws:RequestedRegion` is the replica's Region in these checks, as in the policies that page gives, and the Region the
   request is sent to in the one of `UpdateTable` on the table there.
 

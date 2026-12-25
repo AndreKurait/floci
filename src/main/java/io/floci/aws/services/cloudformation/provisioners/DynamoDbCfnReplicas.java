@@ -119,7 +119,7 @@ final class DynamoDbCfnReplicas {
     }
 
     /** What the table's consistency has to change by; the service refuses what AWS does not allow. */
-    private static DynamoDbConsistencyChange consistency(TableDefinition table, Regions declared) {
+    static DynamoDbConsistencyChange consistency(TableDefinition table, Regions declared) {
         boolean staysStrong = strong(table) && !declared.replicas().isEmpty();
         boolean sameMode = declared.mode() == null
                 || DynamoDbConsistencyChange.STRONG.equals(declared.mode()) == staysStrong;

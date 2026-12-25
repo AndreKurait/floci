@@ -3420,6 +3420,44 @@
           ],
           "keys": {},
           "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:CreateGlobalTableWitness",
+          "member": "GlobalTableWitnessUpdates.*.Create.RegionName",
+          "types": [
+            "table"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:CreateGlobalTableWitness",
+          "member": "GlobalTableWitnessUpdates.*.Create.RegionName",
+          "namesRegion": true,
+          "regionsAt": "ReplicaUpdates.*.Create.RegionName",
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DeleteGlobalTableWitness",
+          "member": "GlobalTableWitnessUpdates.*.Delete.RegionName",
+          "types": [
+            "table"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DeleteGlobalTableWitness",
+          "member": "GlobalTableWitnessUpdates.*.Delete.RegionName",
+          "namesRegion": true,
+          "regionsAt": "ReplicaUpdates.*.Delete.RegionName",
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
         }
       ]
     },

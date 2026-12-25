@@ -7594,6 +7594,48 @@ def global_tables_source(*lists: list[str]) -> dict:
                                         for names in lists]}]}
 
 
+WITNESS_TEXT = ("When creating a Multi-Region Strong Consistency (MRSC) global table with a witness Region, you must "
+                "have the following permission on the table resource in all participating Regions (including both "
+                "replica Regions and the witness Region):")
+
+
+def witness_source(regions: tuple[str, ...] = ("us-east-1", "us-east-2"), action: str = "CreateGlobalTableWitness",
+                   text: str = WITNESS_TEXT) -> dict:
+    """The pages' requirement of a witness and the policy they give for one in us-west-2, on tables in `regions`."""
+    source = global_tables_source(["CreateTableReplica"], [action])
+    source["pages"][0]["requirements"][1]["text"] = text
+    source["pages"][0]["policies"] = [{
+        "section": "Example IAM policies", "text": "The following policy allows you to create a table with replicas in "
+        "us-east-1 and us-east-2 and a witness in us-west-2, including creating the required role.",
+        "policy": {"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": [f"dynamodb:{action}"],
+             "Resource": [f"arn:aws:dynamodb:{region}:123456789012:table/users" for region in regions]},
+            {"Effect": "Allow", "Action": "iam:CreateServiceLinkedRole", "Resource": "*"}]}}]
+    return source
+
+
+def witness_models(updates: str = "GlobalTableWitnessUpdates") -> dict:
+    """`replica_models`, whose UpdateTable also names the witness it adds or removes."""
+    models = replica_models()
+    shapes = models["dynamodb"]["shapes"]
+    shapes["UpdateTableInput"]["members"][updates] = {"shape": "GlobalTableWitnessGroupUpdateList"}
+    shapes["GlobalTableWitnessGroupUpdateList"] = {"type": "list", "member": {"shape": "GlobalTableWitnessGroupUpdate"}}
+    shapes["GlobalTableWitnessGroupUpdate"] = {"type": "structure", "members": {
+        "Create": {"shape": "CreateReplicationGroupMemberAction"},
+        "Delete": {"shape": "DeleteReplicationGroupMemberAction"}}}
+    return models
+
+
+def with_witness_actions(listed: bool = True) -> dict:
+    """The reference with the actions on a witness, which it lists for UpdateTable."""
+    names = ("CreateGlobalTableWitness", "DeleteGlobalTableWitness")
+    table = copy.deepcopy(DYNAMODB_TABLES)
+    table["Actions"].extend({"Name": name, "Resources": [{"Name": "table"}]} for name in names)
+    if listed:
+        table["Operations"][0]["AuthorizedActions"].extend({"Service": "dynamodb", "Name": name} for name in names)
+    return table
+
+
 def replica_companion(action: str, member: str) -> dict:
     return {"action": f"dynamodb:{action}", "member": f"ReplicaUpdates.*.{member}.RegionName", "namesRegion": True,
             "types": ["table"], "keys": {}, "callerPolicyWhenChained": False}
@@ -7620,9 +7662,39 @@ def test_a_replica_in_another_region_needs_there_its_invoked_action_and_those_th
         [DYNAMODB_TABLES], source, replica_models())["dynamodb"]["UpdateTable"])
 
 
+def test_a_witness_needs_its_action_where_the_request_is_sent_and_in_the_regions_of_the_replicas_added_with_it():
+    member = "GlobalTableWitnessUpdates.*.Create.RegionName"
+    companions = r.destination_region_companions([with_witness_actions()], witness_source(), witness_models())
+    assert companions["dynamodb"]["UpdateTable"][-2:] == [
+        {"action": "dynamodb:CreateGlobalTableWitness", "member": member, "types": ["table"],
+         "callerPolicyWhenChained": False},
+        {"action": "dynamodb:CreateGlobalTableWitness", "member": member, "namesRegion": True,
+         "regionsAt": "ReplicaUpdates.*.Create.RegionName", "types": ["table"], "keys": {},
+         "callerPolicyWhenChained": False}]
+    assert all(r._companion_source_holds("dynamodb", companion) for companion in companions["dynamodb"]["UpdateTable"])
+    # A sentence that does not say where is no such requirement.
+    assert r.destination_region_companions(
+        [with_witness_actions()], witness_source(text="You must have the following permissions:"), witness_models()
+    ) == {"dynamodb": {"UpdateTable": [replica_companion("CreateTableReplica", "Create"),
+                                       replica_companion("UpdateTable", "Update")]}}
+
+
+@pytest.mark.parametrize("document, source, models, message", [
+    (with_witness_actions(), witness_source(regions=("us-east-1", "us-east-2", "us-west-2")), witness_models(),
+     "now gives it in the witness's Region"),
+    (with_witness_actions(listed=False), witness_source(), witness_models(), "which the reference does not list"),
+    (with_witness_actions(), witness_source(), witness_models("WitnessRegionUpdates"), "0 members of its request"),
+])
+def test_a_witness_the_pages_the_reference_or_botocore_no_longer_agree_on_fails_the_generation(document, source, models,
+                                                                                               message):
+    with pytest.raises(ValueError, match=message):
+        r.destination_region_companions([document], source, models)
+
+
 @pytest.mark.parametrize("change", [
     {"namesRegion": False}, {"member": "RegionName"}, {"types": []}, {"keys": {"dynamodb:Attributes": {}}},
-    {"regions": {"eu-west-1": "eu-west-1"}},
+    {"regions": {"eu-west-1": "eu-west-1"}}, {"regionsAt": "RegionName"},
+    {"regionsAt": "ReplicaUpdates.*.Create.RegionName"},
 ])
 def test_a_companion_in_the_region_its_member_names_is_refused_unless_its_member_is_a_path_to_the_region(change):
     assert r._companion_source_holds("dynamodb", replica_companion("CreateTableReplica", "Create"))
@@ -7641,7 +7713,8 @@ def test_a_destination_region_botocore_no_longer_places_fails_the_generation(mod
 
 def test_the_vendored_pages_and_botocore_give_a_replica_update_its_actions_in_the_replicas_region():
     companions = json.loads(r.OUTPUT.read_text())["companions"]["dynamodb"]["UpdateTable"]
-    placed = {(companion["action"], companion["member"]) for companion in companions if companion.get("namesRegion")}
+    placed = {(companion["action"], companion["member"]) for companion in companions
+              if companion.get("namesRegion") and "regionsAt" not in companion}
     created = {"CreateTable", "CreateTableReplica", "Query", "Scan", "UpdateItem", "PutItem", "GetItem", "DeleteItem",
                "BatchWriteItem"}
     removed = {"DeleteTable", "DeleteTableReplica"}
@@ -7653,6 +7726,21 @@ def test_the_vendored_pages_and_botocore_give_a_replica_update_its_actions_in_th
              for requirement in page["requirements"]]
     for actions in (created, removed):
         assert {f"dynamodb:{action}" for action in actions} in [set(listed) for listed in lists]
+
+
+def test_the_vendored_pages_give_a_witness_its_action_in_the_replicas_regions_and_not_in_its_own():
+    pages = r.load_dynamodb_global_tables_permissions()["pages"]
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["dynamodb"]["UpdateTable"]
+    for deed in ("Create", "Delete"):
+        action = f"dynamodb:{deed}GlobalTableWitness"
+        assert [(companion["member"], companion.get("regionsAt")) for companion in companions
+                if companion["action"] == action] == [
+            (f"GlobalTableWitnessUpdates.*.{deed}.RegionName", None),
+            (f"GlobalTableWitnessUpdates.*.{deed}.RegionName", f"ReplicaUpdates.*.{deed}.RegionName")]
+        # Each policy naming the tables it is for gives it on those of the two replicas.
+        assert {tuple(resource.split(":")[3] for resource in statement["Resource"])
+                for page in pages for policy in page["policies"] for statement in policy["policy"]["Statement"]
+                if action in statement["Action"] and statement["Resource"] != "*"} == {("us-east-1", "us-east-2")}
 
 
 # The MWAA user guide's and the AWS KMS developer guide's pages, as tools/aws/fetch_mwaa_kms_permissions.py copies them.
