@@ -1820,6 +1820,33 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("frontend").contains("\n198.51.100.20 via 240.0.0.9 "), latest("frontend"));
     }
 
+    // Catches: one that has its way back written again with the next workload, which would fail if that failed.
+    @Test
+    void aPublicAddressThatAnswersANewGatewayKeepsItsRoutesWhenAnotherOneCannot() throws Exception {
+        frontend("failing", 5);
+        frontend("frontend", 6);
+        installUnrelatedNat();
+        CountDownLatch answering = new CountDownLatch(1);
+        when(docker.inspectExecCmd("frontend-exec").exec().getExitCodeLong()).thenAnswer(exit -> {
+            answering.countDown();
+            return 0L;
+        });
+        when(docker.inspectExecCmd("failing-exec").exec().getExitCodeLong()).thenAnswer(exit -> {
+            assertTrue(answering.await(10, TimeUnit.SECONDS));
+            return 1L;
+        }).thenReturn(0L);
+        prepareNamespace("function", 3, true);
+        manager.register(identity("function", 3), "function", List.of());
+        int written = scripts.get("frontend").size();
+        assertTrue(latest("frontend").contains("\n198.51.100.20 via 240.0.0.9 "), latest("frontend"));
+        prepareNamespace("other", 4, true);
+
+        manager.register(identity("other", 4), "other", List.of());
+
+        assertEquals(written, scripts.get("frontend").size());
+        assertTrue(latest("failing").contains("\n198.51.100.20 via 240.0.0.9 "), latest("failing"));
+    }
+
     @Test
     void aPublicAddressThatHasGoneDoesNotFailTheWorkloadBehindANewGateway() throws Exception {
         frontend("frontend", 5);
