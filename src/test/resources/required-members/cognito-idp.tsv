@@ -1,0 +1,2 @@
+1.1 AWSCognitoIdentityProviderService.CreateUserPool	{"PoolName":"p"}	PoolName	InvalidParameterException	1 validation error detected: Value null at 'poolName' failed to satisfy constraint: Member must not be null
+1.1 AWSCognitoIdentityProviderService.UpdateUserPool	{"UserPoolId":"us-east-1_a"}	UserPoolId	InvalidParameterException	1 validation error detected: Value null at 'userPoolId' failed to satisfy constraint: Member must not be null

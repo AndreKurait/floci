@@ -148,6 +148,9 @@ A sign-up or `AdminCreateUser` that fails this way leaves no user. The role is c
 sent, not when a pool is created or updated, and a pool with no `SmsConfiguration` sends without a role.
 Floci delivers the messages of both paths the same way and applies no other member of `EumsSms`.
 
+`CreateUserPool` without a `PoolName` and `UpdateUserPool` without a `UserPoolId` are refused with
+`InvalidParameterException`.
+
 ### User Pool Tags
 
 | Action | Description |

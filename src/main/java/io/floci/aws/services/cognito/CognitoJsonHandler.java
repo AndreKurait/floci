@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.CognitoService.UserPoolDomainNames;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -42,6 +43,9 @@ import java.util.function.Predicate;
 
 @ApplicationScoped
 public class CognitoJsonHandler {
+
+    private static final RequiredMembers REQUIRED = new RequiredMembers("cognitoidentityprovider",
+            "InvalidParameterException", SmithyValidationErrors.Violations.QUOTED, false);
 
     private final CognitoService service;
     private final ObjectMapper objectMapper;
@@ -183,6 +187,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleCreateUserPool(JsonNode request, String region) {
+        REQUIRED.check("CreateUserPool", request::hasNonNull);
         Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
         UserPool pool = service.createUserPool(reqMap, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -207,6 +212,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleUpdateUserPool(JsonNode request, String region) {
+        REQUIRED.check("UpdateUserPool", request::hasNonNull);
         Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
         UserPool pool = service.updateUserPool(reqMap, region);
         ObjectNode response = objectMapper.createObjectNode();
