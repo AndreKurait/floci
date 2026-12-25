@@ -39,6 +39,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -59,6 +60,7 @@ class RoleResourceAccessAuthorizerTest {
     private static final String ACTION = "lambda:InvokeFunction";
     private static final String OWN_FUNCTION = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:sum";
     private static final String OTHER_FUNCTION = "arn:aws:lambda:eu-west-1:" + OTHER_ACCOUNT + ":function:sum";
+    private static final String SNAPSHOT = "arn:aws:redshift:us-east-1:" + OTHER_ACCOUNT + ":snapshot:prod/nightly";
     private static final String SUBSCRIPTION = "arn:aws:sns:us-east-1:" + OTHER_ACCOUNT
             + ":shared:2f1c8d9e-5b1a-4c0f-9a3d-7e6b5a4c3d2e";
     private static final String INVOKE_ANYTHING = """
@@ -469,6 +471,39 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal.orElseThrow(), containsString("with an explicit deny in a resource-based policy"));
     }
 
+    /**
+     * Another account's snapshot, which Redshift shares by its own means and no resource-based policy can: the role's
+     * own policies decide, as for a direct request, only where Redshift acts on it in that account.
+     */
+    @ParameterizedTest
+    @CsvSource({"true, true", "false, false"})
+    void aResourceItsServiceSharesWithoutAPolicyIsJudgedByTheRolesOwnPolicies(boolean reached, boolean allowed) {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Action":"redshift:RestoreFromClusterSnapshot","Resource":"%s"}]}""".formatted(SNAPSHOT))));
+        StoredResourceArns snapshots = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "redshift";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean reachedInItsAccount(String arn, String accountId) {
+                return reached && SNAPSHOT.equals(arn);
+            }
+        };
+
+        Optional<String> refusal = authorizerWith(snapshots)
+                .refusal(ROLE, "redshift:RestoreFromClusterSnapshot", SNAPSHOT, "us-east-1", Map.of());
+
+        assertEquals(allowed, refusal.isEmpty(), refusal::toString);
+    }
+
     private static String topicPolicy(String effect) {
         return """
                 {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"%s"},
@@ -476,7 +511,6 @@ class RoleResourceAccessAuthorizerTest {
     }
 
     /** An authorizer whose SNS holds each subscription under another account's topic as the {@code owner}'s own. */
-    @SuppressWarnings("unchecked")
     private RoleResourceAccessAuthorizer authorizerWhereSubscriptionsBelongTo(String owner) {
         StoredResourceArns subscriptions = new StoredResourceArns() {
             @Override
@@ -494,8 +528,13 @@ class RoleResourceAccessAuthorizerTest {
                 return SUBSCRIPTION.equals(arn) && owner.equals(accountId);
             }
         };
+        return authorizerWith(subscriptions);
+    }
+
+    @SuppressWarnings("unchecked")
+    private RoleResourceAccessAuthorizer authorizerWith(StoredResourceArns service) {
         Instance<StoredResourceArns> stored = mock(Instance.class);
-        when(stored.iterator()).thenAnswer(call -> List.of(subscriptions).iterator());
+        when(stored.iterator()).thenAnswer(call -> List.of(service).iterator());
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
         return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),

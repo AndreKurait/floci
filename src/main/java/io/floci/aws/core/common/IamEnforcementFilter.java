@@ -2129,8 +2129,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     : ResourcePolicyProviders.policiesFor(resourcePolicyProviders, policyScope, action,
                             operationAction, resource);
             boolean ownedByCaller = arnBuilder.ownedByCaller(policyScope, action, resource, accountId);
-            String resourceOwnerAccountId = resourceOwner(ownedByCaller, policyScope, action, resourcePolicies,
-                    resource, accountId);
+            String resourceOwnerAccountId = ResourcePolicyProviders.resourceOwner(arnBuilder, ownedByCaller,
+                    policyScope, action, resourcePolicies, resource, accountId);
             List<String> policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
@@ -3811,31 +3811,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The account that owns {@code resource}, as {@link ResourcePolicyProviders#ownerAccount} answers, except for
-     * another account's resource that no resource-based policy can give {@code action} on, as the vendored
-     * {@link ResourcePolicyRequirements#givenByNoPolicy} says ("Systems Manager doesn't support resource-based
-     * policies"), and that the service of {@code namespace} acts on in that account (a RAM invitation sent to the
-     * caller, an SSM document another account owns), as {@link StoredResourceArns#reachedInItsAccount} looks it up:
-     * that account has no policy to judge the request by, its service sharing the resource by its own means, so the
-     * request is judged within the caller's account and the handler answers whether it was shared. So is a request on
-     * what the caller's account owns under another account's ARN ({@code ownedByCaller}, as
-     * {@link StoredResourceArns#ownedByCaller} answers), where the policy the ARN's account holds is another
-     * account's, which {@link #withoutAnotherAccountsAllow} leaves to refuse.
-     */
-    private String resourceOwner(boolean ownedByCaller, String namespace, String action,
-                                 List<ResourcePolicyProvider.ResourcePolicy> policies, String resource,
-                                 String accountId) {
-        if (ownedByCaller) {
-            return accountId;
-        }
-        boolean noPolicy = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
-                .allMatch(document -> document == null || document.isBlank());
-        return noPolicy && ResourcePolicyRequirements.givenByNoPolicy(action, resource)
-                && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
-                ? null : ResourcePolicyProviders.ownerAccount(policies, resource);
-    }
-
-    /**
      * {@code decision} of the policy of a resource the caller's account owns under another account's ARN
      * ({@link StoredResourceArns#ownedByCaller}), as it counts there: the caller's own policies decide the request,
      * and the policy belongs to the account of the ARN, so it is another account's, whose Allow for a user grants
@@ -4014,8 +3989,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             resourceGrantRequired = resourcePolicies.stream()
                     .anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired);
             ownedByCaller = arnBuilder.ownedByCaller(resourcePolicyScope, action, resource, accountId);
-            effectiveOwnerAccountId = resourceOwner(ownedByCaller, resourcePolicyScope, action, resourcePolicies,
-                    resource, accountId);
+            effectiveOwnerAccountId = ResourcePolicyProviders.resourceOwner(arnBuilder, ownedByCaller,
+                    resourcePolicyScope, action, resourcePolicies, resource, accountId);
             policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())

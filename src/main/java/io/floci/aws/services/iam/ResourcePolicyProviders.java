@@ -112,6 +112,30 @@ public final class ResourcePolicyProviders {
     }
 
     /**
+     * The account a request for {@code action} on {@code resource} is judged as owned by, for a caller of
+     * {@code accountId}: {@link #ownerAccount}'s, except for another account's resource that no resource-based policy
+     * can give {@code action} on, as the vendored {@link ResourcePolicyRequirements#givenByNoPolicy} says ("Systems
+     * Manager doesn't support resource-based policies"), and that the service of {@code namespace} acts on in that
+     * account (a RAM invitation sent to the caller, an SSM document another account owns), as {@code arns} looks it up
+     * ({@link ResourceArnBuilder#reachedInItsAccount}): that account has no policy to judge the request by, its
+     * service sharing the resource by its own means, so the request is judged within the caller's account and the
+     * handler answers whether it was shared. So is a request on what the caller's account owns under another account's
+     * ARN ({@code ownedByCaller}, as {@link ResourceArnBuilder#ownedByCaller} answers), where the policy the ARN's
+     * account holds is another account's and can only refuse. {@code policies} are the resource's for {@code action}.
+     */
+    public static String resourceOwner(ResourceArnBuilder arns, boolean ownedByCaller, String namespace, String action,
+                                       List<ResourcePolicyProvider.ResourcePolicy> policies, String resource,
+                                       String accountId) {
+        if (ownedByCaller) {
+            return accountId;
+        }
+        boolean noPolicy = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .allMatch(document -> document == null || document.isBlank());
+        return noPolicy && ResourcePolicyRequirements.givenByNoPolicy(action, resource)
+                && arns.reachedInItsAccount(namespace, resource, accountId) ? null : ownerAccount(policies, resource);
+    }
+
+    /**
      * The policies applying to an action, as determined by each resource-owning service. A permission the
      * resource's policy does not give ({@link ResourcePolicyRequirements#effectiveIn}) is decided without the
      * policy, which still names the account owning the resource.

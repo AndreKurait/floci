@@ -793,8 +793,11 @@ public class RoleResourceAccessAuthorizer {
         // only able to refuse.
         boolean ownedByPrincipal = resource != null
                 && resourceArns.ownedByCaller(resource.service(), action, resourceArn, principalAccount);
-        String ownerAccount = ownedByPrincipal ? principalAccount
-                : ResourcePolicyProviders.ownerAccount(policies, resourceArn);
+        // Another account's resource its service shares by its own means, a Redshift snapshot, is judged as a direct
+        // request judges it too: within the principal's account, the handler answering whether it was shared.
+        String ownerAccount = resource == null ? ResourcePolicyProviders.ownerAccount(policies, resourceArn)
+                : ResourcePolicyProviders.resourceOwner(resourceArns, ownedByPrincipal, resource.service(), action,
+                        policies, resourceArn, principalAccount);
         ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         // The owner's root calls these past the resource's policy, as IamEnforcementFilter decides them: only its own
         // policies and the Organizations policies, both still decided below, can refuse it.
