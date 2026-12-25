@@ -1628,7 +1628,9 @@ A subnet of a default VPC is never shared.
 - **Not done yet:** the owner describing a participant's interfaces and groups, a route table, network ACL, load
   balancer and prefix list in or of a shared VPC; a container started for an instance is not attached to the
   owner's Docker network, and with security groups enforced it does not start; automatic IPv6 addresses in a shared
-  subnet; fleets, EFS, EKS and Client VPN take the account's own subnets only.
+  subnet; fleets, EFS, EKS and Client VPN take the account's own subnets only. A Lambda function and an ELBv2 load
+  balancer name the account's own subnets only too: a subnet shared with the account is refused as one that does not
+  exist (`InvalidParameterValueException`, `SubnetNotFound`), and nothing is made.
 
 ### Security Groups
 
