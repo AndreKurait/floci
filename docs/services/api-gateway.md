@@ -484,6 +484,10 @@ is absent, matching current AWS behavior, or explicitly set to `true`. The depre
 identifier. A caller-supplied `value` remains available only from create responses and reads that
 explicitly request values.
 
+`CreateApiKey` with the value of another key of the Region is refused with `ConflictException`
+("API Key already exists"), and `CreateUsagePlanKey` for a key the plan already has with
+"API Key is already subscribed to Usage Plan". An import takes a value that a key already has.
+
 #### Revocation
 
 `DeleteApiKey` detaches the key from every usage plan before removing it, matching AWS. A usage plan key
