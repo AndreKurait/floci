@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ValidateSignaturesProfile;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.S3SigV4aRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -434,6 +435,28 @@ class CloudFrontS3PresignedServingTest {
             .get("/page.html")
         .then()
             .statusCode(403);
+    }
+
+    @Test
+    void viewerAuthorizationHeaderNamesTheServiceOfTheOrigin() throws Exception {
+        // CloudFront passes the header on and evaluates none, so a viewer signs it for the origin and not for CloudFront.
+        String bucket = bucket("viewerscope");
+        Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
+        s3Service.putObject(bucket, "page.html", "page".getBytes(StandardCharsets.UTF_8), "text/html", Map.of());
+        URI page = URI.create("http://" + distribution.getDomainName() + "/page.html");
+
+        for (String origin : List.of("s3", "lambda", "execute-api")) {
+            for (Map.Entry<String, Integer> answer : Map.of("test", 200, "not-the-secret", 403).entrySet()) {
+                given()
+                    .headers(AwsRequestSigner.signedAs("test", answer.getKey(), origin)
+                            .headersFor("GET", page, Map.of(), new byte[0]))
+                    .header("Host", distribution.getDomainName())
+                .when()
+                    .get("/page.html")
+                .then()
+                    .statusCode(answer.getValue());
+            }
+        }
     }
 
     @Test

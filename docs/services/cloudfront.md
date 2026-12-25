@@ -645,7 +645,8 @@ viewer field encryption and profile-reference deletion constraints are outside t
   could verify the signature against. CloudFront verifies no SigV4 signature itself, so
   `floci.auth.validate-signatures` does not check a viewer request's presigned query, and a browser
   preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization`
-  header is still verified, since OAC `no-override` reads take their principal from it.
+  header is still verified, whatever service it is signed for, since OAC `no-override` reads take
+  their principal from it.
 - Origin responses are streamed to the viewer, from in-process S3 origins and custom origins alike,
   so a large object is never held in memory. A custom origin's `Content-Length` is passed on, and a
   response it sends chunked stays chunked. Floci does not cache, so it serves objects larger than
