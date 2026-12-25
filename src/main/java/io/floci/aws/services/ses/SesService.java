@@ -1671,6 +1671,11 @@ public class SesService {
         }
     }
 
+    /** The refusal SES's own checks give a reserved tag key of an operation, for {@link ReservedTagKeys}. */
+    public static Optional<AwsException> reservedTagKeyRefusal(String operation, String key, String resourceType) {
+        return SesTags.reservedKeyRefusal(operation, key);
+    }
+
     public void tagResource(String arn, String region, List<Tag> newTags) {
         ResourceRef ref = parseSesArn(requireResourceArnMember(arn));
         requireCallerAccount(ref);

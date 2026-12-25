@@ -65,14 +65,18 @@ public class ReservedTagKeyFilter implements ContainerRequestFilter {
             // Another API's request carries none of the operation's members, so no tag is read from it.
             return;
         }
-        WireProtocol protocol = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
-                ? claim.protocol() : null;
+        ProtocolClaim claim = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim found
+                ? found : null;
+        WireProtocol protocol = claim == null ? null : claim.protocol();
+        // The service that serves the request tells apart the services that share an operation's namespace.
+        ServiceDescriptor served = claim != null && claim.service() != null ? claim.service() : descriptor;
+        String service = served == null ? null : served.externalKey();
         boolean restXml = descriptor != null && descriptor.supportsProtocol(ServiceProtocol.REST_XML);
         boolean xml = restXml || protocol == WireProtocol.AWS_QUERY
                 || ProtocolErrorResponses.isFormEncoded(ResteasyRequests.mediaType(ctx));
         Optional<ReservedTagKeys.Refusal> refusal;
         try {
-            refusal = ReservedTagKeys.of(operation, ctx, restXml, xml);
+            refusal = ReservedTagKeys.of(operation, ctx, restXml, xml, service);
         } catch (AwsException e) {
             // Tags the request carries that cannot be read cannot be shown not to be reserved: the request is refused.
             refusal = Optional.of(new ReservedTagKeys.Refusal(e.getErrorCode(), e.getHttpStatus(), e.getMessage()));

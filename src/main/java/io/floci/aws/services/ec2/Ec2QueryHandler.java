@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartition;
@@ -1042,11 +1041,7 @@ public class Ec2QueryHandler {
             }
         }
         if (tags.stream().anyMatch(tag -> Ec2Service.isAwsTagKey(tag.getKey()))) {
-            String code = switch (ArnResourcePrefix.forStem(Ec2ResourceType.values(), resourceType)) {
-                case VPC, SUBNET, SECURITY_GROUP_RULE, SPOT_INSTANCES_REQUEST -> "InvalidParameter";
-                case null, default -> "InvalidParameterValue";
-            };
-            throw new AwsException(code, "Tag keys starting with 'aws:' are reserved for internal use", 400);
+            throw Ec2Service.tagSpecificationRefusal(resourceType);
         }
         Ec2Service.validateNewResourceTags(tags);
         return tags;
@@ -8239,10 +8234,8 @@ public class Ec2QueryHandler {
                 if (key == null) {
                     break;
                 }
-                if (key.startsWith("aws:")) {
-                    throw new AwsException("InvalidTagKey.Malformed",
-                            "The tag key ‘" + key + "’ is not valid. "
-                                    + "Tag keys starting with 'aws:' are reserved for internal use.", 400);
+                if (Ec2Service.isAwsTagKey(key)) {
+                    throw Ec2Service.launchTemplateTagKeyRefusal(key);
                 }
                 tagList.add(creationTag(key, p.getFirst(base + ".Tag." + j + ".Value")));
             }

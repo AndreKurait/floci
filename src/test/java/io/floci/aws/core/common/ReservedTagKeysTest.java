@@ -48,11 +48,10 @@ class ReservedTagKeysTest {
 
     @Test
     void theKeyIsNamedInTheMessageOfAServiceThatNamesIt() {
-        ReservedTagKeys.Refusal acm = ReservedTagKeys
-                .ofKeys("acm:AddTagsToCertificate", List.of("aws:reserved"), List.of(), false).orElseThrow();
-        assertEquals("InvalidTagException", acm.code());
-        assertEquals("Invalid Tag Key: \"aws:reserved\". AWS internal tags cannot be changed with this API.",
-                acm.message());
+        ReservedTagKeys.Refusal dynamodb = ReservedTagKeys
+                .ofKeys("dynamodb:TagResource", List.of("aws:reserved"), List.of(), false).orElseThrow();
+        assertEquals("ValidationException", dynamodb.code());
+        assertEquals("Tag Key cannot be prefixed with aws:, Key: aws:reserved", dynamodb.message());
     }
 
     @Test
@@ -92,11 +91,12 @@ class ReservedTagKeysTest {
     }
 
     @Test
-    void theServicesThatRefuseInTheirOwnCodeAreLeftToIt() {
-        for (String operation : List.of("ec2:CreateTags", "dynamodb:TagResource", "s3vectors:TagResource")) {
-            assertTrue(ReservedTagKeys.ofKeys(operation, List.of("aws:x"), List.of("aws:y"), false).isEmpty(),
-                    operation);
-        }
+    void aServiceWhoseOwnCheckRefusesIsAskedAndItsAnswerIsGiven() {
+        ReservedTagKeys.Refusal ec2 = ReservedTagKeys
+                .ofKeys("ec2:CreateTags", List.of("aws:x"), List.of(), false).orElseThrow();
+        assertEquals("InvalidParameterValue", ec2.code());
+        assertEquals("Value ( aws:x ) for parameter key is invalid. Tag keys starting with 'aws:' are reserved for "
+                + "internal use", ec2.message());
     }
 
     @Test

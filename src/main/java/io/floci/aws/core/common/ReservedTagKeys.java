@@ -1,5 +1,8 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.s3vectors.S3VectorsService;
+import io.floci.aws.services.ses.SesService;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -23,11 +26,12 @@ import java.util.Set;
  * applies nothing, as AWS refuses it.
  *
  * <p>What a request tags is read where {@link TagOnCreate} reads it, from the table generated for IAM
- * ({@code aws/iam-tag-on-create.json}), so every operation of every service in that table is read once, here. The
- * answer is the one AWS gave the checks of its public evaluation suite, per service, in the vendored
- * {@code aws/reserved-tag-refusals.json}: a service whose answer the checks do not record gets the generic one, in a
- * code of the protocol the request is in. DynamoDB, EC2 and S3 Vectors refuse the key in their own code, with their own
- * message, and STS's tags are session tags; the table names them, and this check leaves them alone.
+ * ({@code aws/iam-tag-on-create.json}), so every operation of every service in that table is read once, here. Every
+ * namespace is checked the same way, with no exemption. The answer is the one the vendored
+ * {@code aws/reserved-tag-refusals.json} gives the service: the one AWS gave the checks of its public evaluation suite,
+ * or, for a service that has its own check of a key, the answer that check gives, asked first through {@link OwnCheck}.
+ * A service the table does not name gets the generic answer, in a code of the protocol the request is in. STS's tags
+ * are session tags, which this check leaves alone.
  *
  * <p>Only a request over HTTP is read. A resource a stack makes is tagged with the stack's own {@code aws:} tags by the
  * service layer, which nothing here reads, so no header or name a caller can send lets a key past this check or lets
@@ -43,6 +47,22 @@ public final class ReservedTagKeys {
 
     /** The prefix AWS reserves, to be matched in any letter case. */
     private static final String PREFIX = "aws:";
+
+    /**
+     * A service's own check of a reserved key: the refusal it gives the operation, or empty where the service defers the
+     * key to its handler, which refuses it at its own place among its checks. {@code resourceType} is the type of resource
+     * a creation's tag specification names the key for, null where the request names none.
+     */
+    @FunctionalInterface
+    public interface OwnCheck {
+        Optional<AwsException> refusal(String operation, String key, String resourceType);
+    }
+
+    /** The services whose own check answers a reserved key, by namespace. */
+    private static final Map<String, OwnCheck> OWN_CHECKS = Map.of(
+            "ec2", Ec2Service::reservedTagKeyRefusal,
+            "s3vectors", S3VectorsService::reservedTagKeyRefusal,
+            "ses", SesService::reservedTagKeyRefusal);
 
     /** The answer a request is refused with. */
     public record Refusal(String code, int status, String message) {
@@ -62,13 +82,22 @@ public final class ReservedTagKeys {
     private record Answer(String code, Integer status, String message, String otherCaseMessage) {
     }
 
-    private record Entry(Answer base, Map<Kind, Answer> kinds, Map<String, Answer> operations) {
+    /**
+     * A namespace's answer: its base, the overrides by kind and by operation, and the answers of the services that share
+     * the namespace, by the external key of the service that serves the request.
+     */
+    private record Entry(Answer base, Map<Kind, Answer> kinds, Map<String, Answer> operations,
+                         Map<String, Answer> services) {
     }
 
     private record Generic(String jsonCode, String xmlCode, int status, String message) {
     }
 
     private record Table(Set<String> exempt, Generic generic, Map<String, Entry> entries) {
+    }
+
+    /** A key a request adds, with the type of resource a creation's tag specification names it for, else null. */
+    private record Tagged(String key, String resourceType) {
     }
 
     /** Loads the table on first use, not in the static initializer of the class. */
@@ -95,13 +124,16 @@ public final class ReservedTagKeys {
      * The refusal of an HTTP request for {@code operation}, as {@code <namespace>:<Operation>}, empty where it carries
      * no reserved key. {@code restXml} reads its body as XML ({@link TagOnCreate#of(String,
      * ContainerRequestContext, boolean)}), and {@code xml} answers an operation the table gives no code in the code of
-     * an XML protocol rather than a JSON one. Throws what reading the request throws, which the caller refuses with.
+     * an XML protocol rather than a JSON one. {@code service} is the external key of the service that serves the request,
+     * null where none is known, which picks the answer of a service that shares the operation's namespace. Throws what
+     * reading the request throws, which the caller refuses with.
      */
-    static Optional<Refusal> of(String operation, ContainerRequestContext ctx, boolean restXml, boolean xml) {
+    static Optional<Refusal> of(String operation, ContainerRequestContext ctx, boolean restXml, boolean xml,
+                                String service) {
         if (!reads(operation)) {
             return Optional.empty();
         }
-        return TagOnCreate.of(operation, ctx, restXml).flatMap(tagging -> of(operation, tagging, xml));
+        return TagOnCreate.of(operation, ctx, restXml).flatMap(tagging -> of(operation, tagging, xml, service));
     }
 
     /**
@@ -112,7 +144,7 @@ public final class ReservedTagKeys {
         if (!reads(operation)) {
             return Optional.empty();
         }
-        return TagOnCreate.ofForm(operation, form).flatMap(tagging -> of(operation, tagging, true));
+        return TagOnCreate.ofForm(operation, form).flatMap(tagging -> of(operation, tagging, true, null));
     }
 
     /**
@@ -123,16 +155,19 @@ public final class ReservedTagKeys {
         if (!reads(operation) || body == null) {
             return Optional.empty();
         }
-        return TagOnCreate.ofBody(operation, body, header -> null).flatMap(tagging -> of(operation, tagging, false));
+        return TagOnCreate.ofBody(operation, body, header -> null)
+                .flatMap(tagging -> of(operation, tagging, false, null));
     }
 
-    private static Optional<Refusal> of(String operation, TagOnCreate.Tagging tagging, boolean xml) {
-        List<String> added = new ArrayList<>();
-        tagging.checked().forEach(set -> added.addAll(set.tags().keySet()));
-        tagging.scoped().forEach(scoped -> scoped.sets().forEach(set -> added.addAll(set.tags().keySet())));
+    private static Optional<Refusal> of(String operation, TagOnCreate.Tagging tagging, boolean xml, String service) {
+        List<Tagged> added = new ArrayList<>();
+        tagging.checked().forEach(set -> set.tags().keySet()
+                .forEach(key -> added.add(new Tagged(key, set.resourceType()))));
+        tagging.scoped().forEach(scoped -> scoped.sets().forEach(set -> set.tags().keySet()
+                .forEach(key -> added.add(new Tagged(key, set.resourceType())))));
         List<String> removed = new ArrayList<>();
         tagging.tagKeys().forEach(removed::addAll);
-        return ofKeys(operation, added, removed, xml);
+        return refuse(operation, added, removed, xml, service);
     }
 
     /**
@@ -142,17 +177,14 @@ public final class ReservedTagKeys {
      */
     public static Optional<Refusal> ofKeys(String operation, Collection<String> added, Collection<String> removed,
                                            boolean xml) {
-        Table table = Holder.TABLE;
-        if (table.exempt().contains(namespace(operation))) {
-            return Optional.empty();
-        }
-        List<String> adding = new ArrayList<>(new LinkedHashSet<>(added));
-        String key = adding.stream().filter(ReservedTagKeys::isReserved).findFirst()
-                .or(() -> removed.stream().filter(ReservedTagKeys::isReserved).findFirst()).orElse(null);
-        if (key == null) {
-            return Optional.empty();
-        }
-        return Optional.of(answer(table, operation, key, Math.max(adding.indexOf(key) + 1, 1), xml));
+        return ofKeys(operation, added, removed, xml, null);
+    }
+
+    /** As {@link #ofKeys(String, Collection, Collection, boolean)}, for a request a named service serves. */
+    public static Optional<Refusal> ofKeys(String operation, Collection<String> added, Collection<String> removed,
+                                           boolean xml, String service) {
+        List<Tagged> tagged = added.stream().map(key -> new Tagged(key, null)).toList();
+        return refuse(operation, tagged, new ArrayList<>(removed), xml, service);
     }
 
     /**
@@ -168,13 +200,55 @@ public final class ReservedTagKeys {
         }
     }
 
-    private static Refusal answer(Table table, String operation, String key, int index, boolean xml) {
-        Entry entry = table.entries().get(namespace(operation));
+    /**
+     * The refusal of one key of {@code operation}, added or removed as the operation's name says, with the type of
+     * resource a creation's tag specification names it for. For the tests that pin each service's answer.
+     */
+    static Optional<Refusal> ofKey(String operation, String key, String resourceType, boolean xml, String service) {
+        boolean untag = kindOf(operation) == Kind.UNTAG;
+        return refuse(operation, untag ? List.of() : List.of(new Tagged(key, resourceType)),
+                untag ? List.of(key) : List.of(), xml, service);
+    }
+
+    private static Optional<Refusal> refuse(String operation, List<Tagged> added, List<String> removed, boolean xml,
+                                            String service) {
+        Table table = Holder.TABLE;
+        if (table.exempt().contains(namespace(operation))) {
+            return Optional.empty();
+        }
+        Map<String, Tagged> adding = new LinkedHashMap<>();
+        added.forEach(tagged -> adding.putIfAbsent(tagged.key(), tagged));
+        Optional<Tagged> reserved = adding.values().stream().filter(tagged -> isReserved(tagged.key())).findFirst();
+        if (reserved.isPresent()) {
+            int index = new ArrayList<>(adding.keySet()).indexOf(reserved.get().key()) + 1;
+            return answer(table, operation, reserved.get().key(), reserved.get().resourceType(), index, xml, service);
+        }
+        return removed.stream().filter(ReservedTagKeys::isReserved).findFirst()
+                .flatMap(key -> answer(table, operation, key, null, 1, xml, service));
+    }
+
+    /**
+     * The refusal of a reserved key. A service with an own check answers with that check, and where it defers, empty,
+     * the service's handler refuses the key at its own place among its checks; a service without one gets the table's.
+     */
+    private static Optional<Refusal> answer(Table table, String operation, String key, String resourceType, int index,
+                                            boolean xml, String service) {
+        String namespace = namespace(operation);
+        if (OWN_CHECKS.containsKey(namespace)) {
+            return OWN_CHECKS.get(namespace).refusal(operation, key, resourceType)
+                    .map(own -> new Refusal(own.getErrorCode(), own.getHttpStatus(), own.getMessage()));
+        }
+        Entry entry = table.entries().get(namespace);
         List<Answer> answers = new ArrayList<>();
         if (entry != null) {
-            Optional.ofNullable(entry.operations().get(operation)).ifPresent(answers::add);
-            Optional.ofNullable(entry.kinds().get(kindOf(operation))).ifPresent(answers::add);
-            answers.add(entry.base());
+            Answer variant = service == null ? null : entry.services().get(service);
+            if (variant != null) {
+                answers.add(variant);
+            } else {
+                Optional.ofNullable(entry.operations().get(operation)).ifPresent(answers::add);
+                Optional.ofNullable(entry.kinds().get(kindOf(operation))).ifPresent(answers::add);
+                answers.add(entry.base());
+            }
         }
         Generic generic = table.generic();
         String code = answers.stream().map(Answer::code).filter(found -> found != null).findFirst()
@@ -187,7 +261,8 @@ public final class ReservedTagKeys {
             message = answers.stream().map(Answer::otherCaseMessage).filter(found -> found != null).findFirst()
                     .orElse(message);
         }
-        return new Refusal(code, status, message.replace("{key}", key).replace("{index}", Integer.toString(index)));
+        return Optional.of(new Refusal(code, status,
+                message.replace("{key}", key).replace("{index}", Integer.toString(index))));
     }
 
     /** What an operation does with its tags, by its name: {@code UntagResource}, {@code RemoveTags} or the like. */
@@ -211,7 +286,6 @@ public final class ReservedTagKeys {
             throw new IllegalStateException("The reserved tag refusal table holds no namespaces or no generic answer");
         }
         Set<String> exempt = new LinkedHashSet<>();
-        document.path("serviceChecked").path("namespaces").valueStream().map(JsonNodes::asText).forEach(exempt::add);
         document.path("notResourceTags").path("namespaces").valueStream().map(JsonNodes::asText).forEach(exempt::add);
         Map<String, Entry> entries = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> entries.put(namespace.getKey(), entry(namespace.getValue())));
@@ -237,7 +311,10 @@ public final class ReservedTagKeys {
         Map<String, Answer> operations = new LinkedHashMap<>();
         node.path("operations").properties().forEach(operation ->
                 operations.put(operation.getKey(), answer(operation.getValue())));
-        return new Entry(base, Map.copyOf(kinds), Map.copyOf(operations));
+        Map<String, Answer> services = new LinkedHashMap<>();
+        node.path("services").properties().forEach(service ->
+                services.put(service.getKey(), answer(service.getValue())));
+        return new Entry(base, Map.copyOf(kinds), Map.copyOf(operations), Map.copyOf(services));
     }
 
     private static Answer answer(JsonNode node) {
