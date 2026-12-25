@@ -1096,6 +1096,12 @@ class CfnHandlerAccessTest {
             ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:SetSecurityGroups \
                 | "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": "off" \
                 | "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": "on", "SecurityGroups": ["sg-1"]
+            Logs::LogGroup | logs:PutRetentionPolicy | "RetentionInDays": 7 | "LogGroupClass": "STANDARD"
+            GlobalAccelerator::Accelerator | globalaccelerator:UpdateAcceleratorAttributes \
+                | "Name": "a", "FlowLogsEnabled": true | "Name": "a", "FlowLogsEnabled": false
+            CloudTrail::Trail | cloudtrail:PutEventConfiguration \
+                | "AggregationConfigurations": [{"EventCategory": "Data", "Templates": ["API_ACTIVITY"]}] \
+                | "AggregationConfigurations": []
             """)
     void aCreateNeedsTheActionThatGivesWhatItsRequestTakesNoMemberFor(String type, String action, String property,
                                                                       String without) {

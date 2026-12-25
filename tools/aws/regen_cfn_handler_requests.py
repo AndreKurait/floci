@@ -476,9 +476,11 @@ STREAM_KEY = reference("firehose", DeliveryStreamEncryptionConfigurationInput=(
     "firehose:StartDeliveryStreamEncryption", "firehose:StopDeliveryStreamEncryption"))
 # "create or update the policy schema in the specified policy store".
 SCHEMA = reference("verifiedpermissions", Schema=("verifiedpermissions:PutSchema",))
-# "create and update event selectors for a trail", "create and update CloudTrail Insights selectors".
+# "create and update event selectors for a trail", "create and update CloudTrail Insights selectors", "create and update
+# event configurations for a trail or an event data store".
 SELECTORS = reference("cloudtrail", **by("cloudtrail:PutEventSelectors", "EventSelectors", "AdvancedEventSelectors"),
-                      InsightSelectors=("cloudtrail:PutInsightSelectors",))
+                      InsightSelectors=("cloudtrail:PutInsightSelectors",),
+                      AggregationConfigurations=("cloudtrail:PutEventConfiguration",))
 # "attach one or more target groups", "one or more load balancers", "one or more traffic sources", which may be
 # either. "configure an Auto Scaling group to send notifications", "enable monitoring of the specified metrics",
 # "create or update a lifecycle hook".
@@ -1063,8 +1065,13 @@ PAGES = {
     # "attach an index policy at log group level to optimize search and query", "delete an index policy".
     ("AWS::Logs::LogGroup", UPDATE): reference("logs", {
         "FieldIndexPolicies": ("logs:PutIndexPolicy", "logs:DeleteIndexPolicy")}),
-    # CreateLogGroup takes no index policy, and the handler lists PutIndexPolicy for a create.
-    ("AWS::Logs::LogGroup", CREATE): reference("logs", {"FieldIndexPolicies": ("logs:PutIndexPolicy",)}),
+    # CreateLogGroup takes no index policy, and the handler lists PutIndexPolicy for a create. "set the retention of the
+    # specified log group".
+    ("AWS::Logs::LogGroup", CREATE): reference("logs", {"FieldIndexPolicies": ("logs:PutIndexPolicy",)},
+                                               RetentionInDays=("logs:PutRetentionPolicy",)),
+    # "update a standard accelerator attributes". "Indicates whether flow logs are enabled. The default value is false."
+    ("AWS::GlobalAccelerator::Accelerator", CREATE): reference("globalaccelerator", FlowLogsEnabled=(
+        "globalaccelerator:UpdateAcceleratorAttributes",)) | {"unless": {"FlowLogsEnabled": "false"}},
     ("AWS::NetworkFirewall::Firewall", UPDATE): FIREWALL,
     # "put a maintenance configuration on a table bucket".
     ("AWS::S3Tables::TableBucket", UPDATE): reference(

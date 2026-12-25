@@ -76,7 +76,7 @@ class CloudFormationDataStoreAccessIntegrationTest {
                         sns.deleteTopic(request -> request.topicArn(id));
                     }
                 }),
-        LOG_GROUP("AWS::Logs::LogGroup", "\"RetentionInDays\": 1", "\"RetentionInDays\": 3",
+        LOG_GROUP("AWS::Logs::LogGroup", "", "\"RetentionInDays\": 3",
                 "logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:DeleteLogGroup", id -> {
                     try (CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), "test",
                             Region.US_EAST_1)) {

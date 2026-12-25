@@ -6842,6 +6842,17 @@
               }
             }
           ]
+        },
+        "AggregationConfigurations": {
+          "create": [
+            {
+              "action": "cloudtrail:PutEventConfiguration",
+              "call": "cloudtrail:PutEventConfiguration",
+              "members": {
+                "TrailName": "TrailName"
+              }
+            }
+          ]
         }
       }
     },
@@ -19641,6 +19652,20 @@
           "FlowLogsS3Bucket",
           "FlowLogsS3Prefix"
         ]
+      },
+      "granting": {
+        "FlowLogsEnabled": {
+          "create": [
+            {
+              "action": "globalaccelerator:UpdateAcceleratorAttributes",
+              "call": "globalaccelerator:UpdateAcceleratorAttributes",
+              "members": {
+                "AcceleratorArn": "AcceleratorArn"
+              },
+              "unless": "false"
+            }
+          ]
+        }
       }
     },
     "AWS::GlobalAccelerator::EndpointGroup": {
@@ -25298,6 +25323,17 @@
         ]
       },
       "granting": {
+        "RetentionInDays": {
+          "create": [
+            {
+              "action": "logs:PutRetentionPolicy",
+              "call": "logs:PutRetentionPolicy",
+              "members": {
+                "logGroupName": "LogGroupName"
+              }
+            }
+          ]
+        },
         "ResourcePolicyDocument": {
           "create": [
             {
