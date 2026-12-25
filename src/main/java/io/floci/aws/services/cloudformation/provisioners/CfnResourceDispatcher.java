@@ -324,7 +324,11 @@ public class CfnResourceDispatcher {
                         () -> provision(owner, resource, properties, ctx));
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
-                boolean recovers = (asksForWork || asksItself) && owner.requiresUpdateRecovery(resource);
+                boolean owed = owner.requiresUpdateRecovery(resource);
+                boolean recovers = (asksForWork || asksItself) && owed;
+                if (unfinished || owed) {
+                    handlerWork.writeAll();
+                }
                 boolean passesRoles = ctx.checksPassedRoles() && CfnRoleRequests.types().contains(resourceType);
                 if (asksForWork || asksItself || passesRoles) {
                     // What is checked is what the provisioner then gets, whatever changes meanwhile.

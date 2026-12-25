@@ -53,6 +53,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private boolean failing;
     private boolean recovers;
     private boolean requiresItsRequests;
+    private boolean leavesName;
 
     @Test
     void aCreateThatIsNotAllowedNeverReachesTheProvisioner() {
@@ -103,6 +104,7 @@ class CfnResourceDispatcherHandlerAccessTest {
         StackResource finished = again(allowed(CREATE), half);
         assertAllowed(finished);
         assertEquals(List.of("provision one"), done);
+        assertFalse(leavesName);
         assertThrows(AwsException.class, () -> rollback(allowed(UPDATE, TAG, DELETE), finished));
         rollback(allowed(CREATE), finished);
         assertAllowed(again(allowed("sts:GetCallerIdentity"), finished));
@@ -117,6 +119,26 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals(List.of(), done);
         assertAllowed(update(allowed(UPDATE), PRIOR));
         assertEquals(List.of("provision one"), done);
+        assertFalse(leavesName);
+
+        recovers = false;
+        assertAllowed(update(allowed(UPDATE), DESCRIBED));
+        assertTrue(leavesName);
+    }
+
+    @Test
+    void anUpdateGivesAResourceWhoseCreateFailedAllItsPropertiesWithEnforcementOffToo() {
+        CfnResourceAccess open = CfnResourceAccesses.unchecked();
+        failing = true;
+        StackResource half = create(open);
+        failing = false;
+
+        assertAllowed(dispatcher(open).provision("Group", type, mapper.readTree(DESCRIBED), engine(), REGION, ACCOUNT,
+                "stack", half.getPhysicalId(), half.getAttributes(), event -> { }, mapper.readTree(PRIOR)));
+
+        assertFalse(leavesName);
+        assertAllowed(update(open, DESCRIBED));
+        assertTrue(leavesName);
     }
 
     @Test
@@ -598,6 +620,7 @@ class CfnResourceDispatcherHandlerAccessTest {
                              "Tags": [{"Key": "team", "Value": "red"}]}"""));
                 }
                 done.add("provision " + name);
+                leavesName = ctx.leaves(type, properties, "Name");
                 resource.setPhysicalId(name);
                 resource.getAttributes().put("Name", name);
                 if (failing) {

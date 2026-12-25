@@ -67,6 +67,7 @@ public final class CfnHandlerWork {
     private final CfnResourceProvisioner owner;
     private final boolean restores;
     private boolean asksCreate;
+    private boolean writesAll;
 
     /** @param restores whether the resource is put back by a rollback, which {@link #requireUndo} asked for */
     CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, CfnResourceProvisioner owner,
@@ -75,6 +76,15 @@ public final class CfnHandlerWork {
         this.handlers = handlers;
         this.owner = owner;
         this.restores = restores;
+    }
+
+    /** The provision gives the resource every property, as the one before it left it half done. */
+    void writeAll() {
+        writesAll = true;
+    }
+
+    boolean writesAll() {
+        return writesAll;
     }
 
     /** Whether {@link #require} decides anything for {@code resourceType}. */

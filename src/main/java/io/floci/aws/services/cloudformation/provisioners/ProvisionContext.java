@@ -150,13 +150,17 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * template changed, so what was changed outside the stack stays.
      */
     boolean leaves(String resourceType, JsonNode props, String name) {
-        return isUpdate() && priorProperties != null && !changes(resourceType, props).written().contains(name);
+        return leavesUnchanged() && !changes(resourceType, props).written().contains(name);
     }
 
     /** Whether the update is known to change the property {@code name} alone, or nothing. */
     boolean leavesAllBut(String resourceType, JsonNode props, String name) {
-        return isUpdate() && priorProperties != null
-                && Set.of(name).containsAll(changes(resourceType, props).written());
+        return leavesUnchanged() && Set.of(name).containsAll(changes(resourceType, props).written());
+    }
+
+    /** False too for an update that finishes what a failed create, or a failed rollback, left half done. */
+    private boolean leavesUnchanged() {
+        return isUpdate() && priorProperties != null && (handlerWork == null || !handlerWork.writesAll());
     }
 
     /**
