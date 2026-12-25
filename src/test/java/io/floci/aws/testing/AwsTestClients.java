@@ -1,6 +1,7 @@
 package io.floci.aws.testing;
 
 import io.restassured.RestAssured;
+import org.eclipse.microprofile.config.ConfigProvider;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -21,6 +22,13 @@ public final class AwsTestClients {
     private AwsTestClients() {
     }
 
+    /** RestAssured has the port only while a test method runs. Clients in a test's fields are made before that. */
+    private static URI endpoint() {
+        int port = RestAssured.port == RestAssured.UNDEFINED_PORT
+                ? ConfigProvider.getConfig().getValue("quarkus.http.test-port", Integer.class) : RestAssured.port;
+        return URI.create("http://localhost:" + port);
+    }
+
     public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
             B builder, String account, Region region) {
         return create(builder, account, region, UrlConnectionHttpClient.builder());
@@ -29,7 +37,7 @@ public final class AwsTestClients {
     /** An async client, for event-stream operations; HTTP/1.1, as Floci serves event streams over it. */
     public static <B extends AwsClientBuilder<B, C> & AwsAsyncClientBuilder<B, C>, C> C createAsync(
             B builder, String account, Region region) {
-        return builder.endpointOverride(URI.create("http://localhost:" + RestAssured.port)).region(region)
+        return builder.endpointOverride(endpoint()).region(region)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
                 .httpClientBuilder(NettyNioAsyncHttpClient.builder().protocol(Protocol.HTTP1_1))
                 .build();
@@ -38,10 +46,10 @@ public final class AwsTestClients {
     /** Selects a transport explicitly for operations requiring methods such as PATCH. */
     public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
             B builder, String account, Region region, SdkHttpClient.Builder<?> httpClientBuilder) {
-        return create(builder, account, region, httpClientBuilder, URI.create("http://localhost:" + RestAssured.port));
+        return create(builder, account, region, httpClientBuilder, endpoint());
     }
 
-    /** Explicit endpoint for class fixtures created before RestAssured's per-test port is installed. */
+    /** An explicit endpoint, such as the one that Quarkus injects. */
     public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
             B builder, String account, Region region, URI endpoint) {
         return create(builder, account, region, UrlConnectionHttpClient.builder(), endpoint);
@@ -49,7 +57,7 @@ public final class AwsTestClients {
 
     public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
             B builder, String accessKey, String secretKey, Region region) {
-        return create(builder, accessKey, secretKey, region, URI.create("http://localhost:" + RestAssured.port));
+        return create(builder, accessKey, secretKey, region, endpoint());
     }
 
     public static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C create(
