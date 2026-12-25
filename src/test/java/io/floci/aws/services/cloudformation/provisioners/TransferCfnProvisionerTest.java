@@ -248,7 +248,7 @@ class TransferCfnProvisionerTest {
         server.setLoggingRole("original-role");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
         when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
-                any(), any())).thenReturn(server);
+                any(), any(), any())).thenReturn(server);
         doThrow(new AwsException("InvalidRequestException", "tag rejected", 400))
                 .when(transfer).tagResource(server.getArn(), Map.of("new", "value"));
         StackResource resource = resource();
@@ -257,7 +257,8 @@ class TransferCfnProvisionerTest {
         ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, resource, mapper.readTree("""
                 {"LoggingRole":"new-role", "Tags":[{"Key":"new", "Value":"value"}]}
                 """), context(server.getArn()), calls -> verify(transfer, calls).replaceServerConfiguration(
-                        eq(server.getServerId()), any(), any(), any(), any(), eq("original-role"), any(), any()));
+                        eq(server.getServerId()), any(), any(), any(), any(), any(), eq("original-role"), any(),
+                        any()));
     }
 
     @Test

@@ -1436,7 +1436,7 @@ public class CloudFormationService implements ResourceProvider {
         List<ValidationFinding> findings = List.of();
         try {
             Map<String, String> given = cs.getParameters() == null ? Map.of() : cs.getParameters();
-            JsonNode template = mergeAwsIncludes(parseTemplate(changeSetExecutionTemplate(cs)), given, region,
+            JsonNode template = mergeAwsIncludes(readTemplate(changeSetExecutionTemplate(cs)), given, region,
                     accountId, stack.getStackName(), stack.getStackId());
             if (samTransformProcessor.hasSamTransform(template)) {
                 template = samTransformProcessor.expandSamTemplate(template,
