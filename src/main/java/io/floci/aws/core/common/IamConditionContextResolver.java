@@ -4067,12 +4067,12 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The VPC keys of a request (lambda:VpcIds, the table's {@code vpcOf}): the VPC its subnets are in, as the caller
-     * sees them ({@link Ec2Service#vpcIdsOfSubnetsForNewResources}, which reads and changes nothing), where the request
-     * names a VPC configuration. A request naming none takes the stored function's VPC where the table says so.
-     * This is Floci's reading of the Lambda guide, which describes neither case: a request whose subnets are in two
-     * VPCs, or are unknown to the caller, and a detach (a VPC configuration with no subnet) have no key, so the request
-     * is refused by the rule that needs the key, or fails for its own reason.
+     * The VPC keys of a request (lambda:VpcIds, the table's {@code vpcOf}): the VPCs its subnets are in, as the caller
+     * sees them ({@link Ec2Service#vpcIdsOfSubnetsForNewResources}, which reads and changes nothing). A subnet that does
+     * not exist counts as one in no VPC: its ID is the value beside the known VPCs, and the call is refused for it in
+     * any case. A request naming no subnet (a detach) has no key. A request naming no VPC configuration takes the stored
+     * function's VPC where the table says so. The Lambda guide describes neither of those two cases; this is Floci's
+     * reading.
      */
     private Map<String, List<String>> vpcConditions(String action, JsonNode body, String region,
                                                     Supplier<String> storedVpc) {
@@ -4080,10 +4080,16 @@ public class IamConditionContextResolver {
         for (Map.Entry<String, RequestConditionKeys.VpcOf> entry : RequestConditionKeys.vpcOf(action).entrySet()) {
             RequestConditionKeys.VpcOf spec = entry.getValue();
             JsonNode config = body == null ? null : body.get(spec.absent());
-            String vpc = config != null && !config.isNull()
-                    ? subnetsVpc(region, subnetIdsIn(config, spec.subnets()))
-                    : spec.stored() ? storedVpc.get() : null;
-            putIfPresent(conditions, entry.getKey(), vpc);
+            List<String> values;
+            if (config != null && !config.isNull()) {
+                values = subnetsVpcs(region, subnetIdsIn(config, spec.subnets()));
+            } else {
+                String stored = spec.stored() ? storedVpc.get() : null;
+                values = stored == null ? List.of() : List.of(stored);
+            }
+            if (!values.isEmpty()) {
+                conditions.put(entry.getKey(), values);
+            }
         }
         return conditions;
     }
@@ -4112,15 +4118,23 @@ public class IamConditionContextResolver {
         return ids;
     }
 
-    /** The one VPC the subnets are all in, as the caller sees them; null when one is unknown or they are in two. */
-    private String subnetsVpc(String region, List<String> subnetIds) {
+    /**
+     * The values of the key for the subnets a request names: the VPC each known subnet is in, and, for a subnet with no
+     * entry, the subnet's own ID, which is no VPC ID. Deny with ForAnyValue on a VPC then matches a known subnet's VPC,
+     * and an Allow with ForAllValues on named VPCs refuses the request. Empty when the request names none.
+     */
+    private List<String> subnetsVpcs(String region, List<String> subnetIds) {
         Set<String> distinct = new LinkedHashSet<>(subnetIds);
-        if (distinct.isEmpty() || !ec2Service.isResolvable()) {
-            return null;
+        if (distinct.isEmpty()) {
+            return List.of();
         }
-        Map<String, String> vpcs = ec2Service.get().vpcIdsOfSubnetsForNewResources(region, List.copyOf(distinct));
-        Set<String> found = new HashSet<>(vpcs.values());
-        return vpcs.size() == distinct.size() && found.size() == 1 ? found.iterator().next() : null;
+        Map<String, String> vpcs = ec2Service.isResolvable()
+                ? ec2Service.get().vpcIdsOfSubnetsForNewResources(region, List.copyOf(distinct)) : Map.of();
+        Set<String> values = new LinkedHashSet<>();
+        for (String subnet : distinct) {
+            values.add(vpcs.getOrDefault(subnet, subnet));
+        }
+        return List.copyOf(values);
     }
 
     /** The authType of the web function endpoint the request names, as the request resources read it. */

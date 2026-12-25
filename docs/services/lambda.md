@@ -249,16 +249,18 @@ With [IAM enforcement](iam.md#resource-based-policies) on, `CreateFunction` and 
 
 - `lambda:SubnetIds` and `lambda:SecurityGroupIds` are the subnets and security groups the request names. A request
   naming no VPC configuration, or one naming none of either, has no such key.
-- `lambda:VpcIds` is the VPC the request's subnets are in, as the caller sees them: a subnet another account shares
-  with the caller counts, and one the caller cannot use has no VPC. The Lambda guide's
+- `lambda:VpcIds` holds the VPC of each subnet the request names, as the caller sees them: a subnet another account
+  shares with the caller counts, and subnets in two VPCs hold both. The Lambda guide's
   [VPC condition keys](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html#vpc-conditions) says the
   VPC ID is retrieved from those subnets and security groups.
+- A subnet that does not exist counts as one in no VPC: its ID is the value beside the known VPCs. A deny on a known
+  subnet's VPC refuses the create, and an allow that names VPCs with `ForAllValues` refuses it. A deny on another VPC,
+  an allow with `StringNotEquals` and a deny with `Null` `"true"` still pass IAM, and the handler then answers with a
+  400 for the subnet, so nothing is made. The guide does not describe this; it is Floci's choice.
 - The guide does not describe two cases, and Floci's reading of them is this. An `UpdateFunctionConfiguration` that
   names no VPC configuration carries the VPC the function is stored in, for a function already in a VPC; the guide's
   tip allows such an update. A VPC configuration that names no subnet (a detach) carries no `lambda:VpcIds`, so a
   deny that requires one refuses it.
-- A request whose subnets are in two VPCs, or that the caller cannot see, carries no `lambda:VpcIds`; the request then
-  fails for its own reason.
 - A stack reads these keys from its function's `VpcConfig` as a direct request does.
 
 ### Function policies under IAM enforcement
