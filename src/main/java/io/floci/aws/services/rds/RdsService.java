@@ -2117,6 +2117,44 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 caCertificateIdentifier);
     }
 
+    /**
+     * Refuses an {@code engine} asked of a restore other than that of the snapshot it restores, the one of an instance
+     * or of a Multi-AZ DB cluster, as AWS refuses one incompatible with its snapshot's. AWS makes a MariaDB instance of
+     * some MySQL snapshots; Floci restores a snapshot to its own engine alone, so that one is refused too.
+     */
+    public void requireSnapshotEngine(String engine, String snapshotId, String clusterSnapshotId, String region) {
+        if (isBlank(engine)) {
+            return;
+        }
+        String effectiveRegion = effectiveRegion(region);
+        String source;
+        if (isBlank(clusterSnapshotId)) {
+            DbSnapshot snapshot = findSnapshotForScope(currentAccountId(), effectiveRegion, snapshotId);
+            // One that isn't there is the restore's to refuse.
+            source = snapshot == null || snapshot.getEngine() == null ? engine : snapshot.getEngine().name();
+        } else {
+            DbClusterSnapshot snapshot = requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion);
+            source = isBlank(snapshot.getEngineIdentifier()) ? snapshot.getEngine().name()
+                    : snapshot.getEngineIdentifier();
+        }
+        if (!engine.trim().equalsIgnoreCase(source)) {
+            throw new AwsException("InvalidParameterCombination", "Requested DBSnapshot and Engine are incompatible.",
+                    400);
+        }
+    }
+
+    /** As {@link #requireSnapshotEngine}, for a restore of the instance {@code request} names to a point in time. */
+    public void requireSourceEngine(String engine, PointInTimeRestoreRequest request, String region) {
+        if (isBlank(engine)) {
+            return;
+        }
+        DbInstance source = resolvePointInTimeSource(request, effectiveRegion(region), Instant.now()).instance();
+        if (!engine.trim().equalsIgnoreCase(engineName(source))) {
+            throw new AwsException("InvalidParameterCombination", "Engine must be that of DB instance "
+                    + source.getDbInstanceIdentifier() + ".", 400);
+        }
+    }
+
     /** RestoreDBInstanceFromDBSnapshot takes the snapshot of an instance or that of a cluster, not both. */
     public static void requireOneSnapshot(String snapshotId, String clusterSnapshotId) {
         if (!isBlank(snapshotId) && !isBlank(clusterSnapshotId)) {

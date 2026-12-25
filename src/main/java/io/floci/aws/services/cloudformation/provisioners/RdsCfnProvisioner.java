@@ -1284,10 +1284,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
                 || sourceResourceId != null;
         if (pointInTime) {
-            rdsService.restoreDbInstanceToPointInTime(new PointInTimeRestoreRequest(id, source, sourceResourceId,
+            PointInTimeRestoreRequest request = new PointInTimeRestoreRequest(id, source, sourceResourceId,
                     sourceBackups, restoreTime, latestTime, instanceClass, port, availabilityZone, multiAz, null,
                     blankToNull(resolveOptional(props, "DBName", engine)), null, null, null, subnetGroup, groups, null,
-                    iamAuthentication, null, null, null, tags), region);
+                    iamAuthentication, null, null, null, tags);
+            rdsService.requireSourceEngine(resolveOptional(props, "Engine", engine), request, region);
+            rdsService.restoreDbInstanceToPointInTime(request, region);
         } else if (source != null) {
             rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
                     multiAz, null, null, null, null, subnetGroup, groups, null, iamAuthentication, null,
@@ -1296,6 +1298,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
             String clusterSnapshot = blankToNull(resolveOptional(props, "DBClusterSnapshotIdentifier", engine));
             RdsService.requireOneSnapshot(snapshot, clusterSnapshot);
+            rdsService.requireSnapshotEngine(resolveOptional(props, "Engine", engine), snapshot, clusterSnapshot,
+                    region);
             if (clusterSnapshot != null) {
                 rdsService.restoreDbInstanceFromDbClusterSnapshot(id, clusterSnapshot, instanceClass, availabilityZone,
                         Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
