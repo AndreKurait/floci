@@ -3593,6 +3593,15 @@ def optional_members(models: dict[str, dict], operation: str) -> set[str]:
     return found
 
 
+def deprecated_members(models: dict[str, dict], operation: str) -> set[str]:
+    """The top-level members of the operation's request that hold a string and that botocore marks deprecated, in
+    any client that has the operation: Resource Groups' `GroupName` ("Deprecated - don't use this parameter. Use Group
+    instead."), which its handlers still read."""
+    return {name for model in models.values() if "input" in (spec := model["operations"].get(operation, {}))
+            for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items()
+            if member.get("deprecated") and model["shapes"][member["shape"]].get("type") == "string"}
+
+
 def required_members(models: dict[str, dict], operation: str) -> set[str]:
     """The top-level members the operation's request must give, in each client that has it."""
     needed = [set(model["shapes"][spec["input"]["shape"]].get("required", [])) for model in models.values()
@@ -5316,7 +5325,7 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
                   shapes: dict[str, str] | None = None, aliased: set[str] | None = None,
                   foreign: set[str] | None = None, routed: dict[str, str] | None = None,
                   elements: dict[str, str] | None = None, spelled: dict[str, str] | None = None,
-                  declared: set[str] | None = None) -> list[dict]:
+                  declared: set[str] | None = None, deprecated: set[str] | None = None) -> list[dict]:
     """The resources the rule finds the operation's request naming, as vendored entries. `labels` gives the path
     segment before each bare member a REST request carries as a path label, stemmed (`path_labels`), `shapes` the
     botocore shape each member holds (`member_shapes`), `foreign` the members holding another service's ARN
@@ -5325,7 +5334,9 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     holds (`member_shapes` with `elements`), whose kind a member named with none takes, `spelled` the member
     filling each variable of a format the request's route spells out (`spelled_variables`), and `declared` the shapes
     the models declare (`declared_shapes`), by which a member holding another part of a thing fills no variable
-    (`another_part`)."""
+    (`another_part`), and `deprecated` the members botocore marks deprecated (`deprecated_members`): a handler still
+    reads one beside the member that replaced it, so it fills the variable that member fills as a row of its own, and
+    only where no other member does is it the one that fills it (Resource Groups' `GroupName` beside `Group`)."""
     members = {member: path for member, path in members.items() if member not in (foreign or set())}
     # The name a rename gives names no resource yet, the request naming the one it renames by its current name:
     # CodeDeploy's `newDeploymentGroupName` beside `currentDeploymentGroupName`.
@@ -5343,6 +5354,7 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     finding: dict[str, str] = {}
     used: dict[str, str] = {}
     complete: dict[str, bool] = {}
+    alternates: dict[str, list[tuple[str, str]]] = {}
     # A type named exactly as what the operation makes is the one it makes, so another only ending with that name is
     # not: PutObject makes an `object`, not an `accesspointobject`.
     exactly_created = created is not None and any(
@@ -5408,9 +5420,20 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
                                  and any(stem(m).endswith(stem(v)) and compatible(m, v) for v in qualified))
                         and (kind_of(m) or compatible((elements or {}).get(m, ""), variable))
                         and not another_part((elements or {}).get(m), variable, declared or set())}
-            choice = _filling(variable, kind_stem, len(variables), eligible,
-                              bare=bare, aliased=aliased, word_stem=word_stem,
-                              shapes=shapes if not held else None)
+            # A member botocore marks deprecated fills the variable only where no other does, and is otherwise a row of
+            # its own beside the one that replaced it: a handler reads either, so a request naming the resource by
+            # the deprecated one is checked on that resource, not on every one.
+            how = {"bare": bare, "aliased": aliased, "word_stem": word_stem,
+                   "shapes": shapes if not held else None}
+            live = {m: p for m, p in eligible.items() if m not in (deprecated or set())}
+            choice = _filling(variable, kind_stem, len(variables), live, **how) if live else None
+            if choice is not None:
+                for m in sorted(set(eligible) - set(live)):
+                    if "." not in eligible[m] and not eligible[m].endswith("[]") \
+                            and _filling(variable, kind_stem, len(variables), {m: eligible[m]}, **how) == m:
+                        alternates.setdefault(kind, []).append((variable, eligible[m]))
+            else:
+                choice = _filling(variable, kind_stem, len(variables), eligible, **how)
             if choice is None:
                 choice = _aligned_label(variable, formats[kind], eligible, routed)
             if choice is None and (spelled or {}).get(variable) in names \
@@ -5466,8 +5489,14 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
                        for other in types)]
     specs = [{"types": kinds, "arn": arns[member]} for member, kinds in sorted(by_arn.items())]
     finds = [{"type": kind, "fill": {}, "find": [path]} for kind, path in finding.items() if kind not in filled]
-    return specs + [{"type": kind, "fill": dict(sorted(filled[kind].items()))} for kind in types if kind in kept] + \
-        finds + also_filled(types, members, filled, kept, used, aliased or set(), shapes)
+    rows = []
+    for kind in types:
+        if kind not in kept:
+            continue
+        rows.append({"type": kind, "fill": dict(sorted(filled[kind].items()))})
+        rows += [{"type": kind, "fill": dict(sorted((filled[kind] | {variable: path}).items()))}
+                 for variable, path in alternates.get(kind, []) if filled[kind].get(variable) not in (None, path)]
+    return specs + rows + finds + also_filled(types, members, filled, kept, used, aliased or set(), shapes)
 
 
 # The end of an ARN format that names its last variable by the request member giving it, after an id of its own:
@@ -10698,7 +10727,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                                           route_segments(models, name),
                                                                           member_shapes(models, name, elements=True),
                                                                           spelled_variables(models, name, formats),
-                                                                          declared_shapes(models)),
+                                                                          declared_shapes(models),
+                                                                          deprecated_members(models, name)),
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models), member_leads(models, name)),

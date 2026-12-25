@@ -59,6 +59,49 @@ def test_a_member_naming_the_type_before_the_variable_wins_over_a_bare_one():
         {"type": "tenant", "fill": {"Id": "TenantId"}}]
 
 
+def test_a_deprecated_member_beside_the_one_that_replaced_it_fills_the_variable_in_a_row_of_its_own():
+    formats = {"group": "arn:${Partition}:svc:${Region}:${Account}:group/${GroupName}"}
+    # Resource Groups' `GetGroup` takes the group as `Group` and still as the deprecated `GroupName`.
+    assert r.resources_for("svc:GetGroup", ["group"], formats, members("Group", "GroupName"),
+                           deprecated={"GroupName"}) == [
+        {"type": "group", "fill": {"GroupName": "Group"}}, {"type": "group", "fill": {"GroupName": "GroupName"}}]
+    # A deprecated member whose name is the shorter no longer wins the variable from the one that replaced it.
+    formats = {"thing": FORMATS["thing"]}
+    assert r.resources_for("svc:GetThing", ["thing"], formats, members("Thing", "ThingName"),
+                           deprecated={"Thing"}) == [
+        {"type": "thing", "fill": {"ThingName": "ThingName"}}, {"type": "thing", "fill": {"ThingName": "Thing"}}]
+    # With no other member to fill it, the deprecated one fills it alone; without the mark, as before, one row.
+    assert r.resources_for("svc:GetThing", ["thing"], formats, members("ThingName"), deprecated={"ThingName"}) == [
+        {"type": "thing", "fill": {"ThingName": "ThingName"}}]
+    assert r.resources_for("svc:GetThing", ["thing"], formats, members("Thing", "ThingName")) == [
+        {"type": "thing", "fill": {"ThingName": "Thing"}}]
+    # A deprecated member that fills no variable of the type adds no row.
+    assert r.resources_for("svc:GetThing", ["thing"], formats, members("ThingName", "Colour"),
+                           deprecated={"Colour"}) == [{"type": "thing", "fill": {"ThingName": "ThingName"}}]
+
+
+def test_the_members_botocore_marks_deprecated_are_the_strings_among_the_requests_top_level_ones():
+    model = {"operations": {"GetGroup": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {
+                 "Group": {"shape": "S"}, "GroupName": {"shape": "S", "deprecated": True},
+                 "Limit": {"shape": "I", "deprecated": True}}},
+                 "S": {"type": "string"}, "I": {"type": "integer"}}}
+    assert r.deprecated_members({"svc": model}, "GetGroup") == {"GroupName"}
+    assert r.deprecated_members({"svc": model}, "GetOther") == set()
+
+
+def test_the_vendored_table_checks_a_resource_groups_request_by_either_member_naming_its_group():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    both = [{"type": "group", "fill": {"GroupName": "Group"}, "apis": ["rest-json/2017-11-27"]},
+            {"type": "group", "fill": {"GroupName": "GroupName"}, "apis": ["rest-json/2017-11-27"]}]
+    for operation in ("DeleteGroup", "GetGroup", "GetGroupQuery", "ListGroupResources", "UpdateGroup",
+                      "UpdateGroupQuery"):
+        assert table["operations"][f"resource-groups:{operation}"]["resources"] == both, operation
+    # A request with no deprecated member names its group by `Group` alone.
+    assert table["operations"]["resource-groups:GetGroupConfiguration"]["resources"] == [
+        {"type": "group", "fill": {"GroupName": "Group"}, "apis": ["rest-json/2017-11-27"]}]
+
+
 def test_a_bare_name_fills_the_type_the_operation_is_about_and_no_other():
     assert r.resources_for("svc:CreateThing", ["thing"], FORMATS, members("Name")) == [
         {"type": "thing", "fill": {"ThingName": "Name"}}]

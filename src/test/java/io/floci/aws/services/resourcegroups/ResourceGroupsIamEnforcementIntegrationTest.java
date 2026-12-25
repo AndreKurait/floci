@@ -30,6 +30,8 @@ class ResourceGroupsIamEnforcementIntegrationTest {
             "/get-group-configuration", "/update-group", "/update-group-query", "/put-group-configuration",
             "/delete-group", "/group-resources", "/ungroup-resources", "/list-group-resources", "/resources/search");
     private static final List<String> NAMING_NO_GROUP = List.of("/groups", "/groups-list", "/resources/search");
+    private static final List<String> DEPRECATED_GROUP_NAME_PATHS = List.of("/get-group", "/get-group-query",
+            "/update-group", "/update-group-query", "/delete-group", "/list-group-resources");
     private static final List<Method> ON_TAGS = List.of(Method.GET, Method.PUT, Method.PATCH);
 
     @TestHTTPResource("/")
@@ -107,10 +109,39 @@ class ResourceGroupsIamEnforcementIntegrationTest {
     }
 
     @Test
-    void aRequestNamingItsGroupByTheDeprecatedGroupNameIsCheckedOnEveryResource() {
-        // botocore marks GroupName deprecated, and the generated table reads the group from Group alone, so a request
-        // naming its group only by GroupName is checked on every resource: a grant on the group's ARN does not cover
-        // it, and one on every resource does.
+    void aDenyOnAGroupRefusesARequestNamingItByTheDeprecatedGroupName() {
+        // botocore marks GroupName deprecated beside Group on six operations, and each still serves a request naming
+        // its group by it, so that request is checked on the group's ARN as one naming it by Group is.
+        String user = "rg-deprecated-deny-" + UUID.randomUUID();
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        String name = "rg-deprecated-" + UUID.randomUUID();
+        String arn = "arn:aws:resource-groups:us-east-1:" + ACCOUNT + ":group/" + name;
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "deny", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"resource-groups:*","Resource":"%s"}]}
+                """.formatted(arn));
+        call(key, "/groups", "{\"Name\":\"" + name + "\",\"Configuration\":" + ResourceGroupsServiceTest.CONFIGURATION
+                + "}").statusCode(200);
+        try {
+            for (String path : DEPRECATED_GROUP_NAME_PATHS) {
+                call(key, path, Map.of("GroupName", name)).statusCode(403)
+                        .body("__type", equalTo("AccessDeniedException"));
+                call(key, path, Map.of("GroupName", arn)).statusCode(403)
+                        .body("__type", equalTo("AccessDeniedException"));
+                // A null Group is a member left out, so GroupName still names the group the request is checked on.
+                call(key, path, "{\"Group\":null,\"GroupName\":\"" + name + "\"}").statusCode(403)
+                        .body("__type", equalTo("AccessDeniedException"));
+            }
+            call(key, "/get-group", Map.of("GroupName", name + "-other")).statusCode(404);
+        } finally {
+            call(ACCOUNT, "/delete-group", Map.of("Group", name)).statusCode(200);
+        }
+    }
+
+    @Test
+    void aGrantOnAGroupAloneCoversARequestNamingItByTheDeprecatedGroupName() {
         String name = "rg-deprecated-" + UUID.randomUUID();
         String arn = "arn:aws:resource-groups:us-east-1:" + ACCOUNT + ":group/" + name;
         String user = "rg-deprecated-" + UUID.randomUUID();
@@ -123,12 +154,49 @@ class ResourceGroupsIamEnforcementIntegrationTest {
         call(ACCOUNT, "/groups", "{\"Name\":\"" + name + "\",\"Configuration\":"
                 + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(200);
         try {
-            call(key, "/get-group", Map.of("GroupName", name)).statusCode(403);
-            EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
-                    {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":"resource-groups:GetGroup","Resource":"*"}]}
-                    """);
             call(key, "/get-group", Map.of("GroupName", name)).statusCode(200);
+            // A null Group is a member left out: the request is checked on the group GroupName names, and answered.
+            call(key, "/get-group", "{\"Group\":null,\"GroupName\":\"" + name + "\"}").statusCode(200);
+            call(key, "/get-group", "{\"Group\":null,\"GroupName\":\"" + name + "-other\"}").statusCode(403);
+            call(key, "/get-group", Map.of("GroupName", name + "-other")).statusCode(403);
+            call(key, "/delete-group", Map.of("GroupName", name)).statusCode(403);
+        } finally {
+            call(ACCOUNT, "/delete-group", Map.of("Group", name)).statusCode(200);
+        }
+    }
+
+    @Test
+    void anOperationWhoseModelHasNoGroupNameDoesNotReachTheGroupByIt() {
+        // The group of GetGroupConfiguration, PutGroupConfiguration, GroupResources and UngroupResources is read
+        // from Group alone, as the table checks it: GroupName is ignored, so under a Deny on the group no request
+        // reaches it.
+        String user = "rg-no-group-name-" + UUID.randomUUID();
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        String name = "rg-no-group-name-" + UUID.randomUUID();
+        String arn = "arn:aws:resource-groups:us-east-1:" + ACCOUNT + ":group/" + name;
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "deny", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"resource-groups:*","Resource":"%s"}]}
+                """.formatted(arn));
+        call(ACCOUNT, "/groups", "{\"Name\":\"" + name + "\",\"Configuration\":"
+                + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(200);
+        try {
+            String capacity = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":capacity-reservation/cr-00000000000000001";
+            for (String selector : List.of(name, arn)) {
+                call(key, "/get-group-configuration", Map.of("GroupName", selector)).statusCode(400)
+                        .body("__type", equalTo("BadRequestException"));
+                call(key, "/put-group-configuration", "{\"GroupName\":\"" + selector + "\",\"Configuration\":"
+                        + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(400)
+                        .body("__type", equalTo("BadRequestException"));
+                call(key, "/group-resources", Map.of("GroupName", selector, "ResourceArns", List.of(capacity)))
+                        .statusCode(400).body("__type", equalTo("BadRequestException"));
+                call(key, "/ungroup-resources", Map.of("GroupName", selector, "ResourceArns", List.of(capacity)))
+                        .statusCode(400).body("__type", equalTo("BadRequestException"));
+            }
+            call(key, "/get-group-configuration", Map.of("Group", name)).statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"));
         } finally {
             call(ACCOUNT, "/delete-group", Map.of("Group", name)).statusCode(200);
         }

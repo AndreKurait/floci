@@ -31599,14 +31599,16 @@
             "action": "resource-groups:UpdateGroup",
             "call": "resource-groups:UpdateGroup",
             "members": {
-              "Group": "Name"
+              "Group": "Name",
+              "GroupName": "Name"
             }
           },
           {
             "action": "resource-groups:UpdateGroupQuery",
             "call": "resource-groups:UpdateGroupQuery",
             "members": {
-              "Group": "Name"
+              "Group": "Name",
+              "GroupName": "Name"
             }
           },
           {
@@ -31636,7 +31638,8 @@
             "action": "resource-groups:DeleteGroup",
             "call": "resource-groups:DeleteGroup",
             "members": {
-              "Group": "Name"
+              "Group": "Name",
+              "GroupName": "Name"
             }
           }
         ],

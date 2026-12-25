@@ -49,6 +49,11 @@ final class ResourceGroupsRequestShapes {
         CHECK.check(operation, request);
     }
 
+    /** Whether the request of {@code operation} has a top-level member {@code member} in the vendored model. */
+    static boolean declares(String operation, String member) {
+        return CHECK.declares(operation, member);
+    }
+
     private static AwsException bad(String message) {
         return new AwsException("BadRequestException", message, 400);
     }

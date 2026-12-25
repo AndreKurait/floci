@@ -287,6 +287,12 @@ public final class RequestConstraintCheck {
         checkValue(JsonNodes.asText(model.path("operations").path(operation)), request, operation);
     }
 
+    /** Whether the input of {@code operation} declares a top-level member {@code member}. */
+    public boolean declares(String operation, String member) {
+        String input = JsonNodes.asText(model.path("operations").path(operation));
+        return model.path("shapes").path(input).path("members").has(member);
+    }
+
     /** Whether the model holds the input shape of {@code operation}. */
     public boolean holds(String operation) {
         return model.path("operations").has(operation);

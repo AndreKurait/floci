@@ -143,14 +143,14 @@ public class ResourceGroupsService implements Resettable {
     public synchronized ResourceGroup update(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("UpdateGroup", request);
         requireNoApplicationGroup(request);
-        ResourceGroup group = selected(region, account, request);
+        ResourceGroup group = selected("UpdateGroup", region, account, request);
         return !request.hasNonNull("Description") ? group
                 : stored(region, account, group.withDescription(text(request, "Description", false)));
     }
 
     public synchronized ResourceGroup updateQuery(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("UpdateGroupQuery", request);
-        ResourceGroup group = requireQueried(selected(region, account, request));
+        ResourceGroup group = requireQueried(selected("UpdateGroupQuery", region, account, request));
         Map<String, String> query = ResourceGroupsQuery.stored(request.get("ResourceQuery"));
         forgetPages(group);
         return stored(region, account, group.withResourceQuery(query));
@@ -158,13 +158,13 @@ public class ResourceGroupsService implements Resettable {
 
     public synchronized ResourceGroup putConfiguration(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("PutGroupConfiguration", request);
-        ResourceGroup group = requireConfigured(selected(region, account, request));
+        ResourceGroup group = requireConfigured(selected("PutGroupConfiguration", region, account, request));
         return stored(region, account, group.withConfiguration(configuration(request.get("Configuration"))));
     }
 
     public synchronized ResourceGroup configuration(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("GetGroupConfiguration", request);
-        return requireConfigured(selected(region, account, request));
+        return requireConfigured(selected("GetGroupConfiguration", region, account, request));
     }
 
     /** The group whose ARN is {@code arn}, with its tags. */
@@ -229,12 +229,12 @@ public class ResourceGroupsService implements Resettable {
 
     public synchronized ResourceGroup get(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("GetGroup", request);
-        return selected(region, account, request);
+        return selected("GetGroup", region, account, request);
     }
 
     public synchronized ResourceGroup query(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("GetGroupQuery", request);
-        return requireQueried(selected(region, account, request));
+        return requireQueried(selected("GetGroupQuery", region, account, request));
     }
 
     /**
@@ -328,7 +328,7 @@ public class ResourceGroupsService implements Resettable {
 
     public synchronized ResourceGroup delete(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("DeleteGroup", request);
-        ResourceGroup group = selected(region, account, request);
+        ResourceGroup group = selected("DeleteGroup", region, account, request);
         groups.deleteForAccount(account, key(region, group.name()));
         forgetPages(group);
         return group;
@@ -340,7 +340,7 @@ public class ResourceGroupsService implements Resettable {
 
     public synchronized Map<String, Object> add(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("GroupResources", request);
-        ResourceGroup group = selected(region, account, request);
+        ResourceGroup group = selected("GroupResources", region, account, request);
         if (group.resourceQuery() != null) {
             throw bad("Resources cannot be added to a group that is defined by a resource query.");
         }
@@ -366,7 +366,7 @@ public class ResourceGroupsService implements Resettable {
     /** Takes resources out of a pool; one that is not in it fails, as nothing of the request could be done with it. */
     public synchronized Map<String, Object> remove(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("UngroupResources", request);
-        ResourceGroup group = selected(region, account, request);
+        ResourceGroup group = selected("UngroupResources", region, account, request);
         if (group.resourceQuery() != null) {
             throw bad("Resources cannot be removed from a group that is defined by a resource query.");
         }
@@ -443,7 +443,7 @@ public class ResourceGroupsService implements Resettable {
     public Map<String, Object> list(String region, String account, JsonNode request,
                                     BiConsumer<String, String> permitted) {
         ResourceGroupsRequestShapes.check("ListGroupResources", request);
-        ResourceGroup group = selected(region, account, request);
+        ResourceGroup group = selected("ListGroupResources", region, account, request);
         if (group.resourceQuery() == null) {
             List<Member> members = group.members().stream().map(arn -> new Member(arn, RESOURCE_TYPE)).toList();
             List<String> filter = filter(request.get("Filters"));
@@ -569,11 +569,24 @@ public class ResourceGroupsService implements Resettable {
         return response;
     }
 
+    /**
+     * The group a request of {@code operation} names: by Group, or by the deprecated GroupName where the operation's
+     * model has that member. A request of another operation is not read for it, as a member its model lacks is
+     * ignored, so the group a request is checked on is the one it reaches.
+     */
+    private ResourceGroup selected(String operation, String region, String account, JsonNode request) {
+        return selected(region, account, request, ResourceGroupsRequestShapes.declares(operation, "GroupName"));
+    }
+
     private ResourceGroup selected(String region, String account, JsonNode request) {
-        if (request.hasNonNull("Group") && request.hasNonNull("GroupName")) {
+        return selected(region, account, request, false);
+    }
+
+    private ResourceGroup selected(String region, String account, JsonNode request, boolean byGroupName) {
+        if (byGroupName && request.hasNonNull("Group") && request.hasNonNull("GroupName")) {
             throw bad("Specify Group or GroupName, not both.");
         }
-        String selected = text(request, request.hasNonNull("Group") ? "Group" : "GroupName", true);
+        String selected = text(request, byGroupName && !request.hasNonNull("Group") ? "GroupName" : "Group", true);
         String name = selected;
         if (AwsArnUtils.looksLikeArn(selected)) {
             if (!AwsArnUtils.isArn(selected)) {

@@ -11,6 +11,7 @@ import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -577,6 +578,42 @@ class ResourceGroupsServiceTest {
         assertEquals(configuration, json(service.configuration(REGION, ACCOUNT, json(Map.of("Group", "pool")))
                 .configuration()));
         assertEquals(List.of(kept), arns(list("pool")));
+    }
+
+    @Test
+    void anOperationWhoseModelHasNoGroupNameDoesNotTakeTheGroupFromIt() throws Exception {
+        // botocore gives GroupName to six operations only; the others ignore it, so a request for one of them is
+        // checked, and answered, on the group its Group names.
+        create("pool");
+        create("other");
+        String member = reservation(1);
+        add("pool", member);
+        JsonNode configuration = mapper.readTree(CONFIGURATION);
+        List<Executable> byGroupName = List.of(
+                () -> service.configuration(REGION, ACCOUNT, json(Map.of("GroupName", "pool"))),
+                () -> service.putConfiguration(REGION, ACCOUNT,
+                        json(Map.of("GroupName", "pool", "Configuration", configuration))),
+                () -> service.add(REGION, ACCOUNT, json(Map.of("GroupName", "pool", "ResourceArns", List.of(member)))),
+                () -> service.remove(REGION, ACCOUNT,
+                        json(Map.of("GroupName", "pool", "ResourceArns", List.of(member)))));
+        for (Executable request : byGroupName) {
+            assertEquals("BadRequestException", assertThrows(AwsException.class, request).getErrorCode());
+        }
+        assertEquals(List.of(member), arns(list("pool")));
+        assertEquals("other", service.configuration(REGION, ACCOUNT,
+                json(Map.of("Group", "other", "GroupName", "pool"))).name());
+        assertEquals("pool", service.get(REGION, ACCOUNT, json(Map.of("GroupName", "pool"))).name());
+    }
+
+    @Test
+    void aNullGroupIsAMemberLeftOutSoGroupNameStillNamesTheGroup() throws Exception {
+        create("pool");
+        Map<String, Object> nullGroup = new HashMap<>();
+        nullGroup.put("Group", null);
+        nullGroup.put("GroupName", "pool");
+        assertEquals("pool", service.get(REGION, ACCOUNT, json(nullGroup)).name());
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> service.configuration(REGION, ACCOUNT, json(nullGroup))).getErrorCode());
     }
 
     private static String queueArn(String name) {
