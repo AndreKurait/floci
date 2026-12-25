@@ -8,6 +8,9 @@ import io.floci.core.storage.WalDialect;
 import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
@@ -17,9 +20,12 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -103,21 +109,78 @@ class StorageFactoryLifecycleTest {
         }
     }
 
-    @Test
-    void aStoreWithoutAnAccountKeepsWhatTheCoreStoreJournaled() throws IOException {
-        WalStorage<String, String> core = new WalStorage<>(tempDir.resolve("svc-snapshot.json"),
-                tempDir.resolve("svc.wal"), TYPE, 3_600_000, WalDialect.AWS_CBOR);
+    enum TakeoverStop { BEFORE_IT, WITH_THE_ARCHIVE_WRITTEN, WITH_THE_SNAPSHOT_IN_PLACE }
+
+    /** Floci stops at each step of the takeover of the journal, and the next start begins with what that left. */
+    @ParameterizedTest
+    @EnumSource(TakeoverStop.class)
+    void aStoreWithoutAnAccountKeepsWhatTheCoreStoreJournaled(TakeoverStop stop) throws IOException {
+        Path snapshot = tempDir.resolve("svc-snapshot.json");
+        Path journal = tempDir.resolve("svc.wal");
+        WalStorage<String, String> core = new WalStorage<>(snapshot, journal, TYPE, 3_600_000, WalDialect.AWS_CBOR);
         core.load();
         core.put("compacted", "1");
+        core.put("removed", "1");
         core.checkpoint();
         core.put("journaled", "2");
+        core.delete("removed");
         core.stopWorkers();
+        byte[] oldSnapshot = Files.readAllBytes(snapshot);
+        byte[] oldJournal = Files.readAllBytes(journal);
+        if (stop != TakeoverStop.BEFORE_IT) {
+            VersionedWalMigration.migrate(snapshot, journal, TYPE);
+            assertFalse(Files.exists(journal));
+            Files.write(journal, oldJournal);
+        }
+        if (stop == TakeoverStop.WITH_THE_ARCHIVE_WRITTEN) {
+            Files.write(snapshot, oldSnapshot);
+            Files.writeString(tempDir.resolve("svc-snapshot.json.tmp"), "{\"compac");
+        }
 
         for (int start = 0; start < 2; start++) {
             StorageFactory factory = newFactory("wal");
             StorageBackend<String, String> store = factory.createGlobal("svc", "svc.json", TYPE);
             assertEquals(Set.of("compacted", "journaled"), store.keys());
-            factory.shutdownAll();
+            factory.releaseDataDirectory();
+        }
+        try (Stream<Path> files = Files.list(tempDir)) {
+            for (Path archive : files.filter(file -> file.toString().endsWith(".migrated")).toList()) {
+                assertArrayEquals(oldJournal, Files.readAllBytes(archive));
+            }
+        }
+    }
+
+    /**
+     * Earlier releases open these stores with the core library's classes. Those read the puts and deletes of ours,
+     * which is all these stores are given, but not a batch that does both ({@link StorageBackend#apply}).
+     */
+    @ParameterizedTest
+    @CsvSource({"persistent, true", "persistent, false", "hybrid, true", "wal, true", "wal, false"})
+    void anEarlierReleaseReadsAStoreWithoutAnAccount(String mode, boolean shutDown) {
+        for (int round = 0; round < 2; round++) {
+            StorageFactory factory = newFactory(mode);
+            StorageBackend<String, String> store = factory.createGlobal("svc", "svc.json", TYPE);
+            assertEquals(round == 0 ? Set.of() : Set.of("put", "kept", "both", "earlier"), store.keys());
+            store.putAll(Map.of("compacted", "1", "kept", "1", "both", "1"));
+            if ("wal".equals(mode)) {
+                factory.flushAll();
+            }
+            store.put("put", "2");
+            store.put("both", "2");
+            store.delete("compacted");
+            if (shutDown) {
+                factory.shutdownAll();
+            } else {
+                factory.releaseDataDirectory();
+            }
+
+            io.floci.core.storage.StorageFactory earlier = StorageFactoryProducer.accountScoped(
+                    new EmulatorStorageSettings(config(), access(mode)), null, "000000000000");
+            StorageBackend<String, String> read = earlier.createGlobal("svc", "svc.json", TYPE);
+            assertEquals(Optional.of("2"), read.get("both"));
+            read.put("earlier", "3");
+            assertEquals(Set.of("put", "kept", "both", "earlier"), read.keys());
+            earlier.shutdownAll();
         }
     }
 
@@ -168,13 +231,21 @@ class StorageFactoryLifecycleTest {
     }
 
     private StorageFactory newFactory(String mode) {
+        return new StorageFactory(config(), access(mode));
+    }
+
+    private EmulatorConfig config() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn("000000000000");
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().wal().compactionIntervalMs()).thenReturn(60_000L);
+        return config;
+    }
+
+    private static ServiceConfigAccess access(String mode) {
         ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
         when(serviceConfigAccess.storageMode(anyString())).thenReturn(mode);
         when(serviceConfigAccess.storageFlushInterval(anyString())).thenReturn(60_000L);
-        return new StorageFactory(config, serviceConfigAccess);
+        return serviceConfigAccess;
     }
 }
