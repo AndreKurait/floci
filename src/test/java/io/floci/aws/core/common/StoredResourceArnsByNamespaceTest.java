@@ -11,7 +11,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** The finders of stored ARNs by namespace, read in one walk through the beans. */
+/** The finders of stored ARNs by namespace, whose beans are looked up once. */
 @SuppressWarnings("unchecked")
 class StoredResourceArnsByNamespaceTest {
 
@@ -31,6 +31,20 @@ class StoredResourceArnsByNamespaceTest {
         assertEquals(List.of(key), finders.of("kms"));
         assertEquals(List.of(), finders.of("a caller's word"));
         assertEquals(List.of(), finders.of(null));
+        verify(beans).iterator();
+    }
+
+    @Test
+    void aFinderIsFoundByTheNamespaceItServesNow() {
+        StoredResourceArns statement = finder(null);
+        when(beans.iterator()).thenReturn(List.of(statement).iterator());
+        StoredResourceArnsByNamespace finders = new StoredResourceArnsByNamespace(beans);
+
+        assertEquals(List.of(), finders.of("redshift-data"));
+        when(statement.namespace()).thenReturn("redshift-data");
+        assertEquals(List.of(statement), finders.of("redshift-data"));
+        when(statement.namespace()).thenReturn(null);
+        assertEquals(List.of(), finders.of("redshift-data"));
         verify(beans).iterator();
     }
 
