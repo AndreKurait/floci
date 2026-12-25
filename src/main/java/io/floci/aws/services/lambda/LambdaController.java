@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -91,8 +92,7 @@ public class LambdaController {
     public Response createFunction(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             LambdaFunction fn = lambdaService.createFunction(region, request, caller(headers, uriInfo));
             Map<String, Object> configuration = buildFunctionConfiguration(fn, access(headers, uriInfo),
                     "CreateFunction");
@@ -255,8 +255,7 @@ public class LambdaController {
         String region = regionResolver.resolveRegion(headers);
         EnvironmentKeyAccess access = access(headers, uriInfo);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             LambdaFunction fn = lambdaService.updateFunctionConfiguration(region, functionName, request, access);
             return Response.ok(buildFunctionConfiguration(fn, access, "UpdateFunctionConfiguration")).build();
         } catch (AwsException e) {
@@ -276,8 +275,7 @@ public class LambdaController {
                                        String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             LambdaFunction fn = lambdaService.updateFunctionCode(region, functionName, request,
                     caller(headers, uriInfo));
             return Response.ok(buildFunctionConfiguration(fn, access(headers, uriInfo), "UpdateFunctionCode"))
@@ -411,8 +409,7 @@ public class LambdaController {
         Caller caller = caller(headers, uriInfo);
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             EventSourceMapping esm = lambdaService.createEventSourceMapping(region, request, caller);
             return Response.status(202).entity(buildEsmResponse(esm, caller, "CreateEventSourceMapping")).build();
         } catch (AwsException e) {
@@ -461,8 +458,7 @@ public class LambdaController {
     public Response updateEventSourceMapping(String uuid, String body, Caller caller) {
         EventSourceMappingSettings.requireUuid(uuid);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             EventSourceMapping esm = lambdaService.updateEventSourceMapping(uuid, request, caller);
             return Response.status(202).entity(buildEsmResponse(esm, caller, "UpdateEventSourceMapping")).build();
         } catch (AwsException e) {
@@ -664,8 +660,7 @@ public class LambdaController {
         if (body != null && !body.isBlank()) {
             Map<String, Object> req;
             try {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> parsed = objectMapper.readValue(body, Map.class);
+                Map<String, Object> parsed = JsonNodes.members(objectMapper, body);
                 req = parsed;
             } catch (Exception e) {
                 // Swallowing this would treat a malformed body as an empty one, so a request whose
@@ -736,8 +731,7 @@ public class LambdaController {
                                 String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> req = objectMapper.readValue(body, Map.class);
+            Map<String, Object> req = JsonNodes.members(objectMapper, body);
             String name = (String) req.get("Name");
             String functionVersion = (String) req.get("FunctionVersion");
             String description = (String) req.get("Description");
@@ -787,8 +781,7 @@ public class LambdaController {
                                 String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> req = objectMapper.readValue(body, Map.class);
+            Map<String, Object> req = JsonNodes.members(objectMapper, body);
             String functionVersion = (String) req.get("FunctionVersion");
             String description = (String) req.get("Description");
             @SuppressWarnings("unchecked")
@@ -824,8 +817,7 @@ public class LambdaController {
                                   String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             Map<String, Object> statement = lambdaService.addPermission(region, functionName, qualifier, request);
             String statementJson = objectMapper.writeValueAsString(statement);
             ObjectNode root = objectMapper.createObjectNode();

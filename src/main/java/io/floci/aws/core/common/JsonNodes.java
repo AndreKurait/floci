@@ -1,10 +1,13 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.POJONode;
 
 import java.math.BigDecimal;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * Jackson 2's lenient {@link JsonNode} accessors, for code that reads AWS input with them.
@@ -70,6 +73,19 @@ public final class JsonNodes {
         }
         request.forEach(JsonNodes::dropNulls);
         return request;
+    }
+
+    /**
+     * The members of the request {@code body} as {@code mapper} reads them, without its own that are null, which is how a
+     * server reads them. The nulls of a member stay: it may be a map or a document, whose nulls are values.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> members(ObjectMapper mapper, String body) {
+        Map<String, Object> members = mapper.readValue(body, Map.class);
+        if (members != null) {
+            members.values().removeIf(Objects::isNull);
+        }
+        return members;
     }
 
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */

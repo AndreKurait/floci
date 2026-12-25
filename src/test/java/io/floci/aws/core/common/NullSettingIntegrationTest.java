@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -168,7 +169,17 @@ class NullSettingIntegrationTest {
                 new Call("PATCH /profile/%2$s", "{'sessionPolicy':null}"),
                 new Call("GET /profile/%2$s", null),
                 List.of("profile.sessionPolicy"),
-                new Call("DELETE /profile/%2$s", null));
+                new Call("DELETE /profile/%2$s", null)),
+        FUNCTION("lambda", List.of(new Call("POST /2015-03-31/functions", "{'FunctionName':'%1$s','Runtime':'nodejs22.x',"
+                        + "'Handler':'index.handler','Role':'arn:aws:iam::ACCOUNT:role/function','Description':'kept',"
+                        + "'Timeout':9,'MemorySize':256,'Environment':{'Variables':{'STAGE':'test'}},'Code':{'ZipFile':'"
+                        + LambdaCodeFixtures.nodeJsZipBase64("exports.handler = async () => ({});") + "'}}")),
+                new Call("PUT /2015-03-31/functions/%1$s/configuration", "{'Runtime':null,'Handler':null,'Role':null,"
+                        + "'Description':null,'Timeout':null,'MemorySize':null,'Environment':null,"
+                        + "'Layers':null,'KMSKeyArn':null}"),
+                new Call("GET /2015-03-31/functions/%1$s/configuration", null),
+                List.of("Runtime", "Handler", "Role", "Description", "Timeout", "MemorySize", "Environment.Variables"),
+                new Call("DELETE /2015-03-31/functions/%1$s", null));
 
         private final String service;
         private final List<Call> create;

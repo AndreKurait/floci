@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 import static io.restassured.RestAssured.given;
+import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -81,5 +82,21 @@ class LambdaInvokeClientContextIntegrationTest {
 
         verify(lambdaService).invoke(any(), eq("ctx-fn-utf"), any(), any(),
                 eq(InvocationType.RequestResponse), eq("{\"custom\":{\"name\":\"caf\\u00E9\"}}"), isNull(), isNull());
+    }
+
+    /** A payload is the function's own document: a null in it is a value, not a member left out. */
+    @Test
+    void aNullInThePayloadReachesTheFunction() {
+        stubInvoke();
+        String payload = "{\"key\":null,\"list\":[null]}";
+
+        given()
+                .contentType("application/json")
+                .body(payload)
+                .when().post("/2015-03-31/functions/null-fn/invocations")
+                .then().statusCode(200);
+
+        verify(lambdaService).invoke(any(), eq("null-fn"), any(), aryEq(payload.getBytes(StandardCharsets.UTF_8)),
+                eq(InvocationType.RequestResponse), isNull(), isNull(), isNull());
     }
 }

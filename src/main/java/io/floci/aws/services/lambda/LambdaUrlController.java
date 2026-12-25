@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -55,8 +56,7 @@ public class LambdaUrlController {
                                            String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             LambdaUrlConfig config = lambdaService.createFunctionUrlConfig(region, functionName, qualifier, request);
             return Response.status(201).entity(config).build();
         } catch (AwsException e) {
@@ -86,8 +86,7 @@ public class LambdaUrlController {
                                            String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             LambdaUrlConfig config = lambdaService.updateFunctionUrlConfig(region, functionName, qualifier, request);
             return Response.ok(config).build();
         } catch (AwsException e) {

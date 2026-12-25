@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.TaggingApiOnly;
 import jakarta.inject.Inject;
@@ -61,8 +62,7 @@ public class LambdaTagController {
     @Path("/tags/{arn}")
     public Response tagResource(@PathParam("arn") String arn, String body) {
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             Map<String, String> tags = LambdaService.requestTags(request);
             if (tags == null) {
                 throw new AwsException("InvalidParameterValueException", "Tags is required", 400);

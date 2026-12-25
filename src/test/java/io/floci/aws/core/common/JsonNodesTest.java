@@ -1,8 +1,12 @@
 package io.floci.aws.core.common;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -52,5 +56,14 @@ class JsonNodesTest {
         assertEquals(asTextDefault, JsonNodes.asText(missing, "d"));
         assertEquals("", JsonNodes.asText(missing));
         assertEquals("", JsonNodes.documentText(missing));
+    }
+
+    @Test
+    void theMembersOfARequestLoseTheirOwnNullsAlone() {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        String kept = "{\"map\":{\"key\":null},\"list\":[null,{\"key\":null}],\"text\":\"\"}";
+        String request = "{\"none\":null," + kept.substring(1);
+
+        assertEquals(mapper.readValue(kept, Map.class), JsonNodes.members(mapper, request));
     }
 }

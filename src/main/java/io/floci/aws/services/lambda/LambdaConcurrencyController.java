@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -60,8 +61,7 @@ public class LambdaConcurrencyController {
                                            String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             if (!request.containsKey("ReservedConcurrentExecutions")
                     || request.get("ReservedConcurrentExecutions") == null) {
                 throw new AwsException("InvalidParameterValueException",
