@@ -812,6 +812,21 @@ class ElbV2DedicatedListenerSocketTest {
         assertTrue(answer.contains("in range"), answer);
     }
 
+    // Catches: a plain listener's own node address forwarding a request line whose version is neither HTTP/1.0 nor HTTP/1.1.
+    @Test
+    void aNodeRequestWithAnUnknownHttpVersionIsAnsweredWith505() throws Exception {
+        nodeRelaysNameClients();
+        Listener selected = listener("refused", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(
+                fromSource(selected, "in range", "10.0.1.0/24"), fixedResponse(selected, "other")));
+
+        String answer = through(RELAY, plane.dedicatedPort(selected.getListenerArn(), taken -> false),
+                preface("10.0.1.9") + "GET / HTTP/2.0\r\nHost: x\r\n\r\n");
+
+        assertEquals("505", answer.split(" ")[1], answer);
+        assertFalse(answer.contains("in range"), answer);
+    }
+
     // Catches: TLS taken to begin the connection, before the relay's preface.
     @ParameterizedTest
     @ValueSource(strings = {"HTTPS", "TLS"})

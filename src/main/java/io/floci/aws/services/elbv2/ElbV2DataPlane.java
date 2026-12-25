@@ -1051,6 +1051,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 req.connection().close();
                 return;
             }
+            if (refusedVersion(req, secure)) {
+                return;
+            }
             RoutedListener listener = routedListener(listenerArn, false, secure);
             if (listener == null || !currentDedicatedSocket(listenerArn, owner)) {
                 req.response().setStatusCode(502).end("No listener");
