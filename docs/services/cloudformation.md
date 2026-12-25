@@ -565,6 +565,14 @@ each entry in `Replicas` need `dynamodb:TagResource`, or `dynamodb:UntagResource
 table in that entry's Region, since AWS says
 [these permissions are needed "in all regions where you plan to have a global table replica"](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-dynamodb-globaltable.html).
 
+A capacity of an `AWS::DynamoDB::GlobalTable` that [scales](#settings-of-a-dynamodb-global-table) needs what it changes
+with Application Auto Scaling, which the same page lists: `application-autoscaling:RegisterScalableTarget` when its limits
+are set or change, `application-autoscaling:PutScalingPolicy` when its target tracking does, and
+`application-autoscaling:DeleteScalingPolicy` and `DeregisterScalableTarget` when an update ends its scaling or the table
+is deleted. A capacity that already has what the template says needs none of them. Each is on the `scalable-target`, or on
+`scalable-target/*` for one that is not there yet, in the stack's Region, where Floci scales the table, and is checked
+before anything of the table is written. A rollback needs them too for what it puts back.
+
 An `AWS::CloudTrail::Trail` needs `cloudtrail:StartLogging` or `cloudtrail:StopLogging` when `IsLogging` starts or stops
 it, and an `AWS::CloudFront::Function` with `AutoPublish: true` needs `cloudfront:PublishFunction` for its create and
 every update that changes it. An `AWS::Config::ConfigurationRecorder` needs `config:StartConfigurationRecorder` for its

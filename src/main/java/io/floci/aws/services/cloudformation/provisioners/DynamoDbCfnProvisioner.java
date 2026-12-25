@@ -172,7 +172,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         switch (resourceType) {
             case "AWS::DynamoDB::Table" -> deleteTable(physicalId, region);
             case "AWS::DynamoDB::GlobalTable" -> {
-                requireReplicaDeletes(physicalId, region);
+                requireDeletes(physicalId, region);
                 deleteTable(physicalId, region);
                 capacityScaling.removeAll(physicalId, region);
             }
@@ -191,7 +191,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             return Optional.empty();
         }
         try {
-            requireReplicaDeletes(resource.getPhysicalId(), region);
+            requireDeletes(resource.getPhysicalId(), region);
             return Optional.empty();
         } catch (AwsException refused) {
             if (!"AccessDenied".equals(refused.getErrorCode())) {
@@ -199,6 +199,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
             return Optional.of(refused.getMessage());
         }
+    }
+
+    /** Requires what the delete of a global table takes away beside the table in the stack's Region. */
+    private void requireDeletes(String tableName, String region) {
+        if (tableName == null || tableName.isBlank() || !access.enforces()) {
+            return;
+        }
+        requireReplicaDeletes(tableName, region);
+        capacityScaling.removals(tableName, region)
+                .forEach(call -> access.require(call.operation(), call.body(), region));
     }
 
     /**
@@ -210,8 +220,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * asked for as every type's delete is.
      */
     private void requireReplicaDeletes(String tableName, String region) {
-        TableDefinition table = tableName == null || tableName.isBlank() || !access.enforces() ? null
-                : describeOrNull(dynamoDb.scope(region), tableName);
+        TableDefinition table = describeOrNull(dynamoDb.scope(region), tableName);
         if (table == null) {
             return;
         }
@@ -464,6 +473,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             requireReplicaTags(r, scope, standing, tableName, props, ctx);
             if (desiredTtl.enabled()) {
                 requireAddedTimeToLive(standing, tableName, regions, ctx);
+            }
+            if (scaled != null) {
+                requireCapacityScaling(r, standing != null, tableName, scaled, ctx);
             }
         }
         if (table == null) {
@@ -1702,6 +1714,24 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 : DynamoDbCfnReplicas.changes(standing, declared).added();
         added.forEach(region -> ctx.requireUpdateCallIn(region, "dynamodb:UpdateTimeToLive",
                 MAPPER.createObjectNode().put("TableName", tableName)));
+    }
+
+    /**
+     * Requires what the capacities the template scales, or no longer does, change with Application Auto Scaling: "When
+     * using provisioned billing mode, CloudFormation will create an auto scaling policy on each of your replicas", for
+     * which AWS lists that service's actions among the type's permissions
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-dynamodb-globaltable.html).
+     * A capacity that has what the template says needs nothing. A rollback deletes a table that is not {@code standing}
+     * yet, and for another needs what putting its capacities back changes.
+     */
+    private void requireCapacityScaling(StackResource r, boolean standing, String tableName,
+                                        DynamoDbCfnCapacityScaling.Declared scaled, ProvisionContext ctx) {
+        capacityScaling.changes(tableName, scaled, ctx.region())
+                .forEach(call -> ctx.requireUpdateCall(r, call.operation(), call.body()));
+        if (standing) {
+            capacityScaling.undoing(tableName, scaled, ctx.region())
+                    .forEach(call -> ctx.undoneBy(r, call.operation(), call.body()));
+        }
     }
 
     /** The tags each entry of {@code Replicas} gives, by its Region. */
