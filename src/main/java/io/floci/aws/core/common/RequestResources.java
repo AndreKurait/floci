@@ -3824,7 +3824,7 @@ public final class RequestResources {
         }
     }
 
-    /** Whether a form gives a list's element, or the field of it that is read, any deep. */
+    /** Whether a form gives a list's element, or the field of it that is read, any deep, or any of a list in it. */
     private static boolean given(Map<String, String> form, String element, RequestResourceMembers.Member field) {
         if (field == null) {
             return form.containsKey(element);
@@ -3833,10 +3833,12 @@ public final class RequestResources {
             return ec2.elements.contains(element);
         }
         StringBuilder key = new StringBuilder(element);
-        for (RequestResourceMembers.Member step = field; step != null; step = step.list() ? null : step.field()) {
-            key.append('.').append(step.name()).append(step.list() ? ".member.1" : "");
+        RequestResourceMembers.Member step = field;
+        for (; !step.list() && step.field() != null; step = step.field()) {
+            key.append('.').append(step.name());
         }
-        return form.containsKey(key.toString());
+        key.append('.').append(step.name()).append(step.list() ? ".member.1" : "");
+        return step.field() == null ? form.containsKey(key.toString()) : hasElement(form, key.append('.').toString());
     }
 
     /** A body's selector values, traversing structures, array elements and map values. */

@@ -2625,11 +2625,23 @@ def map_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
     return found
 
 
+NAME_OR_ARN_OF_RE = re.compile(r"^the name or (?:arn|amazon resource name \(arn\)) of the (.+)$")
+
+
+def _names_itself(field: str, member: dict) -> bool:
+    """Whether a field's documentation says it names the thing it is called: "The name or ARN of the consumable
+    resource", of the `consumableResource` of each of a Batch job's requirements."""
+    match = NAME_OR_ARN_OF_RE.match(_lead(member.get("documentation")))
+    return match is not None and stem(match.group(1)) == stem(field)
+
+
 def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
     """The fields of each structure that each value of a map of structures, or each element of a list of them,
     holds in the operation's request body, top-level or inside its structures and their elements, and the fields of
     each value or element itself of such a map or list inside them, that hold a string and end as an id, a name or an
-    identifier, by their path, each with the field's name: RunInstances' `BlockDeviceMappings[].Ebs.SnapshotId`, the
+    identifier, or are documented as naming what they are called (`_names_itself`: SubmitJob's
+    `consumableResourcePropertiesOverride.consumableResourceList[].consumableResource`), by their path, each with the
+    field's name: RunInstances' `BlockDeviceMappings[].Ebs.SnapshotId`, the
     snapshot each mapping's volume is made from, a spot fleet's
     `SpotFleetRequestConfig.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId`, and the subnet of each
     destination of each of CreateApplicationStatusCheck's paths, `HealthCheckPaths[].Destinations[].SubnetId`. The
@@ -2652,14 +2664,16 @@ def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
                 if shapes[element]["type"] == "structure":
                     for field, nested in shapes[element].get("members", {}).items():
                         # A top-level list's own fields are map_fields'; one inside the request is read here.
-                        if "." in path and kind_of(field) and shapes[nested["shape"]]["type"] == "string":
+                        if "." in path and (kind_of(field) or _names_itself(field, nested)) \
+                                and shapes[nested["shape"]]["type"] == "string":
                             found.setdefault(f"{path}{marker}.{field}", field)
                         walk(f"{path}{marker}.{field}", nested["shape"], True, seen | {element})
                 return
             if shape["type"] != "structure":
                 return
             for field, nested in shape.get("members", {}).items():
-                if held and kind_of(field) and shapes[nested["shape"]]["type"] == "string":
+                if held and (kind_of(field) or _names_itself(field, nested)) \
+                        and shapes[nested["shape"]]["type"] == "string":
                     found.setdefault(f"{path}.{field}", field)
                 walk(f"{path}.{field}", nested["shape"], False, seen)
 
@@ -13491,9 +13505,12 @@ BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*
 # a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
 # field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
 # `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`), or each of a list each structure of that list holds
-# (`SpotFleetRequestConfig.LaunchSpecifications[].NetworkInterfaces[].Groups[]`).
+# (`SpotFleetRequestConfig.LaunchSpecifications[].NetworkInterfaces[].Groups[]`), or a field of each structure of a list
+# a structure inside each of them holds (Batch's `nodeProperties.nodeRangeProperties[].consumableResourceProperties
+# .consumableResourceList[].consumableResource`).
 FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
-                          + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
+                          + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*"
+                          r"(\.[A-Za-z][A-Za-z0-9_]*(\[]\.[A-Za-z][A-Za-z0-9_]*)?"
                           r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
                           r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
 # A field, any deep, of each of a list's structures.

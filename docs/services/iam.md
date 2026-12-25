@@ -3454,7 +3454,8 @@ calls on the file system or access point EFS answers their `MountTargetId` or `R
 routes are checked the same way: a compute environment, a job queue or a job definition by its name or its ARN, the
 compute environments a job queue's `computeEnvironmentOrder` names, the job definition revision a `name:revision`
 names, and for a job submitted from a definition's name alone the latest active revision it runs ("the request ARN
-includes the revision"), each as Batch resolves it, and a job by its id. Amazon MSK's routes are checked the same way:
+includes the revision"), each as Batch resolves it, a job by its id, and each consumable resource that a job or its
+definition needs, for itself or for its nodes, by its name or its ARN. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
 `aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
 environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it.

@@ -1261,7 +1261,8 @@ class RequestResourceMembersTest {
         // An ARN member past one structure, a member filling a variable past two, or one filling it past a structure
         // of a list's structure's list.
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[].Name", "A[].B.C.Name")) {
+        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[].Name", "A[].B.C.Name",
+                "A[].B.Names[]", "A[].B.Names[].Value.Name")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
@@ -1298,6 +1299,13 @@ class RequestResourceMembersTest {
                         new Member("Items", true, new Member("Names", true))))),
                 parseUnchecked(document(formats,
                         "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"Fleet.Specs[].Items[].Names[]\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
+        // A field of each structure of a list a structure inside each of them holds (Batch's
+        // `nodeProperties.nodeRangeProperties[].consumableResourceProperties.consumableResourceList[]`).
+        assertEquals(Map.of("ThingName", new Member("Nodes", false, new Member("Ranges", true,
+                        new Member("Needs", false, new Member("Items", true, new Member("Name", false)))))),
+                parseUnchecked(document(formats,
+                        "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"Nodes.Ranges[].Needs.Items[].Name\"}}"))
                         .operations().get("a:Op").getFirst().fill());
         // Each of a list each of a list's structures holds fills a variable, one value each (RunInstances'
         // `NetworkInterfaces[].Groups[]`), and an EC2 Query request sends it under each step's wire name.

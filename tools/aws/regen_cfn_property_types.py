@@ -408,6 +408,7 @@ REQUEST_TYPES = [
     'AWS::AppSync::Resolver',
     'AWS::AutoScaling::AutoScalingGroup',
     'AWS::Batch::ComputeEnvironment',
+    'AWS::Batch::JobDefinition',
     'AWS::Batch::JobQueue',
     'AWS::Bedrock::ApplicationInferenceProfile',
     'AWS::Bedrock::Guardrail',

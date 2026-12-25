@@ -17,6 +17,7 @@
     "AWS::AppSync::Resolver": "AWS::AppSync::Resolver",
     "AWS::AutoScaling::AutoScalingGroup": "AWS::AutoScaling::AutoScalingGroup",
     "AWS::Batch::ComputeEnvironment": "AWS::Batch::ComputeEnvironment",
+    "AWS::Batch::JobDefinition": "AWS::Batch::JobDefinition",
     "AWS::Batch::JobQueue": "AWS::Batch::JobQueue",
     "AWS::Bedrock::ApplicationInferenceProfile": "AWS::Bedrock::ApplicationInferenceProfile",
     "AWS::Bedrock::Guardrail": "AWS::Bedrock::Guardrail",
@@ -1468,6 +1469,875 @@
       "members": {
         "JobExecutionTimeoutMinutes": "Integer",
         "TerminateJobsOnUpdate": "Boolean"
+      }
+    },
+    "AWS::Batch::JobDefinition": {
+      "type": "structure",
+      "members": {
+        "ContainerProperties": "AWS::Batch::JobDefinition/ContainerProperties",
+        "EcsProperties": "AWS::Batch::JobDefinition/EcsProperties",
+        "NodeProperties": "AWS::Batch::JobDefinition/NodeProperties",
+        "JobDefinitionName": "AWS::Batch::JobDefinition.JobDefinitionName",
+        "JobDefinitionArn": "String",
+        "SchedulingPriority": "Integer",
+        "Parameters": "AWS::Batch::JobDefinition.Parameters",
+        "PlatformCapabilities": "AWS::Batch::JobDefinition.PlatformCapabilities",
+        "PropagateTags": "Boolean",
+        "RetryStrategy": "AWS::Batch::JobDefinition/RetryStrategy",
+        "ResourceRetentionPolicy": "AWS::Batch::JobDefinition/ResourceRetentionPolicy",
+        "Timeout": "AWS::Batch::JobDefinition/JobTimeout",
+        "Type": "String",
+        "Tags": "AWS::Batch::JobDefinition.Tags",
+        "EksProperties": "AWS::Batch::JobDefinition/EksProperties",
+        "ConsumableResourceProperties": "AWS::Batch::JobDefinition/ConsumableResourceProperties"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::Batch::JobDefinition.JobDefinitionName": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::Batch::JobDefinition.Parameters": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition.PlatformCapabilities": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition/ConsumableResourceProperties": {
+      "type": "structure",
+      "members": {
+        "ConsumableResourceList": "AWS::Batch::JobDefinition/ConsumableResourceProperties.ConsumableResourceList"
+      },
+      "required": [
+        "ConsumableResourceList"
+      ]
+    },
+    "AWS::Batch::JobDefinition/ConsumableResourceProperties.ConsumableResourceList": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/ConsumableResourceRequirement",
+      "uniqueItems": true
+    },
+    "AWS::Batch::JobDefinition/ConsumableResourceRequirement": {
+      "type": "structure",
+      "members": {
+        "ConsumableResource": "AWS::Batch::JobDefinition/ConsumableResourceRequirement.ConsumableResource",
+        "Quantity": "Integer"
+      },
+      "required": [
+        "ConsumableResource",
+        "Quantity"
+      ]
+    },
+    "AWS::Batch::JobDefinition/ConsumableResourceRequirement.ConsumableResource": {
+      "type": "string",
+      "pattern": "arn:[a-z0-9-\\.]{1,63}:[a-z0-9-\\.]{0,63}:[a-z0-9-\\.]{0,63}:[a-z0-9-\\.]{0,63}:[^/].{0,1023}"
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties": {
+      "type": "structure",
+      "members": {
+        "Command": "AWS::Batch::JobDefinition/ContainerProperties.Command",
+        "Environment": "AWS::Batch::JobDefinition/ContainerProperties.Environment",
+        "Image": "String",
+        "JobRoleArn": "String",
+        "Memory": "Integer",
+        "MountPoints": "AWS::Batch::JobDefinition/ContainerProperties.MountPoints",
+        "Privileged": "Boolean",
+        "ReadonlyRootFilesystem": "Boolean",
+        "Ulimits": "AWS::Batch::JobDefinition/ContainerProperties.Ulimits",
+        "User": "String",
+        "Vcpus": "Integer",
+        "Volumes": "AWS::Batch::JobDefinition/ContainerProperties.Volumes",
+        "ResourceRequirements": "AWS::Batch::JobDefinition/ContainerProperties.ResourceRequirements",
+        "LinuxParameters": "AWS::Batch::JobDefinition/LinuxParameters",
+        "LogConfiguration": "AWS::Batch::JobDefinition/LogConfiguration",
+        "ExecutionRoleArn": "String",
+        "Secrets": "AWS::Batch::JobDefinition/ContainerProperties.Secrets",
+        "NetworkConfiguration": "AWS::Batch::JobDefinition/NetworkConfiguration",
+        "FargatePlatformConfiguration": "AWS::Batch::JobDefinition/ContainerProperties.FargatePlatformConfiguration",
+        "EphemeralStorage": "AWS::Batch::JobDefinition/EphemeralStorage",
+        "RuntimePlatform": "AWS::Batch::JobDefinition/RuntimePlatform",
+        "RepositoryCredentials": "AWS::Batch::JobDefinition/RepositoryCredentials",
+        "EnableExecuteCommand": "Boolean"
+      },
+      "required": [
+        "Image"
+      ]
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.Command": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.Environment": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Environment",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.FargatePlatformConfiguration": {
+      "type": "structure",
+      "members": {
+        "PlatformVersion": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.MountPoints": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/MountPoint",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.ResourceRequirements": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/ResourceRequirement",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.Secrets": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Secret",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.Ulimits": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Ulimit",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/ContainerProperties.Volumes": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Volume",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/Device": {
+      "type": "structure",
+      "members": {
+        "HostPath": "String",
+        "ContainerPath": "String",
+        "Permissions": "AWS::Batch::JobDefinition/Device.Permissions"
+      }
+    },
+    "AWS::Batch::JobDefinition/Device.Permissions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EFSAuthorizationConfig": {
+      "type": "structure",
+      "members": {
+        "AccessPointId": "String",
+        "Iam": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/EFSVolumeConfiguration": {
+      "type": "structure",
+      "members": {
+        "FileSystemId": "String",
+        "RootDirectory": "String",
+        "TransitEncryption": "String",
+        "TransitEncryptionPort": "Integer",
+        "AuthorizationConfig": "AWS::Batch::JobDefinition/EFSAuthorizationConfig"
+      },
+      "required": [
+        "FileSystemId"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EcsProperties": {
+      "type": "structure",
+      "members": {
+        "TaskProperties": "AWS::Batch::JobDefinition/EcsProperties.TaskProperties"
+      },
+      "required": [
+        "TaskProperties"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EcsProperties.TaskProperties": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/EcsTaskProperties",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EcsTaskProperties": {
+      "type": "structure",
+      "members": {
+        "Containers": "AWS::Batch::JobDefinition/EcsTaskProperties.Containers",
+        "EphemeralStorage": "AWS::Batch::JobDefinition/EphemeralStorage",
+        "ExecutionRoleArn": "String",
+        "RuntimePlatform": "AWS::Batch::JobDefinition/RuntimePlatform",
+        "NetworkConfiguration": "AWS::Batch::JobDefinition/NetworkConfiguration",
+        "Volumes": "AWS::Batch::JobDefinition/EcsTaskProperties.Volumes",
+        "PidMode": "String",
+        "IpcMode": "String",
+        "PlatformVersion": "String",
+        "TaskRoleArn": "String",
+        "EnableExecuteCommand": "Boolean",
+        "NetworkMode": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/EcsTaskProperties.Containers": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/TaskContainerProperties",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EcsTaskProperties.Volumes": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Volume",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksContainer": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Image": "String",
+        "ImagePullPolicy": "String",
+        "Command": "AWS::Batch::JobDefinition/EksContainer.Command",
+        "Args": "AWS::Batch::JobDefinition/EksContainer.Args",
+        "Env": "AWS::Batch::JobDefinition/EksContainer.Env",
+        "Resources": "AWS::Batch::JobDefinition/EksContainerResourceRequirements",
+        "VolumeMounts": "AWS::Batch::JobDefinition/EksContainer.VolumeMounts",
+        "SecurityContext": "AWS::Batch::JobDefinition/EksContainerSecurityContext"
+      },
+      "required": [
+        "Image"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EksContainer.Args": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksContainer.Command": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksContainer.Env": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/EksContainerEnvironmentVariable",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksContainer.VolumeMounts": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/EksContainerVolumeMount",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksContainerEnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EksContainerLinuxCapabilities": {
+      "type": "structure",
+      "members": {
+        "Add": "AWS::Batch::JobDefinition/EksContainerLinuxCapabilities.Add",
+        "Drop": "AWS::Batch::JobDefinition/EksContainerLinuxCapabilities.Drop"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksContainerLinuxCapabilities.Add": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksContainerLinuxCapabilities.Drop": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksContainerResourceRequirements": {
+      "type": "structure",
+      "members": {
+        "Limits": "AWS::Batch::JobDefinition/EksContainerResourceRequirements.Limits",
+        "Requests": "AWS::Batch::JobDefinition/EksContainerResourceRequirements.Requests"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksContainerResourceRequirements.Limits": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition/EksContainerResourceRequirements.Requests": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition/EksContainerSecurityContext": {
+      "type": "structure",
+      "members": {
+        "RunAsUser": "Integer",
+        "RunAsGroup": "Integer",
+        "Privileged": "Boolean",
+        "AllowPrivilegeEscalation": "Boolean",
+        "ReadOnlyRootFilesystem": "Boolean",
+        "RunAsNonRoot": "Boolean",
+        "Capabilities": "AWS::Batch::JobDefinition/EksContainerLinuxCapabilities",
+        "SeccompProfile": "AWS::Batch::JobDefinition/EksSeccompProfile"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksContainerVolumeMount": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "MountPath": "String",
+        "SubPath": "String",
+        "ReadOnly": "Boolean"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksEmptyDir": {
+      "type": "structure",
+      "members": {
+        "Medium": "String",
+        "SizeLimit": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksHostPath": {
+      "type": "structure",
+      "members": {
+        "Path": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksMetadata": {
+      "type": "structure",
+      "members": {
+        "Labels": "AWS::Batch::JobDefinition/EksMetadata.Labels",
+        "Annotations": "AWS::Batch::JobDefinition/EksMetadata.Annotations",
+        "Namespace": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksMetadata.Annotations": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition/EksMetadata.Labels": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition/EksPersistentVolumeClaim": {
+      "type": "structure",
+      "members": {
+        "ClaimName": "String",
+        "ReadOnly": "Boolean"
+      },
+      "required": [
+        "ClaimName"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EksPodProperties": {
+      "type": "structure",
+      "members": {
+        "ServiceAccountName": "String",
+        "HostNetwork": "Boolean",
+        "DnsPolicy": "String",
+        "InitContainers": "AWS::Batch::JobDefinition/EksPodProperties.InitContainers",
+        "Containers": "AWS::Batch::JobDefinition/EksPodProperties.Containers",
+        "Volumes": "AWS::Batch::JobDefinition/EksPodProperties.Volumes",
+        "ImagePullSecrets": "AWS::Batch::JobDefinition/EksPodProperties.ImagePullSecrets",
+        "Metadata": "AWS::Batch::JobDefinition/EksMetadata",
+        "ShareProcessNamespace": "Boolean",
+        "SecurityContext": "AWS::Batch::JobDefinition/EksPodSecurityContext"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksPodProperties.Containers": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/EksContainer",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksPodProperties.ImagePullSecrets": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/ImagePullSecret",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksPodProperties.InitContainers": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/EksContainer",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksPodProperties.Volumes": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/EksVolume",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/EksPodSecurityContext": {
+      "type": "structure",
+      "members": {
+        "RunAsUser": "Integer",
+        "RunAsGroup": "Integer",
+        "RunAsNonRoot": "Boolean",
+        "SeccompProfile": "AWS::Batch::JobDefinition/EksSeccompProfile",
+        "FsGroup": "Integer"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksProperties": {
+      "type": "structure",
+      "members": {
+        "PodProperties": "AWS::Batch::JobDefinition/EksPodProperties"
+      }
+    },
+    "AWS::Batch::JobDefinition/EksSeccompProfile": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "LocalhostProfile": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EksSecret": {
+      "type": "structure",
+      "members": {
+        "SecretName": "String",
+        "Optional": "Boolean"
+      },
+      "required": [
+        "SecretName"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EksVolume": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "HostPath": "AWS::Batch::JobDefinition/EksHostPath",
+        "EmptyDir": "AWS::Batch::JobDefinition/EksEmptyDir",
+        "Secret": "AWS::Batch::JobDefinition/EksSecret",
+        "PersistentVolumeClaim": "AWS::Batch::JobDefinition/EksPersistentVolumeClaim"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Batch::JobDefinition/Environment": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Value": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/EphemeralStorage": {
+      "type": "structure",
+      "members": {
+        "SizeInGiB": "Integer"
+      },
+      "required": [
+        "SizeInGiB"
+      ]
+    },
+    "AWS::Batch::JobDefinition/EvaluateOnExit": {
+      "type": "structure",
+      "members": {
+        "OnExitCode": "String",
+        "OnStatusReason": "String",
+        "OnReason": "String",
+        "Action": "String"
+      },
+      "required": [
+        "Action"
+      ]
+    },
+    "AWS::Batch::JobDefinition/Host": {
+      "type": "structure",
+      "members": {
+        "SourcePath": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/ImagePullSecret": {
+      "type": "structure",
+      "members": {
+        "Name": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/JobTimeout": {
+      "type": "structure",
+      "members": {
+        "AttemptDurationSeconds": "Integer"
+      }
+    },
+    "AWS::Batch::JobDefinition/LinuxParameters": {
+      "type": "structure",
+      "members": {
+        "Devices": "AWS::Batch::JobDefinition/LinuxParameters.Devices",
+        "InitProcessEnabled": "Boolean",
+        "MaxSwap": "Integer",
+        "Swappiness": "Integer",
+        "SharedMemorySize": "Integer",
+        "Tmpfs": "AWS::Batch::JobDefinition/LinuxParameters.Tmpfs"
+      }
+    },
+    "AWS::Batch::JobDefinition/LinuxParameters.Devices": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Device",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/LinuxParameters.Tmpfs": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Tmpfs",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/LogConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogDriver": "String",
+        "Options": "AWS::Batch::JobDefinition/LogConfiguration.Options",
+        "SecretOptions": "AWS::Batch::JobDefinition/LogConfiguration.SecretOptions"
+      },
+      "required": [
+        "LogDriver"
+      ]
+    },
+    "AWS::Batch::JobDefinition/LogConfiguration.Options": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition/LogConfiguration.SecretOptions": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Secret",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MountPoint": {
+      "type": "structure",
+      "members": {
+        "ContainerPath": "String",
+        "ReadOnly": "Boolean",
+        "SourceVolume": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties": {
+      "type": "structure",
+      "members": {
+        "Command": "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Command",
+        "Environment": "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Environment",
+        "Image": "String",
+        "JobRoleArn": "String",
+        "Memory": "Integer",
+        "MountPoints": "AWS::Batch::JobDefinition/MultiNodeContainerProperties.MountPoints",
+        "Privileged": "Boolean",
+        "ReadonlyRootFilesystem": "Boolean",
+        "Ulimits": "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Ulimits",
+        "User": "String",
+        "Vcpus": "Integer",
+        "Volumes": "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Volumes",
+        "InstanceType": "String",
+        "ResourceRequirements": "AWS::Batch::JobDefinition/MultiNodeContainerProperties.ResourceRequirements",
+        "LinuxParameters": "AWS::Batch::JobDefinition/LinuxParameters",
+        "LogConfiguration": "AWS::Batch::JobDefinition/LogConfiguration",
+        "ExecutionRoleArn": "String",
+        "Secrets": "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Secrets",
+        "EphemeralStorage": "AWS::Batch::JobDefinition/EphemeralStorage",
+        "RuntimePlatform": "AWS::Batch::JobDefinition/RuntimePlatform",
+        "RepositoryCredentials": "AWS::Batch::JobDefinition/RepositoryCredentials",
+        "EnableExecuteCommand": "Boolean"
+      },
+      "required": [
+        "Image"
+      ]
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Command": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Environment": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Environment",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties.MountPoints": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/MountPoint",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties.ResourceRequirements": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/ResourceRequirement",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Secrets": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Secret",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Ulimits": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Ulimit",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeContainerProperties.Volumes": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Volume",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeEcsProperties": {
+      "type": "structure",
+      "members": {
+        "TaskProperties": "AWS::Batch::JobDefinition/MultiNodeEcsProperties.TaskProperties"
+      },
+      "required": [
+        "TaskProperties"
+      ]
+    },
+    "AWS::Batch::JobDefinition/MultiNodeEcsProperties.TaskProperties": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/MultiNodeEcsTaskProperties",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeEcsTaskProperties": {
+      "type": "structure",
+      "members": {
+        "Containers": "AWS::Batch::JobDefinition/MultiNodeEcsTaskProperties.Containers",
+        "ExecutionRoleArn": "String",
+        "Volumes": "AWS::Batch::JobDefinition/MultiNodeEcsTaskProperties.Volumes",
+        "PidMode": "String",
+        "IpcMode": "String",
+        "TaskRoleArn": "String",
+        "EnableExecuteCommand": "Boolean"
+      }
+    },
+    "AWS::Batch::JobDefinition/MultiNodeEcsTaskProperties.Containers": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/TaskContainerProperties",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/MultiNodeEcsTaskProperties.Volumes": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Volume",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "AssignPublicIp": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/NodeProperties": {
+      "type": "structure",
+      "members": {
+        "NumNodes": "Integer",
+        "MainNode": "Integer",
+        "NodeRangeProperties": "AWS::Batch::JobDefinition/NodeProperties.NodeRangeProperties"
+      },
+      "required": [
+        "NumNodes",
+        "MainNode",
+        "NodeRangeProperties"
+      ]
+    },
+    "AWS::Batch::JobDefinition/NodeProperties.NodeRangeProperties": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/NodeRangeProperty",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/NodeRangeProperty": {
+      "type": "structure",
+      "members": {
+        "TargetNodes": "String",
+        "Container": "AWS::Batch::JobDefinition/MultiNodeContainerProperties",
+        "EcsProperties": "AWS::Batch::JobDefinition/MultiNodeEcsProperties",
+        "EksProperties": "AWS::Batch::JobDefinition/EksProperties",
+        "ConsumableResourceProperties": "AWS::Batch::JobDefinition/ConsumableResourceProperties",
+        "InstanceTypes": "AWS::Batch::JobDefinition/NodeRangeProperty.InstanceTypes"
+      },
+      "required": [
+        "TargetNodes"
+      ]
+    },
+    "AWS::Batch::JobDefinition/NodeRangeProperty.InstanceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/RepositoryCredentials": {
+      "type": "structure",
+      "members": {
+        "CredentialsParameter": "String"
+      },
+      "required": [
+        "CredentialsParameter"
+      ]
+    },
+    "AWS::Batch::JobDefinition/ResourceRequirement": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Value": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/ResourceRetentionPolicy": {
+      "type": "structure",
+      "members": {
+        "SkipDeregisterOnUpdate": "Boolean"
+      }
+    },
+    "AWS::Batch::JobDefinition/RetryStrategy": {
+      "type": "structure",
+      "members": {
+        "Attempts": "Integer",
+        "EvaluateOnExit": "AWS::Batch::JobDefinition/RetryStrategy.EvaluateOnExit"
+      }
+    },
+    "AWS::Batch::JobDefinition/RetryStrategy.EvaluateOnExit": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/EvaluateOnExit",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/RuntimePlatform": {
+      "type": "structure",
+      "members": {
+        "OperatingSystemFamily": "String",
+        "CpuArchitecture": "String"
+      }
+    },
+    "AWS::Batch::JobDefinition/S3FilesVolumeConfiguration": {
+      "type": "structure",
+      "members": {
+        "FileSystemArn": "String",
+        "RootDirectory": "String",
+        "TransitEncryptionPort": "Integer",
+        "AccessPointArn": "String"
+      },
+      "required": [
+        "FileSystemArn"
+      ]
+    },
+    "AWS::Batch::JobDefinition/Secret": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "ValueFrom": "String"
+      },
+      "required": [
+        "Name",
+        "ValueFrom"
+      ]
+    },
+    "AWS::Batch::JobDefinition/TaskContainerDependency": {
+      "type": "structure",
+      "members": {
+        "ContainerName": "String",
+        "Condition": "String"
+      },
+      "required": [
+        "ContainerName",
+        "Condition"
+      ]
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties": {
+      "type": "structure",
+      "members": {
+        "Command": "AWS::Batch::JobDefinition/TaskContainerProperties.Command",
+        "Environment": "AWS::Batch::JobDefinition/TaskContainerProperties.Environment",
+        "DependsOn": "AWS::Batch::JobDefinition/TaskContainerProperties.DependsOn",
+        "Name": "String",
+        "Image": "String",
+        "LinuxParameters": "AWS::Batch::JobDefinition/LinuxParameters",
+        "LogConfiguration": "AWS::Batch::JobDefinition/LogConfiguration",
+        "MountPoints": "AWS::Batch::JobDefinition/TaskContainerProperties.MountPoints",
+        "Essential": "Boolean",
+        "Privileged": "Boolean",
+        "ReadonlyRootFilesystem": "Boolean",
+        "Ulimits": "AWS::Batch::JobDefinition/TaskContainerProperties.Ulimits",
+        "User": "String",
+        "Secrets": "AWS::Batch::JobDefinition/TaskContainerProperties.Secrets",
+        "RepositoryCredentials": "AWS::Batch::JobDefinition/RepositoryCredentials",
+        "ResourceRequirements": "AWS::Batch::JobDefinition/TaskContainerProperties.ResourceRequirements",
+        "FirelensConfiguration": "AWS::Batch::JobDefinition/TaskContainerProperties.FirelensConfiguration",
+        "StopTimeout": "Integer",
+        "StartTimeout": "Integer"
+      },
+      "required": [
+        "Image"
+      ]
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.Command": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.DependsOn": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/TaskContainerDependency",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.Environment": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Environment",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.FirelensConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Options": "AWS::Batch::JobDefinition/TaskContainerProperties.FirelensConfiguration.Options"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.FirelensConfiguration.Options": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.MountPoints": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/MountPoint",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.ResourceRequirements": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/ResourceRequirement",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.Secrets": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Secret",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/TaskContainerProperties.Ulimits": {
+      "type": "list",
+      "member": "AWS::Batch::JobDefinition/Ulimit",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/Tmpfs": {
+      "type": "structure",
+      "members": {
+        "ContainerPath": "String",
+        "Size": "Integer",
+        "MountOptions": "AWS::Batch::JobDefinition/Tmpfs.MountOptions"
+      },
+      "required": [
+        "ContainerPath",
+        "Size"
+      ]
+    },
+    "AWS::Batch::JobDefinition/Tmpfs.MountOptions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Batch::JobDefinition/Ulimit": {
+      "type": "structure",
+      "members": {
+        "HardLimit": "Integer",
+        "Name": "String",
+        "SoftLimit": "Integer"
+      },
+      "required": [
+        "HardLimit",
+        "Name",
+        "SoftLimit"
+      ]
+    },
+    "AWS::Batch::JobDefinition/Volume": {
+      "type": "structure",
+      "members": {
+        "Host": "AWS::Batch::JobDefinition/Host",
+        "EfsVolumeConfiguration": "AWS::Batch::JobDefinition/EFSVolumeConfiguration",
+        "S3FilesVolumeConfiguration": "AWS::Batch::JobDefinition/S3FilesVolumeConfiguration",
+        "Name": "String"
       }
     },
     "AWS::Batch::JobQueue": {

@@ -5035,6 +5035,32 @@ def test_a_field_of_a_structure_each_element_holds_names_a_type_nothing_else_nam
     assert r.held_fields({"ec2": model_}, "RunInstances") == fields
 
 
+def test_a_nested_field_documented_as_naming_what_it_is_called_names_that_type():
+    # Batch's SubmitJob: each of the consumable resources the job needs, for the job and for a range of its nodes.
+    model_ = documented("SubmitJob", {})
+    model_["shapes"]["Need"] = {"type": "structure", "members": {
+        "consumableResource": {"shape": "String",
+                               "documentation": "<p>The name or ARN of the consumable resource.</p>"},
+        "pool": {"shape": "String", "documentation": "<p>The name or ARN of the consumable resource.</p>"},
+        "queue": {"shape": "String", "documentation": "<p>The queue it is for.</p>"}}}
+    model_["shapes"]["Needs"] = {"type": "list", "member": {"shape": "Need"}}
+    model_["shapes"]["Override"] = {"type": "structure", "members": {"list": {"shape": "Needs"}}}
+    model_["shapes"]["Node"] = {"type": "structure", "members": {"override": {"shape": "Override"}}}
+    model_["shapes"]["Nodes"] = {"type": "list", "member": {"shape": "Node"}}
+    model_["shapes"]["In"]["members"]["override"] = {"shape": "Override"}
+    model_["shapes"]["In"]["members"]["nodes"] = {"shape": "Nodes"}
+    fields = r.held_fields({"batch": model_}, "SubmitJob")
+    assert fields == {"nodes[].override.list[].consumableResource": "consumableResource",
+                      "override.list[].consumableResource": "consumableResource"}
+    formats = {"consumable-resource":
+               "arn:${Partition}:batch:${Region}:${Account}:consumable-resource/${ConsumableResourceName}"}
+    assert r.with_map_fields([], ["consumable-resource"], formats, fields) == [
+        {"type": "consumable-resource", "fill": {"ConsumableResourceName": path}} for path in sorted(fields)]
+    assert all(r.FILL_PATH_RE.match(path) for path in fields)
+    assert r.FILL_PATH_RE.match("node.ranges[].needs.list[].consumableResource")
+    assert not r.FILL_PATH_RE.match("ranges[].needs.list[].consumableResource.name")
+
+
 def test_each_field_named_after_a_type_names_one_of_its_resources_in_a_list_at_any_depth():
     # CreateApplicationStatusCheck: each health check path's source subnet, and the subnet of each of its
     # destinations, an element of a list inside each element of the top-level list.

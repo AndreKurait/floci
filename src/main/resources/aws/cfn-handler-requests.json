@@ -4785,7 +4785,9 @@
             "action": "batch:RegisterJobDefinition",
             "call": "batch:RegisterJobDefinition",
             "members": {
-              "jobDefinitionName": "JobDefinitionName"
+              "jobDefinitionName": "JobDefinitionName",
+              "consumableResourceProperties.consumableResourceList[].consumableResource": "ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource",
+              "nodeProperties.nodeRangeProperties[].consumableResourceProperties.consumableResourceList[].consumableResource": "NodeProperties/NodeRangeProperties[]/ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource"
             },
             "requestTags": true
           }
@@ -4795,7 +4797,9 @@
             "action": "batch:RegisterJobDefinition",
             "call": "batch:RegisterJobDefinition",
             "members": {
-              "jobDefinitionName": "JobDefinitionName"
+              "jobDefinitionName": "JobDefinitionName",
+              "consumableResourceProperties.consumableResourceList[].consumableResource": "ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource",
+              "nodeProperties.nodeRangeProperties[].consumableResourceProperties.consumableResourceList[].consumableResource": "NodeProperties/NodeRangeProperties[]/ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource"
             }
           }
         ],

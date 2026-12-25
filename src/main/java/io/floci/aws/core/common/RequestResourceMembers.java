@@ -75,12 +75,15 @@ final class RequestResourceMembers {
      * list's structures, or of a field of each of them, or each of a list each of them holds, or a field of each
      * structure of a list each of them holds or of a structure inside it
      * ({@code LaunchTemplateConfigs[].Overrides[].Placement.GroupName}), or each of a list each structure of that list
-     * holds ({@code SpotFleetRequestConfig.LaunchSpecifications[].NetworkInterfaces[].Groups[]}), or of a map's
+     * holds ({@code SpotFleetRequestConfig.LaunchSpecifications[].NetworkInterfaces[].Groups[]}), or a field of each
+     * structure of a list a structure inside each of them holds ({@code nodeProperties.nodeRangeProperties[]
+     * .consumableResourceProperties.consumableResourceList[].consumableResource}), or of a map's
      * structure values, one value for each, or a map's keys ({@code Name{}}).
      */
     private static final Pattern FILL_MEMBER = Pattern.compile(IN_STRUCTURE
             + "[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
-            + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\[]|\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
+            + "(\\.[A-Za-z][A-Za-z0-9_]*(\\[]\\.[A-Za-z][A-Za-z0-9_]*)?"
+            + "|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\[]|\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
             + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|\\.[A-Za-z][A-Za-z0-9_]*(\\[]|\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?)?");
     /** A path of members, at any depth, each a structure or a list of them, a list's element after {@code []}. */
     private static final String MEMBER_PATH = "[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*";
@@ -2845,8 +2848,9 @@ final class RequestResourceMembers {
      * {@code Name[].Item.Field}, or each of a list each of them holds, {@code Name[].Items[]}, or a field of each
      * structure of that list, or of a structure inside it, {@code Name[].Items[].Field} and
      * {@code Name[].Items[].Item.Field}, or each of a list each structure of that list holds,
-     * {@code Name[].Items[].Fields[]}, or of each of a map's structure values, {@code Name{}.Field}, or a map's keys,
-     * {@code Name{}}.
+     * {@code Name[].Items[].Fields[]}, or a field of each structure of a list a structure inside each of them holds,
+     * {@code Name[].Item.Items[].Field}, or of each of a map's structure values, {@code Name{}.Field}, or a map's
+     * keys, {@code Name{}}.
      */
     private static Member fillMember(String operation, String path) {
         if (!FILL_MEMBER.matcher(path).matches()) {
