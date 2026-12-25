@@ -102,6 +102,7 @@ services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
 services.rolesanywhere.RolesAnywhereService	storage only
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
 services.securityhub.SecurityHubFindingsService	storage only
+services.securityhub.SecurityHubResources	storage only
 services.securityhub.SecurityHubService	storage only
 services.ses.SesExportJobService	to do: running export jobs
 services.ses.SesImportJobService	to do: running import jobs
