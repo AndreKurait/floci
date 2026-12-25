@@ -70,10 +70,12 @@ class VpcPublicInstanceIngressTest {
         assertTrue(script.contains("outgoing oifname \"eth0\" ip saddr 10.0.1.10"
                 + " ip daddr 198.18.0.1 snat to 172.18.0.2"));
         assertFalse(script.contains("192.0.2.3"));
+        assertTrue(script.contains("floci_instance_api forwarded ip daddr 10.0.1.10 counter drop"));
 
         String withdrawn = VpcRoutingCommands.publicInstanceSource(null, null, null);
         assertTrue(withdrawn.contains("flush chain ip floci_instance_api incoming"));
         assertTrue(withdrawn.contains("flush chain ip floci_instance_api outgoing"));
+        assertTrue(withdrawn.contains("flush chain ip floci_instance_api forwarded"));
         assertFalse(withdrawn.contains("add rule ip floci_instance_api"));
     }
 
