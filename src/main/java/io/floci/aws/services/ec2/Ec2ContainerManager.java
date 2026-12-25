@@ -1756,7 +1756,9 @@ public class Ec2ContainerManager {
                 }
             }
         }
-        image.tmpfsMounts().forEach(mount -> specBuilder.withTmpfs(mount.target(), "size=" + mount.sizeMib() + "m"));
+        // Docker's own defaults are noexec and the mode that the directory has in the image, with root as its owner.
+        image.tmpfsMounts().forEach(mount ->
+                specBuilder.withTmpfs(mount.target(), "exec,mode=1777,size=" + mount.sizeMib() + "m"));
         if (!image.imageRuntime()) {
             specBuilder.withCmd(image.systemd() ? SYSTEMD_INIT_COMMAND : List.of("tail", "-f", "/dev/null"));
         }
