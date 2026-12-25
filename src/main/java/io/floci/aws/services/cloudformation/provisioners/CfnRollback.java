@@ -910,6 +910,7 @@ public final class CfnRollback {
         snapshot.put("createdId", r.getPhysicalId());
         snapshot.put("priorId", ctx.priorPhysicalId());
         r.getAttributes().put(snapshotAttr, snapshot.toString());
+        ctx.undoneByDelete(r);
     }
 
     /** The update snapshot held in {@code snapshotAttr}, or null when the resource carries none. */

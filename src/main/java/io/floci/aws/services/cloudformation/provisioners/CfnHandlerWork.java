@@ -421,6 +421,14 @@ public final class CfnHandlerWork {
         undoneByIn(null, resource, operation, body, ctx);
     }
 
+    /** Has the rollback of the update ask for a delete, and nothing else, as the update made the resource. */
+    void undoneByDelete(StackResource resource) {
+        if (!restores) {
+            forget(resource);
+            resource.getAttributes().put(WORK_ATTR, Work.DELETE.name());
+        }
+    }
+
     /** The same for a request made in {@code region}, or in the stack's when it is null. */
     void undoneByIn(String region, StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
         if (!restores && access.enforces() && ctx.isUpdate()) {

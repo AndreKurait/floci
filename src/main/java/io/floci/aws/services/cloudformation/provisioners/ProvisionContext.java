@@ -346,6 +346,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return handlerWork == null || handlerWork.mayUndo(resource, region);
     }
 
+    /** Has the rollback of this update ask for a delete of {@code resource}, which it made. */
+    void undoneByDelete(StackResource resource) {
+        if (handlerWork != null) {
+            handlerWork.undoneByDelete(resource);
+        }
+    }
+
     /** What is known of {@code physicalId}, which this provision made ({@link CfnHandlerWork#known}). */
     Map<String, String> knownOf(StackResource resource, String physicalId) {
         return handlerWork == null ? Map.of() : handlerWork.known(resource, physicalId, this);
