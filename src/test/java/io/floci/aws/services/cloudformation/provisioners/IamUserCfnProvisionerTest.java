@@ -1702,7 +1702,7 @@ class IamUserCfnProvisionerTest {
     void aRetryAcceptsThePasswordItHasRestoredAlready() {
         // Catches: a retry that takes the password of the first try for a change by someone else.
         StackResource r = updatedPassword(NEW_PASSWORD + ", \"Path\": \"/after/\"");
-        failOnce().when(realIam).updateUser(eq("app-user"), eq("/"), any());
+        failOnce().when(realIam).updateUser(eq("app-user"), isNull(), eq("/"), any());
 
         assertThrows(AwsException.class, () -> owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
         assertEquals("0ld$ecret!", realIam.getLoginProfile("app-user").getPassword());
