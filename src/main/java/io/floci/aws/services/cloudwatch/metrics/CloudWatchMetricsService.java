@@ -518,13 +518,11 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     /**
      * Drops the {@code namespace} datapoints stamped before {@code cutoff}, in every account. A service
      * that writes its own metrics each minute, such as SQS, calls it so that history stays bounded.
-     * Joined datapoints go together, once the first of them is that old.
+     * Joined datapoints go together, once the first of them is that old. The key index finds them, so those that
+     * storage has yet to load go with a later call.
      */
     public void deleteMetricDataBefore(String namespace, Instant cutoff) {
-        long cutoffSeconds = cutoff.getEpochSecond();
-        // Index first: a read skips a key whose datum is gone, but cannot find a datum without a key.
-        metricKeys.removeBefore(namespace, cutoffSeconds);
-        deleteInEveryAccount(metricStore, d -> namespace.equals(d.getNamespace()) && d.getTimestamp() < cutoffSeconds);
+        deleteUnindexed(metricKeys.removeBefore(namespace, cutoff.getEpochSecond()));
     }
 
     /**
@@ -538,14 +536,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         if (!metricKeys.isBuilt()) {
             return;
         }
-        // Index first, as in deleteMetricDataBefore.
         Map<String, Set<String>> oldestByAccount = metricKeys.removeOldest(namespace, ceiling, ceiling - ceiling / 10);
-        if (oldestByAccount.isEmpty()) {
-            return;
-        }
-        // One by one: a batch copies the whole store, and every datapoint that is published waits for it.
-        oldestByAccount.forEach((account, oldest) ->
-                oldest.forEach(key -> AccountAwareStorageBackend.deleteInAccount(metricStore, account, key)));
+        deleteUnindexed(oldestByAccount);
         oldestByAccount.forEach((account, oldest) -> LOG.debugv(
                 "Dropped the {0} oldest {1} datapoint(s) of account {2} to stay within the ceiling of {3}",
                 oldest.size(), namespace, account, ceiling));
@@ -559,6 +551,16 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         for (String key : List.copyOf(store.keys())) {
             store.get(key).filter(expired).ifPresent(ignored -> store.delete(key));
         }
+    }
+
+    /**
+     * Deletes the datapoints of keys that the index no longer has. It comes after the index: a read skips a key whose
+     * datum is gone, but cannot find a datum without a key. They go one by one: a batch copies the whole store, and
+     * every datapoint that is published waits for it.
+     */
+    private void deleteUnindexed(Map<String, Set<String>> keysByAccount) {
+        keysByAccount.forEach((account, keys) ->
+                keys.forEach(key -> AccountAwareStorageBackend.deleteInAccount(metricStore, account, key)));
     }
 
     public record MetricIdentity(String namespace, String metricName, List<Dimension> dimensions) {}

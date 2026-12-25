@@ -86,7 +86,7 @@ class MetricKeyIndexTest {
         index.add(ACCOUNT, key(SERIES, 60, "b"));
         index.add(ACCOUNT, key(otherNamespace, 59, "c"));
 
-        index.removeBefore("AWS/SQS", 60);
+        assertEquals(Map.of(ACCOUNT, Set.of(key(SERIES, 59, "a"))), index.removeBefore("AWS/SQS", 60));
 
         assertEquals(List.of(key(SERIES, 60, "b")), index.keysBetween(ACCOUNT, SERIES, 0, 120));
         assertEquals(List.of(key(otherNamespace, 59, "c")), index.keysBetween(ACCOUNT, otherNamespace, 0, 120));

@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -184,7 +185,7 @@ class CloudWatchJoinedDatapointsTest {
 
     /** A batch copies all datapoints in memory, and every publication waits for that: half a second for a million. */
     @Test
-    void inMemoryTheOthersAreNotCopiedToJoinOrToDropSome() {
+    void inMemoryTheOthersAreNeitherCopiedNorReadToJoinOrToDropSome() {
         InMemoryStorage<String, MetricDatum> memory = spy(new InMemoryStorage<>());
         CloudWatchMetricsService shared = service(new AccountAwareStorageBackend<>(memory, null, "000000000000"));
         putThreeOfEachMetric(shared);
@@ -195,6 +196,13 @@ class CloudWatchJoinedDatapointsTest {
 
         assertEquals(20 * 18, memory.keys().size());
         verify(memory, never()).apply(any());
+
+        shared.putMetricDataForAccount(ACCOUNT, "Shop",
+                List.of(MetricDatum.of("Orders", "Count", 1, DIMENSIONS, clock.instant().getEpochSecond())), REGION);
+        clearInvocations(memory);
+        shared.deleteMetricDataBefore("Shop", clock.instant().minusSeconds(60));
+        verify(memory, never()).keys();
+        assertEquals(1, memory.keys().size());
     }
 
     /** Of 600 metrics in 20 accounts, all of them old enough to be joined. */
