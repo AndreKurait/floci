@@ -3573,9 +3573,11 @@ MEASURED_UPLOAD_KEYS: dict[tuple[str, str], tuple[str, tuple[str, ...], str | No
 
 # What botocore documents a member as where a request leaving it out takes the value from the resource it makes another
 # from: a restore's `Engine`, "Default: The same as source", or its `DBInstanceClass`, "Default: The same DB instance
-# class as the original DB instance.", and a read replica's, "Default: Inherits the value from the source DB instance."
+# class as the original DB instance.", a read replica's, "Default: Inherits the value from the source DB instance.", and
+# the `Iops` of a snapshot's restore, "If this parameter isn't specified, the IOPS value is taken from the backup."
 SOURCE_DEFAULT_RE = re.compile(r"\bDefault: (?:The same as source\b|The same \w+(?: \w+)* as the original DB instance\b"
-                               r"|Inherits the value from the source DB instance\b)")
+                               r"|Inherits the value from the source DB instance\b)"
+                               r"|\bIf this parameter isn't specified, the \w+ value is taken from the backup\b")
 # What it documents the member naming that resource as: "The identifier for the DB snapshot to restore from.", "The
 # resource ID of the source DB instance from which to restore.", "The identifier of the DB instance that will act as the
 # source for the read replica."

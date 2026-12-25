@@ -3509,13 +3509,15 @@ def restore_model(**changed):
         "RestoreTime": "<p>The date and time to restore from.</p>",
         "Engine": "<p>The database engine.</p> <p>Default: The same as source</p>",
         "Size": "<p>The class.</p> <p>Default: The same thing class as the original DB instance.</p>",
+        "Iops": "<p>The IOPS. If this parameter isn't specified, the IOPS value is taken from the backup.</p>",
         "Storage": "<p>The storage of the source.</p>"} | changed
     return {"operations": {"Restore": {"input": {"shape": "RestoreInput"}}, "Delete": {}},
             "shapes": {"RestoreInput": {"members": {name: {"shape": "String", "documentation": said}
                                                     for name, said in documented.items()}}}}
 
 
-RESTORE_MEMBERS = {"thing:Restore": {"thing:Engine": ["Engine"], "thing:Class": ["Size"], "thing:Storage": ["Storage"]},
+RESTORE_MEMBERS = {"thing:Restore": {"thing:Engine": ["Engine"], "thing:Class": ["Size"], "thing:Piops": ["Iops"],
+                                     "thing:Storage": ["Storage"]},
                    "thing:Delete": {"thing:Engine": ["Engine"]}}
 
 
@@ -3525,13 +3527,14 @@ def test_a_member_documented_as_its_source_s_by_default_is_given_with_the_member
     sources = ["SnapshotName", "SourceId"]
     assert r.source_members(RESTORE_MEMBERS, None) == {"thing:Restore": {
         "thing:Class": {"member": "Size", "sources": sources},
-        "thing:Engine": {"member": "Engine", "sources": sources}}}
+        "thing:Engine": {"member": "Engine", "sources": sources},
+        "thing:Piops": {"member": "Iops", "sources": sources}}}
 
 
 def test_a_default_taken_from_a_source_no_member_names_is_refused(monkeypatch):
     monkeypatch.setattr(r, "_models", lambda data, namespace: {
         "thing": restore_model(SnapshotName="<p>The snapshot.</p>", SourceId="<p>The source.</p>")})
-    with pytest.raises(ValueError, match="Engine, Size of Restore as taken from its source, and no member as naming"):
+    with pytest.raises(ValueError, match="Engine, Iops, Size of Restore as taken from its source, and no member as naming"):
         r.source_members(RESTORE_MEMBERS, None)
 
 
@@ -3539,7 +3542,8 @@ def test_the_vendored_table_gives_what_a_restore_and_a_read_replica_take_from_th
     found = json.loads(OUTPUT.read_text())["sourceMembers"]
     assert {action: {key: source["member"] for key, source in keys.items()} for action, keys in found.items()} == {
         "rds:CreateDBInstanceReadReplica": {"rds:DatabaseClass": "DBInstanceClass"},
-        "rds:RestoreDBInstanceFromDBSnapshot": {"rds:DatabaseClass": "DBInstanceClass", "rds:DatabaseEngine": "Engine"},
+        "rds:RestoreDBInstanceFromDBSnapshot": {"rds:DatabaseClass": "DBInstanceClass", "rds:DatabaseEngine": "Engine",
+                                                "rds:Piops": "Iops"},
         "rds:RestoreDBInstanceToPointInTime": {"rds:DatabaseClass": "DBInstanceClass", "rds:DatabaseEngine": "Engine"}}
     assert {action: keys["rds:DatabaseClass"]["sources"] for action, keys in found.items()} == {
         "rds:CreateDBInstanceReadReplica": ["SourceDBClusterIdentifier", "SourceDBInstanceIdentifier"],

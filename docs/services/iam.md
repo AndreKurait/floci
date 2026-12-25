@@ -6507,7 +6507,9 @@ floci populates:
   leaving its class out, is checked with what the snapshot, the instance or the automated backup it names has: botocore
   documents those members as "Default: The same as source", "Default: The same DB instance class as the original DB
   instance" and "Default: Inherits the value from the source DB instance", and the request condition key table reads
-  that as its `sourceMembers`. The snapshot of a cluster has no class to give. A restore that gives an `Engine` is
+  that as its `sourceMembers`. A `RestoreDBInstanceFromDBSnapshot` leaving its `Iops` out has the snapshot's for
+  `rds:Piops`, `0` where it has none: "If this parameter isn't specified, the IOPS value is taken from the backup." The
+  snapshot of a cluster has no class to give, and no IOPS here. A restore that gives an `Engine` is
   checked with its source's all the same, as the DB instance it makes is of that engine. Any other member left out gives no key,
   except on a `RestoreDBInstanceToPointInTime` naming its source by `SourceDBInstanceIdentifier`, which is checked on
   that instance. The reference lists no `rds:DatabaseEngine` on `CreateDBInstanceReadReplica`. A stack's create is

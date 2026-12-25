@@ -3592,7 +3592,7 @@ public class RdsQueryHandler {
                 .elem("MasterUsername", s.getMasterUsername())
                 .elem("SnapshotType", s.getSnapshotType() != null
                         && !s.getSnapshotType().isBlank() ? s.getSnapshotType() : "manual");
-        xml.elem("Iops", iops(s.getStorageType(), s.getIops(), engineStr, s.getAllocatedStorage()));
+        xml.elem("Iops", iops(s));
         if ("gp3".equals(s.getStorageType())) {
             xml.elem("StorageThroughput", storageThroughput(s.getStorageType(), s.getStorageThroughput(), engineStr,
                     s.getAllocatedStorage()));
@@ -3828,8 +3828,13 @@ public class RdsQueryHandler {
         return iops(i.getStorageType(), i.getIops(), instanceEngine(i), i.getAllocatedStorage());
     }
 
-    /** As {@link #iops(DbInstance)}, of an instance or of its snapshot. */
-    static String iops(String type, Integer stored, String engine, int allocatedStorage) {
+    /** As {@link #iops(DbInstance)}, of the instance the snapshot is of. */
+    static String iops(DbSnapshot s) {
+        return iops(s.getStorageType(), s.getIops(),
+                s.getEngine() != null ? s.getEngine().name().toLowerCase() : "", s.getAllocatedStorage());
+    }
+
+    private static String iops(String type, Integer stored, String engine, int allocatedStorage) {
         boolean gp3 = "gp3".equals(type);
         if (!gp3 && !"io1".equals(type) && !"io2".equals(type)) {
             return null;

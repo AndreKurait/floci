@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /** The RDS ARN namespace is shared by RDS, DocumentDB and Neptune. */
@@ -98,12 +99,14 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         };
     }
 
-    /** The engine and class of the snapshot, DB instance or automated backup a request restores or copies. */
+    /** The engine, class and IOPS of the snapshot, DB instance or automated backup a request restores or copies. */
     @Override
     public Optional<String> ofSource(String source, String value, String member, String region) {
         return rds.instanceSource(source, value, region).map(from -> switch (member) {
             case "Engine" -> from.engine();
             case "DBInstanceClass" -> from.instanceClass();
+            // As the reference has rds:Piops: "To indicate a DB instance that does not have PIOPS enabled, specify 0".
+            case "Iops" -> Objects.requireNonNullElse(from.iops(), "0");
             default -> null;
         }).filter(held -> !held.isBlank());
     }

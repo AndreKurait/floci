@@ -2151,8 +2151,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    /** The engine and the class, null where it has none, that a DB instance made from another resource takes from it. */
-    public record InstanceSource(String engine, String instanceClass) {}
+    /** The engine, the class and the IOPS, null where it has none, that a DB instance made from another takes from it. */
+    public record InstanceSource(String engine, String instanceClass, String iops) {}
 
     /**
      * What a restored DB instance or a read replica takes from the source its request names as {@code value} in
@@ -2165,9 +2165,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 case "DBSnapshotIdentifier" ->
                         Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, value))
                                 .map(snapshot -> new InstanceSource(engineName(snapshot),
-                                        snapshot.getDbInstanceClass()));
+                                        snapshot.getDbInstanceClass(), RdsQueryHandler.iops(snapshot)));
                 case "DBClusterSnapshotIdentifier" -> Optional.of(new InstanceSource(
-                        engineName(requireNamedClusterSnapshot(value, effectiveRegion)), null));
+                        engineName(requireNamedClusterSnapshot(value, effectiveRegion)), null, null));
                 case "SourceDBInstanceIdentifier" -> Optional.of(
                         instanceSource(resolveReadReplicaSource(value, effectiveRegion)));
                 case "SourceDbiResourceId" -> Optional.of(instanceSource(
@@ -2183,7 +2183,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private static InstanceSource instanceSource(DbInstance source) {
-        return new InstanceSource(engineName(source), source.getDbInstanceClass());
+        return new InstanceSource(engineName(source), source.getDbInstanceClass(), RdsQueryHandler.iops(source));
     }
 
     /** RestoreDBInstanceFromDBSnapshot takes the snapshot of an instance or that of a cluster, not both. */

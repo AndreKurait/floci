@@ -125,6 +125,30 @@ class RdsRestoreSourceIamIntegrationTest {
         removeTarget();
     }
 
+    /** "If this parameter isn't specified, the IOPS value is taken from the backup", and one that has none has 0. */
+    @Test
+    void aRestoredSnapshotIsCheckedWithItsIops() {
+        String provisioned = snapshot + "-io1";
+        root.modifyDBInstance(request -> request.dbInstanceIdentifier(source).allocatedStorage(100).storageType("io1")
+                .iops(2000));
+        root.createDBSnapshot(request -> request.dbInstanceIdentifier(source).dbSnapshotIdentifier(provisioned));
+        try {
+            refuse("rds:Piops", "2000");
+            denied(() -> restore(Source.SNAPSHOT, provisioned, null));
+            limited.restoreDBInstanceFromDBSnapshot(request -> request.dbInstanceIdentifier(target)
+                    .dbSnapshotIdentifier(provisioned).iops(3000));
+            removeTarget();
+            restore(Source.SNAPSHOT, snapshot, null);
+            removeTarget();
+            refuse("rds:Piops", "0");
+            denied(() -> restore(Source.SNAPSHOT, snapshot, null));
+            restore(Source.SNAPSHOT, provisioned, null);
+            removeTarget();
+        } finally {
+            root.deleteDBSnapshot(request -> request.dbSnapshotIdentifier(provisioned));
+        }
+    }
+
     /** The reference lists no engine on a replica, so a policy on it does not reach one, and lists its class. */
     @Test
     void aReadReplicaIsCheckedWithItsSourcesClass() {

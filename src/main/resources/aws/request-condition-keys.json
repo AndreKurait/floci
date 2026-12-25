@@ -20938,6 +20938,13 @@
           "DBClusterSnapshotIdentifier",
           "DBSnapshotIdentifier"
         ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "sources": [
+          "DBClusterSnapshotIdentifier",
+          "DBSnapshotIdentifier"
+        ]
       }
     },
     "rds:RestoreDBInstanceToPointInTime": {
