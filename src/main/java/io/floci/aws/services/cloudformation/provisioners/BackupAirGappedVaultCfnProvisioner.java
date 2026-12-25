@@ -57,8 +57,10 @@ public class BackupAirGappedVaultCfnProvisioner extends InPlaceCfnLifecycle {
         Map<String, String> tags = new LinkedHashMap<>();
         values.path("BackupVaultTags").properties()
                 .forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        JsonNode policy = values.path("AccessPolicy");
-        JsonNode notifications = values.path("Notifications");
+        // Each of the two has actions of its own, so an update writes only the one it changes.
+        JsonNode written = creates ? values : ctx.written(TYPE, props, values);
+        JsonNode policy = written.path("AccessPolicy");
+        JsonNode notifications = written.path("Notifications");
         if (creates) {
             create(TYPE, name, "AlreadyExistsException", () -> r.setPhysicalId(
                     backup.createLogicallyAirGappedBackupVault(name, text(values, "EncryptionKeyArn"), null, tags,
@@ -67,10 +69,10 @@ public class BackupAirGappedVaultCfnProvisioner extends InPlaceCfnLifecycle {
             settings(name, policy, notifications, region);
         } else {
             change(r, r.getPhysicalId(), tags, ctx, () -> {
-                if (policy.isMissingNode() && ctx.previouslyDeclared("AccessPolicy")) {
+                if (!values.has("AccessPolicy") && ctx.previouslyDeclared("AccessPolicy")) {
                     backup.deleteBackupVaultAccessPolicy(name, region);
                 }
-                if (notifications.isMissingNode() && ctx.previouslyDeclared("Notifications")) {
+                if (!values.has("Notifications") && ctx.previouslyDeclared("Notifications")) {
                     backup.deleteBackupVaultNotifications(name, region);
                 }
                 settings(name, policy, notifications, region);

@@ -41,7 +41,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
 
     @ParameterizedTest
-    @MethodSource({"watchers", "devices"})
+    @MethodSource({"watchers", "devices", "others"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
         String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
@@ -118,6 +118,22 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .read(rest("kinesisvideo", "POST", "/describeStream", "{'StreamName':'{name}'}"),
                                 "\"DataRetentionInHours\":7")
                         .then("'first'", "'second'", "kinesisvideo:UpdateStream"));
+    }
+
+    static Stream<Kept> others() {
+        return Stream.of(
+                kept("AWS::Backup::LogicallyAirGappedBackupVault", """
+                        'BackupVaultName':'{name}','MinRetentionDays':7,'MaxRetentionDays':30,
+                        'BackupVaultTags':{'team':'red'},'AccessPolicy':{'Version':'2012-10-17','Statement':[
+                        {'Sid':'template','Effect':'Deny','Principal':'*','Action':'backup:CopyIntoBackupVault',
+                        'Resource':'*'}]}""")
+                        .tags("backup:TagResource")
+                        .change(rest("backup", "PUT", "/backup-vaults/{name}/access-policy", """
+                                {'Policy':'{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{\\"Sid\\":\\"outside\\",
+                                \\"Effect\\":\\"Deny\\",\\"Principal\\":\\"*\\",
+                                \\"Action\\":\\"backup:CopyIntoBackupVault\\",
+                                \\"Resource\\":\\"*\\"}]}'}""".replace("\n", "")))
+                        .read(rest("backup", "GET", "/backup-vaults/{name}/access-policy", null), "outside"));
     }
 
     private static Kept kept(String type, String properties) {

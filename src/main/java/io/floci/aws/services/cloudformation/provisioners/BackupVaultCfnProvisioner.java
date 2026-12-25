@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * CloudFormation provisioning for {@code AWS::Backup::BackupVault}, backed by {@link BackupService}.
@@ -93,6 +94,11 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             }
             BackupVault existing = findVault(name, ctx.region());
             if (existing != null) {
+                // What the update does not change stays as the vault has it.
+                settings = settings.without(property -> ctx.leaves(TYPE, props, property));
+                if (ctx.leaves(TYPE, props, "BackupVaultTags")) {
+                    tags = existing.getTags() == null ? Map.of() : Map.copyOf(existing.getTags());
+                }
                 rejectIfChanged("EncryptionKeyArn", existing.getEncryptionKeyArn(), encryptionKeyArn);
                 if (!carriesLock(existing, settings)) {
                     requireLock(r, name, settings, ctx);
@@ -251,6 +257,16 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                     lock == null ? null : days(lock, "MinRetentionDays", ctx),
                     lock == null ? null : days(lock, "MaxRetentionDays", ctx),
                     lock == null ? null : days(lock, "ChangeableForDays", ctx));
+        }
+
+        /** These settings without those of the properties {@code left}, as if the template had none. */
+        Settings without(Predicate<String> left) {
+            boolean noNotifications = left.test(NOTIFICATIONS);
+            boolean noLock = left.test("LockConfiguration");
+            return new Settings(left.test(ACCESS_POLICY) ? null : accessPolicy, notified && !noNotifications,
+                    noNotifications ? null : snsTopicArn, noNotifications ? null : events, locked && !noLock,
+                    noLock ? null : minRetentionDays, noLock ? null : maxRetentionDays,
+                    noLock ? null : changeableForDays);
         }
     }
 

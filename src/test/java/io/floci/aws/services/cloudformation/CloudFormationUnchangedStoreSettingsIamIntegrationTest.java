@@ -131,6 +131,29 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
         secrets.close();
     }
 
+    @Test
+    void aBackupVaultKeepsTheSettingsThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String topic = "arn:aws:sns:us-east-1:" + account + ":backups";
+        String template = resource("AWS::Backup::BackupVault", """
+                "BackupVaultName":"%s","AccessPolicy":%s,"BackupVaultTags":{"team":"red"},
+                "Notifications":{"SNSTopicArn":"%s","BackupVaultEvents":["BACKUP_JOB_COMPLETED"]}"""
+                .formatted(name, accountPolicy("backup:StartRestoreJob", "*"), topic));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        BackupClient backup = AwsTestClients.create(BackupClient.builder(), account, Region.US_EAST_1, baseUri);
+        backup.putBackupVaultAccessPolicy(request -> request.backupVaultName(name)
+                .policy(accountPolicy("backup:StartCopyJob", "*")));
+        backup.putBackupVaultNotifications(request -> request.backupVaultName(name).snsTopicArn(topic)
+                .backupVaultEventsWithStrings("COPY_JOB_FAILED"));
+        List<String> outside = settings(backup, name);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("backup:TagResource")),
+                template.replace("\"red\"", "\"blue\""), "UPDATE_COMPLETE");
+
+        assertEquals(outside, settings(backup, name));
+        backup.close();
+    }
+
     /** A policy that lets the account do {@code action}, on {@code resource} where the service has it name one. */
     private String accountPolicy(String action, String resource) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
