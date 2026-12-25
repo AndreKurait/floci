@@ -24,8 +24,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Parses a derive request, binds it to the configured scope, resolves the one current session and
- * derives its key. Every refusal carries a fixed code and no input.
+ * Parses a derive request, binds it to the configured scope, resolves the one identity that
+ * signs with the credential and derives its key. Every refusal carries a fixed code and no input.
  */
 final class DerivedSigningKeyService {
 
@@ -46,7 +46,6 @@ final class DerivedSigningKeyService {
     private static final Set<String> FIELDS = Set.of(
             "correlationId", "accessKeyId", "sessionToken", "date", "region", "service", "level");
     private static final Pattern CORRELATION_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
-    private static final Pattern ACCESS_KEY = Pattern.compile("ASIA[A-Z0-9]{16}");
     private static final Pattern NAME = Pattern.compile("[\\x21-\\x7e]{1,64}");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuuMMdd")
             .withResolverStyle(ResolverStyle.STRICT);
@@ -66,12 +65,13 @@ final class DerivedSigningKeyService {
             throw new Refused(Refusal.SCOPE_NOT_ALLOWED);
         }
         String accessKeyId = request.get("accessKeyId");
-        List<IssuedSessionVerifier.Snapshot> initial = verifier.current(accessKeyId);
+        List<IssuedSessionVerifier.Snapshot> initial = verifier.derivable(accessKeyId);
         if (initial.size() != 1) {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         IssuedSessionVerifier.Snapshot session = initial.getFirst();
-        if (!verifier.carries(request.get("sessionToken"), session) || !session.expiry().isAfter(now)) {
+        if (!verifier.carries(request.get("sessionToken"), session)
+                || session.expiry() != null && !session.expiry().isAfter(now)) {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         byte[] key;
@@ -82,7 +82,7 @@ final class DerivedSigningKeyService {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         // A rotation or revocation between the lookup and the derivation refuses the answer.
-        if (!initial.equals(verifier.current(accessKeyId))) {
+        if (!initial.equals(verifier.derivable(accessKeyId))) {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         Map<String, Object> response = new LinkedHashMap<>();
@@ -94,7 +94,9 @@ final class DerivedSigningKeyService {
         response.put("service", request.get("service"));
         response.put("level", request.get("level"));
         response.put("derivedKey", Base64.getEncoder().encodeToString(key));
-        response.put("credentialExpiresAt", verifier.stated(session.expiry()).toString());
+        if (session.expiry() != null) {  // the access key of a user has no end
+            response.put("credentialExpiresAt", verifier.stated(session.expiry()).toString());
+        }
         return response;
     }
 
@@ -137,8 +139,8 @@ final class DerivedSigningKeyService {
         }
         if (!result.keySet().equals(FIELDS)
                 || !CORRELATION_ID.matcher(result.get("correlationId")).matches()
-                || !ACCESS_KEY.matcher(result.get("accessKeyId")).matches()
-                || result.get("sessionToken").isEmpty() || result.get("sessionToken").length() > 4096
+                || !IssuedSessionVerifier.validSigner(result.get("accessKeyId"), result.get("sessionToken"))
+                || result.get("sessionToken").length() > 4096
                 || !validDate(result.get("date"))
                 || !NAME.matcher(result.get("region")).matches()
                 || !NAME.matcher(result.get("service")).matches()

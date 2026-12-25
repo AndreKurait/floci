@@ -107,9 +107,17 @@ public class IssuedSessionVerifier {
         return session.verified(request.get("correlationId"), stated(session.expiry()));
     }
 
-    /** The session of a role that signs with this key, else the IAM user that does. */
+    /** The session of a role that signs with this key, else the Lambda function or the IAM user that does. */
     private List<Snapshot> signers(String accessKeyId) {
-        List<Snapshot> sessions = snapshots("accessKeyId", accessKeyId);
+        return orUser(snapshots("accessKeyId", accessKeyId, null, true), accessKeyId);
+    }
+
+    /** Whose signing key the derived signing key endpoint returns: a {@link #current} session, a function or a user. */
+    List<Snapshot> derivable(String accessKeyId) {
+        return orUser(current(accessKeyId, true), accessKeyId);
+    }
+
+    private List<Snapshot> orUser(List<Snapshot> sessions, String accessKeyId) {
         return !sessions.isEmpty() ? sessions : iam.userCredential(accessKeyId).stream().map(found -> new Snapshot(
                 "USER", accessKeyId, found.secretAccessKey(), found.sessionToken(), found.accountId(), found.accountId(),
                 null, null, null, found.user().getArn(), found.user().getUserId(), found.expiration(), false, null, null,
@@ -202,15 +210,15 @@ public class IssuedSessionVerifier {
         };
     }
 
-    private List<Snapshot> snapshots(String selector, String value) {
-        return snapshots(selector, value, null);
+    private List<Snapshot> snapshots(String selector, String value, String accountId) {
+        return snapshots(selector, value, accountId, false);
     }
 
-    private List<Snapshot> snapshots(String selector, String value, String accountId) {
+    private List<Snapshot> snapshots(String selector, String value, String accountId, boolean functionsToo) {
         List<Snapshot> result = new ArrayList<>();
         for (SessionCredential candidate : iam.issuedSessionCandidates(
                 selector.equals("accessKeyId") ? value : null)) {
-            Snapshot snapshot = snapshot(candidate);
+            Snapshot snapshot = snapshot(candidate, functionsToo && ofFunction(candidate));
             if (snapshot == null || accountId != null && !accountId.equals(snapshot.account())) {
                 continue;
             }
@@ -230,18 +238,22 @@ public class IssuedSessionVerifier {
     }
 
     /**
-     * Current sessions of this exact access key, for the derived signing key endpoint: the one it derives for, and the
-     * one that may ask. Each is a session that {@link #snapshot} verifies, so an ECS task's role only while the task
-     * runs, and an EC2 instance-profile session must also carry the in-process issuance mark that live IMDS minting
-     * sets (never restored from storage).
+     * Current sessions of a role with this exact access key, for the derived signing key endpoint: the one that may ask,
+     * and one that it derives for. Each is a session that {@link #snapshot} verifies, so an ECS task's role only while
+     * the task runs, and an EC2 instance-profile session must also carry the in-process issuance mark that live IMDS
+     * minting sets (never restored from storage).
      */
     List<Snapshot> current(String accessKeyId) {
+        return current(accessKeyId, false);
+    }
+
+    private List<Snapshot> current(String accessKeyId, boolean functionsToo) {
         List<Snapshot> result = new ArrayList<>();
         if (accessKeyId == null) {
             return result;
         }
         for (SessionCredential candidate : iam.issuedSessionCandidates(accessKeyId)) {
-            Snapshot snapshot = snapshot(candidate);
+            Snapshot snapshot = snapshot(candidate, functionsToo && ofFunction(candidate));
             if (snapshot == null || !accessKeyId.equals(snapshot.accessKey())
                     || ("EC2_INSTANCE_PROFILE".equals(snapshot.kind()) && candidate.getEc2InstanceArn() == null)) {
                 continue;
@@ -252,8 +264,9 @@ public class IssuedSessionVerifier {
         return List.copyOf(result);
     }
 
-    private Snapshot snapshot(SessionCredential session) {
-        return snapshot(session, false);
+    /** Whether a Lambda function has started with this session, and not another service's workload. */
+    private static boolean ofFunction(SessionCredential session) {
+        return session.isLambdaExecutionRole() && !session.isAssumedForWorkload();
     }
 
     Snapshot snapshot(SessionCredential session, boolean lambdaRoot) {
@@ -319,7 +332,7 @@ public class IssuedSessionVerifier {
         }
         String principalArn = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
                 StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
-        return new Snapshot(ecs ? "ECS_TASK_ROLE" : ec2 ? "EC2_INSTANCE_PROFILE" : "ASSUMED_ROLE",
+        return new Snapshot(ecs ? "ECS_TASK_ROLE" : ec2 ? "EC2_INSTANCE_PROFILE" : lambdaRoot ? "LAMBDA_EXECUTION" : "ASSUMED_ROLE",
                 session.getAccessKeyId(), session.getSecretAccessKey(), session.getSessionToken(),
                 arn.accountId(), session.getOriginAccountId(), role.getArn(), role.getRoleId(),
                 sessionName, principalArn, session.getAssumedRoleId(),

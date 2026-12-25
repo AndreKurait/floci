@@ -299,14 +299,21 @@ class DerivedSigningKeyIntegrationTest {
     }
 
     @Test
-    void anIamUserKeyIsRefusedBeforeAnyLookup() throws Exception {
+    void theAccessKeyOfAUserGetsItsSigningKeyWhileItIsActive() throws Exception {
         String user = "derive-user-" + UUID.randomUUID().toString().substring(0, 8);
         query("iam", Map.of("Action", "CreateUser", "UserName", user)).statusCode(200);
-        String key = query("iam", Map.of("Action", "CreateAccessKey", "UserName", user)).statusCode(200)
-                .extract().path("CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.AccessKeyId");
+        ValidatableResponse made = query("iam", Map.of("Action", "CreateAccessKey", "UserName", user)).statusCode(200);
+        String prefix = "CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.";
+        String key = made.extract().path(prefix + "AccessKeyId");
         try {
-            derive(request(key, "unused", "signing")).then().statusCode(400)
-                    .body("code", equalTo("InvalidDerivedSigningKeyRequest"));
+            Response response = derive(request(key, "", "signing"));
+            response.then().statusCode(200).body("credentialKind", equalTo("USER")).body("credentialExpiresAt", nullValue());
+            assertArrayEquals(SigV4RequestValidator.deriveSigningKey(made.extract().path(prefix + "SecretAccessKey"),
+                    today(), "us-east-1", SERVICE), Base64.getDecoder().decode(response.path("derivedKey").toString()));
+            assertEquals("{\"code\":\"DerivedSigningKeyRefused\"}", refusal(request(key, "a token", "signing")));
+            query("iam", Map.of("Action", "UpdateAccessKey", "UserName", user, "AccessKeyId", key,
+                    "Status", "Inactive")).statusCode(200);
+            assertEquals("{\"code\":\"DerivedSigningKeyRefused\"}", refusal(request(key, "", "signing")));
         } finally {
             query("iam", Map.of("Action", "DeleteAccessKey", "UserName", user, "AccessKeyId", key));
             query("iam", Map.of("Action", "DeleteUser", "UserName", user));

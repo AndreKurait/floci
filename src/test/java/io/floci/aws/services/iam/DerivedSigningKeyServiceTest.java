@@ -72,13 +72,15 @@ class DerivedSigningKeyServiceTest {
     @Test
     void strictParseAcceptsExactlyTheSevenFields() {
         assertEquals("ASIAAAAAAAAAAAAAAAAA", DerivedSigningKeyService.parse(body(VALID)).get("accessKeyId"));
+        assertEquals("", DerivedSigningKeyService.parse(body(VALID.replace("ASIAAAAAAAAAAAAAAAAA", "AKIAAAAAAAAAAAAAAAAA")
+                .replace("\"sessionToken\":\"t\"", "\"sessionToken\":\"\""))).get("sessionToken"), "a user's access key has no token");
         for (String bad : List.of(
                 "{}", "[]", VALID + "{}", VALID.replace("}", ",\"extra\":\"x\"}"),
                 VALID.replace("\"level\":\"signing\"", "\"level\":1"),
                 VALID.replace("{\"correlationId\":\"c-1\",", "{\"correlationId\":\"c-1\",\"correlationId\":\"c-2\","),
                 VALID.replace(",\"sessionToken\":\"t\"", ""),
                 VALID.replace("\"sessionToken\":\"t\"", "\"sessionToken\":\"\""),
-                VALID.replace("ASIAAAAAAAAAAAAAAAAA", "AKIAAAAAAAAAAAAAAAAA"),
+                VALID.replace("ASIAAAAAAAAAAAAAAAAA", "AROAAAAAAAAAAAAAAAAA"),
                 VALID.replace("20261106", "20261332"), VALID.replace("c-1", "bad id"),
                 VALID.replace("us-east-1", "us east 1"))) {
             DerivedSigningKeyService.Refused refused = assertThrows(DerivedSigningKeyService.Refused.class,
@@ -315,7 +317,7 @@ class DerivedSigningKeyServiceTest {
     private static DerivedSigningKeyService serviceReturning(List<IssuedSessionVerifier.Snapshot> sessions) {
         return new DerivedSigningKeyService(new IssuedSessionVerifier(null, null) {
             @Override
-            List<Snapshot> current(String accessKeyId) {
+            List<Snapshot> derivable(String accessKeyId) {
                 return sessions;
             }
 

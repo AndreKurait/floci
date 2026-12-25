@@ -68,9 +68,10 @@ class LambdaIssuedIdentityIntegrationTest {
 
     public static class Enabled implements QuarkusTestProfile {
         @Override public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.iam.lambda-identity-verification-enabled", "true",
-                    "floci.services.iam.issued-session-verification-enabled", "true",
-                    "floci.auth.validate-signatures", "false");
+            Map<String, String> overrides = new HashMap<>(DerivedSigningKeyIntegrationTest.enabledOverrides());
+            overrides.put("floci.services.iam.lambda-identity-verification-enabled", "true");
+            overrides.put("floci.auth.validate-signatures", "false");
+            return overrides;
         }
     }
 
@@ -147,6 +148,25 @@ class LambdaIssuedIdentityIntegrationTest {
         assertTrue(Instant.parse(expiry).isBefore(Instant.now().plusSeconds(61)));
         issuer.unregister(ACCOUNT, credentials.accessKeyId());
         verify(derived, Instant.now()).statusCode(403);
+    }
+
+    @Test
+    void theEndpointsForSessionsVerifyAndDeriveForAFunctionTooButLookNoneUp() throws Exception {
+        Map<String, String> proof = IssuedSessionIntegrationTest.proof(credentials.accessKeyId(), credentials.sessionToken(),
+                credentials.secretAccessKey());
+        given().contentType("application/json").body(proof).post("/_floci/iam/issued-sessions/verify").then().statusCode(200)
+                .body("kind", equalTo("LAMBDA_EXECUTION")).body("roleArn", equalTo(function.getRole()));
+        DerivedSigningKeyIntegrationTest.derive(DerivedSigningKeyIntegrationTest.request(
+                credentials.accessKeyId(), credentials.sessionToken(), "signing")).then().statusCode(200)
+                .body("credentialKind", equalTo("LAMBDA_EXECUTION"));
+        given().filter(lookupSigner()).contentType("application/json")
+                .body(Map.of("correlationId", "function", "accessKeyId", credentials.accessKeyId()))
+                .post("/_floci/iam/issued-sessions/lookup").then().statusCode(403);
+        issuer.unregister(ACCOUNT, credentials.accessKeyId());
+        given().contentType("application/json").body(proof).post("/_floci/iam/issued-sessions/verify").then().statusCode(403);
+        DerivedSigningKeyIntegrationTest.derive(DerivedSigningKeyIntegrationTest.request(
+                credentials.accessKeyId(), credentials.sessionToken(), "signing")).then().statusCode(403)
+                .body("code", equalTo("DerivedSigningKeyRefused"));
     }
 
     @Test
