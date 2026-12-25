@@ -228,6 +228,12 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> networks() {
         return Stream.of(
+                kept("AWS::GlobalAccelerator::Accelerator", "'Name':'{name}','Enabled':true" + LIST)
+                        .tags("globalaccelerator:TagResource")
+                        .change(json("globalaccelerator", "GlobalAccelerator_V20180706.UpdateAccelerator",
+                                "{'AcceleratorArn':'{ref}','Enabled':false}"))
+                        .read(json("globalaccelerator", "GlobalAccelerator_V20180706.DescribeAccelerator",
+                                "{'AcceleratorArn':'{ref}'}"), "\"Enabled\":false"),
                 kept("AWS::Transfer::User", """
                         'ServerId':{'Fn::GetAtt':['Server','ServerId']},'UserName':'kept','Role':'{role}',
                         'HomeDirectory':'/template','SshPublicKeys':[]""" + LIST)

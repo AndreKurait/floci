@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /** Provisions Global Accelerator's accelerators, listeners and endpoint groups. {@code Ref} is the ARN of each. */
 @ApplicationScoped
@@ -65,7 +67,7 @@ public class GlobalAcceleratorCfnProvisioner extends InPlaceCfnLifecycle {
         Map<String, String> tags = ACCELERATOR.equals(type) ? ctx.resolveTags(props, "Tags") : Map.of();
         switch (r.getResourceType()) {
             case ACCELERATOR -> accelerator(r, values, tags, creates, creates
-                    || EksCfnProvisioner.changed(changes, "IpAddresses", ctx), ctx);
+                    || EksCfnProvisioner.changed(changes, "IpAddresses", ctx), left(r, props, creates, ctx), ctx);
             case LISTENER -> listener(r, values, creates, ctx);
             case GROUP -> endpointGroup(r, values, creates, ctx);
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
@@ -75,7 +77,7 @@ public class GlobalAcceleratorCfnProvisioner extends InPlaceCfnLifecycle {
 
     /** With {@code readdresses} it takes the template's addresses, of which Global Accelerator may add the second. */
     private void accelerator(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                             boolean readdresses, ProvisionContext ctx) {
+                             boolean readdresses, Predicate<String> left, ProvisionContext ctx) {
         String name = text(values, "Name");
         String addressType = text(values, "IpAddressType");
         List<String> addresses = readdresses ? texts(values, "IpAddresses") : null;
@@ -89,8 +91,12 @@ public class GlobalAcceleratorCfnProvisioner extends InPlaceCfnLifecycle {
             accelerators.updateAcceleratorAttributes(r.getPhysicalId(), flowLogs, bucket, prefix);
         } else {
             change(r, r.getPhysicalId(), tags, ctx, () -> {
-                accelerators.updateAccelerator(r.getPhysicalId(), name, addressType, addresses, enabled);
-                accelerators.updateAcceleratorAttributes(r.getPhysicalId(), flowLogs, bucket, prefix);
+                if (!Stream.of("Enabled", "IpAddresses", "IpAddressType", "Name").allMatch(left)) {
+                    accelerators.updateAccelerator(r.getPhysicalId(), name, addressType, addresses, enabled);
+                }
+                if (!Stream.of("FlowLogsEnabled", "FlowLogsS3Bucket", "FlowLogsS3Prefix").allMatch(left)) {
+                    accelerators.updateAcceleratorAttributes(r.getPhysicalId(), flowLogs, bucket, prefix);
+                }
             });
         }
         Accelerator made = accelerators.describeAccelerator(r.getPhysicalId());
