@@ -218,6 +218,16 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** An update that takes the notifications away leaves them, but the rollback of one that gives them deletes them. */
+    @Test
+    void theNotificationsOfAVaultArePutBackOnlyByWhoMay() {
+        String vault = "\"BackupVaultName\": \"" + stack + "\"";
+        assertUndoneOnlyByWhoMay("backup:PutBackupVaultNotifications", "backup:DeleteBackupVaultNotifications",
+                resource("AWS::Backup::BackupVault", vault), resource("AWS::Backup::BackupVault", vault
+                        + ", \"Notifications\": {\"SNSTopicArn\": \"arn:aws:sns:us-east-1:" + account
+                        + ":jobs\", \"BackupVaultEvents\": [\"BACKUP_JOB_COMPLETED\"]}"));
+    }
+
     private void assertUndoneOnlyByWhoMay(String give, String take, String without, String with) {
         deploy("CreateStack", root, without, "CREATE_COMPLETE");
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", take, "*")), with, take);

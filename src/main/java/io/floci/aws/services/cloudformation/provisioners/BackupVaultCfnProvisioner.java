@@ -104,8 +104,12 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                     requireLock(r, name, settings, ctx);
                 }
                 boolean policyRemoved = ctx.changes(TYPE, props).dropped().contains(ACCESS_POLICY);
-                r.getAttributes().put(SNAPSHOT,
-                        snapshot(existing, settings, tags, policyRemoved, ctx.region()).toString());
+                ObjectNode held = snapshot(existing, settings, tags, policyRemoved, ctx.region());
+                r.getAttributes().put(SNAPSHOT, held.toString());
+                if (held.has(NOTIFICATIONS)) {
+                    ctx.undoneBy(r, held.get(NOTIFICATIONS).isNull() ? "backup:DeleteBackupVaultNotifications"
+                            : "backup:PutBackupVaultNotifications", MAPPER.createObjectNode().put("BackupVaultName", name));
+                }
                 reconcileTags(existing, tags);
                 applySettings(existing, settings, ctx.region(), true, policyRemoved);
                 record(r, existing);
