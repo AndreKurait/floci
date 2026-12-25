@@ -1447,7 +1447,9 @@ def test_the_vendored_table_gives_cloud_map_requests_the_arn_of_their_namespace_
 def test_the_vendored_table_gives_the_arn_of_a_resource_given_by_its_name_alone():
     document = json.loads(OUTPUT.read_text())
     assert document["arnKeyResources"]["sagemaker:CreateTransformJob"] == {
-        "sagemaker:ModelArn": {"type": "model", "name": "ModelName"}}
+        "sagemaker:ModelArn": {"type": "model", "each": ["ModelName"]},
+        **{key: {"namespace": "kms", "type": "key"}
+           for key in ("sagemaker:OutputKmsKeyArn", "sagemaker:VolumeKmsKeyArn")}}
     assert document["arnKeyResources"]["ses:CreateAddonInstance"] == {
         "ses:AddonSubscriptionArn": {"type": "addon-subscription", "name": "AddonSubscriptionId"}}
 
@@ -2608,11 +2610,13 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
         "bedrock:GuardrailIdentifier", "ecs:capacity-provider", "ecs:cluster", "ecs:namespace", "ecs:service",
         "ecs:task", "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn", "lambda:FunctionArn",
         "s3:x-amz-server-side-encryption-aws-kms-key-id",
-        "s3express:x-amz-server-side-encryption-aws-kms-key-id", "sagemaker:ModelArn",
+        "s3express:x-amz-server-side-encryption-aws-kms-key-id", "sagemaker:DomainSharingOutputKmsKeyArn",
+        "sagemaker:ModelArn", "sagemaker:NotebookInstanceLifecycleConfigArns", "sagemaker:OutputKmsKeyArn",
+        "sagemaker:VolumeKmsKeyArn",
         "secretsmanager:KmsKeyArn", "secretsmanager:SecretId", "servicediscovery:NamespaceArn",
         "servicediscovery:ServiceArn", "ses:AddonSubscriptionArn", "ses:MailManagerRuleSetArn",
         "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 88
+    assert sum(len(keys) for keys in resources.values()) == 125
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {
@@ -2855,9 +2859,8 @@ def test_a_list_a_single_valued_key_is_read_from_is_read_entry_by_entry(monkeypa
     both = {"svc:Publish": {"svc:source": ["Entries.*.Source"], "svc:TagKeys": ["Tags.*.Key"]}}
     assert r.entry_lists(both, None, {"svc:source": ["String"], "svc:TagKeys": ["ArrayOfString"]}) \
         == {"svc:Publish": "Entries"}
-    # Single-valued keys read from the entries of two lists name no one list to check entry by entry.
-    with pytest.raises(ValueError, match="reads single-valued keys from the entries of Entries, Tags"):
-        r.entry_lists(both, None, {"svc:source": ["String"], "svc:TagKeys": ["Bool"]})
+    # Single-valued keys read from the entries of two lists name no one list: the evaluator compares each value alone.
+    assert r.entry_lists(both, None, {"svc:source": ["String"], "svc:TagKeys": ["Bool"]}) == {}
 
 
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
@@ -2869,7 +2872,10 @@ def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
                                       "bedrock-agentcore:BatchUpdateMemoryRecords": "records",
                                       "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
                                       "ecs:RegisterTaskDefinition": "containerDefinitions",
-                                      "events:PutEvents": "Entries", "sagemaker:CreateTrainingJob": "InputDataConfig"}
+                                      "events:PutEvents": "Entries",
+                                      "sagemaker:CreateHyperParameterTuningJob": "TrainingJobDefinitions",
+                                      "sagemaker:CreateInferenceComponent": "Specifications",
+                                      "sagemaker:CreateTrainingJob": "InputDataConfig"}
     broken = json.loads(json.dumps(document))
     broken["entryLists"] = {**document["entryLists"], "events:PutEvents": "Tags"}
     assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)
@@ -3766,3 +3772,101 @@ def test_the_vendored_table_reads_the_s3_express_keys_the_user_guide_gives():
         "s3express:InventoryAccessibleOptionalFields":
             document["members"]["s3:PutBucketInventoryConfiguration"]["s3:InventoryAccessibleOptionalFields"]}
     assert key not in document["members"].get("s3express:PutObject", {})
+
+
+def named_members_model() -> dict:
+    """A JSON service whose requests hold members of the same names at different depths."""
+    def structure(**members: str) -> dict:
+        return {"type": "structure", "members": {name: {"shape": shape} for name, shape in members.items()}}
+
+    return {"metadata": {"protocol": "json"},
+            "operations": {"Train": {"input": {"shape": "TrainIn"}}, "Host": {"input": {"shape": "HostIn"}},
+                           "Stop": {"input": {"shape": "StopIn"}}, "Ping": {}},
+            "shapes": {"S": {"type": "string"},
+                       "TrainIn": structure(Cluster="Cluster", KmsKeyId="S", JobOutputConfig="Output"),
+                       "Cluster": structure(InstanceType="S", Groups="Groups"),
+                       "Groups": {"type": "list", "member": {"shape": "Group"}}, "Group": structure(InstanceType="S"),
+                       "Output": structure(KmsKeyId="S"),
+                       "HostIn": structure(Variants="Variants", KmsKeyId="S"),
+                       "Variants": {"type": "list", "member": {"shape": "Variant"}},
+                       "Variant": structure(ModelName="S", InstanceType="S"), "StopIn": structure(Name="S")}}
+
+
+def test_a_key_given_by_its_members_names_is_read_wherever_a_request_holds_one(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    model_arn = "arn:${Partition}:svc:${Region}:${Account}:model/${ModelName}"
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "svc:InstanceTypes", "anywhere": ["InstanceType"]},
+        {"key": "svc:ModelArn", "anywhere": ["ModelName"], "type": "model", "arn": model_arn},
+        {"key": "svc:OutputKey", "anywhere": ["*Output*.KmsKeyId"]},
+        {"key": "svc:VolumeKey", "anywhere": ["VolumeKmsKeyId"], "paths": {"Host": ["KmsKeyId"]}}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "svc", [{"model": "svc", "source": page}])
+    service = r.vendored_service("svc")
+    assert service["resources"] == {"svc:ModelArn": {"type": "model", "arn": model_arn}}
+    monkeypatch.setitem(r.SERVICES, "svc", service)
+    model = named_members_model()
+    listed = sorted(service["request"])
+    reference = {"Actions": [{"Name": name, "ActionConditionKeys": listed} for name in ("Host", "Ping", "Stop", "Train")]}
+
+    # An action takes the keys its request has a member of, the reference's other actions none.
+    actions = r.action_keys("svc", reference, {"svc": model})
+    assert actions == {"svc:Host": ["svc:InstanceTypes", "svc:ModelArn", "svc:VolumeKey"],
+                       "svc:Train": ["svc:InstanceTypes", "svc:OutputKey"]}
+    # A member at the top level belongs to the key of the operation whose page says so, and to none where none does.
+    members = request_members("svc", model, actions, "svc")
+    assert members == {
+        "svc:Host": {"svc:InstanceTypes": ["Variants.*.InstanceType"], "svc:ModelArn": ["Variants.*.ModelName"],
+                     "svc:VolumeKey": ["KmsKeyId"]},
+        "svc:Train": {"svc:InstanceTypes": ["Cluster.Groups.*.InstanceType", "Cluster.InstanceType"],
+                      "svc:OutputKey": ["JobOutputConfig.KmsKeyId"]}}
+
+
+def test_each_member_naming_a_resource_of_a_pages_type_gives_its_key_an_arn(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    template = "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:UpdateService": {"resources": [SERVICE]}}))
+    key = "svc:TemplateArns"
+    members = {"svc:Host": {key: ["Shadow.*.Template", "Variants.*.Template"]}}
+
+    def paged(resource):
+        monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "resources": {key: resource},
+                                                "request": {key: {None: r.Everywhere(("Template",), {})}}})
+
+    paged({"type": "template", "arn": template})
+    assert r.arn_key_resources(members, {key: ["ArrayOfARN"]}) == {"svc:Host": {key: {
+        "type": "template", "each": ["Shadow.*.Template", "Variants.*.Template"]}}}
+    # One the page gives another ARN than the table, or an ARN of two variables, is refused.
+    paged({"type": "template", "arn": template.replace("template/", "templates/")})
+    with pytest.raises(ValueError, match="which the request resources table gives as"):
+        r.arn_key_resources(members, {key: ["ArrayOfARN"]})
+    paged({"type": "service", "arn": SERVICE_ARN})
+    with pytest.raises(ValueError, match="not that ARN of one variable"):
+        r.arn_key_resources(members, {key: ["ArrayOfARN"]})
+
+
+def test_the_vendored_table_reads_what_a_sagemaker_request_names_at_every_depth():
+    document = json.loads(OUTPUT.read_text())
+    members, resources = document["members"], document["arnKeyResources"]
+    assert members["sagemaker:CreateTrainingJob"]["sagemaker:InstanceTypes"] == [
+        "DebugRuleConfigurations.*.InstanceType", "ProfilerRuleConfigurations.*.InstanceType",
+        "ResourceConfig.InstanceGroups.*.InstanceType", "ResourceConfig.InstancePreferences.*.InstanceType",
+        "ResourceConfig.InstanceType"]
+    assert members["sagemaker:CreateModel"]["sagemaker:NetworkIsolation"] == ["EnableNetworkIsolation"]
+    for operation in ("CreateModel", "CreateTrainingJob"):
+        assert members[f"sagemaker:{operation}"]["sagemaker:VpcSubnets"] == ["VpcConfig.Subnets.*"]
+        assert members[f"sagemaker:{operation}"]["sagemaker:VpcSecurityGroupIds"] == ["VpcConfig.SecurityGroupIds.*"]
+    # A volume's key, which three requests name at their top level, is not the output's.
+    assert members["sagemaker:CreateEndpointConfig"]["sagemaker:VolumeKmsKeyArn"] == ["KmsKeyId"]
+    assert members["sagemaker:CreateDomain"]["sagemaker:VolumeKmsKeyArn"] == ["HomeEfsFileSystemKmsKeyId", "KmsKeyId"]
+    assert members["sagemaker:CreateTrainingJob"]["sagemaker:VolumeKmsKeyArn"] == ["ResourceConfig.VolumeKmsKeyId"]
+    assert members["sagemaker:CreateTrainingJob"]["sagemaker:OutputKmsKeyArn"] == ["OutputDataConfig.KmsKeyId"]
+    # Every model an endpoint configuration names is one of the key's, as is each key of KMS as KMS finds it.
+    assert resources["sagemaker:CreateEndpointConfig"] == {
+        "sagemaker:ModelArn": {"type": "model", "each": members["sagemaker:CreateEndpointConfig"]["sagemaker:ModelArn"]},
+        "sagemaker:VolumeKmsKeyArn": {"namespace": "kms", "type": "key"}}
+    assert "ShadowProductionVariants.*.ModelName" in resources["sagemaker:CreateEndpointConfig"][
+        "sagemaker:ModelArn"]["each"]
+    # An operation whose request has no member of a key's takes no key of it.
+    assert "sagemaker:InstanceTypes" not in document["actions"].get("sagemaker:CreateModel", [])

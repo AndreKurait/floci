@@ -84,6 +84,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -2519,6 +2520,61 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A SageMaker request gives a key what each member the key's words name holds, at whatever depth: every instance
+     * type of a cluster and of its groups, the key of its volume apart from that of its output, each by its ARN
+     * whichever way the request names it, and the models of every variant by theirs.
+     */
+    @Test
+    void aSageMakerRequestsKeysHoldWhatItNamesAtEveryDepth() throws Exception {
+        String volume = "arn:aws:kms:us-east-1:123456789012:key/volume";
+        String output = "arn:aws:kms:us-east-1:123456789012:key/output";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return findInAccount(type, names, "123456789012", region);
+            }
+
+            @Override
+            public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+                return switch (names.getFirst()) {
+                    case "alias/volume" -> Optional.of(volume);
+                    case "output" -> Optional.of(output);
+                    default -> Optional.empty();
+                };
+            }
+        });
+        Map<String, List<String>> job = reading.jsonRequestConditions("sagemaker:CreateTrainingJob",
+                mapper.readTree("""
+                        {"TrainingJobName": "fit", "EnableNetworkIsolation": true,
+                         "ResourceConfig": {"InstanceType": "ml.c5.xlarge", "VolumeKmsKeyId": "alias/volume",
+                          "InstanceGroups": [{"InstanceType": "ml.p3.2xlarge"}, {"InstanceType": "ml.g5.xlarge"}]},
+                         "OutputDataConfig": {"KmsKeyId": "output"},
+                         "VpcConfig": {"Subnets": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]}}"""),
+                "us-east-1", "123456789012");
+        assertEquals(Set.of("ml.c5.xlarge", "ml.p3.2xlarge", "ml.g5.xlarge"),
+                Set.copyOf(job.get("sagemaker:InstanceTypes")));
+        assertEquals(List.of(volume), job.get("sagemaker:VolumeKmsKeyArn"));
+        assertEquals(List.of(output), job.get("sagemaker:OutputKmsKeyArn"));
+        assertEquals(List.of("subnet-1", "subnet-2"), job.get("sagemaker:VpcSubnets"));
+        assertEquals(List.of("sg-1"), job.get("sagemaker:VpcSecurityGroupIds"));
+        assertEquals(List.of("true"), job.get("sagemaker:NetworkIsolation"));
+        assertFalse(job.containsKey("sagemaker:InterContainerTrafficEncryption"));
+
+        String model = "arn:aws:sagemaker:us-east-1:123456789012:model/";
+        assertEquals(Set.of(model + "one", model + "two", model + "shadow"),
+                Set.copyOf(reading.jsonRequestConditions("sagemaker:CreateEndpointConfig", mapper.readTree("""
+                        {"EndpointConfigName": "live",
+                         "ProductionVariants": [{"ModelName": "one"}, {"ModelName": "two"}],
+                         "ShadowProductionVariants": [{"ModelName": "shadow"}]}"""),
+                        "us-east-1", "123456789012").get("sagemaker:ModelArn")));
+    }
+
+    /**
      * A RotateSecret holds whether it modifies the secret's rotation rules, as it gives any or none: an empty
      * structure replaces them, and a JSON null leaves them.
      */
@@ -2556,14 +2612,15 @@ class IamConditionContextResolverTest {
                 String type = JsonNodes.asText(key.getValue().path("type"));
                 RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(action.getKey(),
                         key.getKey());
-                if (key.getValue().has("place") || key.getValue().has("name") || key.getValue().has("ids")) {
+                if (Stream.of("place", "name", "ids", "each").anyMatch(key.getValue()::has)) {
                     assertNull(resource);
                     String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
                     boolean nameAlone = key.getValue().has("name");
-                    List<String> places = key.getValue().has("ids")
+                    List<String> places = key.getValue().has("ids") || key.getValue().has("each")
                             ? RequestConditionKeys.members(action.getKey(), key.getKey())
                             : List.of(JsonNodes.asText(key.getValue().path(nameAlone ? "name" : "place")));
-                    assertEquals(new RequestConditionKeys.PlacedResource(namespace, type, places, nameAlone),
+                    assertEquals(new RequestConditionKeys.PlacedResource(namespace, type, places, nameAlone,
+                                    key.getValue().has("each")),
                             RequestConditionKeys.placedResource(action.getKey(), key.getKey()));
                     placed++;
                     continue;
@@ -2583,8 +2640,8 @@ class IamConditionContextResolverTest {
             }
         }
         assertEquals(61, read);
-        assertEquals(12, found);
-        assertEquals(15, placed);
+        assertEquals(45, found);
+        assertEquals(19, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
                 "s3:CreateMultipartUpload", "s3:x-amz-server-side-encryption-aws-kms-key-id"));
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(

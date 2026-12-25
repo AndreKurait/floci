@@ -1,0 +1,194 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_sagemaker.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateDomain.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateEndpointConfig.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateNotebookInstance.html"
+    ],
+    "fetcher": "tools/aws/fetch_sagemaker_conditions.py",
+    "retrieved": "2026-12-25",
+    "note": "Each SageMaker condition key not named as its member, with the names of the members holding its values wherever a request has one (anywhere), the members of one operation that say so on its page alone (paths, says), the key's row of the Service Authorization Reference's table of condition keys, and the type and ARN of the resource it holds the ARN of, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "sagemaker:AcceleratorTypes",
+      "anywhere": [
+        "AcceleratorType",
+        "AcceleratorTypes"
+      ],
+      "row": "Filters access by the list of all accelerator types associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:DomainSharingOutputKmsKeyArn",
+      "anywhere": [
+        "SharingSettings.S3KmsKeyId"
+      ],
+      "row": "Filters access by the Domain sharing output KMS key associated with the resource in the request. The ARN of the key-id must be used",
+      "type": "key",
+      "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}",
+      "namespace": "kms"
+    },
+    {
+      "key": "sagemaker:FileSystemDirectoryPath",
+      "anywhere": [
+        "FileSystemDataSource.DirectoryPath"
+      ],
+      "row": "Filters access by a file system directory path associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:ImageArns",
+      "anywhere": [
+        "SageMakerImageArn"
+      ],
+      "row": "Filters access by the list of all image arns associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:ImageVersionArns",
+      "anywhere": [
+        "SageMakerImageVersionArn"
+      ],
+      "row": "Filters access by the list of all image version arns associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:InstanceTypes",
+      "anywhere": [
+        "InstanceType",
+        "InstanceTypes"
+      ],
+      "row": "Filters access by the list of all instance types associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:InterContainerTrafficEncryption",
+      "anywhere": [
+        "EnableInterContainerTrafficEncryption"
+      ],
+      "row": "Filters access by the inter container traffic encryption associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:KeepAlivePeriod",
+      "anywhere": [
+        "KeepAlivePeriodInSeconds"
+      ],
+      "row": "Filters access by the keep-alive period associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:ModelArn",
+      "anywhere": [
+        "ModelName",
+        "ModelNameOverride"
+      ],
+      "row": "Filters access by the model arn associated with the resource in the request",
+      "type": "model",
+      "arn": "arn:${Partition}:sagemaker:${Region}:${Account}:model/${ModelName}"
+    },
+    {
+      "key": "sagemaker:ModelMonitorJobDefinitionName",
+      "anywhere": [
+        "MonitoringJobDefinitionName"
+      ],
+      "row": "Filters access by the name of the monitoring job definition that a monitoring schedule references in the request"
+    },
+    {
+      "key": "sagemaker:NetworkIsolation",
+      "anywhere": [
+        "EnableNetworkIsolation"
+      ],
+      "row": "Filters access by the network isolation associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:NotebookInstanceLifecycleConfigArns",
+      "anywhere": [
+        "LifecycleConfigName"
+      ],
+      "row": "Filters access by the list of notebook instance lifecycle configuration ARNs associated with the resource in the request",
+      "type": "notebook-instance-lifecycle-config",
+      "arn": "arn:${Partition}:sagemaker:${Region}:${Account}:notebook-instance-lifecycle-config/${NotebookInstanceLifecycleConfigName}"
+    },
+    {
+      "key": "sagemaker:OutputKmsKeyArn",
+      "anywhere": [
+        "*Output*.KmsKeyId"
+      ],
+      "row": "Filters access by the output kms key associated with the resource in the request. The ARN of the key-id must be used",
+      "type": "key",
+      "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}",
+      "namespace": "kms"
+    },
+    {
+      "key": "sagemaker:ServerlessMaxConcurrency",
+      "anywhere": [
+        "ServerlessConfig.MaxConcurrency"
+      ],
+      "row": "Filters access by limiting maximum concurrency used for Serverless inference in the request"
+    },
+    {
+      "key": "sagemaker:ServerlessMemorySize",
+      "anywhere": [
+        "ServerlessConfig.MemorySizeInMB"
+      ],
+      "row": "Filters access by limiting memory size used for Serverless inference in the request"
+    },
+    {
+      "key": "sagemaker:StudioLifecycleConfigArns",
+      "anywhere": [
+        "BuiltInLifecycleConfigArn",
+        "LifecycleConfigArn",
+        "LifecycleConfigArns"
+      ],
+      "row": "Filters access by the list of lifecycle configuration ARNs associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:VolumeKmsKeyArn",
+      "anywhere": [
+        "VolumeKmsKeyId"
+      ],
+      "row": "Filters access by the volume kms key associated with the resource in the request. The ARN of the key-id must be used",
+      "paths": {
+        "CreateDomain": [
+          "HomeEfsFileSystemKmsKeyId",
+          "KmsKeyId"
+        ],
+        "CreateEndpointConfig": [
+          "KmsKeyId"
+        ],
+        "CreateNotebookInstance": [
+          "KmsKeyId"
+        ]
+      },
+      "says": {
+        "CreateDomain": {
+          "HomeEfsFileSystemKmsKeyId": "This parameter has been deprecated. Use KmsKeyId.",
+          "KmsKeyId": "SageMaker AI uses AWS KMS to encrypt EFS and EBS volumes attached to the domain with an AWS managed key by default."
+        },
+        "CreateEndpointConfig": {
+          "KmsKeyId": "The Amazon Resource Name (ARN) of a AWS Key Management Service key that SageMaker uses to encrypt data on the storage volume attached to the ML compute instance that hosts the endpoint."
+        },
+        "CreateNotebookInstance": {
+          "KmsKeyId": "The Amazon Resource Name (ARN) of a AWS Key Management Service key that SageMaker AI uses to encrypt data on the storage volume attached to your notebook instance."
+        }
+      },
+      "type": "key",
+      "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}",
+      "namespace": "kms"
+    },
+    {
+      "key": "sagemaker:VpcSecurityGroupIds",
+      "anywhere": [
+        "SecurityGroupIds",
+        "SecurityGroups"
+      ],
+      "row": "Filters access by the list of all VPC security group ids associated with the resource in the request"
+    },
+    {
+      "key": "sagemaker:VpcSubnets",
+      "anywhere": [
+        "SubnetId",
+        "SubnetIds",
+        "Subnets"
+      ],
+      "row": "Filters access by the list of all VPC subnets associated with the resource in the request"
+    }
+  ]
+}

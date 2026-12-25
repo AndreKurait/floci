@@ -78,6 +78,12 @@ it. Two readings say which, and where:
     `optIn`; and an InvokeInlineAgent request with the name of the agent it invokes as `bedrock:InlineAgentName`, its
     own `agentName`, not a collaborator's: each page gives the member by its path from the request's top level
     (`path`).
+  - `sagemaker`: a request is checked with the instance types, subnets, security groups, images, models and lifecycle
+    configurations it names, wherever it holds one, as `sagemaker:InstanceTypes`, `sagemaker:VpcSubnets` and the like,
+    with its network isolation and traffic encryption, and with the KMS keys of its volumes and its output as
+    `sagemaker:VolumeKmsKeyArn` and `sagemaker:OutputKmsKeyArn`: the page's words for a key are those of its members,
+    which are given by name (`anywhere`) and found at every depth of a request (`Everywhere`). A model or a notebook
+    lifecycle configuration, named by its name, gives its key the ARN, as a KMS key does (`arnKeyResources`).
   - `kms`: a request is checked with the caller's account as `kms:CallerAccount`, where the action takes it, and with
     the key of each encryption context pair as `kms:EncryptionContextKeys`, read where
     `kms:EncryptionContext:${EncryptionContextKey}` is (`EncryptionContext.*()`), each pair's key in place of its
@@ -256,6 +262,7 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import functools
 import importlib
 import json
@@ -263,6 +270,7 @@ import re
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 import fetch_apigateway_conditions
 import fetch_autoscaling_conditions
@@ -290,6 +298,7 @@ import fetch_route53_conditions
 import fetch_s3_conditions
 import fetch_s3express_conditions
 import fetch_s3tables_conditions
+import fetch_sagemaker_conditions
 import fetch_secretsmanager_conditions
 import fetch_ses_address_conditions
 import fetch_ses_api_versions
@@ -377,6 +386,12 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # API reference's page on that operation says it "Invokes an inline Amazon Bedrock agent" and gives its request's
 # `agentName` as "The name for the agent."; tools/aws/fetch_bedrock_inline_agent_conditions.py vendors both pages and
 # `vendored_service` reads them, in botocore's `bedrock-agent-runtime` model.
+# And granted for SageMaker: the reference's table of the keys SageMaker defines gives each as what is "associated with
+# the resource in the request" in the words of the members holding it ("the list of all instance types", an
+# `InstanceType`; "the network isolation", `EnableNetworkIsolation`), and three operations' API reference pages say
+# their own `KmsKeyId` encrypts their storage volumes, which `sagemaker:VolumeKmsKeyArn` is the ARN of the key of;
+# tools/aws/fetch_sagemaker_conditions.py vendors them, with the ARN of KMS's `key` and of the two SageMaker types a
+# request names by name, and `vendored_service` reads them (`anywhere`).
 # And granted for KMS: the Service Authorization Reference's
 # table of the keys KMS defines gives `kms:CallerAccount` as "based on the AWS account ID of the caller", and
 # `kms:EncryptionContextKeys` as evaluating "only the key in each key-value encryption context pair", where
@@ -473,6 +488,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                 {"model": "bedrock-agent-runtime",
                  "source": REPO_ROOT / "tools/aws/sources/bedrock-inline-agent-condition-keys.json",
                  "fetcher": fetch_bedrock_inline_agent_conditions}],
+    "sagemaker": [{"model": "sagemaker", "source": REPO_ROOT / "tools/aws/sources/sagemaker-condition-keys.json",
+                   "fetcher": fetch_sagemaker_conditions}],
     "kms": [{"model": "kms", "source": REPO_ROOT / "tools/aws/sources/kms-condition-keys.json",
              "fetcher": fetch_kms_conditions},
             {"model": "kms", "source": REPO_ROOT / "tools/aws/sources/kms-attestation.json",
@@ -587,6 +604,31 @@ def same_name_locations(namespace: str, models: dict[str, dict]) -> frozenset[st
     return frozenset({page["location"], *found})
 
 
+class Everywhere(NamedTuple):
+    """The members a vendored page gives a key's values by their names (`anywhere`), read wherever the request of an
+    operation holds one: the name alone, or after that of the structure holding it (`ServerlessConfig.MaxConcurrency`),
+    `*` standing for any letters of either (`*Output*.KmsKeyId`); and the members of one operation's request alone, by
+    their paths from its top level (`own`)."""
+    names: tuple[str, ...]
+    own: dict[str, list[str]]
+
+    def paths(self, model: dict | None, operation: str) -> tuple[str, ...]:
+        """The path of each such member of the operation's request, from its top level; none for an operation botocore
+        has no request of."""
+        spec = (model or {}).get("operations", {}).get(operation, {})
+        if "input" not in spec:
+            return ()
+        shape = spec["input"]["shape"]
+        found = set(self.own.get(operation, ()))
+        for name in self.names:
+            holder, _, member = name.rpartition(".")
+            for path in member_paths(model, shape, {member}):
+                within = [step for step in path.split(".")[:-1] if step != "*"]
+                if not holder or within and fnmatch.fnmatchcase(within[-1], holder):
+                    found.add(path)
+        return tuple(sorted(found))
+
+
 def vendored_service(namespace: str) -> dict:
     """What a vendored page (`CONDITION_SOURCES`) says a namespace's keys are read from: each key read from the member
     the page says carries it, a field of a JSON document after `#`, or the members its format composes, each in braces
@@ -624,7 +666,9 @@ def vendored_service(namespace: str) -> dict:
     and each of PutEvents' entries), but not two on one. A page gives a member by its name, read wherever the request
     holds a member of that name, or by its path from the request's top level (`path`, Bedrock's
     `dataRetention.mode`), read there alone (`paths`): InvokeInlineAgent's `agentName`, the agent's name, and not
-    the `agentName` of each collaborator it names. A key the page gives as the qualifier of a resource's ARN
+    the `agentName` of each collaborator it names. A key it gives by the names of several members (`anywhere`), each
+    holding one of its values, is read from every one a request has (`Everywhere`), on each action the reference lists
+    it on whose request has one. A key the page gives as the qualifier of a resource's ARN
     (`qualifiers`, with the example ARN and the qualifier it names, and the operations writing a name of the qualified
     resource the evidence it cites names) is read from what each operation it names names (`qualifier_members`). A key
     the page gives a value on each of some operations (`operation_values`) is read from no member: it holds that
@@ -719,6 +763,16 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             continue
         if "associated" in entry:
             readings["associated"][entry["key"]] = {"resource": entry["resource"], "with": entry["associated"]}
+            continue
+        if "anywhere" in entry:
+            if "type" in entry:
+                readings["resources"][entry["key"]] = {part: entry[part] for part in ("type", "arn", "namespace")
+                                                       if part in entry}
+            read = Everywhere(tuple(entry["anywhere"]), entry.get("paths", {}))
+            if entry["key"] in request:
+                raise ValueError(f"{entry['key']} is given by the names of its members and in another way")
+            request[entry["key"]] = {None: read}
+            _client_reading(readings, client, entry["key"], None, read)
             continue
         if entry.get("callerAccount"):
             caller.append(entry["key"])
@@ -982,6 +1036,9 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key, operations in service["same"].items() if key in own
                  and any(operation == f"{namespace}:{named}" for operation in parts().get(name, {})
                          for named in operations)}
+        # A key given by its members' names is taken where the request has one of them.
+        keys -= {key for key in keys if isinstance(by_name := service["request"].get(key, {}).get(None), Everywhere)
+                 and not by_name.paths((models or {}).get(service["models"][key]), action["Name"])}
         if keys:
             found[name] = sorted(keys)
     return found
@@ -1857,6 +1914,9 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
             members = given.get(name_of, given.get(None))
             if members is None:
                 continue
+            everywhere = isinstance(members, Everywhere)
+            if everywhere:
+                members = members.paths(model, name_of)
             # A source may give one value several members (`paths`): each is read.
             for member in members if isinstance(members, tuple) else (members,):
                 if "{" in member:
@@ -1879,7 +1939,7 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                 shape = operation["input"]["shape"]
                 # A page naming the header giving the key reads the member botocore sends in that header alone.
                 header = name.startswith("^")
-                exact = header or (key, name) in service.get("paths", ())
+                exact = header or everywhere or (key, name) in service.get("paths", ())
                 paths = sorted(location_named_members(model, shape, name[1:], frozenset({"header"}))) if header \
                     else [name] if "." in name or exact else member_paths(
                         model, shape, {member for member in _member_names(model, shape)
@@ -2071,6 +2131,11 @@ def validate(document: dict) -> list[str]:
         problems.append("lambda:CreateWebFunctionEndpoint takes no lambda:Request/WebFunctionAuthType")
     if "lambda:Resource/WebFunctionAuthType" not in actions.get("lambda:GetWebFunctionEndpoint", []):
         problems.append("lambda:GetWebFunctionEndpoint takes no lambda:Resource/WebFunctionAuthType")
+    if not {"ResourceConfig.InstanceGroups.*.InstanceType", "ResourceConfig.InstanceType"} <= set(
+            members.get("sagemaker:CreateTrainingJob", {}).get("sagemaker:InstanceTypes", [])) \
+            or members.get("sagemaker:CreateModel", {}).get("sagemaker:VpcSubnets") != ["VpcConfig.Subnets.*"]:
+        problems.append("sagemaker:CreateTrainingJob does not read sagemaker:InstanceTypes from its cluster and each "
+                        "of its groups, or CreateModel sagemaker:VpcSubnets from its VpcConfig")
     if members.get("redshift:GetClusterCredentials", {}).get("redshift:DbUser") != ["DbUser"]:
         problems.append("redshift:GetClusterCredentials does not read redshift:DbUser from DbUser")
     if members.get("ec2-instance-connect:OpenTunnel", {}).get("ec2-instance-connect:remotePort") != ["?remotePort"]:
@@ -2241,8 +2306,12 @@ def validate(document: dict) -> list[str]:
     if not isinstance(arn_resources, dict) or any(
             not isinstance(keys, dict) or any(
                 not isinstance(resource, dict) or not isinstance(resource.get("type"), str)
-                or len({"fill", "ids", "name", "namespace", "place"} & set(resource)) != 1
-                or "ids" not in resource and len(members.get(action, {}).get(key) or []) != 1
+                or len({"each", "fill", "ids", "name", "namespace", "place"} & set(resource)) != 1
+                or not {"each", "ids", "namespace"} & set(resource)
+                and len(members.get(action, {}).get(key) or []) != 1
+                or not members.get(action, {}).get(key)
+                or "each" in resource and (set(resource) != {"each", "type"}
+                                           or resource["each"] != members[action][key])
                 or "ids" in resource and (set(resource) != {"ids", "type"} or not resource["ids"]
                                           or resource["ids"] != members.get(action, {}).get(key))
                 or "fill" in resource and (not isinstance(resource["fill"], dict) or not resource["fill"])
@@ -2255,8 +2324,8 @@ def validate(document: dict) -> list[str]:
                 for key, resource in keys.items())
             for action, keys in arn_resources.items()):
         problems.append("arnKeyResources is not the resource of a type and its fill, another service's type, or a type "
-                        "and the place of its ID, the member of its name or the members of its ID or ARN, that each "
-                        "key read from those members is the ARN of")
+                        "and the place of its ID, the member of its name, the members of its ID or ARN or each member "
+                        "naming one, that each key read from those members is the ARN of")
     elif arn_resources.get("ecs:RunTask", {}).get("ecs:cluster") != {"type": "cluster",
                                                                     "fill": {"ClusterName": "cluster"}} \
             or arn_resources.get("secretsmanager:GetSecretValue", {}).get("secretsmanager:SecretId") != {
@@ -2266,6 +2335,11 @@ def validate(document: dict) -> list[str]:
     elif arn_resources.get("ecs:CreateService", {}).get("ecs:namespace") != {"namespace": "servicediscovery",
                                                                             "type": "namespace"}:
         problems.append("ecs:CreateService does not give ecs:namespace the ARN of the Cloud Map namespace it names")
+    elif arn_resources.get("sagemaker:CreateEndpointConfig", {}).get("sagemaker:ModelArn", {}).get("type") != "model" \
+            or arn_resources.get("sagemaker:CreateTrainingJob", {}).get("sagemaker:VolumeKmsKeyArn") != {
+                "namespace": "kms", "type": "key"}:
+        problems.append("sagemaker:CreateEndpointConfig does not give sagemaker:ModelArn the ARN of each model it "
+                        "names, or CreateTrainingJob sagemaker:VolumeKmsKeyArn that of its KMS key")
     elif arn_resources.get("s3:PutObject", {}).get("s3:x-amz-server-side-encryption-aws-kms-key-id") != {
             "namespace": "kms", "type": "key"}:
         problems.append("s3:PutObject does not give s3:x-amz-server-side-encryption-aws-kms-key-id the ARN of the KMS "
@@ -2946,7 +3020,10 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     like; one holding what a resource is associated with (`associated_reading`) gives the type filled from the member, by
     a partial ARN too where every resource of the namespace the member fills that type for is (`partialArn`, Lambda's
     `FunctionName`); one read from the members giving the resource its request is checked on by its ID or its ARN
-    (`resource_members`) gives the type and those members (`ids`), the first the request gives being the one read. A
+    (`resource_members`) gives the type and those members (`ids`), the first the request gives being the one read. A key
+    a page gives by the names of its members (`Everywhere`) and as the ARN of a type of its namespace gives the type and
+    those members (`each`), every one of which names a resource (`sagemaker:ModelArn`, the model of each variant of an
+    endpoint configuration), or, for another service's type, that type as its service finds it by what each gives. A
     member
     the action's resources name two
     resources by, or name one by in a way this reading does not read, or another than a page gives, and a page's type
@@ -2985,12 +3062,23 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
                 found.setdefault(action, {})[key] = {"type": named["type"], **({"ids": paths} if ids
                                                                                else {"name": paths[0]})}
                 continue
-            if key not in arn_keys or len(paths) != 1:
+            if key not in arn_keys:
                 continue
-            if page is not None and page.get("namespace", namespace) != namespace:
-                found.setdefault(action, {})[key] = _found_resource(
-                    action, key, paths[0], formats.get(page["namespace"], {}),
-                    operations.get(action, {}).get("resources", []), page)
+            by_name = isinstance(SERVICES.get(namespace, NO_SERVICE)["request"].get(key, {}).get(None), Everywhere)
+            if page is not None and page.get("namespace", namespace) != namespace and (by_name or len(paths) == 1):
+                for path in paths:
+                    found.setdefault(action, {})[key] = _found_resource(
+                        action, key, path, formats.get(page["namespace"], {}),
+                        operations.get(action, {}).get("resources", []), page)
+                continue
+            if page is not None and by_name:
+                if formats[namespace].get(page["type"]) != page["arn"] or len(_own_variables(page["arn"])) != 1:
+                    raise ValueError(f"a vendored page gives {key} the ARN of {page['type']}, {page['arn']}, which the "
+                                     f"request resources table gives as {formats[namespace].get(page['type'])}, not "
+                                     f"that ARN of one variable")
+                found.setdefault(action, {})[key] = {"type": page["type"], "each": paths}
+                continue
+            if len(paths) != 1:
                 continue
             if page is not None and MEMBER_PLACE_RE.search(paths[0]):
                 found.setdefault(action, {})[key] = _placed_resource(
@@ -3675,8 +3763,9 @@ def entry_lists(members: dict[str, dict[str, list[str]]], data: Path,
     request context", and "Condition keys with the ArrayOf data type prefix are multivalued condition keys", so such a
     key is checked once for each entry (RegisterTaskDefinition's `ecs:privileged`, from
     `containerDefinitions.*.privileged`). None for an action whose list's fields are one key's several values alone
-    (CodeBuild's `secondaryArtifacts.*.location`, a list of values in the reference). Refused where two clients of the
-    action give it different lists, or where its single-valued keys are read from the entries of two lists."""
+    (CodeBuild's `secondaryArtifacts.*.location`, a list of values in the reference), nor for one whose single-valued
+    keys are read from the entries of two lists (CreateEndpointConfig's variants and shadow variants), which the
+    evaluator compares each value of on its own. Refused where two clients of the action give it different lists."""
     found: dict[str, str] = {}
     for action, keys in sorted(members.items()):
         namespace, operation = action.split(":", 1)
@@ -3688,7 +3777,7 @@ def entry_lists(members: dict[str, dict[str, list[str]]], data: Path,
                   if (key_types or {}).get(key) and not listed(key_types[key])
                   for path in paths if (matched := ENTRY_FIELD_RE.match(path))}
         if len(single) > 1:
-            raise ValueError(f"{action} reads single-valued keys from the entries of {', '.join(sorted(single))}")
+            continue
         for model in _models(data, namespace).values():
             spec = model["operations"].get(operation, {})
             if "input" not in spec or not single and "output" not in spec:

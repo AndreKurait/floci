@@ -5212,8 +5212,8 @@ trust policy and the value it sits in matches nothing.
   once for each element, with the keys read from that element's fields, so every element must be allowed and a deny
   met by any one refuses it: a deny on `ecs:privileged` refuses a task definition with any privileged container,
   wherever it is listed. The same holds for `RegisterDaemonTaskDefinition`'s containers, a SageMaker
-  `CreateTrainingJob`'s input channels (`sagemaker:FileSystemId`, `sagemaker:FileSystemType` and
-  `sagemaker:FileSystemAccessMode`, read from one channel together), Bedrock AgentCore
+  `CreateTrainingJob`'s input channels (`sagemaker:FileSystemId`, `sagemaker:FileSystemType`,
+  `sagemaker:FileSystemAccessMode` and `sagemaker:FileSystemDirectoryPath`, read from one channel together), Bedrock AgentCore
   `BatchCreateMemoryRecords`, `BatchUpdateMemoryRecords` and `BatchDeleteMemoryRecords`'s records
   (`bedrock-agentcore:namespace`, `bedrock-agentcore:sourceNamespace`) and Marketplace `StartChangeSet`'s changes
   (`catalog:ChangeType`). `entryLists` in `request-condition-keys.json` names those lists, generated from the key
@@ -6584,6 +6584,27 @@ floci populates:
   reference, gives them. The keys of a resource's type (`ram:RequestedResourceTypes`, `ram:RequestedResourceType`,
   `ram:RequestedPermissionResourceTypes`) and the keys of one value AWS recommends these over (`ram:Principal`,
   `ram:ResourceArn`, `ram:PermissionArn`, `ram:PermissionResourceType`) are not read.
+- SageMaker's keys that are not named as their members: `sagemaker:InstanceTypes`, `sagemaker:AcceleratorTypes`,
+  `sagemaker:VpcSubnets`, `sagemaker:VpcSecurityGroupIds`, `sagemaker:ImageArns`, `sagemaker:ImageVersionArns` and
+  `sagemaker:StudioLifecycleConfigArns` hold every one the request names, at any depth, so a training job's instance
+  types include those of each instance group of its cluster and of its debugger and profiler rules.
+  `sagemaker:NetworkIsolation`, `sagemaker:InterContainerTrafficEncryption`, `sagemaker:KeepAlivePeriod`,
+  `sagemaker:FileSystemDirectoryPath`, `sagemaker:ServerlessMaxConcurrency`, `sagemaker:ServerlessMemorySize` and
+  `sagemaker:ModelMonitorJobDefinitionName` hold the request's own value; a request leaving the member out carries no
+  key, as no AWS page gives its value then. `sagemaker:VolumeKmsKeyArn`, `sagemaker:OutputKmsKeyArn` and
+  `sagemaker:DomainSharingOutputKmsKeyArn` hold the ARN of the KMS key the request names by its ID, an alias or an
+  ARN, and `sagemaker:ModelArn` and `sagemaker:NotebookInstanceLifecycleConfigArns` the ARN of what it names by its
+  name: an endpoint configuration's models are those of all its variants, shadow variants included. The [developer
+  guide's policies](https://docs.aws.amazon.com/sagemaker/latest/dg/security_iam_id-based-policy-examples.html) for a
+  VPC, a volume key, network isolation and instance types read these. A vendored source,
+  `tools/aws/sources/sagemaker-condition-keys.json`, written by `tools/aws/fetch_sagemaker_conditions.py` from the
+  [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_sagemaker.html) and the
+  [SageMaker API reference](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateEndpointConfig.html),
+  gives each key the names of the members its row describes ("the list of all instance types associated with the
+  resource in the request"), and the three requests whose top-level `KmsKeyId` is the key of their storage volumes.
+  `sagemaker:DirectGatedModelAccess` and `sagemaker:WorkteamType`, whose rows don't say what of a request they hold,
+  are not read.
 - `secretsmanager:KmsKeyArn` and `secretsmanager:KmsKeyId`: the KMS key a `CreateSecret` or `UpdateSecret` gives the
   secret in its own `KmsKeyId`, `secretsmanager:KmsKeyId` as the request names it and `secretsmanager:KmsKeyArn` as the
   key's ARN: a key's ARN as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it

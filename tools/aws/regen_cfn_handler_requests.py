@@ -725,7 +725,13 @@ PAGES = {
     # makes an app in it too.
     ("AWS::SageMaker::Domain", UPDATE): {
         "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_UpdateDomain.html",
-        "needs": "sagemaker:UpdateDomain"},
+        "needs": "sagemaker:UpdateDomain",
+        # "A collection of DomainSettings configuration values to update."
+        "reads": {"DomainSettingsForUpdate.SecurityGroupIds[]": "DomainSettings/SecurityGroupIds",
+                  **{"DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec." + name:
+                     "DomainSettings/RStudioServerProDomainSettings/DefaultResourceSpec/" + name
+                     for name in ("InstanceType", "LifecycleConfigArn", "SageMakerImageArn",
+                                  "SageMakerImageVersionArn")}}},
     # "associate an MPA approval team with a backup vault".
     ("AWS::Backup::LogicallyAirGappedBackupVault", CREATE): AIR_GAPPED_VAULT | {"own": AIR_GAPPED_VAULT["own"] | {
         "MpaApprovalTeamArn": ("backup:AssociateBackupVaultMpaApprovalTeam",)}},

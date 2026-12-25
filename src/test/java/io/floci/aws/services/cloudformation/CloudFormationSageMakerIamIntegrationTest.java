@@ -74,6 +74,30 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
                 statement("Allow", "sagemaker:DeleteUserProfile", arn("user-profile/" + domain + "/ada"))));
     }
 
+    /** A stack's request is checked with the condition keys the same request of the caller's own would be. */
+    @Test
+    void aModelOrADomainIsMadeAndChangedOnlyAsTheConditionsOfTheCallersPolicyAllow() {
+        String isolated = """
+                {"Effect": "Allow", "Action": "sagemaker:CreateModel", "Resource": "*",
+                 "Condition": {"Bool": {"sagemaker:NetworkIsolation": "true"}}}""";
+        assertCreateRefused(caller(STACKS_ONLY, isolated), model(false), "sagemaker:CreateModel", "");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, isolated), model(true), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        String role = role("grouped");
+        deploy("CreateStack", root, domain(role, "ENABLED"), "CREATE_COMPLETE");
+        String passes = statement("Allow", "iam:PassRole", role);
+        String denied = """
+                {"Effect": "Deny", "Action": "sagemaker:UpdateDomain", "Resource": "*", "Condition":
+                 {"ForAnyValue:StringEquals": {"sagemaker:VpcSecurityGroupIds": "sg-0123456789abcdef0"}}}""";
+        assertUpdateRefused(caller(STACKS_ONLY, passes, allow("sagemaker:UpdateDomain"), denied),
+                domain(role, "DISABLED", "sg-0123456789abcdef0"), "sagemaker:UpdateDomain");
+        deploy("UpdateStack", caller(STACKS_ONLY, passes, allow("sagemaker:UpdateDomain"), denied),
+                domain(role, "DISABLED", "sg-0fedcba9876543210"), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
     private String role(String name) {
         return EnforcementFixtures.createRole(cleanup, port(), account, "/", name + "-" + suffix, TRUST_SAGEMAKER,
                 NOTHING);
@@ -95,6 +119,19 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
         assertEquals("ENABLED", RequestScopes.callAs(account, REGION, () -> studio.describeDomain(
                 mapper.createObjectNode().put("DomainId", domainId()), REGION))
                 .path("DomainSettings").path("DockerSettings").path("EnableDockerAccess").asString());
+    }
+
+    private String model(boolean isolated) {
+        return resource("AWS::SageMaker::Model", """
+                "ModelName": "isolated-%s", "PrimaryContainer": {"Image": "image"},
+                "EnableNetworkIsolation": %s""".formatted(suffix, isolated));
+    }
+
+    private static String domain(String role, String docker, String group) {
+        return resource("AWS::SageMaker::Domain", """
+                "DomainName": "studio", "AuthMode": "IAM", "DefaultUserSettings": {"ExecutionRole": "%s"},
+                "DomainSettings": {"SecurityGroupIds": ["%s"],
+                                   "DockerSettings": {"EnableDockerAccess": "%s"}}""".formatted(role, group, docker));
     }
 
     private static String domain(String role, String docker) {

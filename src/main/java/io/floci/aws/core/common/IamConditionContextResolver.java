@@ -2464,10 +2464,9 @@ public class IamConditionContextResolver {
         if (placed == null) {
             return List.of();
         }
-        String place = placed.given(values);
-        return place == null ? List.of() : placedValues(placed, values.apply(place),
+        return placed.given(values).stream().flatMap(place -> placedValues(placed, values.apply(place),
                 id -> RequestResources.idArn(placed.namespace(), placed.type(), id, partition, region, accountId))
-                .stream().filter(value -> !value.isBlank()).distinct().toList();
+                .stream()).filter(value -> !value.isBlank()).distinct().toList();
     }
 
     /**
@@ -2815,9 +2814,10 @@ public class IamConditionContextResolver {
                     // A format's place naming the resource by its ID holds the ARN of the resource of that ID: a
                     // guardrail Bedrock's request names by its ID, ahead of its version. So does a member giving
                     // the resource by its name alone, the thing IoT's path names, or by its ID or its ARN, the first of
-                    // them its service reads: the namespace of a Cloud Map service.
+                    // them its service reads: the namespace of a Cloud Map service. And so does each member naming a
+                    // resource of its own: the models of an endpoint configuration's variants.
                     RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(action, key);
-                    if (placed != null && placed.places().size() > 1 && !member.equals(placed.given(values))) {
+                    if (placed != null && placed.places().size() > 1 && !placed.given(values).contains(member)) {
                         continue;
                     }
                     List<String> given = addressed(key, placed == null ? values.apply(member)

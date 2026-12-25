@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The service condition keys each action takes that Floci reads from the request or from the resource it acts on,
@@ -513,7 +514,9 @@ final class RequestConditionKeys {
      * the thing {@code iot:thingArn} holds the ARN of, by its {@code thingName}. So is one whose members give the
      * resource its request is checked on by its ID or its ARN, the first the request gives being the one its service
      * reads: the namespace {@code servicediscovery:NamespaceArn} holds the ARN of, a CreateService's
-     * {@code NamespaceId} or else its {@code DnsConfig.NamespaceId}. Null when the table gives none.
+     * {@code NamespaceId} or else its {@code DnsConfig.NamespaceId}. And so is one each of whose members names a
+     * resource of its own ({@link PlacedResource#every}): the models {@code sagemaker:ModelArn} holds the ARNs of, one
+     * for each variant of an endpoint configuration. Null when the table gives none.
      */
     static PlacedResource placedResource(String action, String key) {
         return ArnResources.PLACED.getOrDefault(action, Map.of()).get(key);
@@ -521,15 +524,16 @@ final class RequestConditionKeys {
 
     /**
      * A resource of type {@code type} of {@code namespace}, the action's, whose ARN ends in the ID that the first of
-     * {@code places} the request gives holds: a place of a key's format of members, or the key's members
-     * ({@link RequestResources#idArn}).
+     * {@code places} the request gives holds, or each of them where {@code every}: a place of a key's format of
+     * members, or the key's members ({@link RequestResources#idArn}).
      */
-    record PlacedResource(String namespace, String type, List<String> places, boolean nameAlone) {
+    record PlacedResource(String namespace, String type, List<String> places, boolean nameAlone, boolean every) {
 
-        /** The first of the places {@code values} reads a value from; null where the request gives none. */
-        String given(Function<String, List<String>> values) {
-            return places.stream().filter(place -> values.apply(place).stream().anyMatch(value -> !value.isBlank()))
-                    .findFirst().orElse(null);
+        /** The places {@code values} is read at: the first it gives a value, or each of them where {@code every}. */
+        List<String> given(Function<String, List<String>> values) {
+            Stream<String> given = places.stream()
+                    .filter(place -> values.apply(place).stream().anyMatch(value -> !value.isBlank()));
+            return (every ? given : given.limit(1)).toList();
         }
     }
 
@@ -632,21 +636,23 @@ final class RequestConditionKeys {
             TABLE.path("arnKeyResources").properties().forEach(action -> action.getValue().properties().forEach(key -> {
                 JsonNode entry = key.getValue();
                 List<String> members = members(action.getKey(), key.getKey());
-                if (!takesArns(key.getKey()) || members.isEmpty() || members.size() != 1 && !entry.has("ids")) {
+                if (!takesArns(key.getKey()) || members.isEmpty() || members.size() != 1 && !entry.has("ids")
+                        && !entry.has("each") && !entry.has("namespace")) {
                     throw new IllegalStateException("The request condition key table gives " + key.getKey()
                             + " of " + action.getKey() + " a resource, no key holding an ARN read from one member");
                 }
-                if (entry.has("place") || entry.has("name") || entry.has("ids")) {
+                if (entry.has("place") || entry.has("name") || entry.has("ids") || entry.has("each")) {
                     boolean placeOfFormat = entry.has("place");
                     List<String> places = new ArrayList<>();
-                    if (entry.has("ids")) {
-                        entry.path("ids").forEach(member -> places.add(JsonNodes.asText(member)));
+                    if (entry.has("ids") || entry.has("each")) {
+                        entry.path(entry.has("each") ? "each" : "ids")
+                                .forEach(member -> places.add(JsonNodes.asText(member)));
                     } else {
                         places.add(JsonNodes.asText(entry.path(placeOfFormat ? "place" : "name")));
                     }
                     PlacedResource placed = new PlacedResource(action.getKey().substring(0,
                             action.getKey().indexOf(':')), JsonNodes.asText(entry.path("type")), List.copyOf(places),
-                            entry.has("name"));
+                            entry.has("name"), entry.has("each"));
                     if (!RequestResourceMembers.table().formats().getOrDefault(placed.namespace(), Map.of())
                             .containsKey(placed.type()) || !(placeOfFormat
                             ? members.getFirst().contains("{" + places.getFirst() + "}") : members.equals(places))) {

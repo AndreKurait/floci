@@ -84,6 +84,7 @@ class CfnUpdatedValuesTest {
                 .anyMatch(wire -> inputs.path(wire.getKey()).asString(wire.getKey()).replace(".*", "").equals(path)
                         && "boolean".equals(wire.getValue().stringValue()));
         boolean arn = keys.path("keyTypes").path(reading.getFirst()).path(0).asString("").endsWith("ARN");
+        JsonNode resource = keys.path("arnKeyResources").path(need.call()).path(reading.getFirst());
         String form = switch (member) {
             case "SubnetMappings" -> "[{\"SubnetId\": \"%s\"}]";
             case "TrafficSources" -> "[{\"Identifier\": \"%s\", \"Type\": \"elb\"}]";
@@ -95,7 +96,9 @@ class CfnUpdatedValuesTest {
             case "routingConfiguration[].stateMachineVersionArn" ->
                     "\"arn:aws:states:us-east-1:000000000000:stateMachine:a:%s\"";
             case "AddReplicaRegions" -> "[{\"Region\": \"us-west-%s\"}]";
-            default -> arn ? "\"arn:aws:sns:us-east-1:000000000000:%s\"" : "\"%s\"";
+            default -> resource.path("namespace").asString("").equals("kms")
+                    ? "\"arn:aws:kms:us-east-1:000000000000:key/%s\""
+                    : arn && !resource.has("each") ? "\"arn:aws:sns:us-east-1:000000000000:%s\"" : "\"%s\"";
         };
         String list = CfnHandlerRequests.whole(property);
         JsonNode one = tree(inEntry(property, form.formatted(onOrOff ? "false" : "1")));

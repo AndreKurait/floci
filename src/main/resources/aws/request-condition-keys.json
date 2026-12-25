@@ -2870,59 +2870,196 @@
       "s3vectors:kmsKeyArn",
       "s3vectors:sseType"
     ],
+    "sagemaker:CreateApp": [
+      "sagemaker:ImageArns",
+      "sagemaker:ImageVersionArns",
+      "sagemaker:InstanceTypes",
+      "sagemaker:StudioLifecycleConfigArns"
+    ],
+    "sagemaker:CreateAutoMLJob": [
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
+    ],
+    "sagemaker:CreateAutoMLJobV2": [
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
+    ],
     "sagemaker:CreateCluster": [
-      "sagemaker:InstanceTypes"
+      "sagemaker:InstanceTypes",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateDataQualityJobDefinition": [
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateDomain": [
       "sagemaker:AppNetworkAccessType",
-      "sagemaker:AuthMode"
+      "sagemaker:AuthMode",
+      "sagemaker:DomainSharingOutputKmsKeyArn",
+      "sagemaker:ImageArns",
+      "sagemaker:ImageVersionArns",
+      "sagemaker:InstanceTypes",
+      "sagemaker:StudioLifecycleConfigArns",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
+    ],
+    "sagemaker:CreateEndpointConfig": [
+      "sagemaker:AcceleratorTypes",
+      "sagemaker:InstanceTypes",
+      "sagemaker:ModelArn",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:ServerlessMaxConcurrency",
+      "sagemaker:ServerlessMemorySize",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateFlowDefinition": [
       "sagemaker:WorkteamArn"
     ],
+    "sagemaker:CreateHyperParameterTuningJob": [
+      "sagemaker:FileSystemDirectoryPath",
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
+    ],
+    "sagemaker:CreateInferenceComponent": [
+      "sagemaker:ModelArn"
+    ],
     "sagemaker:CreateLabelingJob": [
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
       "sagemaker:WorkteamArn"
     ],
+    "sagemaker:CreateModel": [
+      "sagemaker:NetworkIsolation",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
+    ],
     "sagemaker:CreateModelBiasJobDefinition": [
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateModelExplainabilityJobDefinition": [
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateModelPackage": [
       "sagemaker:CustomerMetadataProperties/${MetadataKey}",
       "sagemaker:ModelApprovalStatus"
     ],
     "sagemaker:CreateModelQualityJobDefinition": [
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateMonitoringSchedule": [
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:ModelMonitorJobDefinitionName",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateNotebookInstance": [
       "sagemaker:AcceleratorTypes",
       "sagemaker:DirectInternetAccess",
+      "sagemaker:InstanceTypes",
       "sagemaker:MinimumInstanceMetadataServiceVersion",
-      "sagemaker:RootAccess"
+      "sagemaker:NotebookInstanceLifecycleConfigArns",
+      "sagemaker:RootAccess",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateProcessingJob": [
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateSpace": [
-      "sagemaker:RemoteAccess"
+      "sagemaker:ImageArns",
+      "sagemaker:ImageVersionArns",
+      "sagemaker:InstanceTypes",
+      "sagemaker:RemoteAccess",
+      "sagemaker:StudioLifecycleConfigArns"
     ],
     "sagemaker:CreateTrainingJob": [
       "sagemaker:EnableRemoteDebug",
       "sagemaker:FileSystemAccessMode",
+      "sagemaker:FileSystemDirectoryPath",
       "sagemaker:FileSystemId",
       "sagemaker:FileSystemType",
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:KeepAlivePeriod",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
+    ],
+    "sagemaker:CreateTrainingSession": [
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:CreateTransformJob": [
-      "sagemaker:ModelArn"
+      "sagemaker:InstanceTypes",
+      "sagemaker:ModelArn",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn"
+    ],
+    "sagemaker:CreateUserProfile": [
+      "sagemaker:DomainSharingOutputKmsKeyArn",
+      "sagemaker:ImageArns",
+      "sagemaker:ImageVersionArns",
+      "sagemaker:InstanceTypes",
+      "sagemaker:StudioLifecycleConfigArns",
+      "sagemaker:VpcSecurityGroupIds"
     ],
     "sagemaker:DescribePipeline": [
       "sagemaker:PipelineVersionAlias",
@@ -2939,10 +3076,19 @@
       "sagemaker:PipelineVersionId"
     ],
     "sagemaker:UpdateCluster": [
-      "sagemaker:InstanceTypes"
+      "sagemaker:InstanceTypes",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:UpdateDomain": [
-      "sagemaker:AppNetworkAccessType"
+      "sagemaker:AppNetworkAccessType",
+      "sagemaker:DomainSharingOutputKmsKeyArn",
+      "sagemaker:ImageArns",
+      "sagemaker:ImageVersionArns",
+      "sagemaker:InstanceTypes",
+      "sagemaker:StudioLifecycleConfigArns",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:UpdateModelPackage": [
       "sagemaker:CustomerMetadataProperties/${MetadataKey}",
@@ -2950,21 +3096,45 @@
       "sagemaker:ModelApprovalStatus"
     ],
     "sagemaker:UpdateMonitoringSchedule": [
-      "sagemaker:MaxRuntimeInSeconds"
+      "sagemaker:InstanceTypes",
+      "sagemaker:InterContainerTrafficEncryption",
+      "sagemaker:MaxRuntimeInSeconds",
+      "sagemaker:ModelMonitorJobDefinitionName",
+      "sagemaker:NetworkIsolation",
+      "sagemaker:OutputKmsKeyArn",
+      "sagemaker:VolumeKmsKeyArn",
+      "sagemaker:VpcSecurityGroupIds",
+      "sagemaker:VpcSubnets"
     ],
     "sagemaker:UpdateNotebookInstance": [
       "sagemaker:AcceleratorTypes",
+      "sagemaker:InstanceTypes",
       "sagemaker:MinimumInstanceMetadataServiceVersion",
+      "sagemaker:NotebookInstanceLifecycleConfigArns",
       "sagemaker:RootAccess"
     ],
     "sagemaker:UpdatePipelineVersion": [
       "sagemaker:PipelineVersionId"
     ],
     "sagemaker:UpdateSpace": [
-      "sagemaker:RemoteAccess"
+      "sagemaker:ImageArns",
+      "sagemaker:ImageVersionArns",
+      "sagemaker:InstanceTypes",
+      "sagemaker:RemoteAccess",
+      "sagemaker:StudioLifecycleConfigArns"
     ],
     "sagemaker:UpdateTrainingJob": [
-      "sagemaker:EnableRemoteDebug"
+      "sagemaker:EnableRemoteDebug",
+      "sagemaker:InstanceTypes",
+      "sagemaker:KeepAlivePeriod"
+    ],
+    "sagemaker:UpdateUserProfile": [
+      "sagemaker:DomainSharingOutputKmsKeyArn",
+      "sagemaker:ImageArns",
+      "sagemaker:ImageVersionArns",
+      "sagemaker:InstanceTypes",
+      "sagemaker:StudioLifecycleConfigArns",
+      "sagemaker:VpcSecurityGroupIds"
     ],
     "secretsmanager:AssociateCrossAccountReplica": [
       "secretsmanager:CrossAccountReplicaARN",
@@ -5639,10 +5809,16 @@
     "sagemaker:DirectInternetAccess": [
       "String"
     ],
+    "sagemaker:DomainSharingOutputKmsKeyArn": [
+      "ARN"
+    ],
     "sagemaker:EnableRemoteDebug": [
       "Bool"
     ],
     "sagemaker:FileSystemAccessMode": [
+      "String"
+    ],
+    "sagemaker:FileSystemDirectoryPath": [
       "String"
     ],
     "sagemaker:FileSystemId": [
@@ -5651,8 +5827,20 @@
     "sagemaker:FileSystemType": [
       "String"
     ],
+    "sagemaker:ImageArns": [
+      "ArrayOfARN"
+    ],
+    "sagemaker:ImageVersionArns": [
+      "ArrayOfARN"
+    ],
     "sagemaker:InstanceTypes": [
       "ArrayOfString"
+    ],
+    "sagemaker:InterContainerTrafficEncryption": [
+      "Bool"
+    ],
+    "sagemaker:KeepAlivePeriod": [
+      "Numeric"
     ],
     "sagemaker:MaxRuntimeInSeconds": [
       "Numeric"
@@ -5664,6 +5852,18 @@
       "String"
     ],
     "sagemaker:ModelArn": [
+      "ARN"
+    ],
+    "sagemaker:ModelMonitorJobDefinitionName": [
+      "String"
+    ],
+    "sagemaker:NetworkIsolation": [
+      "Bool"
+    ],
+    "sagemaker:NotebookInstanceLifecycleConfigArns": [
+      "ArrayOfARN"
+    ],
+    "sagemaker:OutputKmsKeyArn": [
       "ARN"
     ],
     "sagemaker:PipelineVersionAlias": [
@@ -5678,8 +5878,26 @@
     "sagemaker:RootAccess": [
       "String"
     ],
+    "sagemaker:ServerlessMaxConcurrency": [
+      "Numeric"
+    ],
+    "sagemaker:ServerlessMemorySize": [
+      "Numeric"
+    ],
+    "sagemaker:StudioLifecycleConfigArns": [
+      "ArrayOfARN"
+    ],
     "sagemaker:TargetModel": [
       "String"
+    ],
+    "sagemaker:VolumeKmsKeyArn": [
+      "ARN"
+    ],
+    "sagemaker:VpcSecurityGroupIds": [
+      "ArrayOfString"
+    ],
+    "sagemaker:VpcSubnets": [
+      "ArrayOfString"
     ],
     "sagemaker:WorkteamArn": [
       "ARN"
@@ -12233,14 +12451,95 @@
         "encryptionConfiguration.sseType"
       ]
     },
+    "sagemaker:CreateApp": {
+      "sagemaker:ImageArns": [
+        "ResourceSpec.SageMakerImageArn"
+      ],
+      "sagemaker:ImageVersionArns": [
+        "ResourceSpec.SageMakerImageVersionArn"
+      ],
+      "sagemaker:InstanceTypes": [
+        "ResourceSpec.InstanceType"
+      ],
+      "sagemaker:StudioLifecycleConfigArns": [
+        "ResourceSpec.LifecycleConfigArn"
+      ]
+    },
+    "sagemaker:CreateAutoMLJob": {
+      "sagemaker:InterContainerTrafficEncryption": [
+        "AutoMLJobConfig.SecurityConfig.EnableInterContainerTrafficEncryption"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "OutputDataConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "AutoMLJobConfig.SecurityConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "AutoMLJobConfig.SecurityConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "AutoMLJobConfig.SecurityConfig.VpcConfig.Subnets.*"
+      ]
+    },
+    "sagemaker:CreateAutoMLJobV2": {
+      "sagemaker:InterContainerTrafficEncryption": [
+        "SecurityConfig.EnableInterContainerTrafficEncryption"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "OutputDataConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "SecurityConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "SecurityConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "SecurityConfig.VpcConfig.Subnets.*"
+      ]
+    },
     "sagemaker:CreateCluster": {
       "sagemaker:InstanceTypes": [
-        "InstanceGroups.*.InstanceRequirements.InstanceTypes.*"
+        "InstanceGroups.*.InstanceRequirements.InstanceTypes.*",
+        "InstanceGroups.*.InstanceType",
+        "RestrictedInstanceGroups.*.InstanceType"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "InstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*",
+        "RestrictedInstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*",
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "InstanceGroups.*.OverrideVpcConfig.Subnets.*",
+        "RestrictedInstanceGroups.*.OverrideVpcConfig.Subnets.*",
+        "VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateDataQualityJobDefinition": {
+      "sagemaker:InstanceTypes": [
+        "JobResources.ClusterConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "NetworkConfig.EnableInterContainerTrafficEncryption"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "NetworkConfig.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "DataQualityJobOutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "JobResources.ClusterConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "NetworkConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "NetworkConfig.VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateDomain": {
@@ -12249,6 +12548,117 @@
       ],
       "sagemaker:AuthMode": [
         "AuthMode"
+      ],
+      "sagemaker:DomainSharingOutputKmsKeyArn": [
+        "DefaultUserSettings.SharingSettings.S3KmsKeyId"
+      ],
+      "sagemaker:ImageArns": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.SageMakerImageArn"
+      ],
+      "sagemaker:ImageVersionArns": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.SageMakerImageVersionArn"
+      ],
+      "sagemaker:InstanceTypes": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType",
+        "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.InstanceType"
+      ],
+      "sagemaker:StudioLifecycleConfigArns": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn",
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultSpaceSettings.JupyterLabAppSettings.LifecycleConfigArns.*",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultSpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.CodeEditorAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.JupyterLabAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.LifecycleConfigArn"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "HomeEfsFileSystemKmsKeyId",
+        "KmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "DefaultSpaceSettings.SecurityGroups.*",
+        "DefaultUserSettings.SecurityGroups.*",
+        "DomainSettings.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "SubnetIds.*"
+      ]
+    },
+    "sagemaker:CreateEndpointConfig": {
+      "sagemaker:AcceleratorTypes": [
+        "ProductionVariants.*.AcceleratorType",
+        "ShadowProductionVariants.*.AcceleratorType"
+      ],
+      "sagemaker:InstanceTypes": [
+        "ProductionVariants.*.InstancePools.*.InstanceType",
+        "ProductionVariants.*.InstanceType",
+        "ShadowProductionVariants.*.InstancePools.*.InstanceType",
+        "ShadowProductionVariants.*.InstanceType"
+      ],
+      "sagemaker:ModelArn": [
+        "ProductionVariants.*.InstancePools.*.ModelNameOverride",
+        "ProductionVariants.*.ModelName",
+        "ShadowProductionVariants.*.InstancePools.*.ModelNameOverride",
+        "ShadowProductionVariants.*.ModelName"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "EnableNetworkIsolation"
+      ],
+      "sagemaker:ServerlessMaxConcurrency": [
+        "ProductionVariants.*.ServerlessConfig.MaxConcurrency",
+        "ShadowProductionVariants.*.ServerlessConfig.MaxConcurrency"
+      ],
+      "sagemaker:ServerlessMemorySize": [
+        "ProductionVariants.*.ServerlessConfig.MemorySizeInMB",
+        "ShadowProductionVariants.*.ServerlessConfig.MemorySizeInMB"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "KmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateFlowDefinition": {
@@ -12256,19 +12666,128 @@
         "HumanLoopConfig.WorkteamArn"
       ]
     },
+    "sagemaker:CreateHyperParameterTuningJob": {
+      "sagemaker:FileSystemDirectoryPath": [
+        "TrainingJobDefinition.InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath",
+        "TrainingJobDefinitions.*.InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath"
+      ],
+      "sagemaker:InstanceTypes": [
+        "TrainingJobDefinition.HyperParameterTuningResourceConfig.InstanceConfigs.*.InstanceType",
+        "TrainingJobDefinition.HyperParameterTuningResourceConfig.InstanceType",
+        "TrainingJobDefinition.ResourceConfig.InstanceGroups.*.InstanceType",
+        "TrainingJobDefinition.ResourceConfig.InstancePreferences.*.InstanceType",
+        "TrainingJobDefinition.ResourceConfig.InstanceType",
+        "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.InstanceConfigs.*.InstanceType",
+        "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.InstanceType",
+        "TrainingJobDefinitions.*.ResourceConfig.InstanceGroups.*.InstanceType",
+        "TrainingJobDefinitions.*.ResourceConfig.InstancePreferences.*.InstanceType",
+        "TrainingJobDefinitions.*.ResourceConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "TrainingJobDefinition.EnableInterContainerTrafficEncryption",
+        "TrainingJobDefinitions.*.EnableInterContainerTrafficEncryption"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "TrainingJobDefinition.EnableNetworkIsolation",
+        "TrainingJobDefinitions.*.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "TrainingJobDefinition.OutputDataConfig.KmsKeyId",
+        "TrainingJobDefinitions.*.OutputDataConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "TrainingJobDefinition.HyperParameterTuningResourceConfig.VolumeKmsKeyId",
+        "TrainingJobDefinition.ResourceConfig.VolumeKmsKeyId",
+        "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.VolumeKmsKeyId",
+        "TrainingJobDefinitions.*.ResourceConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "TrainingJobDefinition.VpcConfig.SecurityGroupIds.*",
+        "TrainingJobDefinitions.*.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "TrainingJobDefinition.VpcConfig.Subnets.*",
+        "TrainingJobDefinitions.*.VpcConfig.Subnets.*"
+      ]
+    },
+    "sagemaker:CreateInferenceComponent": {
+      "sagemaker:ModelArn": [
+        "Specification.ModelName",
+        "Specifications.*.ModelName"
+      ]
+    },
     "sagemaker:CreateLabelingJob": {
+      "sagemaker:OutputKmsKeyArn": [
+        "OutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "LabelingJobAlgorithmsConfig.LabelingJobResourceConfig.VolumeKmsKeyId"
+      ],
       "sagemaker:WorkteamArn": [
         "HumanTaskConfig.WorkteamArn"
       ]
     },
+    "sagemaker:CreateModel": {
+      "sagemaker:NetworkIsolation": [
+        "EnableNetworkIsolation"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "VpcConfig.Subnets.*"
+      ]
+    },
     "sagemaker:CreateModelBiasJobDefinition": {
+      "sagemaker:InstanceTypes": [
+        "JobResources.ClusterConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "NetworkConfig.EnableInterContainerTrafficEncryption"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "NetworkConfig.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "ModelBiasJobOutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "JobResources.ClusterConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "NetworkConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "NetworkConfig.VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateModelExplainabilityJobDefinition": {
+      "sagemaker:InstanceTypes": [
+        "JobResources.ClusterConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "NetworkConfig.EnableInterContainerTrafficEncryption"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "NetworkConfig.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "ModelExplainabilityJobOutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "JobResources.ClusterConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "NetworkConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "NetworkConfig.VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateModelPackage": {
@@ -12280,13 +12799,58 @@
       ]
     },
     "sagemaker:CreateModelQualityJobDefinition": {
+      "sagemaker:InstanceTypes": [
+        "JobResources.ClusterConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "NetworkConfig.EnableInterContainerTrafficEncryption"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "NetworkConfig.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "ModelQualityJobOutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "JobResources.ClusterConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "NetworkConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "NetworkConfig.VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateMonitoringSchedule": {
+      "sagemaker:InstanceTypes": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableInterContainerTrafficEncryption"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:ModelMonitorJobDefinitionName": [
+        "MonitoringScheduleConfig.MonitoringJobDefinitionName"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringOutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateNotebookInstance": {
@@ -12296,21 +12860,84 @@
       "sagemaker:DirectInternetAccess": [
         "DirectInternetAccess"
       ],
+      "sagemaker:InstanceTypes": [
+        "InstanceType"
+      ],
       "sagemaker:MinimumInstanceMetadataServiceVersion": [
         "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion"
       ],
+      "sagemaker:NotebookInstanceLifecycleConfigArns": [
+        "LifecycleConfigName"
+      ],
       "sagemaker:RootAccess": [
         "RootAccess"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "KmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "SubnetId"
       ]
     },
     "sagemaker:CreateProcessingJob": {
+      "sagemaker:InstanceTypes": [
+        "ProcessingResources.ClusterConfig.InstancePreferences.*.InstanceType",
+        "ProcessingResources.ClusterConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "NetworkConfig.EnableInterContainerTrafficEncryption"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "NetworkConfig.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "ProcessingOutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "ProcessingResources.ClusterConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "NetworkConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "NetworkConfig.VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateSpace": {
+      "sagemaker:ImageArns": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn"
+      ],
+      "sagemaker:ImageVersionArns": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn"
+      ],
+      "sagemaker:InstanceTypes": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType"
+      ],
       "sagemaker:RemoteAccess": [
         "SpaceSettings.RemoteAccess"
+      ],
+      "sagemaker:StudioLifecycleConfigArns": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*"
       ]
     },
     "sagemaker:CreateTrainingJob": {
@@ -12320,19 +12947,113 @@
       "sagemaker:FileSystemAccessMode": [
         "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemAccessMode"
       ],
+      "sagemaker:FileSystemDirectoryPath": [
+        "InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath"
+      ],
       "sagemaker:FileSystemId": [
         "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemId"
       ],
       "sagemaker:FileSystemType": [
         "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemType"
       ],
+      "sagemaker:InstanceTypes": [
+        "DebugRuleConfigurations.*.InstanceType",
+        "ProfilerRuleConfigurations.*.InstanceType",
+        "ResourceConfig.InstanceGroups.*.InstanceType",
+        "ResourceConfig.InstancePreferences.*.InstanceType",
+        "ResourceConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "EnableInterContainerTrafficEncryption"
+      ],
+      "sagemaker:KeepAlivePeriod": [
+        "ResourceConfig.KeepAlivePeriodInSeconds"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "OutputDataConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "ResourceConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "VpcConfig.Subnets.*"
+      ]
+    },
+    "sagemaker:CreateTrainingSession": {
+      "sagemaker:VpcSecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:CreateTransformJob": {
+      "sagemaker:InstanceTypes": [
+        "TransformResources.InstanceType"
+      ],
       "sagemaker:ModelArn": [
         "ModelName"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "TransformOutput.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "TransformResources.VolumeKmsKeyId"
+      ]
+    },
+    "sagemaker:CreateUserProfile": {
+      "sagemaker:DomainSharingOutputKmsKeyArn": [
+        "UserSettings.SharingSettings.S3KmsKeyId"
+      ],
+      "sagemaker:ImageArns": [
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn"
+      ],
+      "sagemaker:ImageVersionArns": [
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn"
+      ],
+      "sagemaker:InstanceTypes": [
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType"
+      ],
+      "sagemaker:StudioLifecycleConfigArns": [
+        "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn",
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.CodeEditorAppSettings.LifecycleConfigArns.*",
+        "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.JupyterLabAppSettings.LifecycleConfigArns.*",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "UserSettings.SecurityGroups.*"
       ]
     },
     "sagemaker:DescribePipeline": {
@@ -12363,12 +13084,91 @@
     },
     "sagemaker:UpdateCluster": {
       "sagemaker:InstanceTypes": [
-        "InstanceGroups.*.InstanceRequirements.InstanceTypes.*"
+        "InstanceGroups.*.InstanceRequirements.InstanceTypes.*",
+        "InstanceGroups.*.InstanceType",
+        "RestrictedInstanceGroups.*.InstanceType"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "InstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*",
+        "RestrictedInstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "InstanceGroups.*.OverrideVpcConfig.Subnets.*",
+        "RestrictedInstanceGroups.*.OverrideVpcConfig.Subnets.*"
       ]
     },
     "sagemaker:UpdateDomain": {
       "sagemaker:AppNetworkAccessType": [
         "AppNetworkAccessType"
+      ],
+      "sagemaker:DomainSharingOutputKmsKeyArn": [
+        "DefaultUserSettings.SharingSettings.S3KmsKeyId"
+      ],
+      "sagemaker:ImageArns": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.SageMakerImageArn"
+      ],
+      "sagemaker:ImageVersionArns": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.SageMakerImageVersionArn"
+      ],
+      "sagemaker:InstanceTypes": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType",
+        "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.InstanceType"
+      ],
+      "sagemaker:StudioLifecycleConfigArns": [
+        "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn",
+        "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultSpaceSettings.JupyterLabAppSettings.LifecycleConfigArns.*",
+        "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultSpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultSpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn",
+        "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.CodeEditorAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn",
+        "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.JupyterLabAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*",
+        "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.LifecycleConfigArn"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "DefaultSpaceSettings.SecurityGroups.*",
+        "DefaultUserSettings.SecurityGroups.*",
+        "DomainSettingsForUpdate.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "SubnetIds.*"
       ]
     },
     "sagemaker:UpdateModelPackage": {
@@ -12383,16 +13183,46 @@
       ]
     },
     "sagemaker:UpdateMonitoringSchedule": {
+      "sagemaker:InstanceTypes": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.InstanceType"
+      ],
+      "sagemaker:InterContainerTrafficEncryption": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableInterContainerTrafficEncryption"
+      ],
       "sagemaker:MaxRuntimeInSeconds": [
         "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds"
+      ],
+      "sagemaker:ModelMonitorJobDefinitionName": [
+        "MonitoringScheduleConfig.MonitoringJobDefinitionName"
+      ],
+      "sagemaker:NetworkIsolation": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableNetworkIsolation"
+      ],
+      "sagemaker:OutputKmsKeyArn": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringOutputConfig.KmsKeyId"
+      ],
+      "sagemaker:VolumeKmsKeyArn": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.VolumeKmsKeyId"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.SecurityGroupIds.*"
+      ],
+      "sagemaker:VpcSubnets": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.Subnets.*"
       ]
     },
     "sagemaker:UpdateNotebookInstance": {
       "sagemaker:AcceleratorTypes": [
         "AcceleratorTypes.*"
       ],
+      "sagemaker:InstanceTypes": [
+        "InstanceType"
+      ],
       "sagemaker:MinimumInstanceMetadataServiceVersion": [
         "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion"
+      ],
+      "sagemaker:NotebookInstanceLifecycleConfigArns": [
+        "LifecycleConfigName"
       ],
       "sagemaker:RootAccess": [
         "RootAccess"
@@ -12404,13 +13234,91 @@
       ]
     },
     "sagemaker:UpdateSpace": {
+      "sagemaker:ImageArns": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn"
+      ],
+      "sagemaker:ImageVersionArns": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn"
+      ],
+      "sagemaker:InstanceTypes": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType"
+      ],
       "sagemaker:RemoteAccess": [
         "SpaceSettings.RemoteAccess"
+      ],
+      "sagemaker:StudioLifecycleConfigArns": [
+        "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "SpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*"
       ]
     },
     "sagemaker:UpdateTrainingJob": {
       "sagemaker:EnableRemoteDebug": [
         "RemoteDebugConfig.EnableRemoteDebug"
+      ],
+      "sagemaker:InstanceTypes": [
+        "ProfilerRuleConfigurations.*.InstanceType"
+      ],
+      "sagemaker:KeepAlivePeriod": [
+        "ResourceConfig.KeepAlivePeriodInSeconds"
+      ]
+    },
+    "sagemaker:UpdateUserProfile": {
+      "sagemaker:DomainSharingOutputKmsKeyArn": [
+        "UserSettings.SharingSettings.S3KmsKeyId"
+      ],
+      "sagemaker:ImageArns": [
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn"
+      ],
+      "sagemaker:ImageVersionArns": [
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn"
+      ],
+      "sagemaker:InstanceTypes": [
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType"
+      ],
+      "sagemaker:StudioLifecycleConfigArns": [
+        "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn",
+        "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.CodeEditorAppSettings.LifecycleConfigArns.*",
+        "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn",
+        "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.JupyterLabAppSettings.LifecycleConfigArns.*",
+        "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.JupyterServerAppSettings.LifecycleConfigArns.*",
+        "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*",
+        "UserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn",
+        "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn"
+      ],
+      "sagemaker:VpcSecurityGroupIds": [
+        "UserSettings.SecurityGroups.*"
       ]
     },
     "secretsmanager:AssociateCrossAccountReplica": {
@@ -15427,26 +16335,191 @@
       "encryptionConfiguration.kmsKeyArn": "KmsKeyArn",
       "encryptionConfiguration.sseType": "SseType"
     },
+    "sagemaker:CreateApp": {
+      "ResourceSpec.InstanceType": "AppInstanceType",
+      "ResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "ResourceSpec.SageMakerImageArn": "ImageArn",
+      "ResourceSpec.SageMakerImageVersionArn": "ImageVersionArn"
+    },
+    "sagemaker:CreateAutoMLJob": {
+      "AutoMLJobConfig.SecurityConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "AutoMLJobConfig.SecurityConfig.VolumeKmsKeyId": "KmsKeyId",
+      "AutoMLJobConfig.SecurityConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "AutoMLJobConfig.SecurityConfig.VpcConfig.Subnets.*": "SubnetId",
+      "OutputDataConfig.KmsKeyId": "KmsKeyId"
+    },
+    "sagemaker:CreateAutoMLJobV2": {
+      "OutputDataConfig.KmsKeyId": "KmsKeyId",
+      "SecurityConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "SecurityConfig.VolumeKmsKeyId": "KmsKeyId",
+      "SecurityConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "SecurityConfig.VpcConfig.Subnets.*": "SubnetId"
+    },
     "sagemaker:CreateCluster": {
-      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "ClusterInstanceType"
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "ClusterInstanceType",
+      "InstanceGroups.*.InstanceType": "ClusterInstanceType",
+      "InstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "InstanceGroups.*.OverrideVpcConfig.Subnets.*": "SubnetId",
+      "RestrictedInstanceGroups.*.InstanceType": "ClusterInstanceType",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.Subnets.*": "SubnetId",
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.Subnets.*": "SubnetId"
     },
     "sagemaker:CreateDataQualityJobDefinition": {
+      "DataQualityJobOutputConfig.KmsKeyId": "KmsKeyId",
+      "JobResources.ClusterConfig.InstanceType": "ProcessingInstanceType",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "KmsKeyId",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "NetworkConfig.EnableNetworkIsolation": "Boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "NetworkConfig.VpcConfig.Subnets.*": "SubnetId",
       "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
     },
     "sagemaker:CreateDomain": {
       "AppNetworkAccessType": "AppNetworkAccessType",
-      "AuthMode": "AuthMode"
+      "AuthMode": "AuthMode",
+      "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.SecurityGroups.*": "SecurityGroupId",
+      "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.SecurityGroups.*": "SecurityGroupId",
+      "DefaultUserSettings.SharingSettings.S3KmsKeyId": "KmsKeyId",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DomainSettings.SecurityGroupIds.*": "SecurityGroupId",
+      "HomeEfsFileSystemKmsKeyId": "KmsKeyId",
+      "KmsKeyId": "KmsKeyId",
+      "SubnetIds.*": "SubnetId"
+    },
+    "sagemaker:CreateEndpointConfig": {
+      "EnableNetworkIsolation": "Boolean",
+      "KmsKeyId": "KmsKeyId",
+      "ProductionVariants.*.AcceleratorType": "ProductionVariantAcceleratorType",
+      "ProductionVariants.*.InstancePools.*.InstanceType": "ProductionVariantInstanceType",
+      "ProductionVariants.*.InstancePools.*.ModelNameOverride": "ModelName",
+      "ProductionVariants.*.InstanceType": "ProductionVariantInstanceType",
+      "ProductionVariants.*.ModelName": "ModelName",
+      "ProductionVariants.*.ServerlessConfig.MaxConcurrency": "ServerlessMaxConcurrency",
+      "ProductionVariants.*.ServerlessConfig.MemorySizeInMB": "ServerlessMemorySizeInMB",
+      "ShadowProductionVariants.*.AcceleratorType": "ProductionVariantAcceleratorType",
+      "ShadowProductionVariants.*.InstancePools.*.InstanceType": "ProductionVariantInstanceType",
+      "ShadowProductionVariants.*.InstancePools.*.ModelNameOverride": "ModelName",
+      "ShadowProductionVariants.*.InstanceType": "ProductionVariantInstanceType",
+      "ShadowProductionVariants.*.ModelName": "ModelName",
+      "ShadowProductionVariants.*.ServerlessConfig.MaxConcurrency": "ServerlessMaxConcurrency",
+      "ShadowProductionVariants.*.ServerlessConfig.MemorySizeInMB": "ServerlessMemorySizeInMB",
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.Subnets.*": "SubnetId"
     },
     "sagemaker:CreateFlowDefinition": {
       "HumanLoopConfig.WorkteamArn": "WorkteamArn"
     },
+    "sagemaker:CreateHyperParameterTuningJob": {
+      "TrainingJobDefinition.EnableInterContainerTrafficEncryption": "Boolean",
+      "TrainingJobDefinition.EnableNetworkIsolation": "Boolean",
+      "TrainingJobDefinition.HyperParameterTuningResourceConfig.InstanceConfigs.*.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinition.HyperParameterTuningResourceConfig.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinition.HyperParameterTuningResourceConfig.VolumeKmsKeyId": "KmsKeyId",
+      "TrainingJobDefinition.InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath": "DirectoryPath",
+      "TrainingJobDefinition.OutputDataConfig.KmsKeyId": "KmsKeyId",
+      "TrainingJobDefinition.ResourceConfig.InstanceGroups.*.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinition.ResourceConfig.InstancePreferences.*.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinition.ResourceConfig.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinition.ResourceConfig.VolumeKmsKeyId": "KmsKeyId",
+      "TrainingJobDefinition.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "TrainingJobDefinition.VpcConfig.Subnets.*": "SubnetId",
+      "TrainingJobDefinitions.*.EnableInterContainerTrafficEncryption": "Boolean",
+      "TrainingJobDefinitions.*.EnableNetworkIsolation": "Boolean",
+      "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.InstanceConfigs.*.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.VolumeKmsKeyId": "KmsKeyId",
+      "TrainingJobDefinitions.*.InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath": "DirectoryPath",
+      "TrainingJobDefinitions.*.OutputDataConfig.KmsKeyId": "KmsKeyId",
+      "TrainingJobDefinitions.*.ResourceConfig.InstanceGroups.*.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinitions.*.ResourceConfig.InstancePreferences.*.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinitions.*.ResourceConfig.InstanceType": "TrainingInstanceType",
+      "TrainingJobDefinitions.*.ResourceConfig.VolumeKmsKeyId": "KmsKeyId",
+      "TrainingJobDefinitions.*.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "TrainingJobDefinitions.*.VpcConfig.Subnets.*": "SubnetId"
+    },
+    "sagemaker:CreateInferenceComponent": {
+      "Specification.ModelName": "ModelName",
+      "Specifications.*.ModelName": "ModelName"
+    },
     "sagemaker:CreateLabelingJob": {
-      "HumanTaskConfig.WorkteamArn": "WorkteamArn"
+      "HumanTaskConfig.WorkteamArn": "WorkteamArn",
+      "LabelingJobAlgorithmsConfig.LabelingJobResourceConfig.VolumeKmsKeyId": "KmsKeyId",
+      "OutputConfig.KmsKeyId": "KmsKeyId"
+    },
+    "sagemaker:CreateModel": {
+      "EnableNetworkIsolation": "Boolean",
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.Subnets.*": "SubnetId"
     },
     "sagemaker:CreateModelBiasJobDefinition": {
+      "JobResources.ClusterConfig.InstanceType": "ProcessingInstanceType",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "KmsKeyId",
+      "ModelBiasJobOutputConfig.KmsKeyId": "KmsKeyId",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "NetworkConfig.EnableNetworkIsolation": "Boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "NetworkConfig.VpcConfig.Subnets.*": "SubnetId",
       "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
     },
     "sagemaker:CreateModelExplainabilityJobDefinition": {
+      "JobResources.ClusterConfig.InstanceType": "ProcessingInstanceType",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "KmsKeyId",
+      "ModelExplainabilityJobOutputConfig.KmsKeyId": "KmsKeyId",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "NetworkConfig.EnableNetworkIsolation": "Boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "NetworkConfig.VpcConfig.Subnets.*": "SubnetId",
       "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
     },
     "sagemaker:CreateModelPackage": {
@@ -15454,32 +16527,132 @@
       "ModelApprovalStatus": "ModelApprovalStatus"
     },
     "sagemaker:CreateModelQualityJobDefinition": {
+      "JobResources.ClusterConfig.InstanceType": "ProcessingInstanceType",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "KmsKeyId",
+      "ModelQualityJobOutputConfig.KmsKeyId": "KmsKeyId",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "NetworkConfig.EnableNetworkIsolation": "Boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "NetworkConfig.VpcConfig.Subnets.*": "SubnetId",
       "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
     },
     "sagemaker:CreateMonitoringSchedule": {
-      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringOutputConfig.KmsKeyId": "KmsKeyId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.InstanceType": "ProcessingInstanceType",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.VolumeKmsKeyId": "KmsKeyId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableNetworkIsolation": "Boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.Subnets.*": "SubnetId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds",
+      "MonitoringScheduleConfig.MonitoringJobDefinitionName": "MonitoringJobDefinitionName"
     },
     "sagemaker:CreateNotebookInstance": {
       "AcceleratorTypes.*": "NotebookInstanceAcceleratorType",
       "DirectInternetAccess": "DirectInternetAccess",
       "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "MinimumInstanceMetadataServiceVersion",
-      "RootAccess": "RootAccess"
+      "InstanceType": "InstanceType",
+      "KmsKeyId": "KmsKeyId",
+      "LifecycleConfigName": "NotebookInstanceLifecycleConfigName",
+      "RootAccess": "RootAccess",
+      "SecurityGroupIds.*": "SecurityGroupId",
+      "SubnetId": "SubnetId"
     },
     "sagemaker:CreateProcessingJob": {
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "NetworkConfig.EnableNetworkIsolation": "Boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "NetworkConfig.VpcConfig.Subnets.*": "SubnetId",
+      "ProcessingOutputConfig.KmsKeyId": "KmsKeyId",
+      "ProcessingResources.ClusterConfig.InstancePreferences.*.InstanceType": "ProcessingInstanceType",
+      "ProcessingResources.ClusterConfig.InstanceType": "ProcessingInstanceType",
+      "ProcessingResources.ClusterConfig.VolumeKmsKeyId": "KmsKeyId",
       "StoppingCondition.MaxRuntimeInSeconds": "ProcessingMaxRuntimeInSeconds"
     },
     "sagemaker:CreateSpace": {
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
       "SpaceSettings.RemoteAccess": "FeatureStatus"
     },
     "sagemaker:CreateTrainingJob": {
+      "DebugRuleConfigurations.*.InstanceType": "ProcessingInstanceType",
+      "EnableInterContainerTrafficEncryption": "Boolean",
+      "EnableNetworkIsolation": "Boolean",
+      "InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath": "DirectoryPath",
       "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemAccessMode": "FileSystemAccessMode",
       "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemId": "FileSystemId",
       "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemType": "FileSystemType",
+      "OutputDataConfig.KmsKeyId": "KmsKeyId",
+      "ProfilerRuleConfigurations.*.InstanceType": "ProcessingInstanceType",
       "RemoteDebugConfig.EnableRemoteDebug": "EnableRemoteDebug",
-      "StoppingCondition.MaxRuntimeInSeconds": "MaxRuntimeInSeconds"
+      "ResourceConfig.InstanceGroups.*.InstanceType": "TrainingInstanceType",
+      "ResourceConfig.InstancePreferences.*.InstanceType": "TrainingInstanceType",
+      "ResourceConfig.InstanceType": "TrainingInstanceType",
+      "ResourceConfig.KeepAlivePeriodInSeconds": "KeepAlivePeriodInSeconds",
+      "ResourceConfig.VolumeKmsKeyId": "KmsKeyId",
+      "StoppingCondition.MaxRuntimeInSeconds": "MaxRuntimeInSeconds",
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.Subnets.*": "SubnetId"
+    },
+    "sagemaker:CreateTrainingSession": {
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.Subnets.*": "SubnetId"
     },
     "sagemaker:CreateTransformJob": {
-      "ModelName": "ModelName"
+      "ModelName": "ModelName",
+      "TransformOutput.KmsKeyId": "KmsKeyId",
+      "TransformResources.InstanceType": "TransformInstanceType",
+      "TransformResources.VolumeKmsKeyId": "KmsKeyId"
+    },
+    "sagemaker:CreateUserProfile": {
+      "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.SecurityGroups.*": "SecurityGroupId",
+      "UserSettings.SharingSettings.S3KmsKeyId": "KmsKeyId",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn"
     },
     "sagemaker:DescribePipeline": {
       "PipelineVersionAlias": "PipelineVersionAlias",
@@ -15496,10 +16669,71 @@
       "PipelineVersionId": "PipelineVersionId"
     },
     "sagemaker:UpdateCluster": {
-      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "ClusterInstanceType"
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "ClusterInstanceType",
+      "InstanceGroups.*.InstanceType": "ClusterInstanceType",
+      "InstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "InstanceGroups.*.OverrideVpcConfig.Subnets.*": "SubnetId",
+      "RestrictedInstanceGroups.*.InstanceType": "ClusterInstanceType",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.Subnets.*": "SubnetId"
     },
     "sagemaker:UpdateDomain": {
-      "AppNetworkAccessType": "AppNetworkAccessType"
+      "AppNetworkAccessType": "AppNetworkAccessType",
+      "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultSpaceSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultSpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultSpaceSettings.SecurityGroups.*": "SecurityGroupId",
+      "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DefaultUserSettings.SecurityGroups.*": "SecurityGroupId",
+      "DefaultUserSettings.SharingSettings.S3KmsKeyId": "KmsKeyId",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "DomainSettingsForUpdate.SecurityGroupIds.*": "SecurityGroupId",
+      "SubnetIds.*": "SubnetId"
     },
     "sagemaker:UpdateModelPackage": {
       "CustomerMetadataProperties.*()": "CustomerMetadataValue",
@@ -15507,21 +16741,85 @@
       "ModelApprovalStatus": "ModelApprovalStatus"
     },
     "sagemaker:UpdateMonitoringSchedule": {
-      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringOutputConfig.KmsKeyId": "KmsKeyId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.InstanceType": "ProcessingInstanceType",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.VolumeKmsKeyId": "KmsKeyId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableInterContainerTrafficEncryption": "Boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableNetworkIsolation": "Boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.Subnets.*": "SubnetId",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds",
+      "MonitoringScheduleConfig.MonitoringJobDefinitionName": "MonitoringJobDefinitionName"
     },
     "sagemaker:UpdateNotebookInstance": {
       "AcceleratorTypes.*": "NotebookInstanceAcceleratorType",
       "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "MinimumInstanceMetadataServiceVersion",
+      "InstanceType": "InstanceType",
+      "LifecycleConfigName": "NotebookInstanceLifecycleConfigName",
       "RootAccess": "RootAccess"
     },
     "sagemaker:UpdatePipelineVersion": {
       "PipelineVersionId": "PipelineVersionId"
     },
     "sagemaker:UpdateSpace": {
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "SpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
       "SpaceSettings.RemoteAccess": "FeatureStatus"
     },
     "sagemaker:UpdateTrainingJob": {
-      "RemoteDebugConfig.EnableRemoteDebug": "EnableRemoteDebug"
+      "ProfilerRuleConfigurations.*.InstanceType": "ProcessingInstanceType",
+      "RemoteDebugConfig.EnableRemoteDebug": "EnableRemoteDebug",
+      "ResourceConfig.KeepAlivePeriodInSeconds": "KeepAlivePeriodInSeconds"
+    },
+    "sagemaker:UpdateUserProfile": {
+      "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "StudioLifecycleConfigArn",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn",
+      "UserSettings.SecurityGroups.*": "SecurityGroupId",
+      "UserSettings.SharingSettings.S3KmsKeyId": "KmsKeyId",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "AppInstanceType",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "StudioLifecycleConfigArn",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "ImageArn",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "ImageVersionArn"
     },
     "secretsmanager:AssociateCrossAccountReplica": {
       "CrossAccountReplicaARN": "SecretARNType",
@@ -18238,26 +19536,191 @@
       "encryptionConfiguration.kmsKeyArn": "string",
       "encryptionConfiguration.sseType": "string"
     },
+    "sagemaker:CreateApp": {
+      "ResourceSpec.InstanceType": "string",
+      "ResourceSpec.LifecycleConfigArn": "string",
+      "ResourceSpec.SageMakerImageArn": "string",
+      "ResourceSpec.SageMakerImageVersionArn": "string"
+    },
+    "sagemaker:CreateAutoMLJob": {
+      "AutoMLJobConfig.SecurityConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "AutoMLJobConfig.SecurityConfig.VolumeKmsKeyId": "string",
+      "AutoMLJobConfig.SecurityConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "AutoMLJobConfig.SecurityConfig.VpcConfig.Subnets.*": "string",
+      "OutputDataConfig.KmsKeyId": "string"
+    },
+    "sagemaker:CreateAutoMLJobV2": {
+      "OutputDataConfig.KmsKeyId": "string",
+      "SecurityConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "SecurityConfig.VolumeKmsKeyId": "string",
+      "SecurityConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "SecurityConfig.VpcConfig.Subnets.*": "string"
+    },
     "sagemaker:CreateCluster": {
-      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "string"
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "string",
+      "InstanceGroups.*.InstanceType": "string",
+      "InstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "string",
+      "InstanceGroups.*.OverrideVpcConfig.Subnets.*": "string",
+      "RestrictedInstanceGroups.*.InstanceType": "string",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "string",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.Subnets.*": "string",
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.Subnets.*": "string"
     },
     "sagemaker:CreateDataQualityJobDefinition": {
+      "DataQualityJobOutputConfig.KmsKeyId": "string",
+      "JobResources.ClusterConfig.InstanceType": "string",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "string",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "NetworkConfig.EnableNetworkIsolation": "boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "NetworkConfig.VpcConfig.Subnets.*": "string",
       "StoppingCondition.MaxRuntimeInSeconds": "integer"
     },
     "sagemaker:CreateDomain": {
       "AppNetworkAccessType": "string",
-      "AuthMode": "string"
+      "AuthMode": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultSpaceSettings.SecurityGroups.*": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.SecurityGroups.*": "string",
+      "DefaultUserSettings.SharingSettings.S3KmsKeyId": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.InstanceType": "string",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DomainSettings.RStudioServerProDomainSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DomainSettings.SecurityGroupIds.*": "string",
+      "HomeEfsFileSystemKmsKeyId": "string",
+      "KmsKeyId": "string",
+      "SubnetIds.*": "string"
+    },
+    "sagemaker:CreateEndpointConfig": {
+      "EnableNetworkIsolation": "boolean",
+      "KmsKeyId": "string",
+      "ProductionVariants.*.AcceleratorType": "string",
+      "ProductionVariants.*.InstancePools.*.InstanceType": "string",
+      "ProductionVariants.*.InstancePools.*.ModelNameOverride": "string",
+      "ProductionVariants.*.InstanceType": "string",
+      "ProductionVariants.*.ModelName": "string",
+      "ProductionVariants.*.ServerlessConfig.MaxConcurrency": "integer",
+      "ProductionVariants.*.ServerlessConfig.MemorySizeInMB": "integer",
+      "ShadowProductionVariants.*.AcceleratorType": "string",
+      "ShadowProductionVariants.*.InstancePools.*.InstanceType": "string",
+      "ShadowProductionVariants.*.InstancePools.*.ModelNameOverride": "string",
+      "ShadowProductionVariants.*.InstanceType": "string",
+      "ShadowProductionVariants.*.ModelName": "string",
+      "ShadowProductionVariants.*.ServerlessConfig.MaxConcurrency": "integer",
+      "ShadowProductionVariants.*.ServerlessConfig.MemorySizeInMB": "integer",
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.Subnets.*": "string"
     },
     "sagemaker:CreateFlowDefinition": {
       "HumanLoopConfig.WorkteamArn": "string"
     },
+    "sagemaker:CreateHyperParameterTuningJob": {
+      "TrainingJobDefinition.EnableInterContainerTrafficEncryption": "boolean",
+      "TrainingJobDefinition.EnableNetworkIsolation": "boolean",
+      "TrainingJobDefinition.HyperParameterTuningResourceConfig.InstanceConfigs.*.InstanceType": "string",
+      "TrainingJobDefinition.HyperParameterTuningResourceConfig.InstanceType": "string",
+      "TrainingJobDefinition.HyperParameterTuningResourceConfig.VolumeKmsKeyId": "string",
+      "TrainingJobDefinition.InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath": "string",
+      "TrainingJobDefinition.OutputDataConfig.KmsKeyId": "string",
+      "TrainingJobDefinition.ResourceConfig.InstanceGroups.*.InstanceType": "string",
+      "TrainingJobDefinition.ResourceConfig.InstancePreferences.*.InstanceType": "string",
+      "TrainingJobDefinition.ResourceConfig.InstanceType": "string",
+      "TrainingJobDefinition.ResourceConfig.VolumeKmsKeyId": "string",
+      "TrainingJobDefinition.VpcConfig.SecurityGroupIds.*": "string",
+      "TrainingJobDefinition.VpcConfig.Subnets.*": "string",
+      "TrainingJobDefinitions.*.EnableInterContainerTrafficEncryption": "boolean",
+      "TrainingJobDefinitions.*.EnableNetworkIsolation": "boolean",
+      "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.InstanceConfigs.*.InstanceType": "string",
+      "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.InstanceType": "string",
+      "TrainingJobDefinitions.*.HyperParameterTuningResourceConfig.VolumeKmsKeyId": "string",
+      "TrainingJobDefinitions.*.InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath": "string",
+      "TrainingJobDefinitions.*.OutputDataConfig.KmsKeyId": "string",
+      "TrainingJobDefinitions.*.ResourceConfig.InstanceGroups.*.InstanceType": "string",
+      "TrainingJobDefinitions.*.ResourceConfig.InstancePreferences.*.InstanceType": "string",
+      "TrainingJobDefinitions.*.ResourceConfig.InstanceType": "string",
+      "TrainingJobDefinitions.*.ResourceConfig.VolumeKmsKeyId": "string",
+      "TrainingJobDefinitions.*.VpcConfig.SecurityGroupIds.*": "string",
+      "TrainingJobDefinitions.*.VpcConfig.Subnets.*": "string"
+    },
+    "sagemaker:CreateInferenceComponent": {
+      "Specification.ModelName": "string",
+      "Specifications.*.ModelName": "string"
+    },
     "sagemaker:CreateLabelingJob": {
-      "HumanTaskConfig.WorkteamArn": "string"
+      "HumanTaskConfig.WorkteamArn": "string",
+      "LabelingJobAlgorithmsConfig.LabelingJobResourceConfig.VolumeKmsKeyId": "string",
+      "OutputConfig.KmsKeyId": "string"
+    },
+    "sagemaker:CreateModel": {
+      "EnableNetworkIsolation": "boolean",
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.Subnets.*": "string"
     },
     "sagemaker:CreateModelBiasJobDefinition": {
+      "JobResources.ClusterConfig.InstanceType": "string",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "string",
+      "ModelBiasJobOutputConfig.KmsKeyId": "string",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "NetworkConfig.EnableNetworkIsolation": "boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "NetworkConfig.VpcConfig.Subnets.*": "string",
       "StoppingCondition.MaxRuntimeInSeconds": "integer"
     },
     "sagemaker:CreateModelExplainabilityJobDefinition": {
+      "JobResources.ClusterConfig.InstanceType": "string",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "string",
+      "ModelExplainabilityJobOutputConfig.KmsKeyId": "string",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "NetworkConfig.EnableNetworkIsolation": "boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "NetworkConfig.VpcConfig.Subnets.*": "string",
       "StoppingCondition.MaxRuntimeInSeconds": "integer"
     },
     "sagemaker:CreateModelPackage": {
@@ -18265,32 +19728,132 @@
       "ModelApprovalStatus": "string"
     },
     "sagemaker:CreateModelQualityJobDefinition": {
+      "JobResources.ClusterConfig.InstanceType": "string",
+      "JobResources.ClusterConfig.VolumeKmsKeyId": "string",
+      "ModelQualityJobOutputConfig.KmsKeyId": "string",
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "NetworkConfig.EnableNetworkIsolation": "boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "NetworkConfig.VpcConfig.Subnets.*": "string",
       "StoppingCondition.MaxRuntimeInSeconds": "integer"
     },
     "sagemaker:CreateMonitoringSchedule": {
-      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "integer"
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringOutputConfig.KmsKeyId": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.InstanceType": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.VolumeKmsKeyId": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableNetworkIsolation": "boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.Subnets.*": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "integer",
+      "MonitoringScheduleConfig.MonitoringJobDefinitionName": "string"
     },
     "sagemaker:CreateNotebookInstance": {
       "AcceleratorTypes.*": "string",
       "DirectInternetAccess": "string",
       "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "string",
-      "RootAccess": "string"
+      "InstanceType": "string",
+      "KmsKeyId": "string",
+      "LifecycleConfigName": "string",
+      "RootAccess": "string",
+      "SecurityGroupIds.*": "string",
+      "SubnetId": "string"
     },
     "sagemaker:CreateProcessingJob": {
+      "NetworkConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "NetworkConfig.EnableNetworkIsolation": "boolean",
+      "NetworkConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "NetworkConfig.VpcConfig.Subnets.*": "string",
+      "ProcessingOutputConfig.KmsKeyId": "string",
+      "ProcessingResources.ClusterConfig.InstancePreferences.*.InstanceType": "string",
+      "ProcessingResources.ClusterConfig.InstanceType": "string",
+      "ProcessingResources.ClusterConfig.VolumeKmsKeyId": "string",
       "StoppingCondition.MaxRuntimeInSeconds": "integer"
     },
     "sagemaker:CreateSpace": {
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
       "SpaceSettings.RemoteAccess": "string"
     },
     "sagemaker:CreateTrainingJob": {
+      "DebugRuleConfigurations.*.InstanceType": "string",
+      "EnableInterContainerTrafficEncryption": "boolean",
+      "EnableNetworkIsolation": "boolean",
+      "InputDataConfig.*.DataSource.FileSystemDataSource.DirectoryPath": "string",
       "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemAccessMode": "string",
       "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemId": "string",
       "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemType": "string",
+      "OutputDataConfig.KmsKeyId": "string",
+      "ProfilerRuleConfigurations.*.InstanceType": "string",
       "RemoteDebugConfig.EnableRemoteDebug": "boolean",
-      "StoppingCondition.MaxRuntimeInSeconds": "integer"
+      "ResourceConfig.InstanceGroups.*.InstanceType": "string",
+      "ResourceConfig.InstancePreferences.*.InstanceType": "string",
+      "ResourceConfig.InstanceType": "string",
+      "ResourceConfig.KeepAlivePeriodInSeconds": "integer",
+      "ResourceConfig.VolumeKmsKeyId": "string",
+      "StoppingCondition.MaxRuntimeInSeconds": "integer",
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.Subnets.*": "string"
+    },
+    "sagemaker:CreateTrainingSession": {
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.Subnets.*": "string"
     },
     "sagemaker:CreateTransformJob": {
-      "ModelName": "string"
+      "ModelName": "string",
+      "TransformOutput.KmsKeyId": "string",
+      "TransformResources.InstanceType": "string",
+      "TransformResources.VolumeKmsKeyId": "string"
+    },
+    "sagemaker:CreateUserProfile": {
+      "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.SecurityGroups.*": "string",
+      "UserSettings.SharingSettings.S3KmsKeyId": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string"
     },
     "sagemaker:DescribePipeline": {
       "PipelineVersionAlias": "string",
@@ -18307,10 +19870,71 @@
       "PipelineVersionId": "long"
     },
     "sagemaker:UpdateCluster": {
-      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "string"
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "string",
+      "InstanceGroups.*.InstanceType": "string",
+      "InstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "string",
+      "InstanceGroups.*.OverrideVpcConfig.Subnets.*": "string",
+      "RestrictedInstanceGroups.*.InstanceType": "string",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.SecurityGroupIds.*": "string",
+      "RestrictedInstanceGroups.*.OverrideVpcConfig.Subnets.*": "string"
     },
     "sagemaker:UpdateDomain": {
-      "AppNetworkAccessType": "string"
+      "AppNetworkAccessType": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultSpaceSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultSpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultSpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultSpaceSettings.SecurityGroups.*": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DefaultUserSettings.SecurityGroups.*": "string",
+      "DefaultUserSettings.SharingSettings.S3KmsKeyId": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DefaultUserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.InstanceType": "string",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.SageMakerImageArn": "string",
+      "DomainSettingsForUpdate.RStudioServerProDomainSettingsForUpdate.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "DomainSettingsForUpdate.SecurityGroupIds.*": "string",
+      "SubnetIds.*": "string"
     },
     "sagemaker:UpdateModelPackage": {
       "CustomerMetadataProperties.*()": "string",
@@ -18318,21 +19942,85 @@
       "ModelApprovalStatus": "string"
     },
     "sagemaker:UpdateMonitoringSchedule": {
-      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "integer"
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringOutputConfig.KmsKeyId": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.InstanceType": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.MonitoringResources.ClusterConfig.VolumeKmsKeyId": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableInterContainerTrafficEncryption": "boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.EnableNetworkIsolation": "boolean",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.SecurityGroupIds.*": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.NetworkConfig.VpcConfig.Subnets.*": "string",
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "integer",
+      "MonitoringScheduleConfig.MonitoringJobDefinitionName": "string"
     },
     "sagemaker:UpdateNotebookInstance": {
       "AcceleratorTypes.*": "string",
       "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "string",
+      "InstanceType": "string",
+      "LifecycleConfigName": "string",
       "RootAccess": "string"
     },
     "sagemaker:UpdatePipelineVersion": {
       "PipelineVersionId": "long"
     },
     "sagemaker:UpdateSpace": {
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "SpaceSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "SpaceSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
       "SpaceSettings.RemoteAccess": "string"
     },
     "sagemaker:UpdateTrainingJob": {
-      "RemoteDebugConfig.EnableRemoteDebug": "boolean"
+      "ProfilerRuleConfigurations.*.InstanceType": "string",
+      "RemoteDebugConfig.EnableRemoteDebug": "boolean",
+      "ResourceConfig.KeepAlivePeriodInSeconds": "integer"
+    },
+    "sagemaker:UpdateUserProfile": {
+      "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.CodeEditorAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.CodeEditorAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.JupyterLabAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.JupyterLabAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.JupyterServerAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.JupyterServerAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.KernelGatewayAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.KernelGatewayAppSettings.LifecycleConfigArns.*": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.RSessionAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string",
+      "UserSettings.SecurityGroups.*": "string",
+      "UserSettings.SharingSettings.S3KmsKeyId": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.InstanceType": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.LifecycleConfigArn": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageArn": "string",
+      "UserSettings.TensorBoardAppSettings.DefaultResourceSpec.SageMakerImageVersionArn": "string"
     },
     "secretsmanager:AssociateCrossAccountReplica": {
       "CrossAccountReplicaARN": "string",
@@ -19695,11 +21383,18 @@
     "s3tables:UpdateTableMetadataLocation": "rest-json",
     "s3vectors:CreateIndex": "rest-json",
     "s3vectors:CreateVectorBucket": "rest-json",
+    "sagemaker:CreateApp": "json",
+    "sagemaker:CreateAutoMLJob": "json",
+    "sagemaker:CreateAutoMLJobV2": "json",
     "sagemaker:CreateCluster": "json",
     "sagemaker:CreateDataQualityJobDefinition": "json",
     "sagemaker:CreateDomain": "json",
+    "sagemaker:CreateEndpointConfig": "json",
     "sagemaker:CreateFlowDefinition": "json",
+    "sagemaker:CreateHyperParameterTuningJob": "json",
+    "sagemaker:CreateInferenceComponent": "json",
     "sagemaker:CreateLabelingJob": "json",
+    "sagemaker:CreateModel": "json",
     "sagemaker:CreateModelBiasJobDefinition": "json",
     "sagemaker:CreateModelExplainabilityJobDefinition": "json",
     "sagemaker:CreateModelPackage": "json",
@@ -19709,7 +21404,9 @@
     "sagemaker:CreateProcessingJob": "json",
     "sagemaker:CreateSpace": "json",
     "sagemaker:CreateTrainingJob": "json",
+    "sagemaker:CreateTrainingSession": "json",
     "sagemaker:CreateTransformJob": "json",
+    "sagemaker:CreateUserProfile": "json",
     "sagemaker:DescribePipeline": "json",
     "sagemaker:InvokeEndpoint": "rest-json",
     "sagemaker:ListPipelineExecutions": "json",
@@ -19722,6 +21419,7 @@
     "sagemaker:UpdatePipelineVersion": "json",
     "sagemaker:UpdateSpace": "json",
     "sagemaker:UpdateTrainingJob": "json",
+    "sagemaker:UpdateUserProfile": "json",
     "secretsmanager:AssociateCrossAccountReplica": "json",
     "secretsmanager:CancelRotateSecret": "json",
     "secretsmanager:CreateSecret": "json",
@@ -21588,6 +23286,8 @@
     "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
     "ecs:RegisterTaskDefinition": "containerDefinitions",
     "events:PutEvents": "Entries",
+    "sagemaker:CreateHyperParameterTuningJob": "TrainingJobDefinitions",
+    "sagemaker:CreateInferenceComponent": "Specifications",
     "sagemaker:CreateTrainingJob": "InputDataConfig"
   },
   "addressForms": {
@@ -22098,10 +23798,212 @@
         "type": "key"
       }
     },
+    "sagemaker:CreateAutoMLJob": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateAutoMLJobV2": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateDataQualityJobDefinition": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateDomain": {
+      "sagemaker:DomainSharingOutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateEndpointConfig": {
+      "sagemaker:ModelArn": {
+        "type": "model",
+        "each": [
+          "ProductionVariants.*.InstancePools.*.ModelNameOverride",
+          "ProductionVariants.*.ModelName",
+          "ShadowProductionVariants.*.InstancePools.*.ModelNameOverride",
+          "ShadowProductionVariants.*.ModelName"
+        ]
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateHyperParameterTuningJob": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateInferenceComponent": {
+      "sagemaker:ModelArn": {
+        "type": "model",
+        "each": [
+          "Specification.ModelName",
+          "Specifications.*.ModelName"
+        ]
+      }
+    },
+    "sagemaker:CreateLabelingJob": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateModelBiasJobDefinition": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateModelExplainabilityJobDefinition": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateModelQualityJobDefinition": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateMonitoringSchedule": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateNotebookInstance": {
+      "sagemaker:NotebookInstanceLifecycleConfigArns": {
+        "type": "notebook-instance-lifecycle-config",
+        "each": [
+          "LifecycleConfigName"
+        ]
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateProcessingJob": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateTrainingJob": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
     "sagemaker:CreateTransformJob": {
       "sagemaker:ModelArn": {
         "type": "model",
-        "name": "ModelName"
+        "each": [
+          "ModelName"
+        ]
+      },
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:CreateUserProfile": {
+      "sagemaker:DomainSharingOutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:UpdateDomain": {
+      "sagemaker:DomainSharingOutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:UpdateMonitoringSchedule": {
+      "sagemaker:OutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
+      "sagemaker:VolumeKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "sagemaker:UpdateNotebookInstance": {
+      "sagemaker:NotebookInstanceLifecycleConfigArns": {
+        "type": "notebook-instance-lifecycle-config",
+        "each": [
+          "LifecycleConfigName"
+        ]
+      }
+    },
+    "sagemaker:UpdateUserProfile": {
+      "sagemaker:DomainSharingOutputKmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
       }
     },
     "secretsmanager:AssociateCrossAccountReplica": {
