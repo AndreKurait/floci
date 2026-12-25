@@ -141,6 +141,7 @@ that has been deleted still answers for up to its TTL. With `FLOCI_DNS_RESOLVER_
 - It holds for every name that Floci answers from a resource: records of hosted zones, load balancers, databases, Cloud Map
   services. What a Resolver rule forwards or DNS Firewall blocks is not answered from there.
 - Only the name goes on answering. What it led to may be gone, and a connection to a deleted load balancer fails.
+- A [state reset](../configuration/endpoints.md) forgets every name that was asked for.
 
 Whether that is on or not, an answer to a client in a VPC has the flags of its resolver: recursion is available (`ra`), and
 it is not authoritative (no `aa`).

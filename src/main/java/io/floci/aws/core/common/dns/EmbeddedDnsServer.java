@@ -4,6 +4,7 @@ import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.config.TlsConfigSource;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
@@ -15,6 +16,7 @@ import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.lifecycle.Resettable;
 import io.netty.util.NetUtil;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
@@ -111,7 +113,7 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 @Startup
-public class EmbeddedDnsServer {
+public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmbeddedDnsServer.class);
 
@@ -364,6 +366,38 @@ public class EmbeddedDnsServer {
 
     void useResolverCache(LongSupplier nanoTime) {
         resolverCache = new ResolverCache(nanoTime);
+    }
+
+    /**
+     * The listeners stay; only the names that were asked for go. Another cache takes the place of the old one, which is
+     * all that a query still under way can add to: it may have read its record before the reset removed that.
+     */
+    @Override
+    public void clear() {
+        ResolverCache cache = resolverCache;
+        if (cache != null) {
+            resolverCache = cache.emptied();
+        }
+    }
+
+    /** A service that clears after this one still answered for its names until then. */
+    @Override
+    public void afterReset() {
+        clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        ResolverCache cache = resolverCache;
+        if (cache != null) {
+            cache.forget(accountId);
+        }
+    }
+
+    /** After the account's networks: until those are gone, a client on them can still ask. */
+    @Override
+    public int purgeOrder() {
+        return 5;
     }
 
     int listenerPort() {

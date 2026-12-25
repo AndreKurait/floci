@@ -3,12 +3,15 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.route53.Route53DnsRecordSource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.aws.testing.StateResets;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.lifecycle.Resettable;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -48,6 +51,7 @@ class ResolverCacheTest {
     private static final String CLIENT = "10.73.1.10";
     private static final String NEIGHBOUR = "10.73.1.11";
     private static final String OTHER_VPC = "10.74.1.10";
+    private static final String OTHER_ACCOUNT = "10.75.1.10";
     private static final String OUTSIDE = "172.18.0.9";
     private static final String ALSO_OUTSIDE = "172.18.0.10";
     private static final String CONTROL = "127.0.0.1";
@@ -188,6 +192,87 @@ class ResolverCacheTest {
         assertEquals(address, cache.through(VPC, "n1", A, Optional.empty()));
     }
 
+    @Test
+    void aDeletedNameIsGoneAfterAStateReset() {
+        EmbeddedDnsServer dns = server(true, List.of());
+        records.put(NAME, DnsAnswer.records(List.of("10.73.2.1"), 60));
+        assertEquals(List.of("10.73.2.1"), answer(dns, CLIENT, A).addresses());
+        assertEquals(List.of("10.73.2.1"), answer(dns, OUTSIDE, A).addresses());
+        records.clear();
+        assertEquals(List.of("10.73.2.1"), answer(dns, CLIENT, A).addresses());
+
+        StateResets.reset(mock(StorageFactory.class), dns);
+
+        assertFalse(answer(dns, CLIENT, A).nameExists());
+        assertFalse(answer(dns, OUTSIDE, A).nameExists());
+        records.put(NAME, DnsAnswer.records(List.of("10.73.2.2"), 60));
+        assertEquals(List.of("10.73.2.2"), answer(dns, CLIENT, A).addresses());
+        records.clear();
+        assertEquals(List.of("10.73.2.2"), answer(dns, CLIENT, A).addresses());
+    }
+
+    @Test
+    void whatIsAskedDuringAStateResetIsNotKept() {
+        EmbeddedDnsServer dns = server(true, List.of());
+        records.put(NAME, DnsAnswer.records(List.of("10.73.2.1"), 60));
+        Resettable clearsLater = () -> {
+            assertEquals(List.of("10.73.2.1"), answer(dns, CLIENT, A).addresses());
+            records.clear();
+        };
+
+        StateResets.reset(mock(StorageFactory.class), dns, clearsLater);
+
+        assertFalse(answer(dns, CLIENT, A).nameExists());
+    }
+
+    @Test
+    void aQueryThatReadItsRecordBeforeAStateResetDoesNotKeepIt() {
+        AtomicReference<Runnable> meanwhile = new AtomicReference<>(() -> { });
+        DnsRecordSource source = source((name, type) -> {
+            DnsAnswer read = records.getOrDefault(name, DnsAnswer.nxDomain());
+            meanwhile.getAndSet(() -> { }).run();
+            return Optional.of(read);
+        });
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of(), List.of(source), List.of(), List.of(clients()));
+        dns.useResolverCache(now::get);
+        records.put(NAME, DnsAnswer.records(List.of("10.73.2.1"), 60));
+        meanwhile.set(() -> {
+            records.clear();
+            StateResets.reset(mock(StorageFactory.class), dns);
+        });
+
+        assertEquals(List.of("10.73.2.1"), answer(dns, CLIENT, A).addresses());
+        assertFalse(answer(dns, CLIENT, A).nameExists());
+    }
+
+    @Test
+    void closingAnAccountForgetsOnlyWhatItsVpcsAsked() {
+        EmbeddedDnsServer dns = server(true, List.of());
+        records.put(NAME, DnsAnswer.records(List.of("10.73.2.1"), 60));
+        for (String client : List.of(CLIENT, OTHER_VPC, OTHER_ACCOUNT, OUTSIDE)) {
+            assertEquals(List.of("10.73.2.1"), answer(dns, client, A).addresses());
+        }
+        records.clear();
+
+        dns.purgeAccount(VPC.accountId());
+
+        assertFalse(answer(dns, CLIENT, A).nameExists());
+        assertFalse(answer(dns, OTHER_VPC, A).nameExists());
+        assertEquals(List.of("10.73.2.1"), answer(dns, OTHER_ACCOUNT, A).addresses());
+        assertEquals(List.of("10.73.2.1"), answer(dns, OUTSIDE, A).addresses());
+    }
+
+    @Test
+    void aStateResetAndAClosedAccountLeaveAServerWithoutACacheAlone() {
+        EmbeddedDnsServer dns = server(false, List.of());
+        StateResets.reset(mock(StorageFactory.class), dns);
+        dns.purgeAccount(VPC.accountId());
+        records.put(NAME, DnsAnswer.records(List.of("10.73.2.1"), 60));
+        assertEquals(List.of("10.73.2.1"), answer(dns, CLIENT, A).addresses());
+        records.clear();
+        assertFalse(answer(dns, CLIENT, A).nameExists());
+    }
+
     /** The flags of every answer from the resolver at 169.254.169.253, as an EC2 instance sees them: qr rd ra. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
@@ -290,6 +375,7 @@ class ResolverCacheTest {
         return address -> switch (address) {
             case CLIENT, NEIGHBOUR -> Optional.of(VPC);
             case OTHER_VPC -> Optional.of(new DnsClientVpcSource.ClientVpc("000000000000", "us-east-1", "vpc-2"));
+            case OTHER_ACCOUNT -> Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-3"));
             default -> Optional.empty();
         };
     }

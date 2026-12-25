@@ -40,6 +40,17 @@ final class ResolverCache {
         this.nanoTime = nanoTime;
     }
 
+    /** An empty cache with the same clock. */
+    ResolverCache emptied() {
+        return new ResolverCache(nanoTime);
+    }
+
+    /** Drops what the clients in the VPCs of {@code accountId} asked. */
+    synchronized void forget(String accountId) {
+        names.keySet().removeIf(question -> question.vpc() != null
+                && accountId.equals(question.vpc().accountId()));
+    }
+
     /**
      * What a client in {@code vpc} is answered: {@code current}, which the records say now, or when they no longer hold
      * the name, their last answer with the seconds that are left of its TTL.
