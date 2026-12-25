@@ -4465,6 +4465,8 @@ A create that names the resource it makes by a name its ARN doesn't hold leaves 
 `CreateDiskSnapshot` is checked on its disk, and its tags on `DiskSnapshot/*`.
 A copy's tags are checked on the copy its request names as the target of a source: RDS's `CopyDBParameterGroup`
 on `pg:<TargetDBParameterGroupIdentifier>`.
+A create named after resources AWS itself owns makes the caller's own type of them: Bedrock AgentCore's
+`CreateBrowser` has its tags checked on `browser-custom/*`, not on `aws:browser/*`.
 Where an AWS managed policy grants the tagging
 action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
 Prometheus's `CreateWorkspace` on `/workspaces`, as the policy

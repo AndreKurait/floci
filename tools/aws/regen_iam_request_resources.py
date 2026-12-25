@@ -6005,13 +6005,27 @@ def routed_makes(operation: str, types: list[str], routed: list[dict], formats: 
     return [{**row, "apis": apis_of(models, sorted(named))} for row, named in zip(rows, readers, strict=True)]
 
 
+def in_its_account(kinds: list[str], formats: dict[str, str]) -> list[str]:
+    """The types a create named after `kinds` may make: they themselves, but for those of resources AWS itself owns,
+    whose ARN's account is `aws`, the types of the caller's account whose ARN ends in the same variable. Bedrock
+    AgentCore's `CreateBrowser` makes a `browser-custom/${BrowserId}` and no `aws:browser/${BrowserId}`."""
+    def owned(kind: str) -> bool:
+        return formats[kind].split(":")[4:5] == ["aws"]
+
+    if not kinds or not all(owned(kind) for kind in kinds):
+        return kinds
+    ends = {VARIABLE_RE.findall(formats[kind])[-1] for kind in kinds if VARIABLE_RE.findall(formats[kind])}
+    return [kind for kind in formats if not owned(kind) and VARIABLE_RE.findall(formats[kind])[-1:]
+            and VARIABLE_RE.findall(formats[kind])[-1] in ends]
+
+
 def made_kinds(name: str, formats: dict[str, str]) -> list[str]:
     """The types of its namespace a create's name names past its verb: the one named so, or else those related. Of
     several named so, a type and the collection of them (API Gateway's `Stage` and `Stages`), the one whose name is the
     create's past its verb is the one it makes one of."""
     noun = CREATING_RE.sub("", name)
     created = stem(noun)
-    kinds = [kind for kind in formats if stem(kind) == created] \
+    kinds = in_its_account([kind for kind in formats if stem(kind) == created], formats) \
         or [kind for kind in formats if related(created, stem(kind))]
     exact = [kind for kind in kinds if kind == noun]
     return exact if len(kinds) > 1 and exact else kinds
@@ -6121,8 +6135,8 @@ def made_and_answered_alone(operation: str, types: list[str], formats: dict[str,
                 arns.add(stem(member))
             elif member in minted and shapes[ref["shape"]]["type"] == "structure":
                 structures.add(stem(member))
-    kinds = [kind for kind in kinds_named(subject, formats)
-             if any(related(stem(kind), answered) for answered in arns | structures)]
+    kinds = in_its_account([kind for kind in kinds_named(subject, formats)
+                            if any(related(stem(kind), answered) for answered in arns | structures)], formats)
     if len(kinds) != 1:
         kinds = [kind for kind in formats if stem(kind) in arns]
         kinds = [kind for kind in kinds if related(stem(subject), stem(kind))] or kinds

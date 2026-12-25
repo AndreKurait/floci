@@ -8744,6 +8744,21 @@ def test_a_copy_named_as_the_target_of_its_source_is_what_the_copy_makes():
     assert made("ModifyDBParameterGroup", [source], **names, Tags="Tags") == []
 
 
+def test_a_create_named_after_a_resource_aws_owns_makes_the_callers_own_type_of_it():
+    # Bedrock AgentCore's `browser` is AWS's own, `aws:browser/${BrowserId}`: a create makes a `browser-custom`.
+    arn = "arn:${Partition}:svc:${Region}:"
+    formats = {"browser": arn + "aws:browser/${BrowserId}",
+               "browser-custom": arn + "${Account}:browser-custom/${BrowserId}",
+               "browser-profile": arn + "${Account}:browser-profile/${ProfileId}", "tool": arn + "aws:tool/one"}
+    assert r.made_kinds("CreateBrowser", formats) == ["browser-custom"]
+    assert r.made_kinds("CreateBrowserProfile", formats) == ["browser-profile"]
+    assert r.in_its_account(["tool"], formats) == []
+    model = created_model("CreateBrowser", {"name": "String", "tags": "Tags"}, "CreateBrowserResponse",
+                          {"browserArn": "String", "browserId": "String"})
+    assert r.made_and_answered_alone("svc:CreateBrowser", [], formats, {"svc": model}) == [
+        {"type": "browser-custom", "fill": {}}]
+
+
 def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
     # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
     # on a bulk-operation, and answers the ARN of the one it starts.
