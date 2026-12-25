@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationUpdateAuditTest.Held;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
@@ -50,6 +52,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
@@ -67,8 +70,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * replaced does not fail the update.
  *
  * <p>{@code half-made-updates.tsv} has what stays: a type, the start of a field, and the reason. A field with its
- * value, as {@code RawMessageDelivery = false}, is for this value alone. A reason that begins with "gap:" is still to
- * be repaired. The test fails for a row that nothing needs any more, so the file only shrinks.
+ * value, as {@code RawMessageDelivery = false}, is for this value alone, and a file with {@code >>} is for a record
+ * that the update added to it, not for a field of one that was there. A reason that begins with "gap:" is still to be
+ * repaired. The test fails for a row that nothing needs any more, so the file only shrinks.
  * {@code types-without-a-case.txt} names the types that this does not reach.
  *
  * <p>The types run in {@link #PARTS} tests, so that none takes much longer than a minute: part {@code n} has the types
@@ -82,6 +86,9 @@ class CloudFormationHalfMadeUpdateTest {
     private static final Path RESOURCES = Path.of("src/test/resources/cloudformation/update-audit");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int PARTS = 14;
+    private static final String HALF_MADE = "half-made-updates.tsv";
+    /** Ends the field of a row that is for one more record of a file. */
+    private static final String ADDED = " >>";
     /** Files that the audit leaves out, as other resources change them, too, by the types that keep their own there. */
     private static final Map<String, String> OWN_FILES = Map.of("AWS::Config::", "|(?<![a-z-])config-",
             "AWS::CloudWatch::", "|cwalarms", "AWS::ResourceExplorer2::", "|resourceexplorer2",
@@ -106,8 +113,13 @@ class CloudFormationHalfMadeUpdateTest {
         }
 
         boolean covers(Left left) {
-            return type.equals(left.type) && (field.contains(" =") ? left.text.strip().endsWith(field)
-                    : left.field.startsWith(field));
+            if (!type.equals(left.type)) {
+                return false;
+            }
+            if (field.endsWith(ADDED)) {
+                return field.equals(left.field + ADDED) && left.text.contains(ADDED + " one more record: ");
+            }
+            return field.contains(" =") ? left.text.strip().endsWith(field) : left.field.startsWith(field);
         }
     }
 
@@ -141,7 +153,7 @@ class CloudFormationHalfMadeUpdateTest {
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
     void anUpdateThatFailsHalfWayIsUndone(int part) throws Exception {
-        failEach(part, "half-made-updates.tsv", false, (client, name, one, first, second, calls, found) -> {
+        failEach(part, HALF_MADE, false, (client, name, one, first, second, calls, found) -> {
             for (int number = 1; number < calls.size(); number++) {
                 String call = calls.get(number);
                 String stack = ("h" + name + number).toLowerCase();
@@ -155,9 +167,9 @@ class CloudFormationHalfMadeUpdateTest {
     }
 
     /**
-     * With rollback disabled, and nothing undone as each call after the refused one is refused, too, the next operation
-     * that succeeds puts the resource right: an update back, or RollbackStack. What stays has its rows in
-     * {@code not-undone-updates.tsv}.
+     * With rollback disabled, and nothing undone as each call after the refused one is refused, too, unless it only
+     * reads, the next operation that succeeds puts the resource right: an update back, or RollbackStack. What stays
+     * has its rows in {@code not-undone-updates.tsv}, or in those of a rollback that nothing refuses.
      */
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
@@ -173,11 +185,11 @@ class CloudFormationHalfMadeUpdateTest {
     }
 
     /**
-     * A rollback of which each call is refused leaves the resource as the update made it. Once ContinueUpdateRollback
-     * succeeds, nothing of the update is left: neither of one that failed for a later resource, nor of one that failed
-     * at its last call. What stays has its rows in {@code continued-rollbacks.tsv}. {@code replayed-cases.json} adds
-     * cases, most of them of types that only their previous properties put back, some of which the other tests have no
-     * case for.
+     * A rollback of which each call is refused, unless it only reads, leaves the resource as the update made it. Once
+     * ContinueUpdateRollback succeeds, nothing of the update is left: neither of one that failed for a later resource,
+     * nor of one that failed at its last call. What stays has its rows in {@code continued-rollbacks.tsv}, or in those
+     * of a rollback that nothing refuses. {@code replayed-cases.json} adds cases, most of them of types that only
+     * their previous properties put back, some of which the other tests have no case for.
      */
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
@@ -231,15 +243,19 @@ class CloudFormationHalfMadeUpdateTest {
                 }
             }
         }
-        List<Left> known = Files.readAllLines(RESOURCES.resolve(rows)).stream()
-                .map(Left::of).toList();
-        assertEquals(List.of(), found.stream()
-                        .filter(left -> known.stream().noneMatch(one -> one.covers(left))).toList(),
+        List<Left> known = rows(rows);
+        List<Left> always = rows(HALF_MADE);
+        assertEquals(List.of(), found.stream().filter(left -> known.stream().noneMatch(one -> one.covers(left))
+                        && always.stream().noneMatch(one -> one.covers(left))).toList(),
                 "An update that failed half way left something changed. < is what the resource had, > what it has now");
         assertEquals(List.of(), known.stream()
                         .filter(one -> own.contains(one.type) && found.stream().noneMatch(one::covers)
                                 || !types.contains(one.type)).toList(),
                 "These differences are gone, so their rows in " + rows + " go, too");
+    }
+
+    private static List<Left> rows(String file) throws IOException {
+        return Files.readAllLines(RESOURCES.resolve(file)).stream().map(Left::of).toList();
     }
 
     /** The cases of the audit, and those of the tag updates for the types that the audit has none of. */
@@ -472,6 +488,9 @@ class CloudFormationHalfMadeUpdateTest {
         private static final String PROVISIONERS = CfnResourceDispatcher.class.getPackageName();
         /** Something else is written during a call that reads, which can be one of many until a resource is ready. */
         private static final Pattern READS = Pattern.compile("[.:](?i:get|describe|list|is|find|batchGet)(?=[A-Z]|$)");
+        /** What a provisioner asks of a service besides, which changes nothing either. */
+        private static final Pattern ASKS = Pattern.compile(
+                "[.](canonical|customer|default|effective|has|holds|read|require|resolve|validate)(?=[A-Z]|$)");
 
         private final Map<String, Integer> made = new TreeMap<>();
         /** Whether the thread is in such a call. What a service asks of another one is part of the call. */
@@ -552,14 +571,20 @@ class CloudFormationHalfMadeUpdateTest {
                     && call.getArgument(0) instanceof String action ? ":" + action : "");
             String name;
             boolean watched;
+            boolean refuses;
             synchronized (this) {
                 watched = changing != null;
                 name = method + "#" + made.merge(method, 1, Integer::sum);
-                if (refusesAll || name.equals(refused)) {
+                refuses = name.equals(refused)
+                        || refusesAll && !READS.matcher(method).find() && !ASKS.matcher(method).find();
+                if (refuses) {
                     refused = null;
                     refusesAll = refusesAllAfter;
-                    throw new AwsException("LimitExceededException", "Refused by the test", 400);
                 }
+            }
+            if (refuses) {
+                tellNotApplied(call);
+                throw new AwsException("LimitExceededException", "Refused by the test", 400);
             }
             Map<Path, String> before = watched ? written() : null;
             inCall.set(true);
@@ -573,6 +598,26 @@ class CloudFormationHalfMadeUpdateTest {
                             changing.add(name);
                         }
                     }
+                }
+            }
+        }
+
+        /** The services of the filters tell their caller whether a call was applied before they refuse it. */
+        @SuppressWarnings("unchecked")
+        private static void tellNotApplied(InvocationOnMock call) {
+            Class<?> service = call.getMethod().getDeclaringClass();
+            for (Object argument : call.getArguments()) {
+                if (!(argument instanceof Consumer<?> outcome)) {
+                    continue;
+                }
+                if (service == CloudWatchLogsMetricFilterService.class) {
+                    ((Consumer<CloudWatchLogsMetricFilterService.MutationResult>) outcome).accept(
+                            new CloudWatchLogsMetricFilterService.MutationResult(
+                                    CloudWatchLogsMetricFilterService.MutationOutcome.NOT_APPLIED, null));
+                } else if (service == CloudWatchLogsSubscriptionFilterService.class) {
+                    ((Consumer<CloudWatchLogsSubscriptionFilterService.MutationResult>) outcome).accept(
+                            new CloudWatchLogsSubscriptionFilterService.MutationResult(
+                                    CloudWatchLogsSubscriptionFilterService.MutationOutcome.NOT_APPLIED, null));
                 }
             }
         }
@@ -595,7 +640,7 @@ class CloudFormationHalfMadeUpdateTest {
             return calls;
         }
 
-        /** Refuses {@code call}, and {@code allAfter} it too, until {@link #refused}. */
+        /** Refuses {@code call}, and with {@code allAfter} each later one that can change something. */
         synchronized void refuse(String call, boolean allAfter) {
             made.clear();
             refused = call;
