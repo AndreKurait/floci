@@ -12,9 +12,7 @@ import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.arc.InjectableBean;
 import io.quarkus.test.junit.QuarkusMock;
-import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.spi.Bean;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -54,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,17 +74,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * repaired. The test fails for a row that nothing needs any more, so the file only shrinks.
  * {@code types-without-a-case.txt} names the types that this does not reach.
  *
- * <p>The types run in {@link #PARTS} tests, so that none takes much longer than a minute: part {@code n} has the types
- * whose number leaves {@code n} when divided by {@link #PARTS}.
+ * <p>Each {@link Look} has {@link #SHARES} classes, which can run at the same time: each deploys what it needs to a
+ * Floci of its own, for which it has a profile of its own. A class has its share of the types in {@link #PARTS} tests,
+ * so that none takes much longer than a minute. {@link CloudFormationHalfMadeUpdateSharesTest} sees to it that no case
+ * is left out.
  */
-@QuarkusTest
-@TestProfile(CloudFormationHalfMadeUpdateTest.Profile.class)
-class CloudFormationHalfMadeUpdateTest {
+abstract class CloudFormationHalfMadeUpdateFixture {
 
-    private static final Logger LOG = Logger.getLogger(CloudFormationHalfMadeUpdateTest.class);
+    /** How many classes the types of a look are shared among. */
+    static final int SHARES = 2;
+
+    private static final Logger LOG = Logger.getLogger(CloudFormationHalfMadeUpdateFixture.class);
     private static final Path RESOURCES = Path.of("src/test/resources/cloudformation/update-audit");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final int PARTS = 14;
+    /** How many tests of a class its types are shared among. */
+    private static final int PARTS = 7;
     private static final String HALF_MADE = "half-made-updates.tsv";
     /** Ends the field of a row that is for one more record of a file. */
     private static final String ADDED = " >>";
@@ -99,9 +102,8 @@ class CloudFormationHalfMadeUpdateTest {
     /** The call that makes the log group which {@link #withLater} adds. */
     private static final String LATER = "CloudWatchLogsService.createLogGroup#1";
 
+    /** The cases of the class's look, with what the names in them stand for. */
     private static Map<String, JsonNode> cases;
-    /** The {@link #cases} and those of replayed-cases.json. */
-    private static Map<String, JsonNode> continuedCases;
 
     /** What an update left, or a line of half-made-updates.tsv, which has a reason in the place of the text. */
     private record Left(String type, String field, String text) {
@@ -123,12 +125,51 @@ class CloudFormationHalfMadeUpdateTest {
         }
     }
 
+    /** When the test looks at what a failed update left. */
+    enum Look {
+
+        /** The stack rolls the update back, and nothing refuses that. */
+        AFTER_ITS_ROLLBACK(HALF_MADE),
+
+        /**
+         * With rollback disabled, and nothing undone as each call after the refused one is refused, too, unless it
+         * only reads, the next operation that succeeds puts the resource right: an update back, or RollbackStack. What
+         * stays has its rows in {@code not-undone-updates.tsv}, or in those of a rollback that nothing refuses.
+         */
+        AFTER_THE_NEXT_OPERATION("not-undone-updates.tsv"),
+
+        /**
+         * A rollback of which each call is refused, unless it only reads, leaves the resource as the update made it.
+         * Once ContinueUpdateRollback succeeds, nothing of the update is left: neither of one that failed for a later
+         * resource, nor of one that failed at its last call. What stays has its rows in
+         * {@code continued-rollbacks.tsv}, or in those of a rollback that nothing refuses. {@code replayed-cases.json}
+         * adds cases, most of them of types that only their previous properties put back, some of which the other
+         * looks have no case for.
+         */
+        AFTER_A_CONTINUED_ROLLBACK("continued-rollbacks.tsv");
+
+        private final String rows;
+
+        Look(String rows) {
+            this.rows = rows;
+        }
+    }
+
     @ConfigProperty(name = "floci.storage.persistent-path")
     String storage;
 
+    final Look look;
+    private final int share;
     private final CloudFormationUpdateAuditTest services = new CloudFormationUpdateAuditTest();
 
-    public static class Profile implements QuarkusTestProfile {
+    /** @param share which of the {@link #SHARES} of the types the class has, from 0 on */
+    CloudFormationHalfMadeUpdateFixture(Look look, int share) {
+        this.look = look;
+        this.share = share;
+    }
+
+    /** Each class has its own, which starts a Floci for it alone: the stacks have the same names in all of them. */
+    abstract static class Profile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
             Map<String, String> overrides = new HashMap<>(
@@ -146,62 +187,51 @@ class CloudFormationHalfMadeUpdateTest {
     @AfterAll
     static void forgetTheCases() {
         cases = null;
-        continuedCases = null;
+        CALLS.stands = null;
         CloudFormationUpdateAuditTest.forgetTheFiles();
     }
 
-    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @ParameterizedTest(name = "part {0} of " + PARTS)
     @MethodSource("parts")
-    void anUpdateThatFailsHalfWayIsUndone(int part) throws Exception {
-        failEach(part, HALF_MADE, false, (client, name, one, first, second, calls, found) -> {
-            for (int number = 1; number < calls.size(); number++) {
-                String call = calls.get(number);
-                String stack = ("h" + name + number).toLowerCase();
-                try {
-                    refuse(client, name, one, first, second, stack, call, found);
-                } catch (Exception | AssertionError failed) {
-                    report(found, one.get("type").asString(), name, call, "failed", failed.toString());
-                }
-            }
+    void nothingOfAFailedUpdateStays(int part) throws Exception {
+        failEach(part, switch (look) {
+            case AFTER_ITS_ROLLBACK -> this::refuseEach;
+            case AFTER_THE_NEXT_OPERATION -> this::leaveAtTheLast;
+            case AFTER_A_CONTINUED_ROLLBACK -> this::continueRollbacks;
         });
     }
 
-    /**
-     * With rollback disabled, and nothing undone as each call after the refused one is refused, too, unless it only
-     * reads, the next operation that succeeds puts the resource right: an update back, or RollbackStack. What stays
-     * has its rows in {@code not-undone-updates.tsv}, or in those of a rollback that nothing refuses.
-     */
-    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
-    @MethodSource("parts")
-    void whatWasNotUndoneIsPutRightByTheNextOperation(int part) throws Exception {
-        failEach(part, "not-undone-updates.tsv", false, (client, name, one, first, second, calls, found) -> {
-            // The last call leaves the most behind. One after the update is done does not fail it.
-            boolean failed = false;
-            for (int number = calls.size() - 1; number > 0 && !failed; number--) {
-                String stack = ("n" + name + number).toLowerCase();
-                failed = leave(client, name, one, first, second, stack, calls.get(number), found);
+    private void refuseEach(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
+                            List<String> calls, List<Left> found) {
+        for (int number = 1; number < calls.size(); number++) {
+            String call = calls.get(number);
+            String stack = ("h" + name + number).toLowerCase();
+            try {
+                refuse(client, name, one, first, second, stack, call, found);
+            } catch (Exception | AssertionError failed) {
+                report(found, one.get("type").asString(), name, call, "failed", failed.toString());
             }
-        });
+        }
     }
 
-    /**
-     * A rollback of which each call is refused, unless it only reads, leaves the resource as the update made it. Once
-     * ContinueUpdateRollback succeeds, nothing of the update is left: neither of one that failed for a later resource,
-     * nor of one that failed at its last call. What stays has its rows in {@code continued-rollbacks.tsv}, or in those
-     * of a rollback that nothing refuses. {@code replayed-cases.json} adds cases, most of them of types that only
-     * their previous properties put back, some of which the other tests have no case for.
-     */
-    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
-    @MethodSource("parts")
-    void whatAFailedRollbackLeftIsPutRightByContinuingIt(int part) throws Exception {
-        failEach(part, "continued-rollbacks.tsv", true, (client, name, one, first, second, calls, found) -> {
-            continueRollback(client, name, one, first, second, ("c" + name).toLowerCase(), LATER, found);
-            boolean failed = false;
-            for (int number = calls.size() - 1; number > 0 && !failed; number--) {
-                String stack = ("c" + name + number).toLowerCase();
-                failed = continueRollback(client, name, one, first, second, stack, calls.get(number), found);
-            }
-        });
+    private void leaveAtTheLast(CloudFormationClient client, String name, JsonNode one, JsonNode first,
+                                JsonNode second, List<String> calls, List<Left> found) throws IOException {
+        // The last call leaves the most behind. One after the update is done does not fail it.
+        boolean failed = false;
+        for (int number = calls.size() - 1; number > 0 && !failed; number--) {
+            String stack = ("n" + name + number).toLowerCase();
+            failed = leave(client, name, one, first, second, stack, calls.get(number), found);
+        }
+    }
+
+    private void continueRollbacks(CloudFormationClient client, String name, JsonNode one, JsonNode first,
+                                   JsonNode second, List<String> calls, List<Left> found) throws IOException {
+        continueRollback(client, name, one, first, second, ("c" + name).toLowerCase(), LATER, found);
+        boolean failed = false;
+        for (int number = calls.size() - 1; number > 0 && !failed; number--) {
+            String stack = ("c" + name + number).toLowerCase();
+            failed = continueRollback(client, name, one, first, second, stack, calls.get(number), found);
+        }
     }
 
     /** Fails an update of a case at the {@code calls} it makes. */
@@ -210,28 +240,17 @@ class CloudFormationHalfMadeUpdateTest {
                 List<String> calls, List<Left> found) throws IOException;
     }
 
-    private void failEach(int part, String rows, boolean continued, Failure failure) throws Exception {
+    private void failEach(int part, Failure failure) throws Exception {
         List<Left> found = new ArrayList<>();
-        Set<String> own = new TreeSet<>();
         services.storage = storage;
         if (cases == null) {
-            Map<String, String> outputs = CloudFormationUpdateAuditTest.deployTheCommonStack();
-            cases = cases(outputs);
-            continuedCases = new TreeMap<>(cases);
-            MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/replayed-cases.json", outputs))
-                    .properties().forEach(one -> continuedCases.put(one.getKey(), one.getValue()));
+            cases = cases(look, CloudFormationUpdateAuditTest.deployTheCommonStack());
         }
         CALLS.standBeforeTheServices(Path.of(storage));
-        List<String> types = typesWithACase(continued);
-        for (int number = part; number < types.size(); number += PARTS) {
-            own.add(types.get(number));
-        }
-        for (Map.Entry<String, JsonNode> named : (continued ? continuedCases : cases).entrySet()) {
+        Set<String> own = typesOfPart(cases, part);
+        for (Map.Entry<String, JsonNode> named : casesOfPart(cases, part).entrySet()) {
             String name = named.getKey();
             JsonNode one = named.getValue();
-            if (!own.contains(one.get("type").asString())) {
-                continue;
-            }
             JsonNode first = one.path("a");
             JsonNode second = one.path("b");
             try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
@@ -243,23 +262,29 @@ class CloudFormationHalfMadeUpdateTest {
                 }
             }
         }
-        List<Left> known = rows(rows);
+        List<Left> known = rows(look.rows);
         List<Left> always = rows(HALF_MADE);
         assertEquals(List.of(), found.stream().filter(left -> known.stream().noneMatch(one -> one.covers(left))
                         && always.stream().noneMatch(one -> one.covers(left))).toList(),
                 "An update that failed half way left something changed. < is what the resource had, > what it has now");
+        Set<String> types = typesOf(cases);
         assertEquals(List.of(), known.stream()
                         .filter(one -> own.contains(one.type) && found.stream().noneMatch(one::covers)
                                 || !types.contains(one.type)).toList(),
-                "These differences are gone, so their rows in " + rows + " go, too");
+                "These differences are gone, so their rows in " + look.rows + " go, too");
     }
 
     private static List<Left> rows(String file) throws IOException {
         return Files.readAllLines(RESOURCES.resolve(file)).stream().map(Left::of).toList();
     }
 
-    /** The cases of the audit, and those of the tag updates for the types that the audit has none of. */
-    private static Map<String, JsonNode> cases(Map<String, String> outputs) throws IOException {
+    /**
+     * The cases of the audit, those of the tag updates for the types that the audit has none of, and with
+     * {@link Look#AFTER_A_CONTINUED_ROLLBACK} those of replayed-cases.json.
+     *
+     * @param outputs what the names in the cases stand for
+     */
+    static Map<String, JsonNode> cases(Look look, Map<String, String> outputs) throws IOException {
         Map<String, JsonNode> cases = new TreeMap<>();
         Set<String> types = new TreeSet<>();
         MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/cases.json", outputs)).properties()
@@ -272,13 +297,34 @@ class CloudFormationHalfMadeUpdateTest {
                 .filter(one -> one.getValue().has("b")
                         || !CloudFormationTagUpdateTest.tagsReplace(one.getValue().get("type").asString()))
                 .forEach(one -> cases.put(one.getKey(), one.getValue()));
+        if (look == Look.AFTER_A_CONTINUED_ROLLBACK) {
+            MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/replayed-cases.json", outputs))
+                    .properties().forEach(one -> cases.put(one.getKey(), one.getValue()));
+        }
         return cases;
     }
 
-    /** The types in the order in which the parts take them. All cases of a type are in one part, as are its rows. */
-    private static List<String> typesWithACase(boolean continued) {
-        return (continued ? continuedCases : cases).values().stream().map(one -> one.get("type").asString()).distinct()
-                .sorted().toList();
+    /** Those of {@code cases} that a part of this class has: all of a type are in one part, as are its rows. */
+    Map<String, JsonNode> casesOfPart(Map<String, JsonNode> cases, int part) {
+        Set<String> own = typesOfPart(cases, part);
+        Map<String, JsonNode> ofPart = new TreeMap<>(cases);
+        ofPart.values().removeIf(one -> !own.contains(one.get("type").asString()));
+        return ofPart;
+    }
+
+    /** The types whose number leaves that of the part when divided by the number of parts of all shares. */
+    private Set<String> typesOfPart(Map<String, JsonNode> cases, int part) {
+        List<String> types = List.copyOf(typesOf(cases));
+        Set<String> own = new TreeSet<>();
+        for (int number = part * SHARES + share; number < types.size(); number += PARTS * SHARES) {
+            own.add(types.get(number));
+        }
+        return own;
+    }
+
+    private static Set<String> typesOf(Map<String, JsonNode> cases) {
+        return cases.values().stream().map(one -> one.get("type").asString())
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     /** Fails an update from {@code first} to {@code second}, once it is known which calls it makes. */
