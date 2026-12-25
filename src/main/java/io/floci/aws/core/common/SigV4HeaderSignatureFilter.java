@@ -340,16 +340,13 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             }
         }
         String token = ctx.getHeaderString("X-Amz-Security-Token");
-        ServiceDescriptor queryService = null;
-        if (presigned) {
+        if (presigned && token == null) {
+            token = RequestBodyReader.formField(ctx, "X-Amz-Security-Token");
             if (token == null) {
-                token = RequestBodyReader.formField(ctx, "X-Amz-Security-Token");
-                if (token == null) {
-                    token = query.getFirst("X-Amz-Security-Token");
-                }
+                token = query.getFirst("X-Amz-Security-Token");
             }
-            queryService = queryService(ctx, resource);
         }
+        ServiceDescriptor receiver = presigned || validateAll ? receivingService(ctx, resource, authorization) : null;
         // The seeded deployer's secret is published in the documentation, so it proves nothing about who holds it.
         Optional<String> secretKey = localLookup ? iamService.findSecretKey(scope.accessKeyId(), token)
                 .filter(secret -> !iamService.isSeededDeployerSecret(secret))
@@ -393,10 +390,10 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
 
-        if (queryService != null && !queryService.credentialScopes().contains(scope.service())) {
+        if (receiver != null && !catalog.signingNames(receiver).contains(scope.service())) {
             // Multiple accepted scopes can include endpoint aliases, not canonical signing names.
-            String expectedService = queryService.credentialScopes().size() == 1
-                    ? queryService.credentialScopes().iterator().next() : null;
+            String expectedService = catalog.signingNames(receiver).size() == 1
+                    ? catalog.signingNames(receiver).iterator().next() : null;
             signatureDoesNotMatch(ctx, resource, expectedService == null
                     ? "Credential should be scoped to the service receiving the request."
                     : "Credential should be scoped to correct service: '" + expectedService + "'");
@@ -495,13 +492,14 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 amzDate, scope, secretKey, signature);
     }
 
-    private ServiceDescriptor queryService(ContainerRequestContext ctx, Class<?> resource) {
+    /** The service that gets the request, as its action, target, path or route says. */
+    private ServiceDescriptor receivingService(ContainerRequestContext ctx, Class<?> resource, String authorization) {
         ServiceDescriptor descriptor;
         if (resource == AwsQueryController.class) {
             String action = AwsQueryServiceResolver.action(RequestBodyReader.formField(ctx, "Action"),
                     RequestBodyReader.formField(ctx, "Operation"));
-            String target = action == null ? null
-                    : AwsQueryController.inferServiceFromAction(action, RequestBodyReader.formField(ctx, "Version"));
+            String target = action == null ? null : new AwsQueryServiceResolver(catalog)
+                    .resolve(authorization, action, RequestBodyReader.formField(ctx, "Version"));
             descriptor = target == null ? null : catalog.byExternalKey(target).orElse(null);
         } else if (ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
                 && claim.service() != null) {

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.ValidateSignaturesProfile;
@@ -19,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -388,6 +391,49 @@ class SigV4HeaderSignatureIntegrationTest {
             .then()
                 .statusCode(403)
                 .body("__type", equalTo("InvalidSignatureException"));
+        }
+    }
+
+    @Test
+    @Order(12)
+    void aRequestSignedForAnotherServiceIsRefused() {
+        for (String other : List.of("es", "s3", "sqs")) {
+            given().filter(AwsRequestSigner.signedAs("test", "test", other)).contentType(JSON_1_0)
+                    .header("X-Amz-Target", "DynamoDB_20120810.ListTables").body("{}")
+                    .when().post("/").then().statusCode(403)
+                    .body("__type", equalTo("InvalidSignatureException"))
+                    .body(containsString("Credential should be scoped to correct service: 'dynamodb'"));
+            given().filter(AwsRequestSigner.signedAs("test", "test", other))
+                    .when().get("/2015-03-31/functions/").then().statusCode(403)
+                    .header("x-amzn-ErrorType", startsWith("InvalidSignatureException"))
+                    .body(containsString("Credential should be scoped to correct service: 'lambda'"));
+        }
+        // A Query request goes to the service it is signed for, if that one speaks the protocol. OpenSearch does not.
+        given().filter(AwsRequestSigner.signedAs("test", "test", "es")).contentType(FORM)
+                .body("Action=ListUsers&Version=2010-05-08")
+                .when().post("/").then().statusCode(403)
+                .body(containsString("<Code>SignatureDoesNotMatch</Code>"))
+                .body(containsString("Credential should be scoped to correct service: &apos;iam&apos;"));
+        // By GET such a request is none of the protocol's: it is for S3, whose own check refuses it.
+        given().filter(AwsRequestSigner.signedAs("test", "test", "es"))
+                .when().get("/?Action=ListUsers&Version=2010-05-08").then().statusCode(400)
+                .body(containsString("<Code>AuthorizationHeaderMalformed</Code>"));
+    }
+
+    @Test
+    @Order(12)
+    void aServiceThatSharesItsSigningNameIsServedUnderIt() {
+        given().filter(AwsRequestSigner.signedAs("test", "test", "apigateway"))
+                .when().get("/v2/apis").then().statusCode(200);
+        given().filter(AwsRequestSigner.signedAs("test", "test", "bedrock"))
+                .when().get("/foundation-models").then().statusCode(200);
+        given().filter(AwsRequestSigner.signedAs("test", "test", "appconfig")).contentType("application/json").body("{}")
+                .when().post("/configurationsessions").then().statusCode(400);
+        given().filter(AwsRequestSigner.signedAs("test", "test", "elasticloadbalancing")).contentType(FORM)
+                .body("Action=DescribeLoadBalancers&Version=2012-06-01")
+                .when().post("/").then().statusCode(200);
+        try (EventBridgeV2Client events = AwsTestClients.create(EventBridgeV2Client.builder(), "test", Region.US_EAST_1)) {
+            assertTrue(events.listEventBuses(request -> { }).sdkHttpResponse().isSuccessful());
         }
     }
 

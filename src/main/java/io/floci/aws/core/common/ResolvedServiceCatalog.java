@@ -168,6 +168,14 @@ import java.util.Set;
 @ApplicationScoped
 public class ResolvedServiceCatalog implements StorageCatalog {
 
+    /**
+     * Services whose clients sign with a name that the descriptor does not declare, because another one registers it
+     * ({@link ServiceDescriptor#credentialScopes}).
+     */
+    private static final Map<String, String> SHARED_SIGNING_NAMES = Map.of(
+            "apigatewayv2", "apigateway", "appconfigdata", "appconfig", "bedrock", "bedrock",
+            "bedrock-agentcore", "bedrock-agentcore", "elb", "elasticloadbalancing", "eventsv2", "events");
+
     private final ServiceCatalog catalog;
 
     @Inject
@@ -1058,6 +1066,12 @@ public class ResolvedServiceCatalog implements StorageCatalog {
             return catalog.byExternalKey("apigateway");
         }
         return catalog.byCredentialScope(credentialScope);
+    }
+
+    /** The names that a request which this service receives may be signed for. */
+    public Set<String> signingNames(ServiceDescriptor service) {
+        String shared = SHARED_SIGNING_NAMES.get(service.externalKey());
+        return shared == null ? service.credentialScopes() : Set.of(shared);
     }
 
     /**
