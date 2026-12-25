@@ -70,7 +70,8 @@ class SesTagCommitTest {
     @BeforeEach
     void setUp() {
         identities = new SesIdentityService(new Refusing<Identity>(), null, Clock.systemUTC());
-        contacts = new SesContactService(new Refusing<ContactList>(), new Refusing<Contact>(), Clock.systemUTC());
+        contacts = new SesContactService(new Refusing<ContactList>(), new Refusing<Contact>(),
+                mock(SesConfigurationSetService.class), Clock.systemUTC());
         templates = new SesCvetService(new Refusing<CustomVerificationEmailTemplate>());
         pools = new SesDedicatedIpService(new Refusing<DedicatedIpPool>());
 

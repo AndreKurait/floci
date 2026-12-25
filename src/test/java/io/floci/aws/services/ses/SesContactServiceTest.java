@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Unit test for the extracted contact domain. New facet: a multi-store service
@@ -42,7 +43,8 @@ class SesContactServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(), Clock.systemUTC());
+        service = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                mock(SesConfigurationSetService.class), Clock.systemUTC());
         service.createContactList(LIST, "desc",
                 List.of(new Topic("Sports", "Sports", "OPT_OUT", "d")), List.of(), REGION);
     }
@@ -173,7 +175,8 @@ class SesContactServiceTest {
     void contactListTimestampsComeFromTheInjectedClock() {
         Instant createdAt = Instant.parse("2031-03-04T05:06:07Z");
         ManualClock clock = new ManualClock(createdAt);
-        SesContactService timed = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(), clock);
+        SesContactService timed = new SesContactService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                mock(SesConfigurationSetService.class), clock);
 
         ContactList created = timed.createContactList(LIST, "desc", List.of(), List.of(), REGION);
         assertEquals(createdAt, created.getCreatedTimestamp());
@@ -188,7 +191,8 @@ class SesContactServiceTest {
     @Test
     void anUpdateRacingADeleteDoesNotResurrectTheContactList() throws Exception {
         ParkingStore<ContactList> lists = new ParkingStore<>();
-        SesContactService racing = new SesContactService(lists, new InMemoryStorage<>(), Clock.systemUTC());
+        SesContactService racing = new SesContactService(lists, new InMemoryStorage<>(),
+                mock(SesConfigurationSetService.class), Clock.systemUTC());
         racing.createContactList(LIST, "desc", List.of(), List.of(), REGION);
 
         // The update has read the list and is about to write it back.

@@ -72,7 +72,7 @@ class CloudFormationSesContactListIntegrationTest {
                 .extract().jsonPath();
         assertEquals(stage, list.getString("Description"));
         Map<String, String> topic = new HashMap<>(Map.of("TopicName", stage, "DisplayName", "Topic " + stage,
-                "DefaultSubscriptionStatus", "OPT_IN"));
+                "DefaultSubscriptionStatus", "OPT_IN", "SubscriptionManagement", "ENABLED"));
         // SES names a topic's description even when it has none.
         topic.put("Description", null);
         assertEquals(List.of(topic), list.getList("Topics"));
