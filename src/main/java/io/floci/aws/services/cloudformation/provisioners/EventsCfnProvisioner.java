@@ -269,7 +269,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         Rule rule = kept && ctx.leavesAllBut(r.getResourceType(), props, "Targets", "Tags")
                 ? eventBridgeService.describeRule(ruleName, busName, ctx.region())
                 : eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
-                        state, description, roleArn, Map.of(), ctx.region());
+                        state, description, roleArn, exists ? Map.of() : ctx.resolveTags(props, "Tags"),
+                        ctx.region());
         r.setPhysicalId(physicalId);
         r.getAttributes().put("Arn", rule.getArn());
         r.getAttributes().put("RuleName", ruleName);
@@ -297,6 +298,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                     eventBridgeService.putTargets(ruleName, busName, targets, ctx.region());
                 }
                 removeStaleTargets(ruleName, busName, targets, ctx.region());
+            }
+            if (exists) {
+                // PutRule leaves the tags of a rule that is there.
+                MovedTags.move(r, props, ctx, rule.getArn(), this::tagCalls);
             }
         } catch (RuntimeException updateFailure) {
             restoreTargetsAfterFailedUpdate(r, updateFailure);
@@ -543,6 +548,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> eventBridgeService.storedTags(arn),
+                keys -> eventBridgeService.untagResource(arn, keys, region),
+                tags -> eventBridgeService.tagResource(arn, tags, region));
+    }
+
     private void restoreSnapshottedTargets(StackResource resource, JsonNode snapshot) {
         String ruleName = snapshotText(snapshot, "ruleName");
         String busName = snapshotText(snapshot, "busName");
@@ -560,6 +571,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         if (!restored.isEmpty()) {
             eventBridgeService.restoreAcceptedTargets(ruleName, busName, restored, region);
         }
+        MovedTags.restore(resource, this::tagCalls);
         ReplacementCleanup.rollback(resource, this::delete);
         JsonNode identity = snapshot.path("identity");
         if (identity.isObject()) {
