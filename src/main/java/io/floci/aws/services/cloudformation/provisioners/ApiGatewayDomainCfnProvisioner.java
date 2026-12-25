@@ -35,7 +35,7 @@ import java.util.Set;
  * The other {@code AWS::ApiGateway::*} types still live in the legacy switch.
  */
 @ApplicationScoped
-public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
+public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayDomainCfnProvisioner.class);
     private static final String DOMAIN_NAME_TYPE = "AWS::ApiGateway::DomainName";
@@ -56,6 +56,7 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         switch (r.getResourceType()) {
             case DOMAIN_NAME_TYPE -> provisionDomainName(r, props, ctx);
             case BASE_PATH_MAPPING_TYPE -> provisionBasePathMapping(r, props, ctx);
@@ -103,7 +104,8 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         CustomDomain existing = ctx.isUpdate() ? findDomain(ctx.priorPhysicalId(), ctx.region()) : null;
         CustomDomain provisioned;
         if (existing != null && ctx.reusesPriorEntity(domainName)) {
-            provisioned = updateDomainInPlace(r, existing, desired, ctx);
+            change(r, ctx, () -> updateDomainInPlace(r, existing, desired, ctx));
+            provisioned = apiGatewayService.getDomainName(ctx.region(), domainName);
         } else {
             ctx.requireCreate(r, props);
             provisioned = apiGatewayService.createDomainName(ctx.region(), createDomainRequest(domainName, desired));
@@ -191,8 +193,8 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         return request;
     }
 
-    private CustomDomain updateDomainInPlace(StackResource r, CustomDomain existing, DomainSpec desired,
-                                             ProvisionContext ctx) {
+    private void updateDomainInPlace(StackResource r, CustomDomain existing, DomainSpec desired,
+                                     ProvisionContext ctx) {
         String region = ctx.region();
         List<Map<String, String>> operations = new ArrayList<>();
         addReplace(operations, "/certificateArn", existing.getCertificateArn(), desired.certificateArn());
@@ -226,7 +228,6 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         if (!ctx.leavesTags(r)) {
             reconcileTags(updated, desired.tags(), region);
         }
-        return updated;
     }
 
     /** Drives the domain's tags to the template's: a dropped key is untagged, an unchanged set is left alone. */
@@ -280,7 +281,8 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
             addReplace(operations, "/restapiId", existing.getRestApiId(), restApiId);
             addReplace(operations, "/stage", existing.getStage(), stage);
             if (!operations.isEmpty()) {
-                apiGatewayService.updateBasePathMapping(ctx.region(), domainName, basePath, operations);
+                change(r, ctx, () -> apiGatewayService.updateBasePathMapping(ctx.region(), domainName, basePath,
+                        operations));
             }
         } else {
             Map<String, Object> request = new LinkedHashMap<>();
@@ -324,6 +326,31 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
             }
             return new MappingId(physicalId.substring(0, separator), physicalId.substring(separator + 1));
         }
+    }
+
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        if (DOMAIN_NAME_TYPE.equals(resourceType)) {
+            return apiGatewayService.getDomainName(region, physicalId);
+        }
+        MappingId id = MappingId.parse(physicalId);
+        return apiGatewayService.getBasePathMapping(region, id.domainName(), id.basePath());
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        if (DOMAIN_NAME_TYPE.equals(resourceType)) {
+            apiGatewayService.restoreDomainName(region, MAPPER.convertValue(held, CustomDomain.class));
+            return;
+        }
+        MappingId id = MappingId.parse(physicalId);
+        apiGatewayService.restoreBasePathMapping(region, id.domainName(), id.basePath(),
+                MAPPER.convertValue(held, BasePathMapping.class));
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return undoUpdate(resource);
     }
 
     /** A property the template leaves out keeps its stored value: the PATCH API cannot unset these. */

@@ -10,14 +10,14 @@ AWS::APS::Workspace	own
 AWS::AccessAnalyzer::Analyzer	own
 AWS::AmazonMQ::Broker	own
 AWS::AmazonMQ::Configuration	own
-AWS::ApiGateway::Account	none:the update keeps a property the template drops
+AWS::ApiGateway::Account	own
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own
-AWS::ApiGateway::BasePathMapping	none:the update keeps a property the template drops
+AWS::ApiGateway::BasePathMapping	own
 AWS::ApiGateway::Deployment	own
 AWS::ApiGateway::DocumentationPart	own
 AWS::ApiGateway::DocumentationVersion	own
-AWS::ApiGateway::DomainName	none:the update cannot clear every property
+AWS::ApiGateway::DomainName	own
 AWS::ApiGateway::GatewayResponse	replay
 AWS::ApiGateway::Method	own
 AWS::ApiGateway::Model	own

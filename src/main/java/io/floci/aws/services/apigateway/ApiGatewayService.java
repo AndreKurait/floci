@@ -4418,6 +4418,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return domain;
     }
 
+    /** Gives a domain the settings and the tags it had {@code before} an update. */
+    public void restoreDomainName(String region, CustomDomain before) {
+        synchronized (domainNameLock) {
+            String domainName = before.getDomainName();
+            CustomDomain domain = getDomainName(region, domainName);
+            if (!Objects.equals(before.getSecurityPolicy(), domain.getSecurityPolicy())) {
+                requireMappingsAllowSecurityPolicy(region, domainName, before.getSecurityPolicy());
+            }
+            domainStore.put(domainKey(region, domainName), before);
+        }
+    }
+
     // ──────────────────────────── Base Path Mappings ────────────────────────────
 
     /**
@@ -4595,6 +4607,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         // AWS moves the mapping, and one already at the new base path is replaced (measured).
         storeMapping(region, domainName, normalizedPath, mapping, newStoredPath);
         return mapping;
+    }
+
+    /** Gives a mapping the API and the stage it had {@code before} an update that left its path. */
+    public void restoreBasePathMapping(String region, String domainName, String basePath, BasePathMapping before) {
+        synchronized (domainNameLock) {
+            BasePathMapping mapping = getBasePathMapping(region, domainName, basePath);
+            mapping.setRestApiId(before.getRestApiId());
+            mapping.setStage(before.getStage());
+            mapping.setApiType(before.getApiType());
+            basePathMappingStore.put(mappingKey(region, domainName, canonicalBasePath(basePath)), mapping);
+        }
     }
 
     /**

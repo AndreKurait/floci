@@ -251,7 +251,7 @@ class ApiGatewayDomainCfnProvisionerTest {
                 "RegionalDomainName", "api.example.com.regional.local",
                 "RegionalHostedZoneId", "Z2FDTNDATAQYL2",
                 "DistributionDomainName", "",
-                "DistributionHostedZoneId", ""), r.getAttributes());
+                "DistributionHostedZoneId", ""), published(r));
     }
 
     @Test
@@ -732,5 +732,12 @@ class ApiGatewayDomainCfnProvisionerTest {
                 Map.of("basePath", "v1", "restApiId", API_ID, "stage", "prod"));
         verify(apiGateway, never()).deleteBasePathMapping(any(), any(), any());
         assertEquals("api.example.com|v1", r.getPhysicalId());
+    }
+
+    /** What a template can read of the resource, without what Floci keeps for a rollback. */
+    private static Map<String, String> published(StackResource r) {
+        Map<String, String> published = new HashMap<>(r.getAttributes());
+        published.keySet().removeIf(key -> key.startsWith("__Floci"));
+        return published;
     }
 }
