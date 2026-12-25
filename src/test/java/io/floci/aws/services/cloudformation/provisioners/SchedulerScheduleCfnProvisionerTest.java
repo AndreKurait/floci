@@ -553,6 +553,35 @@ class SchedulerScheduleCfnProvisionerTest {
         verify(scheduler).deleteSchedule("new", "default", REGION);
     }
 
+    @Test
+    void aRolledBackReplacementGetsThePassedRolesOfTheOldScheduleBack() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("old", "a"), context(null));
+        resource.getAttributes().put(CfnPassedRoles.PASSED_ROLES_ATTR, "old roles");
+        provisioner.provision(resource, properties("new", "b"), context("old"));
+        resource.getAttributes().put(CfnPassedRoles.PASSED_ROLES_ATTR, "new roles");
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("old", resource.getPhysicalId());
+        assertEquals("old roles", resource.getAttributes().get(CfnPassedRoles.PASSED_ROLES_ATTR));
+        verify(scheduler).deleteSchedule("new", "b", REGION);
+    }
+
+    @Test
+    void aCompletedReplacementReadsACleanupThatHoldsPassedRoles() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("old", "a"), context(null));
+        resource.getAttributes().put(CfnPassedRoles.PASSED_ROLES_ATTR, "old roles");
+        provisioner.provision(resource, properties("new", "b"), context("old"));
+
+        assertTrue(provisioner.completeUpdate(resource).complete());
+        provisioner.clearUpdate(resource);
+
+        assertEquals("new", resource.getPhysicalId());
+        verify(scheduler).deleteSchedule("old", "a", REGION);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {5, 56})
     void stubMigrationDoesNotScheduleTheStubForDeletion(int logicalIdLength) throws Exception {

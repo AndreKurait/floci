@@ -254,7 +254,7 @@ public final class ReplacementCleanup {
      * live entity's tags as {@link Ec2Tags#recordKeys} writes them, and the {@link #ENTITY_RECORDS}.
      * Other {@code __Floci} keys are rollback bookkeeping that outlives the revert.
      */
-    private static boolean restoredOnRevert(String key) {
+    static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
                 || key.endsWith("TagKeys") || ENTITY_RECORDS.contains(key);
     }
