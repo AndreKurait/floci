@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2Service.NetworkInterfaceAttributeChange;
+import io.floci.aws.services.ec2.PrefixRequest;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceAttachment;
@@ -204,7 +205,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         List<String> staleIpv6 = ipv6.leaving(heldIpv6);
 
         if (!staleIpv4.isEmpty()) {
-            ec2.unassignPrivateIpAddresses(region, id, staleIpv4);
+            ec2.unassignPrivateIpAddresses(region, id, staleIpv4, List.of());
         }
         if (!staleIpv6.isEmpty()) {
             ec2.unassignIpv6Addresses(region, id, staleIpv6);
@@ -216,7 +217,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             modify(region, id, otherGroups ? groups : List.of(), otherDescription ? description : null,
                     otherCheck ? check : null);
         }
-        ipv4.join(heldIpv4, (named, count) -> ec2.assignPrivateIpAddresses(region, id, named, count, false));
+        ipv4.join(heldIpv4, (named, count) -> ec2.assignPrivateIpAddresses(region, id, named, count, false,
+                PrefixRequest.NONE));
         ipv6.join(heldIpv6, (named, count) -> ec2.assignIpv6Addresses(region, id, named, count));
     }
 

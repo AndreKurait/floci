@@ -258,17 +258,6 @@ class Ec2NetworkInterfaceIpv6IntegrationTest {
     }
 
     @Test
-    void prefixDelegationIsRefused() {
-        Fixture fixture = fixture();
-        String eni = create(fixture, request -> { });
-
-        Ec2Exception error = assertThrows(Ec2Exception.class, () -> fixture.client()
-                .assignIpv6Addresses(request -> request.networkInterfaceId(eni).ipv6PrefixCount(1)));
-
-        assertEquals("UnsupportedOperation", error.awsErrorDetails().errorCode());
-    }
-
-    @Test
     void secondaryIpv4AndIpv6CountsAreAppliedTogether() {
         Fixture fixture = fixture();
         String eni = create(fixture, request -> request.secondaryPrivateIpAddressCount(2).ipv6AddressCount(2));

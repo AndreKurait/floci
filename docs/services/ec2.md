@@ -1250,8 +1250,9 @@ including primary and secondary addresses already represented in EC2 state.
 Detaching an interface removes it from this view. Unknown or unattached MACs and
 unavailable fields return `404`; IMDSv2 token requirements and instance isolation
 apply to every path. The modeled interfaces use network card zero. The existing
-IPv6 fields remain available for interfaces with IPv6 state. Delegated prefixes
-and public-address association metadata are not supplied by this view. These
+IPv6 fields remain available for interfaces with IPv6 state. The prefixes assigned
+to an interface are listed under `ipv4-prefix` and `ipv6-prefix`. Public-address
+association metadata is not supplied by this view. These
 endpoints read existing state; they do not create guest interfaces or allocate
 addresses, and do not imply full VPC CNI compatibility.
 
@@ -1428,7 +1429,7 @@ empty answer can be traced to it:
 `affinity`, `boot-mode`, `current-instance-boot-mode`, `kernel-id`, `metadata-options.http-protocol-ipv4`,
 `network-interface.addresses.association.carrier-ip`, `network-interface.addresses.association.customer-owned-ip`,
 `network-interface.association.carrier-ip`, `network-interface.association.customer-owned-ip`,
-`network-interface.attachment.network-card-index`, `network-interface.ipv6-prefixes.ipv6-prefix`,
+`network-interface.attachment.network-card-index`,
 `network-interface.operator.principal`, `network-interface.outpost-arn`,
 `network-performance-options.bandwidth-weighting`, `outpost-arn`, `placement-partition-number`, `product-code`,
 `product-code.type`, `ramdisk-id`, `requester-id`, `tpm-support`, `usage-operation` and
@@ -1513,10 +1514,26 @@ caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
 
 [AWS assigns no address of a reserved range](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-cidr-reservation.html)
 by itself, and neither does Floci: a network interface, an instance, a NAT gateway or an interface endpoint gets one
-only when the request names it. The /28 prefixes that EKS nodes take for their pods come from a `prefix` reservation or from outside of any,
+only when the request names it. The prefixes that a network interface gets by number, and the /28 ones that EKS nodes take for their pods, come from a `prefix` reservation or from outside of any,
 not from an `explicit` one. A `prefix` reservation lowers the subnet's `AvailableIpAddressCount` at once, an `explicit`
 one as its addresses are assigned. Addresses in use stay when their range is reserved, and a reservation goes with its
 subnet.
+
+#### Prefixes of network interfaces
+
+A network interface can hold [prefixes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-prefix-eni.html), whole
+blocks of its subnet's addresses: IPv4 ones of `/28` and IPv6 ones of `/80`. `CreateNetworkInterface`,
+`AssignPrivateIpAddresses` and `AssignIpv6Addresses` give it named ones or a number of free ones. A prefix counts as one
+address of the interface, whose limit goes by its instance's type, and all its addresses count as used in the subnet.
+
+- A prefix of another size or outside the subnet answers `InvalidParameterValue`, one that overlaps another prefix, an
+  address in use or an address AWS reserves `InvalidIPAddress.InUse`. When the subnet has too few free blocks, a number
+  of prefixes answers `InsufficientCidrBlocks` and none is given.
+- `CreateNetworkInterface` refuses prefixes together with addresses of their family (`InvalidParameterCombination`);
+  `PrivateIpAddress` may name the primary address.
+- `DescribeNetworkInterfaces`, `DescribeInstances` and the instance metadata list them. They are only recorded: the
+  instance's container answers on none of their addresses, and an Elastic IP cannot be associated with one. AWS supports
+  prefixes on Nitro-based instances only, which Floci does not check.
 
 ### Security Groups
 
@@ -2770,14 +2787,14 @@ The `client-token` instance filter selects only matching launches.
 
 | Action | Description |
 |--------|-------------|
-| CreateNetworkInterface | An interface a session of a service-linked role creates is requester-managed (`requesterManaged` true, and found by the `requester-managed` filter). Its service-owned `requesterId` is not reported. Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown subnet or security group still gets it, and nothing is created or leased; a missing `SubnetId` is refused first. |
+| CreateNetworkInterface | An interface a session of a service-linked role creates is requester-managed (`requesterManaged` true, and found by the `requester-managed` filter). Its service-owned `requesterId` is not reported. Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. `Ipv4Prefix.N.Ipv4Prefix` or `Ipv4PrefixCount`, and `Ipv6Prefix.N.Ipv6Prefix` or `Ipv6PrefixCount`, give the interface [prefixes](#prefixes-of-network-interfaces). Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown subnet or security group still gets it, and nothing is created or leased; a missing `SubnetId` is refused first. |
 | DescribeNetworkInterfaces | Lists network interfaces known to the local EC2 service: an instance's implicit primary interface, an EKS cluster node's primary interface, standalone ENIs created via `CreateNetworkInterface`, and ENIs for interface VPC endpoints. Every documented filter name is answered from the interface, except `operator.managed` and `operator.principal`, which match nothing because no interface here has an operator; a name the call does not document is refused with `InvalidParameterValue`. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. An interface a service holds, such as an ECS `awsvpc` task's, is refused; Floci answers with `InvalidNetworkInterface.InUse`, the code it uses for any interface in use (AWS documents the refusal but no error code). The ENI can be another account's that granted the caller `INSTANCE-ATTACH`. With VPC networks on and `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED=true`, an ENI in a VPC the instance holds no other interface in also becomes a device of the instance's container (hot attach): an endpoint on that VPC's network at the ENI's primary private IPv4, whose device the namespace owner gives the ENI's MAC address (Docker sets an endpoint MAC only when it creates a container, so this needs NET_ADMIN and `ip` in the namespace owner, as Floci's network helper has). With isolated VPC address spaces and `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES`, the device joins the instance's protected namespace instead (see below). The ENI stays record-only, and Floci logs why, when security-group enforcement is on without isolated address spaces, when isolated address spaces are on without that setting, when the instance already holds an interface in that VPC (Docker gives a container one endpoint per network), or in mock mode. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
 | DetachNetworkInterface | Detaches a standalone ENI by attachment ID, returning it to `available`, and removes the device a hot attach added. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown attachment still gets it; a missing `AttachmentId` is refused first. |
-| AssignPrivateIpAddresses | Gives a standalone ENI or an instance's launch-created interface secondary private IPv4 addresses, all or none: the named ones (`PrivateIpAddress.N`) or a number of free ones of its subnet (`SecondaryPrivateIpAddressCount`); one of the two is required. `assignedPrivateIpAddressesSet` lists only the addresses the call added. An interface holds as many private addresses as its instance's type allows per interface, or while no instance holds it, as many as any type allows; more answer `PrivateIpAddressLimitExceeded`. An address something else in the subnet has answers `InvalidParameterValue`; with `AllowReassignment` a secondary address of another interface moves to this one, and its Elastic IP with it. The addresses are recorded, listed by `DescribeNetworkInterfaces`, `DescribeInstances` and the instance metadata, and count as used in the subnet; the instance's container answers only on its primary address. Prefix delegation (`Ipv4Prefix`, `Ipv4PrefixCount`) answers `UnsupportedOperation`. |
-| UnassignPrivateIpAddresses | Takes the named secondary private IPv4 addresses (`PrivateIpAddress.N`) from an interface, all or none, and disassociates their Elastic IPs. The primary address, or one the interface does not have, answers `InvalidParameterValue`. `Ipv4Prefix` answers `UnsupportedOperation`. |
-| AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`); one of the two is required. `assignedIpv6Addresses` lists only the addresses the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. Prefix delegation (`Ipv6Prefix`, `Ipv6PrefixCount`) answers `UnsupportedOperation`. |
-| UnassignIpv6Addresses | Removes the named IPv6 addresses (`Ipv6Addresses.N`) from an interface; `unassignedIpv6Addresses` lists only the ones it held. `Ipv6Prefix` answers `UnsupportedOperation`. |
+| AssignPrivateIpAddresses | Gives a standalone ENI or an instance's launch-created interface secondary private IPv4 addresses, all or none: the named ones (`PrivateIpAddress.N`) or a number of free ones of its subnet (`SecondaryPrivateIpAddressCount`), and [prefixes](#prefixes-of-network-interfaces) (`Ipv4Prefix.N` or `Ipv4PrefixCount`); one of the four is required. `assignedPrivateIpAddressesSet` and `assignedIpv4PrefixSet` list only what the call added. An interface holds as many private addresses as its instance's type allows per interface, or while no instance holds it, as many as any type allows; more answer `PrivateIpAddressLimitExceeded`. An address something else in the subnet has answers `InvalidParameterValue`; with `AllowReassignment` a secondary address of another interface moves to this one, and its Elastic IP with it. The addresses are recorded, listed by `DescribeNetworkInterfaces`, `DescribeInstances` and the instance metadata, and count as used in the subnet; the instance's container answers only on its primary address. |
+| UnassignPrivateIpAddresses | Takes the named secondary private IPv4 addresses (`PrivateIpAddress.N`) and prefixes (`Ipv4Prefix.N`) from an interface, all or none, and disassociates the addresses' Elastic IPs. The primary address, or an address or prefix the interface does not have, answers `InvalidParameterValue`. |
+| AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`), and [prefixes](#prefixes-of-network-interfaces) (`Ipv6Prefix.N` or `Ipv6PrefixCount`); one of the four is required. `assignedIpv6Addresses` and `assignedIpv6PrefixSet` list only what the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. |
+| UnassignIpv6Addresses | Removes the named IPv6 addresses (`Ipv6Addresses.N`) and prefixes (`Ipv6Prefix.N`) from an interface; `unassignedIpv6Addresses` and `unassignedIpv6PrefixSet` list only the ones it held. |
 | ModifyNetworkInterfaceAttribute | Changes a standalone ENI or an instance's launch-created interface: its security groups (`SecurityGroupId.N`), `Description`, `SourceDestCheck`, or its attachment's `DeleteOnTermination`. On an instance's primary interface the groups and the check are the instance's too. With security-group enforcement on, a group change reaches the interface's firewall before it is stored. The members Floci does not apply (`EnablePrimaryIpv6`, `EnaSrdSpecification`, `ConnectionTrackingSpecification`, `AssociatePublicIpAddress`, `AssociatedSubnetIds`, and the attachment's `DefaultEnaQueueCount` and `EnaQueueCount`) answer `UnsupportedOperation` rather than `true` with nothing changed. |
 | DeleteNetworkInterface | Deletes a standalone ENI. Fails while the ENI is still attached, matching AWS. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown or attached interface still gets it, and the interface stays; a missing `NetworkInterfaceId` is refused first. |
 | CreateNetworkInterfacePermission | The interface's owner grants another account `INSTANCE-ATTACH` over it. `EIP-ASSOCIATE` and `AwsService` are `UnsupportedOperation`. |
@@ -4013,7 +4030,7 @@ first and then the secondary ones.
 
 An implicit primary interface launched into a subnet with `AssignIpv6AddressOnCreation` and an associated IPv6 block receives one address through the shared collision-aware allocator. `DescribeInstances` and IMDS report the primary address and per-interface IPv6 addresses, subnet blocks and VPC blocks. These metadata changes do not enable guest IPv6 routing.
 
-`CreateNetworkInterface` rejects `Ipv6AddressCount` combined with explicit IPv6 addresses or prefixes. `DescribeNetworkInterfaces` supports the `ipv6-addresses.ipv6-address` filter. Attached and supplied primary interfaces retain their subnet and VPC IPv6 metadata.
+`CreateNetworkInterface` rejects `Ipv6AddressCount` combined with explicit IPv6 addresses, and either with IPv6 prefixes. `DescribeNetworkInterfaces` supports the `ipv6-addresses.ipv6-address` filter. Attached and supplied primary interfaces retain their subnet and VPC IPv6 metadata.
 
 ### Metadata namespace helper configuration
 

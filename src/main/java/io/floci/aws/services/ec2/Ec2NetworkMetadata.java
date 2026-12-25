@@ -43,6 +43,8 @@ final class Ec2NetworkMetadata {
             }
         }
         put(result, "local-ipv4s", String.join("\n", addresses));
+        put(result, "ipv4-prefix", join(attached.getIpv4Prefixes()));
+        put(result, "ipv6-prefix", join(attached.getIpv6Prefixes()));
         put(result, "ipv6s", join(attached.getIpv6Addresses()));
         put(result, "subnet-ipv6-cidr-blocks", join(attached.getSubnetIpv6CidrBlocks()));
         put(result, "vpc-ipv6-cidr-blocks", join(attached.getVpcIpv6CidrBlocks()));

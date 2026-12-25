@@ -81,6 +81,7 @@ class Ec2NetworkInterfaceCopyTest {
         ni.setPrivateIpAddresses(new ArrayList<>(List.of(address)));
         ni.setIpv6Addresses(new ArrayList<>(List.of("2001:db8::10")));
         ni.setIpv4Prefixes(new ArrayList<>(List.of("10.0.1.0/28")));
+        ni.setIpv6Prefixes(new ArrayList<>(List.of("2001:db8:0:0:1::/80")));
         ni.setPermissions(new ArrayList<>(List.of(new NetworkInterfacePermission("eni-perm-0copy", "eni-0copy",
                 "444455556666", "INSTANCE-ATTACH", "granted"))));
         return ni;

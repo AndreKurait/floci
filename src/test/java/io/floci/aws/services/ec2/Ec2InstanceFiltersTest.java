@@ -148,6 +148,7 @@ class Ec2InstanceFiltersTest {
         values.put("network-interface.ipv6-addresses.ipv6-address", "2001:db8::2");
         values.put("network-interface.ipv6-addresses.is-primary-ipv6", "false");
         values.put("network-interface.ipv6-native", "false");
+        values.put("network-interface.ipv6-prefixes.ipv6-prefix", "2001:db8:0:0:3::/80");
         values.put("network-interface.mac-address", "0a:1b:2c:3d:4e:5f");
         values.put("network-interface.network-interface-id", "eni-0123456789abcdef0");
         values.put("network-interface.operator.managed", "false");
@@ -531,6 +532,7 @@ class Ec2InstanceFiltersTest {
         primary.setDeleteOnTermination(true);
         primary.setIpv6Addresses(List.of("2001:db8::1", "2001:db8::2"));
         primary.setIpv4Prefixes(List.of("10.0.2.0/28"));
+        primary.setIpv6Prefixes(List.of("2001:db8:0:0:3::/80"));
         instance.setNetworkInterfaces(new ArrayList<>(List.of(primary)));
         return instance;
     }

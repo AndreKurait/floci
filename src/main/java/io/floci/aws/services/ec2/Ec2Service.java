@@ -7687,6 +7687,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             } else if (suppliedEni != null && !suppliedEni.getIpv6Addresses().isEmpty()) {
                                 eni.setIpv6Addresses(new ArrayList<>(suppliedEni.getIpv6Addresses()));
                             }
+                            if (suppliedEni != null) {
+                                eni.setIpv4Prefixes(new ArrayList<>(suppliedEni.getIpv4Prefixes()));
+                                eni.setIpv6Prefixes(new ArrayList<>(suppliedEni.getIpv6Prefixes()));
+                            }
                             carrySubnetIpv6Blocks(region, finalSubnetId, eni);
                             inst.getNetworkInterfaces().add(eni);
                             if (suppliedEni != null) {
@@ -9254,6 +9258,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             for (NetworkInterfacePrivateIpAddress ip : nullToEmpty(ni.getPrivateIpAddresses())) {
                 addIfSet(inUse, ip.getPrivateIpAddress());
             }
+            inUse.addAll(prefixAddresses(ni.getIpv4Prefixes()));
         }
         for (Instance instance : regionInstances) {
             String state = instance.getState() == null ? null : instance.getState().getName();
@@ -9281,6 +9286,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         return bySubnet;
+    }
+
+    private static List<String> prefixAddresses(List<String> ipv4Prefixes) {
+        return nullToEmpty(ipv4Prefixes).stream().map(Cidr4::parse).flatMap(Optional::stream)
+                .flatMap(prefix -> VpcNetworkManager.prefixAddresses(prefix.network()).stream()).toList();
     }
 
     private static <T> List<T> nullToEmpty(List<T> list) {
@@ -30076,6 +30086,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setGroups(new ArrayList<>(eni.getGroups()));
         ni.setIpv6Addresses(new ArrayList<>(eni.getIpv6Addresses()));
         ni.setIpv4Prefixes(new ArrayList<>(eni.getIpv4Prefixes()));
+        ni.setIpv6Prefixes(new ArrayList<>(eni.getIpv6Prefixes()));
         // Phase 3: availability zone, tags, interface type
         if (inst.getPlacement() != null) {
             ni.setAvailabilityZone(inst.getPlacement().getAvailabilityZone());
@@ -30192,7 +30203,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                     List<String> securityGroupIds, List<Tag> tagList,
                                                     Integer secondaryCount) {
         return createNetworkInterface(region, subnetId, description, privateIpAddress, privateIpAddresses,
-                ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList, secondaryCount, null);
+                ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList, secondaryCount, PrefixRequest.NONE,
+                PrefixRequest.NONE);
+    }
+
+    /** As above, with prefixes that the interface gets instead of secondary addresses or of IPv6 addresses. */
+    public NetworkInterface createNetworkInterface(String region, String subnetId, String description,
+                                                    String privateIpAddress, List<String> privateIpAddresses,
+                                                    List<String> ipv6Addresses, Integer ipv6AddressCount,
+                                                    List<String> securityGroupIds, List<Tag> tagList,
+                                                    Integer secondaryCount, PrefixRequest ipv4Prefixes,
+                                                    PrefixRequest ipv6Prefixes) {
+        return createNetworkInterface(region, subnetId, description, privateIpAddress, privateIpAddresses,
+                ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList, secondaryCount, ipv4Prefixes,
+                ipv6Prefixes, null);
     }
 
     public NetworkInterface createServiceNetworkInterface(String region, String subnetId, String description,
@@ -30201,7 +30225,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new IllegalArgumentException("Service interface allocation token is required");
         }
         return createNetworkInterface(region, subnetId, description, null, List.of(), List.of(), null,
-                securityGroupIds, List.of(), null, allocationToken);
+                securityGroupIds, List.of(), null, PrefixRequest.NONE, PrefixRequest.NONE, allocationToken);
     }
 
     public List<NetworkInterface> findServiceNetworkInterfaces(String region, String allocationToken) {
@@ -30216,8 +30240,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      String privateIpAddress, List<String> privateIpAddresses,
                                                      List<String> ipv6Addresses, Integer ipv6AddressCount,
                                                      List<String> securityGroupIds, List<Tag> tagList,
-                                                     Integer secondaryCount, String allocationToken) {
+                                                     Integer secondaryCount, PrefixRequest ipv4Prefixes,
+                                                     PrefixRequest ipv6Prefixes, String allocationToken) {
         requireSecondarySource(!nullToEmpty(privateIpAddresses).isEmpty(), secondaryCount);
+        requirePrefixesAlone(!nullToEmpty(privateIpAddresses).isEmpty() || secondaryCount != null, ipv4Prefixes,
+                !nullToEmpty(ipv6Addresses).isEmpty() || ipv6AddressCount != null, ipv6Prefixes);
         if (subnetId == null || subnetId.isBlank()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter SubnetId", 400);
@@ -30266,7 +30293,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
                 List<String> ipv6 = ipv6AddressesForNewInterface(region, subnet, ipv6Addresses, ipv6AddressCount);
-                String primaryIp = requestedIp != null ? requestedIp : assignPrivateIp(region, subnetId);
+                int limit = maxAddressesPerInterface(null);
+                requireWithinIpv4Limit(1L + InterfacePrefixes.IPV4.added(ipv4Prefixes, List.of()), limit);
+                requireWithinIpv6Limit(InterfacePrefixes.IPV6.added(ipv6Prefixes, List.of()), limit,
+                        "the new network interface");
+                List<String> newIpv6Prefixes = claimIpv6Prefixes(region, subnet, ipv6Prefixes, ipv6, List.of());
+                List<String> newIpv4Prefixes = claimIpv4Prefixes(region, subnet, ipv4Prefixes,
+                        requestedIp == null ? List.of() : List.of(requestedIp), List.of());
+                List<String> prefixAddresses = prefixAddresses(newIpv4Prefixes);
+                String primaryIp = requestedIp != null ? requestedIp
+                        : assignPrivateIp(region, subnetId, prefixAddresses);
                 List<String> allocated = new ArrayList<>();
                 if (requestedIp == null) {
                     allocated.add(primaryIp);
@@ -30289,6 +30325,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 NetworkInterface ni = new NetworkInterface();
                 ni.setServiceAllocationToken(allocationToken);
                 ni.setIpv6Addresses(new ArrayList<>(ipv6));
+                ni.setIpv4Prefixes(new ArrayList<>(newIpv4Prefixes));
+                ni.setIpv6Prefixes(new ArrayList<>(newIpv6Prefixes));
                 ni.setNetworkInterfaceId(eniId);
                 ni.setSubnetId(subnetId);
                 ni.setVpcId(subnet.getVpcId());
@@ -30346,6 +30384,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setGroups(new ArrayList<>(eni.getGroups()));
         ni.setIpv6Addresses(new ArrayList<>(eni.getIpv6Addresses()));
         ni.setIpv4Prefixes(new ArrayList<>(eni.getIpv4Prefixes()));
+        ni.setIpv6Prefixes(new ArrayList<>(eni.getIpv6Prefixes()));
         if (inst.getPlacement() != null) {
             ni.setAvailabilityZone(inst.getPlacement().getAvailabilityZone());
         }
@@ -30543,6 +30582,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private List<String> claimRequestedIpv6(String region, Subnet subnet, List<String> requested,
                                             Collection<String> heldBySelf) {
         Set<String> used = usedIpv6Addresses(region);
+        Set<String> prefixes = usedIpv6Prefixes(region);
         LinkedHashSet<String> claimed = new LinkedHashSet<>();
         for (String address : requested) {
             String canonical = canonicalIpv6Literal(address).orElseThrow(() -> new AwsException("InvalidParameterValue",
@@ -30555,7 +30595,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("InvalidParameterValue", "Address " + canonical
                         + " is reserved by AWS in subnet " + subnet.getSubnetId() + " and cannot be assigned", 400);
             }
-            if (used.contains(canonical) && !heldBySelf.contains(canonical)) {
+            if (used.contains(canonical) && !heldBySelf.contains(canonical)
+                    || prefixes.stream().anyMatch(prefix -> CidrCanonicalizer.contains(prefix, canonical))) {
                 throw new AwsException("InvalidIPAddress.InUse", "Address " + canonical + " is in use.", 400);
             }
             claimed.add(canonical);
@@ -30583,9 +30624,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         BigInteger network = new BigInteger(1, ipv6Bytes(parts[0]));
         BigInteger last = BigInteger.ONE.shiftLeft(hostBits).subtract(BigInteger.ONE);
         Set<String> used = usedIpv6Addresses(region);
-        // Every host but the four first, the last and the reserved ones, less those held.
+        // Every host but the four first, the last, the reserved ones and those of prefixes, less those held.
         List<ReservedSubnetAddresses.Hosts> open = ReservedSubnetAddresses.openIpv6(subnet, network,
-                new ReservedSubnetAddresses.Hosts(BigInteger.valueOf(4), last.subtract(BigInteger.ONE)));
+                new ReservedSubnetAddresses.Hosts(BigInteger.valueOf(4), last.subtract(BigInteger.ONE)),
+                usedIpv6Prefixes(region).stream().filter(prefix -> CidrCanonicalizer.containsBlock(block, prefix))
+                        .toList());
         BigInteger hosts = open.stream().map(ReservedSubnetAddresses.Hosts::count)
                 .reduce(BigInteger.ZERO, BigInteger::add);
         long usedInOpen = used.stream().filter(address -> CidrCanonicalizer.contains(block, address))
@@ -30673,6 +30716,72 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return used;
     }
 
+    /** As {@link #usedIpv6Addresses}, the IPv6 prefixes that interfaces hold. */
+    private Set<String> usedIpv6Prefixes(String region) {
+        String prefix = region + "::";
+        Set<String> used = new HashSet<>();
+        networkInterfaces.scan(k -> k.startsWith(prefix)).forEach(ni -> used.addAll(ni.getIpv6Prefixes()));
+        instances.scan(k -> k.startsWith(prefix)).stream()
+                .filter(inst -> inst.getState() == null || !"terminated".equals(inst.getState().getName()))
+                .flatMap(inst -> nullToEmpty(inst.getNetworkInterfaces()).stream())
+                .forEach(eni -> used.addAll(eni.getIpv6Prefixes()));
+        return used;
+    }
+
+    /**
+     * The IPv4 prefixes the request gives an interface that has {@code own}; {@code pending} are addresses that are
+     * handed out and not stored yet. The caller holds {@link #privateIpAllocationLock}.
+     */
+    private List<String> claimIpv4Prefixes(String region, Subnet subnet, PrefixRequest request,
+                                           Collection<String> pending, Collection<String> own) {
+        if (request.isEmpty()) {
+            return List.of();
+        }
+        Set<String> taken = privateIpsTaken(region, subnet.getSubnetId());
+        taken.addAll(pending);
+        List<String> blocks = List.of(subnet.getCidrBlock());
+        return InterfacePrefixes.IPV4.claim(subnet, blocks, InterfacePrefixes.IPV4.occupied(blocks, taken), request,
+                own);
+    }
+
+    /** As {@link #claimIpv4Prefixes}, for IPv6 prefixes. */
+    private List<String> claimIpv6Prefixes(String region, Subnet subnet, PrefixRequest request,
+                                           Collection<String> pending, Collection<String> own) {
+        if (request.isEmpty()) {
+            return List.of();
+        }
+        List<String> blocks = associatedIpv6Blocks(subnet);
+        if (blocks.isEmpty()) {
+            throw new AwsException("InvalidParameterValue",
+                    "Subnet " + subnet.getSubnetId() + " has no IPv6 CIDR block associated", 400);
+        }
+        Set<String> taken = usedIpv6Addresses(region);
+        taken.addAll(pending);
+        Set<String> occupied = InterfacePrefixes.IPV6.occupied(blocks, taken);
+        occupied.addAll(usedIpv6Prefixes(region));
+        return InterfacePrefixes.IPV6.claim(subnet, blocks, occupied, request, own);
+    }
+
+    /**
+     * Refuses prefixes for a new interface next to addresses of their family: "You can't specify IPv4 prefixes if
+     * you've specified one of the following: a count of IPv4 prefixes, specific private IPv4 addresses, or a count of
+     * private IPv4 addresses", and the same of IPv6
+     * (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateNetworkInterface.html).
+     */
+    public static void requirePrefixesAlone(boolean ipv4Addresses, PrefixRequest ipv4Prefixes, boolean ipv6Addresses,
+                                            PrefixRequest ipv6Prefixes) {
+        InterfacePrefixes.IPV4.requireSource(ipv4Prefixes);
+        InterfacePrefixes.IPV6.requireSource(ipv6Prefixes);
+        if (ipv4Addresses && !ipv4Prefixes.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "IPv4 prefixes cannot be combined with"
+                    + " PrivateIpAddresses or SecondaryPrivateIpAddressCount", 400);
+        }
+        if (ipv6Addresses && !ipv6Prefixes.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "IPv6 prefixes cannot be combined with"
+                    + " Ipv6Addresses or Ipv6AddressCount", 400);
+        }
+    }
+
     private static Optional<String> canonicalIpv6Literal(String address) {
         return CidrCanonicalizer.canonicalIpv6Address(address);
     }
@@ -30738,14 +30847,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return List.copyOf(stored != null ? stored.getIpv6Addresses() : copy.getIpv6Addresses());
         }
 
+        List<String> prefixes() {
+            return List.copyOf(stored != null ? stored.getIpv6Prefixes() : copy.getIpv6Prefixes());
+        }
+
         /**
-         * Writes the addresses to what is stored now, read again under the topology lock: an interface termination
-         * deleted is not written back, and a terminating instance's copy is left alone.
+         * Writes the addresses and prefixes to what is stored now, read again under the topology lock: an interface
+         * termination deleted is not written back, and a terminating instance's copy is left alone.
          */
-        void store(List<String> addresses) {
+        void store(List<String> addresses, List<String> prefixes) {
             if (stored != null) {
                 networkInterfaces.get(key(region, stored.getNetworkInterfaceId())).ifPresent(current -> {
                     current.setIpv6Addresses(new ArrayList<>(addresses));
+                    current.setIpv6Prefixes(new ArrayList<>(prefixes));
                     networkInterfaces.put(key(region, current.getNetworkInterfaceId()), current);
                 });
             }
@@ -30757,6 +30871,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             InstanceNetworkInterface currentCopy = instanceCopy(current, copy.getNetworkInterfaceId());
                             if (currentCopy != null) {
                                 currentCopy.setIpv6Addresses(new ArrayList<>(addresses));
+                                currentCopy.setIpv6Prefixes(new ArrayList<>(prefixes));
                                 instances.put(key(region, current.getInstanceId()), current);
                             }
                         });
@@ -30910,22 +31025,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return interfaceHost(region, networkInterfaceId).map(Instance::getInstanceId).orElse(null);
     }
 
-    /**
-     * AssignIpv6Addresses: the named addresses, or a count drawn from the subnet's IPv6 block. Returns only the
-     * addresses the call added, which is what {@code assignedIpv6Addresses} reports.
-     */
+    /** What a request to assign or unassign addresses changed. */
+    public record AssignedAddresses(List<String> addresses, List<String> prefixes) {
+    }
+
+    /** {@link #assignIpv6Addresses(String, String, List, Integer, PrefixRequest)} without prefixes. */
     public List<String> assignIpv6Addresses(String region, String networkInterfaceId, List<String> requested,
                                             Integer count) {
+        return assignIpv6Addresses(region, networkInterfaceId, requested, count, PrefixRequest.NONE).addresses();
+    }
+
+    /**
+     * AssignIpv6Addresses: the named addresses, or a count drawn from the subnet's IPv6 block, and {@code prefixes}.
+     * Returns only what the call added, which is what {@code assignedIpv6Addresses} and {@code assignedIpv6PrefixSet}
+     * report.
+     */
+    public AssignedAddresses assignIpv6Addresses(String region, String networkInterfaceId, List<String> requested,
+                                                 Integer count, PrefixRequest prefixes) {
         boolean named = requested != null && !requested.isEmpty();
-        if (!named && count == null) {
-            throw new AwsException("MissingParameter",
-                    "The request must contain the parameter Ipv6Addresses or Ipv6AddressCount", 400);
+        if (!named && count == null && prefixes.isEmpty()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter Ipv6Addresses,"
+                    + " Ipv6AddressCount, Ipv6Prefix or Ipv6PrefixCount", 400);
         }
         requireIpv6Source(named, count);
+        InterfacePrefixes.IPV6.requireSource(prefixes);
         ensureDefaultResources(region);
         refuseClusterNodeInterfaceChange(region, networkInterfaceId);
         return withResourceLock(instanceGroupLocks, ipv6LockKey(region, networkInterfaceId),
-                () -> assignIpv6AddressesLocked(region, networkInterfaceId, requested, count));
+                () -> assignIpv6AddressesLocked(region, networkInterfaceId, requested, count, prefixes));
     }
 
     /**
@@ -30933,27 +31060,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * firewall; a firewall that refuses them gets them back out of the store, so what is stored is what the caller
      * is told.
      */
-    private List<String> assignIpv6AddressesLocked(String region, String networkInterfaceId, List<String> requested,
-                                                   Integer count) {
+    private AssignedAddresses assignIpv6AddressesLocked(String region, String networkInterfaceId,
+                                                        List<String> requested, Integer count,
+                                                        PrefixRequest prefixes) {
         boolean named = requested != null && !requested.isEmpty();
         Ipv6Change change;
+        List<String> heldPrefixes;
+        List<String> addedPrefixes;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
                 Ipv6Holder holder = ipv6Holder(region, networkInterfaceId);
                 Subnet subnet = requireSubnet(region, holder.subnetId());
                 List<String> held = holder.addresses();
+                heldPrefixes = holder.prefixes();
                 long adding = named ? requested.stream().map(address -> canonicalIpv6Literal(address).orElse(address))
-                        .filter(address -> !held.contains(address)).distinct().count() : count;
-                requireWithinIpv6Limit(held.size() + adding, maxAddressesPerInterface(holder.instanceType()),
-                        "network interface " + networkInterfaceId);
+                        .filter(address -> !held.contains(address)).distinct().count() : count == null ? 0 : count;
+                requireWithinIpv6Limit(held.size() + adding + heldPrefixes.size()
+                                + InterfacePrefixes.IPV6.added(prefixes, heldPrefixes),
+                        maxAddressesPerInterface(holder.instanceType()), "network interface " + networkInterfaceId);
                 List<String> added = named
                         ? claimRequestedIpv6(region, subnet, requested, held).stream()
                                 .filter(address -> !held.contains(address)).toList()
-                        : allocateIpv6(region, subnet, count);
+                        : allocateIpv6(region, subnet, count == null ? 0 : count);
+                addedPrefixes = claimIpv6Prefixes(region, subnet, prefixes, added, heldPrefixes);
                 List<String> updated = new ArrayList<>(held);
                 updated.addAll(added);
-                if (!added.isEmpty()) {
-                    holder.store(updated);
+                if (!added.isEmpty() || !addedPrefixes.isEmpty()) {
+                    List<String> updatedPrefixes = new ArrayList<>(heldPrefixes);
+                    updatedPrefixes.addAll(addedPrefixes);
+                    holder.store(updated, updatedPrefixes);
                 }
                 change = new Ipv6Change(added, updated, held);
             }
@@ -30962,27 +31097,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             publishIpv6Change(networkInterfaceId, change);
         } catch (RuntimeException e) {
             if (!change.changed().isEmpty()) {
-                restoreIpv6Addresses(region, networkInterfaceId, change.before());
+                restoreIpv6Addresses(region, networkInterfaceId, change.before(), heldPrefixes);
             }
             throw e;
         }
-        return change.changed();
+        return new AssignedAddresses(change.changed(), addedPrefixes);
     }
 
-    /** UnassignIpv6Addresses: returns only the named addresses the interface held, which it no longer does. */
+    /** {@link #unassignIpv6Addresses(String, String, List, List)} without prefixes. */
     public List<String> unassignIpv6Addresses(String region, String networkInterfaceId, List<String> addresses) {
-        if (addresses == null || addresses.isEmpty()) {
-            throw new AwsException("MissingParameter", "The request must contain the parameter Ipv6Addresses", 400);
+        return unassignIpv6Addresses(region, networkInterfaceId, addresses, List.of()).addresses();
+    }
+
+    /**
+     * UnassignIpv6Addresses: returns only the named addresses and prefixes the interface held, which it no longer does.
+     */
+    public AssignedAddresses unassignIpv6Addresses(String region, String networkInterfaceId, List<String> addresses,
+                                                   List<String> prefixes) {
+        if (nullToEmpty(addresses).isEmpty() && prefixes.isEmpty()) {
+            throw new AwsException("MissingParameter",
+                    "The request must contain the parameter Ipv6Addresses or Ipv6Prefix", 400);
         }
+        List<String> leavingPrefixes = InterfacePrefixes.IPV6.canonical(prefixes);
         ensureDefaultResources(region);
         refuseClusterNodeInterfaceChange(region, networkInterfaceId);
         return withResourceLock(instanceGroupLocks, ipv6LockKey(region, networkInterfaceId),
-                () -> unassignIpv6AddressesLocked(region, networkInterfaceId, addresses));
+                () -> unassignIpv6AddressesLocked(region, networkInterfaceId, nullToEmpty(addresses),
+                        leavingPrefixes));
     }
 
     /** The firewall first, as a group change does: if it refuses the smaller identity, nothing is stored. */
-    private List<String> unassignIpv6AddressesLocked(String region, String networkInterfaceId,
-                                                     List<String> addresses) {
+    private AssignedAddresses unassignIpv6AddressesLocked(String region, String networkInterfaceId,
+                                                          List<String> addresses, List<String> prefixes) {
         Ipv6Change change;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
@@ -30995,29 +31141,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         publishIpv6Change(networkInterfaceId, change);
-        if (!change.changed().isEmpty()) {
+        List<String> removedPrefixes = List.of();
+        if (!change.changed().isEmpty() || !prefixes.isEmpty()) {
             synchronized (attachmentTopologyLock(region)) {
                 synchronized (privateIpAllocationLock) {
-                    ipv6Holder(region, networkInterfaceId).store(change.held());
+                    Ipv6Holder holder = ipv6Holder(region, networkInterfaceId);
+                    List<String> kept = new ArrayList<>(holder.prefixes());
+                    removedPrefixes = prefixes.stream().filter(kept::remove).toList();
+                    holder.store(change.held(), kept);
                 }
             }
         }
-        return change.changed();
+        return new AssignedAddresses(change.changed(), removedPrefixes);
     }
 
     /**
      * AssignPrivateIpAddresses: gives the interface the named secondary addresses, or {@code count} free ones of its
-     * subnet, all or none, and returns those it did not have. A named address that is another interface's secondary one
-     * is taken from it, with its Elastic IP, only with {@code allowReassignment}.
+     * subnet, and {@code prefixes}, all or none, and returns those it did not have. A named address that is another
+     * interface's secondary one is taken from it, with its Elastic IP, only with {@code allowReassignment}.
      */
-    public List<String> assignPrivateIpAddresses(String region, String networkInterfaceId, List<String> requested,
-                                                 Integer count, boolean allowReassignment) {
+    public AssignedAddresses assignPrivateIpAddresses(String region, String networkInterfaceId,
+                                                      List<String> requested, Integer count,
+                                                      boolean allowReassignment, PrefixRequest prefixes) {
         boolean named = !nullToEmpty(requested).isEmpty();
-        if (!named && count == null) {
-            throw new AwsException("MissingParameter", "The request must contain the parameter PrivateIpAddress or"
-                    + " SecondaryPrivateIpAddressCount", 400);
+        if (!named && count == null && prefixes.isEmpty()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter PrivateIpAddress,"
+                    + " SecondaryPrivateIpAddressCount, Ipv4Prefix or Ipv4PrefixCount", 400);
         }
         requireSecondarySource(named, count);
+        InterfacePrefixes.IPV4.requireSource(prefixes);
+        int free = count == null ? 0 : count;
         ensureDefaultResources(region);
         refuseClusterNodeInterfaceChange(region, networkInterfaceId);
         synchronized (attachmentTopologyLock(region)) {
@@ -31029,7 +31182,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 List<String> wanted = nullToEmpty(requested).stream()
                         .map(address -> validateRequestedPrivateIp(address, subnet, null, 1))
                         .filter(address -> !held.contains(address)).distinct().toList();
-                requireWithinIpv4Limit(region, ni, held.size() + (long) (named ? wanted.size() : count));
+                List<String> heldPrefixes = List.copyOf(nullToEmpty(ni.getIpv4Prefixes()));
+                String type = interfaceHost(region, networkInterfaceId).map(Instance::getInstanceType).orElse(null);
+                requireWithinIpv4Limit((long) held.size() + wanted.size() + free + heldPrefixes.size()
+                        + InterfacePrefixes.IPV4.added(prefixes, heldPrefixes), maxAddressesPerInterface(type));
                 Map<String, NetworkInterface> holders = named
                         ? requireAssignable(region, ni, wanted, allowReassignment) : Map.of();
                 List<Address> moving = elasticIpsOn(region, holders);
@@ -31037,7 +31193,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throw new AwsException("Unsupported",
                             "Elastic IP association to a non-primary attached interface is not supported.", 400);
                 }
-                List<String> added = named ? wanted : assignFreePrivateIps(region, ni.getSubnetId(), count);
+                List<String> addedPrefixes = claimIpv4Prefixes(region, subnet, prefixes, wanted, heldPrefixes);
+                List<String> added = named ? wanted
+                        : assignFreePrivateIps(region, ni.getSubnetId(), free, prefixAddresses(addedPrefixes));
                 holders.forEach((address, holder) -> removeSecondaryAddresses(region, holder, Set.of(address)));
                 added.forEach(address -> ni.getPrivateIpAddresses().add(secondaryAddress(address, region)));
                 if (!added.isEmpty()) {
@@ -31049,20 +31207,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     updateStoredAddressAssociation(elasticIp);
                     addresses.put(key(region, elasticIp.getAllocationId()), elasticIp);
                 }
-                return added;
+                if (!addedPrefixes.isEmpty()) {
+                    storeIpv4Prefixes(region, ni,
+                            Stream.concat(heldPrefixes.stream(), addedPrefixes.stream()).toList());
+                }
+                return new AssignedAddresses(added, addedPrefixes);
             }
         }
     }
 
+    /** Stores the IPv4 prefixes of an interface with its record and on the instance that holds it. */
+    private void storeIpv4Prefixes(String region, NetworkInterface ni, List<String> prefixes) {
+        ni.setIpv4Prefixes(new ArrayList<>(prefixes));
+        networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
+        interfaceHost(region, ni.getNetworkInterfaceId()).ifPresent(host -> {
+            InstanceNetworkInterface copy = instanceCopy(host, ni.getNetworkInterfaceId());
+            if (copy != null) {
+                copy.setIpv4Prefixes(new ArrayList<>(prefixes));
+                instances.put(key(region, host.getInstanceId()), host);
+            }
+        });
+    }
+
     /**
-     * UnassignPrivateIpAddresses: takes the named secondary addresses from the interface, all or none, and
-     * disassociates their Elastic IPs, as the EC2 User Guide says.
+     * UnassignPrivateIpAddresses: takes the named secondary addresses and prefixes from the interface, all or none, and
+     * disassociates the addresses' Elastic IPs, as the EC2 User Guide says.
      */
-    public void unassignPrivateIpAddresses(String region, String networkInterfaceId, List<String> requested) {
-        if (nullToEmpty(requested).isEmpty()) {
-            throw new AwsException("MissingParameter", "The request must contain the parameter PrivateIpAddress", 400);
+    public void unassignPrivateIpAddresses(String region, String networkInterfaceId, List<String> requested,
+                                           List<String> prefixes) {
+        if (nullToEmpty(requested).isEmpty() && prefixes.isEmpty()) {
+            throw new AwsException("MissingParameter",
+                    "The request must contain the parameter PrivateIpAddress or Ipv4Prefix", 400);
         }
-        Set<String> leaving = requested.stream().map(address -> canonicalIpv4(address).orElseThrow(() ->
+        List<String> leavingPrefixes = InterfacePrefixes.IPV4.canonical(prefixes);
+        Set<String> leaving = nullToEmpty(requested).stream().map(address -> canonicalIpv4(address).orElseThrow(() ->
                 new AwsException("InvalidParameterValue", "Invalid IPv4 address: " + address, 400)))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         ensureDefaultResources(region);
@@ -31071,7 +31249,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (privateIpAllocationLock) {
                 requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
                 NetworkInterface ni = interfaceRecord(region, networkInterfaceId);
-                if (!new HashSet<>(privateAddresses(ni, true)).containsAll(leaving)) {
+                if (!new HashSet<>(privateAddresses(ni, true)).containsAll(leaving)
+                        || !new HashSet<>(nullToEmpty(ni.getIpv4Prefixes())).containsAll(leavingPrefixes)) {
                     throw new AwsException("InvalidParameterValue", "Some of the specified addresses are not assigned"
                             + " to interface " + networkInterfaceId, 400);
                 }
@@ -31080,7 +31259,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 elasticIpsOn(region, holder).forEach(elasticIp ->
                         disassociateAddress(region, elasticIp.getAssociationId()));
                 // Read again: each Elastic IP that left has written the record.
-                removeSecondaryAddresses(region, interfaceRecord(region, networkInterfaceId), leaving);
+                NetworkInterface current = interfaceRecord(region, networkInterfaceId);
+                removeSecondaryAddresses(region, current, leaving);
+                if (!leavingPrefixes.isEmpty()) {
+                    storeIpv4Prefixes(region, current, current.getIpv4Prefixes().stream()
+                            .filter(prefix -> !leavingPrefixes.contains(prefix)).toList());
+                }
                 releasePrivateIps(region, ni.getSubnetId(), leaving);
             }
         }
@@ -31116,9 +31300,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .map(address -> canonicalIpv4(address).orElse(address)).toList();
     }
 
-    private void requireWithinIpv4Limit(String region, NetworkInterface ni, long total) {
-        String type = interfaceHost(region, ni.getNetworkInterfaceId()).map(Instance::getInstanceType).orElse(null);
-        if (total > maxAddressesPerInterface(type)) {
+    /** "Each prefix that you assign to a network interface counts as one IP address" (ec2-prefix-eni.html). */
+    private static void requireWithinIpv4Limit(long total, int limit) {
+        if (total > limit) {
             throw new AwsException("PrivateIpAddressLimitExceeded",
                     "Number of private addresses will exceed limit.", 400);
         }
@@ -31150,12 +31334,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return holders;
     }
 
-    /** {@code count} free addresses of the subnet, or none when it has fewer. */
-    private List<String> assignFreePrivateIps(String region, String subnetId, int count) {
+    /** {@code count} free addresses of the subnet but for {@code pending}, or none when it has fewer. */
+    private List<String> assignFreePrivateIps(String region, String subnetId, int count, List<String> pending) {
         List<String> free = new ArrayList<>();
+        Set<String> taken = new HashSet<>(pending);
         try {
             for (int i = 0; i < count; i++) {
-                free.add(assignPrivateIp(region, subnetId, free));
+                String address = assignPrivateIp(region, subnetId, taken);
+                free.add(address);
+                taken.add(address);
             }
             return free;
         } catch (AwsException e) {
@@ -31196,11 +31383,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** Puts back the addresses an interface held before a change its firewall refused; nothing if it is gone. */
-    private void restoreIpv6Addresses(String region, String networkInterfaceId, List<String> before) {
+    private void restoreIpv6Addresses(String region, String networkInterfaceId, List<String> before,
+                                      List<String> prefixes) {
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
                 try {
-                    ipv6Holder(region, networkInterfaceId).store(before);
+                    ipv6Holder(region, networkInterfaceId).store(before, prefixes);
                 } catch (AwsException gone) {
                     LOG.debugv("Not restoring IPv6 addresses of {0}: {1}", networkInterfaceId, gone.getMessage());
                 }
@@ -31670,6 +31858,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             attached.setPrivateIpAddress(ni.getPrivateIpAddress());
             attached.setPrivateDnsName(ni.getPrivateDnsName());
             attached.setGroups(new ArrayList<>(ni.getGroups()));
+            attached.setIpv4Prefixes(new ArrayList<>(ni.getIpv4Prefixes()));
+            attached.setIpv6Prefixes(new ArrayList<>(ni.getIpv6Prefixes()));
             if (!ni.getIpv6Addresses().isEmpty()) {
                 attached.setIpv6Addresses(new ArrayList<>(ni.getIpv6Addresses()));
                 carrySubnetIpv6Blocks(held.account(), region, ni.getSubnetId(), attached);

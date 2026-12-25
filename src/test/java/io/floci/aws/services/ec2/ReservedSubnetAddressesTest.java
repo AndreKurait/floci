@@ -49,17 +49,20 @@ class ReservedSubnetAddressesTest {
     void theOpenHostsOfAnIpv6BlockAreThoseBetweenTheReservedRanges() {
         Hosts assignable = new Hosts(BigInteger.valueOf(4), BigInteger.valueOf(254));
         assertEquals(List.of(assignable), ReservedSubnetAddresses.openIpv6(subnet("prefix 10.0.1.16/28"), NETWORK,
-                assignable));
+                assignable, List.of()));
         Subnet subnet = subnet("prefix 2001:db8::40/124", "explicit 2001:db8::/125", "explicit 2001:db8::50/124",
                 "explicit 2001:db8::f0/124", "prefix 2001:db9::/64");
-        List<Hosts> open = ReservedSubnetAddresses.openIpv6(subnet, NETWORK, assignable);
+        List<Hosts> open = ReservedSubnetAddresses.openIpv6(subnet, NETWORK, assignable, List.of());
         assertEquals(List.of(new Hosts(BigInteger.valueOf(8), BigInteger.valueOf(0x3f)),
                 new Hosts(BigInteger.valueOf(0x60), BigInteger.valueOf(0xef))), open);
         assertEquals(BigInteger.valueOf(8), ReservedSubnetAddresses.hostAt(open, BigInteger.ZERO));
         assertEquals(BigInteger.valueOf(0x3f), ReservedSubnetAddresses.hostAt(open, BigInteger.valueOf(0x37)));
         assertEquals(BigInteger.valueOf(0x60), ReservedSubnetAddresses.hostAt(open, BigInteger.valueOf(0x38)));
         assertEquals(List.of(), ReservedSubnetAddresses.openIpv6(subnet("explicit 2001:db8::/64"), NETWORK,
-                assignable));
+                assignable, List.of()));
+        assertEquals(List.of(new Hosts(BigInteger.valueOf(8), BigInteger.valueOf(0x1f))), ReservedSubnetAddresses
+                .openIpv6(subnet, NETWORK, assignable, List.of("2001:db8::20/123", "2001:db8::60/123",
+                        "2001:db8::80/121")));
     }
 
     /** Each reservation as its type and its range. */

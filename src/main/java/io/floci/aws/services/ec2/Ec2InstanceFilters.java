@@ -75,7 +75,6 @@ final class Ec2InstanceFilters {
             "network-interface.association.carrier-ip",
             "network-interface.association.customer-owned-ip",
             "network-interface.attachment.network-card-index",
-            "network-interface.ipv6-prefixes.ipv6-prefix",
             "network-interface.operator.principal",
             "network-interface.outpost-arn",
             "network-performance-options.bandwidth-weighting",
@@ -390,6 +389,7 @@ final class Ec2InstanceFilters {
         v.put("network-interface.ipv6-addresses.is-primary-ipv6",
                 s -> s.eniList(eni -> eni.getIpv6Addresses().stream().map(address -> "false").toList()));
         v.put("network-interface.ipv6-native", s -> s.eni(eni -> "false"));
+        v.put("network-interface.ipv6-prefixes.ipv6-prefix", s -> s.eniList(InstanceNetworkInterface::getIpv6Prefixes));
         v.put("network-interface.mac-address", s -> s.eni(InstanceNetworkInterface::getMacAddress));
         v.put("network-interface.network-interface-id", s -> s.eni(InstanceNetworkInterface::getNetworkInterfaceId));
         v.put("network-interface.operator.managed", s -> s.eni(eni -> "false"));

@@ -45,6 +45,18 @@ final class IpamCidrs {
         return parse(a).overlaps(parse(b));
     }
 
+    /** The block of {@code netmaskLength} that the first address of {@code cidr} is in. */
+    static String firstBlock(String cidr, int netmaskLength) {
+        Block block = parse(cidr);
+        return Block.at(block.first(), netmaskLength, block.bits()).toString();
+    }
+
+    /** The block of {@code netmaskLength} that the last address of {@code cidr} is in. */
+    static String lastBlock(String cidr, int netmaskLength) {
+        Block block = parse(cidr);
+        return Block.at(block.last(), netmaskLength, block.bits()).toString();
+    }
+
     /**
      * The first block of {@code netmaskLength} inside any of the {@code provisioned} CIDRs, in order, that overlaps none
      * of the {@code occupied} ones; null when there is none.

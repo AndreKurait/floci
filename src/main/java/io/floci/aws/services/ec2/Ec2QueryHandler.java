@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Ec2ErrorResponses;
 import io.floci.aws.core.common.PaginatedResult;
@@ -6754,7 +6755,8 @@ public class Ec2QueryHandler {
             xml.elem("ipv6Address", ni.getIpv6Addresses().getFirst());
         }
         xml.raw(ipv6AddressesSetXml(ni.getIpv6Addresses()));
-        xml.raw(ipv4PrefixSetXml(ni.getIpv4Prefixes()));
+        xml.raw(prefixSetXml("ipv4PrefixSet", "ipv4Prefix", ni.getIpv4Prefixes()));
+        xml.raw(prefixSetXml("ipv6PrefixSet", "ipv6Prefix", ni.getIpv6Prefixes()));
         return xml.build();
     }
 
@@ -6793,16 +6795,16 @@ public class Ec2QueryHandler {
         return xml.end("ipv6AddressesSet").build();
     }
 
-    /** The IPv4 prefixes delegated to an interface, as {@code ipv4PrefixSet}; nothing for an interface with none. */
-    private static String ipv4PrefixSetXml(List<String> prefixes) {
+    /** The prefixes delegated to an interface, as a {@code set} of items with one {@code field}; nothing for none. */
+    private static String prefixSetXml(String set, String field, List<String> prefixes) {
         if (prefixes == null || prefixes.isEmpty()) {
             return "";
         }
-        XmlBuilder xml = new XmlBuilder().start("ipv4PrefixSet");
+        XmlBuilder xml = new XmlBuilder().start(set);
         for (String prefix : prefixes) {
-            xml.start("item").elem("ipv4Prefix", prefix).end("item");
+            xml.start("item").elem(field, prefix).end("item");
         }
-        return xml.end("ipv4PrefixSet").build();
+        return xml.end(set).build();
     }
 
     private static String networkInterfaceAssociationXml(NetworkInterfaceAssociation association) {
@@ -6814,17 +6816,23 @@ public class Ec2QueryHandler {
                 .end("association").build();
     }
 
+    /** The {@code field} of each entry of {@code list} that has one. */
+    private static List<String> ofEach(MultivaluedMap<String, String> p, String list, String field) {
+        return AwsQueryLists.members(p, list, null).stream().map(entry -> p.getFirst(entry.prefix() + "." + field))
+                .filter(value -> value != null && !value.isBlank()).toList();
+    }
+
     private Response handleCreateNetworkInterface(MultivaluedMap<String, String> p, String region) {
         String subnetId = p.getFirst("SubnetId");
         String description = p.getFirst("Description");
         String privateIpAddress = p.getFirst("PrivateIpAddress");
         List<String> privateIpAddresses = new ArrayList<>();
         String primaryFromList = null;
-        for (int i = 1; ; i++) {
-            String entry = "PrivateIpAddresses." + i;
+        for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(p, "PrivateIpAddresses", null)) {
+            String entry = member.prefix();
             String addr = p.getFirst(entry + ".PrivateIpAddress");
             if (addr == null) {
-                break;
+                continue;
             }
             if (Boolean.parseBoolean(p.getFirst(entry + ".Primary"))) {
                 if (primaryFromList != null) {
@@ -6836,6 +6844,7 @@ public class Ec2QueryHandler {
                 privateIpAddresses.add(addr);
             }
         }
+        boolean listed = primaryFromList != null || !privateIpAddresses.isEmpty();
         // AWS: "If you specify an IP address, you cannot indicate any IP addresses specified in
         // privateIpAddresses as primary (only one IP address can be designated as primary)."
         if (primaryFromList != null) {
@@ -6850,20 +6859,22 @@ public class Ec2QueryHandler {
             securityGroupIds = getList(p, "Groups.SecurityGroupId");
         }
         List<Tag> tagList = parseTagsForResource(p, Ec2ResourceType.NETWORK_INTERFACE.typeName());
-        List<String> ipv6Addresses = new ArrayList<>();
-        for (int i = 1; p.getFirst("Ipv6Addresses." + i + ".Ipv6Address") != null; i++) {
-            ipv6Addresses.add(p.getFirst("Ipv6Addresses." + i + ".Ipv6Address"));
-        }
+        List<String> ipv6Addresses = ofEach(p, "Ipv6Addresses", "Ipv6Address");
         Integer ipv6AddressCount = parseOptionalInt(p.getFirst("Ipv6AddressCount"));
-        String ipv6Source = !ipv6Addresses.isEmpty() ? "Ipv6Addresses"
-                : p.getFirst("Ipv6Prefix.1.Ipv6Prefix") != null ? "Ipv6Prefix"
-                : p.getFirst("Ipv6PrefixCount") != null ? "Ipv6PrefixCount" : null;
-        Ec2Service.requireIpv6Source(ipv6Source, ipv6AddressCount);
+        Integer secondaryCount = intParam(p, "SecondaryPrivateIpAddressCount");
+        PrefixRequest ipv4Prefixes = new PrefixRequest(ofEach(p, "Ipv4Prefix", "Ipv4Prefix"),
+                intParam(p, "Ipv4PrefixCount"));
+        PrefixRequest ipv6Prefixes = new PrefixRequest(ofEach(p, "Ipv6Prefix", "Ipv6Prefix"),
+                intParam(p, "Ipv6PrefixCount"));
+        Ec2Service.requireIpv6Source(ipv6Addresses.isEmpty() ? ipv6Prefixes.askedBy("Ipv6Prefix") : "Ipv6Addresses",
+                ipv6AddressCount);
+        Ec2Service.requirePrefixesAlone(listed || secondaryCount != null, ipv4Prefixes,
+                !ipv6Addresses.isEmpty() || ipv6AddressCount != null, ipv6Prefixes);
         checkDryRun(p, "SubnetId");
 
         NetworkInterface ni = service.createNetworkInterface(region, subnetId, description,
                 privateIpAddress, privateIpAddresses, ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList,
-                intParam(p, "SecondaryPrivateIpAddressCount"));
+                secondaryCount, ipv4Prefixes, ipv6Prefixes);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNetworkInterfaceResponse", AwsNamespaces.EC2)
@@ -6904,46 +6915,46 @@ public class Ec2QueryHandler {
 
     private Response handleAssignPrivateIpAddresses(MultivaluedMap<String, String> p, String region) {
         String networkInterfaceId = requireNetworkInterfaceId(p);
-        refuseUnappliedMembers(p, "AssignPrivateIpAddresses", List.of("Ipv4Prefix", "Ipv4PrefixCount"));
-        List<String> assigned = service.assignPrivateIpAddresses(region, networkInterfaceId,
+        Ec2Service.AssignedAddresses assigned = service.assignPrivateIpAddresses(region, networkInterfaceId,
                 getList(p, "PrivateIpAddress"), parseOptionalInt(p.getFirst("SecondaryPrivateIpAddressCount")),
-                Boolean.parseBoolean(p.getFirst("AllowReassignment")));
+                Boolean.parseBoolean(p.getFirst("AllowReassignment")),
+                new PrefixRequest(getList(p, "Ipv4Prefix"), intParam(p, "Ipv4PrefixCount")));
         XmlBuilder xml = new XmlBuilder()
                 .start("AssignPrivateIpAddressesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .elem("networkInterfaceId", networkInterfaceId)
                 .start("assignedPrivateIpAddressesSet");
-        for (String address : assigned) {
+        for (String address : assigned.addresses()) {
             xml.start("item").elem("privateIpAddress", address).end("item");
         }
-        return xmlResponse(xml.end("assignedPrivateIpAddressesSet").elem("return", "true")
+        return xmlResponse(xml.end("assignedPrivateIpAddressesSet")
+                .raw(prefixSetXml("assignedIpv4PrefixSet", "ipv4Prefix", assigned.prefixes()))
+                .elem("return", "true")
                 .end("AssignPrivateIpAddressesResponse").build());
     }
 
     private Response handleUnassignPrivateIpAddresses(MultivaluedMap<String, String> p, String region) {
         String networkInterfaceId = requireNetworkInterfaceId(p);
-        refuseUnappliedMembers(p, "UnassignPrivateIpAddresses", List.of("Ipv4Prefix"));
-        service.unassignPrivateIpAddresses(region, networkInterfaceId, getList(p, "PrivateIpAddress"));
+        service.unassignPrivateIpAddresses(region, networkInterfaceId, getList(p, "PrivateIpAddress"),
+                getList(p, "Ipv4Prefix"));
         return booleanResponse("UnassignPrivateIpAddresses");
     }
 
     private Response handleAssignIpv6Addresses(MultivaluedMap<String, String> p, String region) {
         String networkInterfaceId = requireNetworkInterfaceId(p);
-        refuseUnappliedMembers(p, "AssignIpv6Addresses", List.of("Ipv6Prefix", "Ipv6PrefixCount"));
         // botocore's Ipv6Addresses member carries the locationName ipv6Addresses, which the EC2 protocol
         // capitalizes into the query name the SDKs and the CLI send: Ipv6Addresses.N.
-        List<String> assigned = service.assignIpv6Addresses(region, networkInterfaceId,
-                getList(p, "Ipv6Addresses"), parseOptionalInt(p.getFirst("Ipv6AddressCount")));
-        return ipv6AddressesResponse("AssignIpv6Addresses", "assignedIpv6Addresses", networkInterfaceId, assigned);
+        Ec2Service.AssignedAddresses assigned = service.assignIpv6Addresses(region, networkInterfaceId,
+                getList(p, "Ipv6Addresses"), parseOptionalInt(p.getFirst("Ipv6AddressCount")),
+                new PrefixRequest(getList(p, "Ipv6Prefix"), intParam(p, "Ipv6PrefixCount")));
+        return ipv6AddressesResponse("AssignIpv6Addresses", "assignedIpv6", networkInterfaceId, assigned);
     }
 
     private Response handleUnassignIpv6Addresses(MultivaluedMap<String, String> p, String region) {
         String networkInterfaceId = requireNetworkInterfaceId(p);
-        refuseUnappliedMembers(p, "UnassignIpv6Addresses", List.of("Ipv6Prefix"));
-        List<String> unassigned = service.unassignIpv6Addresses(region, networkInterfaceId,
-                getList(p, "Ipv6Addresses"));
-        return ipv6AddressesResponse("UnassignIpv6Addresses", "unassignedIpv6Addresses", networkInterfaceId,
-                unassigned);
+        Ec2Service.AssignedAddresses unassigned = service.unassignIpv6Addresses(region, networkInterfaceId,
+                getList(p, "Ipv6Addresses"), getList(p, "Ipv6Prefix"));
+        return ipv6AddressesResponse("UnassignIpv6Addresses", "unassignedIpv6", networkInterfaceId, unassigned);
     }
 
     private static String requireNetworkInterfaceId(MultivaluedMap<String, String> p) {
@@ -6956,7 +6967,7 @@ public class Ec2QueryHandler {
     }
 
     /**
-     * Refuses a call naming a member Floci does not apply (prefix delegation among them), as ReplaceRoute refuses a
+     * Refuses a call naming a member Floci does not apply, as ReplaceRoute refuses a
      * target it cannot store, rather than answering as though it had been applied. {@code members} are query-name
      * prefixes.
      */
@@ -6969,18 +6980,21 @@ public class Ec2QueryHandler {
         }
     }
 
-    private Response ipv6AddressesResponse(String action, String listName, String networkInterfaceId,
-                                           List<String> addresses) {
+    private Response ipv6AddressesResponse(String action, String list, String networkInterfaceId,
+                                           Ec2Service.AssignedAddresses changed) {
         XmlBuilder xml = new XmlBuilder()
                 .start(action + "Response", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .elem("networkInterfaceId", networkInterfaceId)
-                .start(listName);
-        for (String address : addresses) {
-            xml.elem("item", address);
+                .start(list + "Addresses");
+        changed.addresses().forEach(address -> xml.elem("item", address));
+        xml.end(list + "Addresses");
+        if (!changed.prefixes().isEmpty()) {
+            xml.start(list + "PrefixSet");
+            changed.prefixes().forEach(prefix -> xml.elem("item", prefix));
+            xml.end(list + "PrefixSet");
         }
-        xml.end(listName).end(action + "Response");
-        return xmlResponse(xml.build());
+        return xmlResponse(xml.end(action + "Response").build());
     }
 
     private Response handleModifyNetworkInterfaceAttribute(MultivaluedMap<String, String> p, String region) {
@@ -7172,7 +7186,8 @@ public class Ec2QueryHandler {
                     .raw(secondaryAddressesXml(standalone))
                     .end("privateIpAddressesSet")
                     .raw(ipv6AddressesSetXml(eni.getIpv6Addresses()))
-                    .raw(ipv4PrefixSetXml(eni.getIpv4Prefixes()))
+                    .raw(prefixSetXml("ipv4PrefixSet", "ipv4Prefix", eni.getIpv4Prefixes()))
+                    .raw(prefixSetXml("ipv6PrefixSet", "ipv6Prefix", eni.getIpv6Prefixes()))
                     .end("item");
         }
         xml.end("networkInterfaceSet");

@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.net.Cidr4;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -13,6 +14,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 /**
  * What a subnet's CIDR reservations keep from being assigned automatically: "a range of IPv4 or IPv6 addresses that
@@ -98,9 +100,13 @@ final class ReservedSubnetAddresses {
         }
     }
 
-    /** What is left of {@code assignable} in the block at {@code network} without the reserved ranges, in order. */
-    static List<Hosts> openIpv6(Subnet subnet, BigInteger network, Hosts assignable) {
-        List<Hosts> reserved = subnet.getCidrReservations().stream().map(SubnetCidrReservation::cidr)
+    /**
+     * What is left of {@code assignable} in the block at {@code network} without the reserved ranges and those of
+     * {@code prefixes}, which interfaces hold, in order.
+     */
+    static List<Hosts> openIpv6(Subnet subnet, BigInteger network, Hosts assignable, Collection<String> prefixes) {
+        List<Hosts> reserved = Stream.concat(
+                        subnet.getCidrReservations().stream().map(SubnetCidrReservation::cidr), prefixes.stream())
                 .filter(cidr -> cidr.contains(":")).map(cidr -> hosts(network, cidr))
                 .sorted(Comparator.comparing(Hosts::first)).toList();
         List<Hosts> open = new ArrayList<>();
