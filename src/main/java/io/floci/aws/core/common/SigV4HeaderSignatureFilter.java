@@ -90,7 +90,8 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
  * checked here: CloudFront verifies no SigV4 signature, and passes on to the origin only the query
  * string and headers the matched behavior's policies forward, so S3 verifies a presigned URL against
  * its own host. A viewer {@code Authorization} header is still verified here, because the in-process
- * S3 origin's OAC {@code no-override} reads take their principal from it.
+ * S3 origin's OAC {@code no-override} reads take their principal from it. It may name any service: a
+ * viewer signs it for the origin, not for CloudFront.
  * Everything else is verified here, S3 Control included, whatever service its scope names.
  *
  * <p>As with S3, signature verification is authentication only, and an unsigned request is let
@@ -492,8 +493,14 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 amzDate, scope, secretKey, signature);
     }
 
-    /** The service that gets the request, as its action, target, path or route says. */
+    /**
+     * The service that gets the request, as its action, target, path or route says. A distribution is none: CloudFront
+     * evaluates no viewer signature and passes it on to the origin, which it is made for.
+     */
     private ServiceDescriptor receivingService(ContainerRequestContext ctx, Class<?> resource, String authorization) {
+        if (resource == CloudFrontServingController.class) {
+            return null;
+        }
         ServiceDescriptor descriptor;
         if (resource == AwsQueryController.class) {
             String action = AwsQueryServiceResolver.action(RequestBodyReader.formField(ctx, "Action"),
