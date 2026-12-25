@@ -157,7 +157,8 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     static Stream<Kept> watchers() {
         String alarms = "{'AlarmNames':['{name}'],'AlarmTypes':['MetricAlarm','CompositeAlarm']}";
         String watch = "GraniteServiceVersion20100801.";
-        String otherAlerts = "YWxlcnRtYW5hZ2VyX2NvbmZpZzogfAogIHJvdXRlOgogICAgcmVjZWl2ZXI6IGIK";
+        String otherAlerts = "YWxlcnRtYW5hZ2VyX2NvbmZpZzogfAogIHJvdXRlOgogICAgcmVjZWl2ZXI6IGIK"
+                + "ICByZWNlaXZlcnM6CiAgICAtIG5hbWU6IGIK";
         return Stream.of(
                 kept("AWS::CloudWatch::Alarm", """
                         'AlarmName':'{name}','Namespace':'N','MetricName':'M','Statistic':'Sum','Period':60,
@@ -223,7 +224,8 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .read(json("logs", "Logs_20140328.GetDelivery", "{'id':'{ref}'}"), "\"fieldDelimiter\":\";\""),
                 kept("AWS::APS::Workspace", """
                         'Alias':'first',
-                        'AlertManagerDefinition':'alertmanager_config: |\\n  route:\\n    receiver: a\\n'"""
+                        'AlertManagerDefinition':'alertmanager_config: |\\n  route:\\n    receiver: a\\n\
+                          receivers:\\n    - name: a\\n'"""
                         + LIST)
                         .tags("aps:TagResource")
                         .change(rest("aps", "PUT", "/workspaces/{id}/alertmanager/definition",
