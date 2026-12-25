@@ -433,7 +433,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         ArgumentCaptor<Map<String, Object>> restored = ArgumentCaptor.captor();
-        verify(lambda).putEventInvokeConfig(eq(REGION), eq("orders"), eq("$LATEST"), restored.capture());
+        verify(lambda).restoreEventInvokeConfig(eq(REGION), eq("orders"), eq("$LATEST"), restored.capture());
         assertEquals(2, restored.getValue().get("MaximumRetryAttempts"));
         assertEquals(21600, restored.getValue().get("MaximumEventAgeInSeconds"));
         assertEquals(Map.of(
@@ -452,7 +452,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
                 {"FunctionName": "orders", "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}
                 """, "orders|$LATEST");
         doThrow(new AwsException("ServiceException", "boom", 500))
-                .when(lambda).putEventInvokeConfig(eq(REGION), eq("orders"), eq("$LATEST"), anyMap());
+                .when(lambda).restoreEventInvokeConfig(eq(REGION), eq("orders"), eq("$LATEST"), anyMap());
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 
@@ -468,7 +468,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
                 {"FunctionName": "orders", "Qualifier": "live", "MaximumRetryAttempts": 0}
                 """, "orders|live");
         doThrow(new AwsException("ResourceNotFoundException", "Alias not found: live", 404))
-                .when(lambda).putEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), anyMap());
+                .when(lambda).restoreEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), anyMap());
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -504,7 +504,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         ArgumentCaptor<Map<String, Object>> restored = ArgumentCaptor.captor();
-        verify(lambda).putEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), restored.capture());
+        verify(lambda).restoreEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), restored.capture());
         assertTrue(restored.getValue().isEmpty(), restored.getValue().toString());
     }
 
@@ -520,7 +520,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
 
         assertFalse(r.getAttributes().containsKey(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR));
         assertTrue(provisioner.rollbackUpdate(r), "nothing is left to undo");
-        verify(lambda, never()).putEventInvokeConfig(anyString(), anyString(), anyString(), anyMap());
+        verify(lambda, never()).restoreEventInvokeConfig(anyString(), anyString(), anyString(), anyMap());
     }
 
     /** A provision that failed before it changed anything has nothing to undo. */

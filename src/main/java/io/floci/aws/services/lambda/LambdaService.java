@@ -35,6 +35,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.lambda.DestinationConfigurationAccess.Setting;
 import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.Encryption;
 import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.FilterCriteriaError;
 import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
@@ -289,6 +290,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final EventSourceReadAccess readAccess;
     // null in unit tests, which check no execution role's trust policy
     private final LambdaExecutionRoleTrust executionRoleTrust;
+    /** Null where the service is built without IAM, as in unit tests. */
+    private final DestinationConfigurationAccess destinationAccess;
     // null in unit tests, which check no key the variables of a function are kept under
     private final LambdaEnvironmentKeyAuthorizer environmentKeys;
     // null in unit tests, which read no code from S3
@@ -371,6 +374,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.ecrService = ecrService;
         this.readAccess = null;
         this.executionRoleTrust = null;
+        this.destinationAccess = null;
         this.environmentKeys = null;
         this.packageAccess = null;
         this.filterKeys = null;
@@ -552,7 +556,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
                 kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
-                readAccess, executionRoleTrust, null, null, null, null);
+                readAccess, executionRoleTrust, null, null, null, null, null);
     }
 
     @Inject
@@ -585,7 +589,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          LambdaEnvironmentKeyAuthorizer environmentKeys,
                          LambdaPackageAccess packageAccess,
                          EventSourceMappingKeyAuthorizer filterKeys,
-                         EventSourceLookup sourceLookup) {
+                         EventSourceLookup sourceLookup,
+                         DestinationConfigurationAccess destinationAccess) {
+        this.destinationAccess = destinationAccess;
         this.readAccess = readAccess;
         this.executionRoleTrust = executionRoleTrust;
         this.environmentKeys = environmentKeys;
@@ -912,6 +918,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // DeadLetterConfig
         if (deadLetterConfig != null) {
             fn.setDeadLetterTargetArn((String) deadLetterConfig.get("TargetArn"));
+            requireAllowedTarget(Setting.DEAD_LETTER_CONFIG, role, fn.getDeadLetterTargetArn(), fn.getFunctionArn());
         }
 
         // Layers
@@ -1561,6 +1568,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return updateFunctionConfiguration(region, functionName, request, environmentKeyAccess(caller));
     }
 
+    /**
+     * Puts the former configuration of a function back on behalf of {@code caller}, for a stack whose update failed.
+     * The role is not asked for the dead-letter target again: the stack may not have put the role's policy back yet.
+     */
+    public LambdaFunction restoreFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                       Caller caller) {
+        return updateFunctionConfiguration(region, functionName, request, environmentKeyAccess(caller), true);
+    }
+
     private EnvironmentKeyAccess environmentKeyAccess(Caller caller) {
         return environmentKeys == null ? EnvironmentKeyAccess.UNCHECKED : environmentKeys.access(caller);
     }
@@ -1576,6 +1592,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     public LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request,
                                                       EnvironmentKeyAccess access) {
+        return updateFunctionConfiguration(region, functionName, request, access, false);
+    }
+
+    private LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                       EnvironmentKeyAccess access, boolean restores) {
         // Shape-checked ahead of the lookup, which is where #3051 put these: a malformed member on
         // a function that does not exist reports SerializationException, not 404. Splitting the
         // mutation into a locked body below must not move them behind the lookup, so they stay
@@ -1589,13 +1610,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // Same reason as updateFunctionCode: publishVersion's snapshot copy must not observe a
         // half-applied configuration change (issue #3007).
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-            return updateFunctionConfigurationLocked(region, fn, request, access);
+            return updateFunctionConfigurationLocked(region, fn, request, access, restores);
         }
     }
 
     private LambdaFunction updateFunctionConfigurationLocked(String region, LambdaFunction fn,
                                                              Map<String, Object> request,
-                                                             EnvironmentKeyAccess access) {
+                                                             EnvironmentKeyAccess access, boolean restores) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
         Map<String, Object> environment = structureMember(request, "Environment");
@@ -1645,6 +1666,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (request.containsKey("Role")) {
             validateRoleArn((String) request.get("Role"));
             requireAssumableRole((String) request.get("Role"), fn.getFunctionArn());
+        }
+        if (!restores) {
+            requireAllowedTarget(Setting.DEAD_LETTER_CONFIG,
+                    request.containsKey("Role") ? (String) request.get("Role") : fn.getRole(), deadLetterTargetArn,
+                    fn.getFunctionArn());
         }
         if (request.containsKey("Handler")) {
             validateHandler((String) request.get("Handler"));
@@ -2569,6 +2595,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (sourceLookup != null) {
                 sourceLookup.requireSource(target.functionArn(), eventSourceArn, secrets);
             }
+        }
+        if (destinationConfig != null) {
+            requireAllowedTarget(Setting.EVENT_SOURCE_MAPPING, target.role(),
+                    destinationConfig.getOnFailure().getDestination(), target.functionArn());
         }
         String filterKey = requestedFilterKey(request, target.functionArn());
         if (filterKey != null) {
@@ -4621,6 +4651,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
+    /** Under IAM enforcement, refuses to set a target the function's execution role may not send to. */
+    private void requireAllowedTarget(Setting setting, String role, String targetArn, String functionArn) {
+        if (enforcesIam()) {
+            destinationAccess.requireAllowed(setting, role, targetArn, functionArn);
+        }
+    }
+
     /** Under IAM enforcement, refuses to map a source the function's execution role may not read or look up. */
     private void requireReadableSource(ResolvedFunctionTarget target, String sourceArn, List<String> secrets) {
         if (!enforcesIam()) {
@@ -6539,33 +6576,57 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName,
                                                           String qualifier, Map<String, Object> request) {
+        return putEventInvokeConfig(region, functionName, qualifier, request, false);
+    }
+
+    /**
+     * Puts the former settings back for a stack whose update failed. The role is not asked for their destinations
+     * again: the stack may not have put the role's policy back yet.
+     */
+    public FunctionEventInvokeConfig restoreEventInvokeConfig(String region, String functionName,
+                                                              String qualifier, Map<String, Object> request) {
+        return putEventInvokeConfig(region, functionName, qualifier, request, true);
+    }
+
+    private FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName, String qualifier,
+                                                           Map<String, Object> request, boolean restores) {
         LambdaFunction fn = getFunction(region, functionName);
         String named = namedQualifier(functionName, qualifier);
         // Under the lock DeleteFunction holds, and re-checked there: a write that read the function
         // before a delete must not store settings the delete has already swept.
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
-            requireQualifierExists(region, fn, named);
+            String role = configuredTarget(region, fn, named).getRole();
             String key = eventInvokeKey(region, fn.getFunctionArn(), named);
             FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
             cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), named));
             cfg.setLastModified(System.currentTimeMillis());
             applyEventInvokeRequest(cfg, request, true);
+            FunctionEventInvokeConfig.DestinationConfig destinations = cfg.getDestinationConfig();
+            if (destinations != null && !restores) {
+                requireAllowedDestination(role, destinations.getOnSuccess(), fn.getFunctionArn());
+                requireAllowedDestination(role, destinations.getOnFailure(), fn.getFunctionArn());
+            }
             eventInvokeConfigs.put(key, cfg);
             return cfg;
         }
     }
 
     /**
-     * A version or alias the request names must exist: PutFunctionEventInvokeConfig lists
-     * ResourceNotFoundException for a resource that does not, so settings are never stored under a
+     * The version the settings are for. A version or alias the request names must exist: PutFunctionEventInvokeConfig
+     * lists ResourceNotFoundException for a resource that does not, so settings are never stored under a
      * name before the alias is made (and then held by the alias made later).
      */
-    private void requireQualifierExists(String region, LambdaFunction fn, String named) {
-        if (named == null || named.startsWith("$LATEST")) {
-            return;
+    private LambdaFunction configuredTarget(String region, LambdaFunction fn, String named) {
+        return named == null || named.startsWith("$LATEST") ? fn
+                : targetResolver.resolveReadTarget(region, fn.getFunctionName(), named);
+    }
+
+    private void requireAllowedDestination(String role, FunctionEventInvokeConfig.Destination destination,
+                                           String functionArn) {
+        if (destination != null) {
+            requireAllowedTarget(Setting.EVENT_INVOKE_CONFIG, role, destination.getDestination(), functionArn);
         }
-        targetResolver.resolveReadTarget(region, fn.getFunctionName(), named);
     }
 
     public FunctionEventInvokeConfig updateEventInvokeConfig(String region, String functionName,

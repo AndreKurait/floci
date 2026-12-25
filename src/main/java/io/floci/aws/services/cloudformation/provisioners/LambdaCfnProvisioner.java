@@ -13,6 +13,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -176,7 +177,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         } else {
             requireNetworkAndLayers(r, existing, desired, ctx);
             func = updateLambdaFunction(region, existing, desired, r, leavesCode(ctx, props),
-                    ctx.restoresPrevious() || codeEdited(ctx, props));
+                    ctx.restoresPrevious(), codeEdited(ctx, props));
             if (!ctx.leaves(FUNCTION, props, "Tags")) {
                 reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
             }
@@ -563,19 +564,23 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private LambdaFunction updateLambdaFunction(String region,
                                                 LambdaFunction existing,
                                                 LambdaDesiredState desired,
-                                                StackResource r, boolean leavesCode, boolean compareCode) {
+                                                StackResource r, boolean leavesCode, boolean restores,
+                                                boolean codeEdited) {
         LambdaFunction current = existing;
+        String functionName = existing.getFunctionName();
         if (lambdaConfigurationChanged(current, desired.configRequest())) {
             Map<String, Object> configuration = new HashMap<>(desired.configRequest());
             if (Objects.equals(current.getEnvironment(), environmentVariables(configuration.get("Environment")))) {
                 configuration.remove("Environment");
             }
-            current = lambdaService.updateFunctionConfiguration(region, current.getFunctionName(), configuration,
-                    operationCaller.caller(region));
+            Caller caller = operationCaller.caller(region);
+            current = restores
+                    ? lambdaService.restoreFunctionConfiguration(region, functionName, configuration, caller)
+                    : lambdaService.updateFunctionConfiguration(region, functionName, configuration, caller);
         }
         if (!leavesCode && (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))
-                || (compareCode && lambdaCodeChanged(current, desired.code(), null)))) {
-            current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request(),
+                || ((restores || codeEdited) && lambdaCodeChanged(current, desired.code(), null)))) {
+            current = lambdaService.updateFunctionCode(region, functionName, desired.code().request(),
                     operationCaller.caller(region));
         }
         return current;

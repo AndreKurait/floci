@@ -353,7 +353,8 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
      */
     private void restore(String region, String functionName, String qualifier, Map<String, Object> settings) {
         try {
-            put(region, functionName, qualifier, settings);
+            functions.call("PutFunctionEventInvokeConfig", region, functionName, Map.of("Qualifier", qualifier),
+                    () -> lambdaService.restoreEventInvokeConfig(region, functionName, qualifier, settings));
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;

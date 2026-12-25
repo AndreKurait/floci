@@ -138,6 +138,7 @@ class LambdaCfnProvisionerTest {
         LambdaFunction existing = lambdaFunction(name);
         when(lambda.getFunction(REGION, name)).thenReturn(existing);
         when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
+        when(lambda.restoreFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
         when(lambda.updateFunctionCode(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN + name)).thenReturn(new HashMap<>(currentTags));
         return existing;

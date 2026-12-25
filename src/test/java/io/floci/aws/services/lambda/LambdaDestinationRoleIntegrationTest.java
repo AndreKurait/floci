@@ -201,9 +201,11 @@ class LambdaDestinationRoleIntegrationTest {
     @Test
     void onFailureQueueInAnotherAccountNeedsTheRoleAndTheQueuesPolicy() throws Exception {
         SqsTestQueue queue = SqsTestQueue.create(sqsService, OTHER_ACCOUNT, REGION, "on-failure-");
+        queue.addPermission("allow-the-function-account", ACCOUNT, "SendMessage");
+        allow("sqs:SendMessage");
         lambdaService.putEventInvokeConfig(REGION, name, null, Map.of(
                 "DestinationConfig", Map.of("OnFailure", Map.of("Destination", queue.arn()))));
-        allow("sqs:SendMessage");
+        queue.setPolicy("");
 
         router.route(function, request(), failure(), 0);
 
@@ -238,6 +240,7 @@ class LambdaDestinationRoleIntegrationTest {
     @Test
     void onSuccessQueueWhoseSendTheRoleMayNotMakeDropsTheRecordWithoutRaising() {
         SqsTestQueue queue = SqsTestQueue.create(sqsService, ACCOUNT, REGION, "on-success-");
+        allow("sqs:SendMessage");
         lambdaService.putEventInvokeConfig(REGION, name, null, Map.of(
                 "DestinationConfig", Map.of("OnSuccess", Map.of("Destination", queue.arn()))));
         allow("sqs:ReceiveMessage");

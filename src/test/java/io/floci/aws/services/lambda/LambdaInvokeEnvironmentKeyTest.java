@@ -69,7 +69,7 @@ class LambdaInvokeEnvironmentKeyTest {
                 new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
                 new RegionResolver(REGION, ACCOUNT), null, null, new LambdaTargetResolver(store, null), null, null,
                 null, null, null, null, null, null, null, null, JacksonConfig.jsonMapper(), null, null, null, null,
-                environmentKeys, null, null, null);
+                environmentKeys, null, null, null, null);
     }
 
     @Test

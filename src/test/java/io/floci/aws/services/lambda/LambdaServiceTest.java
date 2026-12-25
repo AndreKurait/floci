@@ -2891,7 +2891,8 @@ class LambdaServiceTest {
                 regions, null, aliasStore,
                 new LambdaTargetResolver(functionStore, aliasStore), s3, null, null, null, null,
                 storageFactory, null, null, null, null, JacksonConfig.jsonMapper(), null, null, null, null, null,
-                new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions), null, null);
+                new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions), null, null,
+                null);
     }
 
     /** What S3 in memory mode returns: the body is already in the heap. */

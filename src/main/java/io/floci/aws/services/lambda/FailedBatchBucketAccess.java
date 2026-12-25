@@ -22,6 +22,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class FailedBatchBucketAccess {
 
+    static final String LIST_BUCKET = "s3:ListBucket";
+
     private final EmulatorConfig config;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final S3Service s3Service;
@@ -61,6 +63,20 @@ public class FailedBatchBucketAccess {
             }
         }
         return keyRefusal(roleArn, actions, bucket, key, calledIn);
+    }
+
+    /**
+     * Returns why {@code roleArn} may not list the bucket {@code destinationArn} names, which Lambda asks when the
+     * bucket is set as a destination, or nothing when it may or IAM enforcement is off. Runs as {@link #writeRefusal}.
+     */
+    Optional<String> listRefusal(String roleArn, String destinationArn, String region) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        String bucket = AwsArnUtils.parse(destinationArn).resource();
+        return roleAccess.resourceRefusal(roleArn, LIST_BUCKET,
+                S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket),
+                s3Service.findBucketRegion(bucket).orElse(region));
     }
 
     /** The one ARN of {@code written} that is of a resource {@code needed} is on. */

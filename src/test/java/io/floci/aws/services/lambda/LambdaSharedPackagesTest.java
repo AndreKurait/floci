@@ -93,7 +93,8 @@ class LambdaSharedPackagesTest {
                 new CodeStore(directory.resolve("lambda")), extractor, null, regions, null, aliases,
                 new LambdaTargetResolver(functions, aliases), s3, null, null, null, null, storage, null, null, null, null,
                 JacksonConfig.jsonMapper(), null, null, null, null, null,
-                new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions), null, null);
+                new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions), null, null,
+                null);
     }
 
     @ParameterizedTest

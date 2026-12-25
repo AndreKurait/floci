@@ -536,9 +536,23 @@ role, which AWS's destinations page says has to hold the permissions of the dest
 allow the role when the target is in another account, as IAM asks of any request across accounts; AWS's page does
 not say this of destinations, so it is not a measured behavior. A role that may not send drops the record with a
 warning, which AWS counts as a `DestinationDeliveryFailures` or `DeadLetterErrors` datapoint, and the function's
-own answer does not change. Floci does not refuse `PutFunctionEventInvokeConfig`, `UpdateFunctionConfiguration`
-with a `DeadLetterConfig` or `CreateEventSourceMapping` for a role that lacks these actions: AWS's pages for those
-calls name no such refusal. With IAM enforcement off nothing is asked of the role.
+own answer does not change. With IAM enforcement off nothing is asked of the role.
+
+A target is also refused when it is set, with an `InvalidParameterValueException` and nothing stored, where AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral) records that refusal
+for a role that may not send to it:
+
+| Request | Target | Message |
+|---|---|---|
+| `CreateFunction`, `UpdateFunctionConfiguration` with a `DeadLetterConfig` | queue, topic | `The provided execution role does not have permissions to call SendMessage on SQS`, or `Publish on SNS` |
+| `PutFunctionEventInvokeConfig` | queue, event bus, function | `The function execution role does not have permissions to call SendMessage on <ARN>`, `PutEvents on <ARN>` or `InvokeFunction on <ARN>` |
+| `PutFunctionEventInvokeConfig` | S3 bucket | `The function execution role does not have permissions to call ListBucket on S3` |
+| `CreateEventSourceMapping` with an `OnFailure` destination | queue, topic | `The function execution role does not have permissions to call SendMessage on SQS`, or `Publish on SNS` |
+
+The settings of a version or an alias are decided by the role of that version. Every other target is stored, and the
+role is asked when a record is sent: what AWS answers for a topic in `PutFunctionEventInvokeConfig`, for a bucket in
+`CreateEventSourceMapping`, and in `UpdateFunctionEventInvokeConfig` and `UpdateEventSourceMapping` has
+not been measured. A stack whose update failed puts the former target back without asking the role.
 
 Every destination receives the same invocation record AWS sends:
 
@@ -2313,7 +2327,7 @@ The actions are those the managed policy allows on the source, and the policy is
 - `UpdateEventSourceMapping` does not check the role. Whether AWS does is not known: AWS's evaluation suite records no update made while the role lacks an action.
 - `UpdateEventSourceMapping` does not look for another mapping of the same source either: an update that gives a mapping the function of another one, or its self-managed Kafka topic, is not refused. What AWS answers is not recorded.
 - Each poll checks the role again. While it may not read the source, Floci reads nothing, invokes nothing and tries again at the next poll. It logs the reason once, and again only when the reason changes, or when the source has been read or the mapping disabled in between. The mapping stays enabled, and so it does when the check itself fails.
-- A Deny in a queue's own policy stops the polls when it is for everyone or for the role's account, but not when it only names the role. AWS's evaluation suite [records](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/dynamodb__lambda__sqs/check_queue_policy_deny_suppresses_esm_delivery.py) the first and the last. A Deny for the account has not been measured.
+- A Deny in a queue's own policy stops the polls when it is for everyone or for the role's account, but not when it only names the role. AWS's evaluation suite [records](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/dynamodb__lambda__sqs/check_queue_policy_deny_suppresses_esm_delivery.py) the first and the last. A Deny for the account has not been measured.
 - A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now.
 - A source in another account is read in that account, with enforcement on or off. With it on, the policy of the queue, stream or consumer has to allow the role too.
 
