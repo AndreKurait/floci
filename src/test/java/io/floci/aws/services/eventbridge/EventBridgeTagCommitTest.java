@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
@@ -83,6 +84,21 @@ class EventBridgeTagCommitTest {
                 root.replace("arn:aws:", "arn:aws-cn:") + "rule/plain", "arn:aws:sqs:us-east-1:000000000000:plain")) {
             assertEquals(Optional.empty(), service.holds(unknown), unknown);
         }
+    }
+
+    /** Each account has a default bus, and none of another's buses and rules. */
+    @Test
+    void aBusAndARuleAreHeldInTheAccountTheirArnNamesAlone() {
+        EventBridgeService service = service(
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"),
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
+        service.createEventBus("orders", null, null, null, REGION);
+        service.putRule("plain", "orders", "{\"source\":[\"x\"]}", null, RuleState.ENABLED, null, null, null, REGION);
+        for (String held : List.of("event-bus/orders", "rule/orders/plain")) {
+            assertEquals(Optional.of(true), service.holds("arn:aws:events:us-east-1:000000000000:" + held), held);
+            assertEquals(Optional.of(false), service.holds("arn:aws:events:us-east-1:111111111111:" + held), held);
+        }
+        assertEquals(Optional.of(true), service.holds("arn:aws:events:us-east-1:111111111111:event-bus/default"));
     }
 
     @Test
