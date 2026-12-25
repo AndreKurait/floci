@@ -536,7 +536,8 @@ class Ec2SecurityGroupCfnProvisionerTest {
 
     /** An earlier Floci recorded the protocol as the template spells it, with ports also where it has none. */
     @ParameterizedTest
-    @CsvSource({"50|50|50, 50, ", "all|null|null, all, ", "-1|0|0, -1, ", "TCP|443|443, TCP, 443"})
+    @CsvSource({"50|50|50, 50, ", "all|null|null, all, ", "-1|0|0, -1, ", "TCP|443|443, TCP, 443",
+            "icmpv6|null|null, icmpv6, -1"})
     void aRuleRecordedAsTheTemplateSpellsItIsRevokedWhenTheTemplateDropsIt(String recorded, String protocol,
                                                                            Integer port) throws Exception {
         SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");

@@ -15660,8 +15660,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The rules {@code permissions} add to {@code group}. Unless it is a DryRun, which AWS answers before it reads
-     * the permissions, it refuses an unknown prefix list, a malformed CIDR, a protocol
-     * ({@link SecurityGroupRuleTraffic}) or a referenced group that does not exist, a rule the
+     * the permissions, it refuses an unknown prefix list, a malformed CIDR, a protocol or ports that no rule can have
+     * ({@link SecurityGroupRuleTraffic}), an unknown referenced group, a rule the
      * request names twice, a rule the group already has and a rule over the quota, as AWS does (measured in
      * us-east-1). The checks run on copies, so a refused or dry-run request leaves the caller's permissions as sent
      * (upstream #11312's contract); otherwise they take the prepared form (group names resolved, CIDRs canonical),
@@ -15790,16 +15790,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return "the specified rule \"peer: " + peer + ", " + traffic + ", ALLOW\" already exists";
     }
 
-    private record RulePermissionKey(boolean egress, String protocol, Integer fromPort, Integer toPort,
-                                     String cidrIpv4, String cidrIpv6, String prefixListId,
-                                     String referencedGroupId, String referencedAccount) {}
+    private record RulePermissionKey(boolean egress, String shape, String cidrIpv4, String cidrIpv6,
+                                     String prefixListId, String referencedGroupId, String referencedAccount) {}
 
     private RulePermissionKey rulePermissionKey(SecurityGroupRule rule) {
-        String protocol = SecurityGroupPolicy.normalizeProtocol(rule.getIpProtocol());
-        boolean hasPorts = SecurityGroupPolicy.hasPorts(protocol);
         ReferencedSecurityGroup peer = rule.getReferencedGroupInfo();
-        return new RulePermissionKey(rule.isEgress(), protocol,
-                hasPorts ? rule.getFromPort() : null, hasPorts ? rule.getToPort() : null,
+        return new RulePermissionKey(rule.isEgress(), identityOf(rule),
                 CidrCanonicalizer.canonicalize(rule.getCidrIpv4()).orElse(rule.getCidrIpv4()),
                 CidrCanonicalizer.canonicalize(rule.getCidrIpv6()).orElse(rule.getCidrIpv6()), rule.getPrefixListId(),
                 peer == null ? null : peer.getGroupId(),
@@ -16190,20 +16186,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * permission per identity holding every source authorized under it, however the calls were made (measured in
      * us-east-1), so authorize, revoke, rule lookup and Describe all use it.
      */
-    private record PermissionIdentity(String protocol, Integer fromPort, Integer toPort) {}
-
-    private static PermissionIdentity identityOf(String ipProtocol, Integer fromPort, Integer toPort) {
-        boolean hasPorts = SecurityGroupPolicy.hasPorts(ipProtocol);
-        return new PermissionIdentity(SecurityGroupPolicy.normalizeProtocol(ipProtocol),
-                hasPorts ? fromPort : null, hasPorts ? toPort : null);
+    private static String identityOf(IpPermission permission) {
+        return SecurityGroupPolicy.ruleShape(permission);
     }
 
-    private static PermissionIdentity identityOf(IpPermission permission) {
-        return identityOf(permission.getIpProtocol(), permission.getFromPort(), permission.getToPort());
-    }
-
-    private static PermissionIdentity identityOf(SecurityGroupRule rule) {
-        return identityOf(rule.getIpProtocol(), rule.getFromPort(), rule.getToPort());
+    private static String identityOf(SecurityGroupRule rule) {
+        return SecurityGroupPolicy.ruleShape(rule.getIpProtocol(), rule.getFromPort(), rule.getToPort());
     }
 
     /**
@@ -16212,16 +16200,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * results are copies, so a permission a caller still holds is never changed under it.
      */
     private static List<IpPermission> mergedPermissions(List<IpPermission> existing, List<IpPermission> added) {
-        Map<PermissionIdentity, IpPermission> merged = new LinkedHashMap<>();
+        Map<String, IpPermission> merged = new LinkedHashMap<>();
         for (List<IpPermission> permissions : List.of(nullToEmpty(existing), nullToEmpty(added))) {
             for (IpPermission permission : permissions) {
                 IpPermission held = merged.get(identityOf(permission));
                 if (held == null) {
                     held = copyPermissionSources(permission);
-                    if (!SecurityGroupPolicy.hasPorts(permission.getIpProtocol())) {
-                        held.setFromPort(null);
-                        held.setToPort(null);
-                    }
+                    held.setFromPort(SecurityGroupPolicy.keptPort(held.getIpProtocol(), held.getFromPort()));
+                    held.setToPort(SecurityGroupPolicy.keptPort(held.getIpProtocol(), held.getToPort()));
                     merged.put(identityOf(permission), held);
                 } else {
                     held.getIpRanges().addAll(permission.getIpRanges());
@@ -16235,14 +16221,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static boolean isMerged(List<IpPermission> permissions) {
-        Set<PermissionIdentity> identities = new HashSet<>();
+        Set<String> identities = new HashSet<>();
         for (IpPermission permission : nullToEmpty(permissions)) {
-            if (!identities.add(identityOf(permission)) || !SecurityGroupPolicy.hasPorts(permission.getIpProtocol())
-                    && (permission.getFromPort() != null || permission.getToPort() != null)) {
+            if (!identities.add(identityOf(permission)) || !isKept(permission, permission.getFromPort())
+                    || !isKept(permission, permission.getToPort())) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean isKept(IpPermission permission, Integer port) {
+        return Objects.equals(port, SecurityGroupPolicy.keptPort(permission.getIpProtocol(), port));
     }
 
     /** A group as Describe shows it: stored permissions from before they were merged are merged on the way out. */
@@ -16680,7 +16670,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Locates a source while the caller holds the group lock through its subsequent mutation. */
     private RecordedPermission findRecordedPermission(List<IpPermission> permissions, SecurityGroupRule rule) {
-        PermissionIdentity identity = identityOf(rule);
+        String identity = identityOf(rule);
         for (IpPermission permission : permissions) {
             if (!identity.equals(identityOf(permission))) {
                 continue;
@@ -16826,7 +16816,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean sameProtocolAndPorts(IpPermission a, IpPermission b) {
         // "All traffic" has no ports, and AWS ignores any a request names: Terraform's
         // aws_security_group revokes the default egress rule as -1 with FromPort=0, ToPort=0.
-        return identityOf(a).equals(identityOf(b));
+        return Objects.equals(identityOf(a), identityOf(b));
     }
 
     private boolean hasSources(IpPermission perm) {

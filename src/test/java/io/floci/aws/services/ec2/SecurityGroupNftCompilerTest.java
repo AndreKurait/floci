@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -319,6 +320,28 @@ class SecurityGroupNftCompilerTest {
         assertFalse(nft.contains("icmp type 8 code 0"));
         assertTrue(nft.contains("ip6 saddr 2001:db8::/64 meta l4proto icmpv6 accept"));
         assertFalse(nft.contains("ip saddr 10.1.0.0/16 meta l4proto icmpv6 accept"));
+    }
+
+    /** A type below -1 was read as every type, and nft refuses a policy with a number above 255. */
+    @ParameterizedTest
+    @CsvSource({"-5, -1", "300, -1", "8, -5", "8, 300"})
+    void anIcmpTypeOrCodeThatNoPacketHasMatchesNothing(int type, int code) {
+        SecurityGroup group = new SecurityGroup();
+        group.setVpcId("vpc-1");
+        group.setOwnerId("000000000000");
+        IpPermission impossible = new IpPermission();
+        impossible.setIpProtocol("icmp");
+        impossible.setFromPort(type);
+        impossible.setToPort(code);
+        IpRange source = new IpRange();
+        source.setCidrIp("203.0.113.0/24");
+        impossible.getIpRanges().add(source);
+        group.getIpPermissions().add(impossible);
+
+        String nft = SecurityGroupNftCompiler.compile(
+                endpoint("eni-a", "10.0.0.2", "172.17.0.2", group), List.of(), Map.of());
+
+        assertFalse(nft.contains("203.0.113.0/24"), nft);
     }
 
     @Test

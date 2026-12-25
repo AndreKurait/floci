@@ -1918,14 +1918,22 @@ resulting rule carries `prefixListId` in place of `cidrIpv4`, and `DescribeSecur
 the reference under the permission as `prefixListIds`. Authorizing against a list that does not
 exist returns `InvalidPrefixListID.NotFound`, so a typo cannot leave a rule pointing at nothing.
 
-### Protocols of security group rules
+### Protocols and ports of security group rules
 
 A rule names its protocol by name or number, in any case, and Floci keeps it as AWS does: `6`, `17`,
 `1` and `58` become `tcp`, `udp`, `icmp` and `icmpv6`, and `all` becomes `-1`. All traffic and any
 other number have no ports, so a rule of such a protocol that names other ports is the same rule.
 A name or number that is no protocol is refused with `InvalidParameterValue`, and so is a permission
-without a protocol, with every other permission of the request. This also holds for the rules of a
-stack.
+without a protocol, with every other permission of the request.
+
+A `tcp`, `udp` or `icmp` rule [names both](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_IpPermission.html)
+`FromPort` and `ToPort`, for `tcp` and `udp` in ascending order. For `icmp` and `icmpv6`, `FromPort` is
+the type and `ToPort` the code, and `-1` means every type or every code. For `icmpv6` a value that is
+not named is kept as `-1`. A code needs its type, and an `icmpv6` permission with an IPv4 range has
+neither. Other combinations are refused with `InvalidParameterValue`.
+
+All of this also holds for the rules of a stack. There, a `FromPort` or `ToPort` whose value is an
+empty parameter fails the rule, because without it an `icmpv6` rule is for every type or code.
 
 ### Security group rule quota
 

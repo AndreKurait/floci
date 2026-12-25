@@ -72,15 +72,29 @@ public final class SecurityGroupPolicy {
      * ({@link #hasPorts}) has none, whatever a request names.
      */
     public static String ruleShape(IpPermission permission) {
-        String protocol = normalizeProtocol(permission.getIpProtocol());
-        return hasPorts(protocol) ? protocol + "|" + permission.getFromPort() + "|" + permission.getToPort() : protocol;
+        return ruleShape(permission.getIpProtocol(), permission.getFromPort(), permission.getToPort());
+    }
+
+    static String ruleShape(String ipProtocol, Integer fromPort, Integer toPort) {
+        String protocol = normalizeProtocol(ipProtocol);
+        return hasPorts(protocol)
+                ? protocol + "|" + keptPort(protocol, fromPort) + "|" + keptPort(protocol, toPort) : protocol;
+    }
+
+    /** A port as AWS keeps it: none for a protocol without ports, and every ICMP type or code where none is named. */
+    static Integer keptPort(String ipProtocol, Integer port) {
+        String protocol = normalizeProtocol(ipProtocol);
+        if (!hasPorts(protocol)) {
+            return null;
+        }
+        return port == null && protocol.startsWith("icmp") ? Integer.valueOf(-1) : port;
     }
 
     /**
      * Whether rules of the protocol have ports, or an ICMP type and code in their place. AWS keeps none for all
      * traffic and for any other protocol, which a rule names by its number.
      */
-    static boolean hasPorts(String protocol) {
+    public static boolean hasPorts(String protocol) {
         return protocol != null && switch (normalizeProtocol(protocol)) {
             case "tcp", "udp", "icmp", "icmpv6" -> true;
             default -> false;

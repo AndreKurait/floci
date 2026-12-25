@@ -10,6 +10,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.ResourceStatus;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
@@ -24,8 +26,14 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** A group's inline rule and a rule of its own, whose protocol EC2 keeps in another form than the template's. */
+/**
+ * A group's inline rule and a rule of its own, whose protocol EC2 keeps in another form than the template's, or whose
+ * ports it refuses, as
+ * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/cloudformation__ec2/check_deploy_ec2_security_group_ingress_invalid_port_range_rejected_and_rolled_back.py">
+ * recorded</a>.
+ */
 @QuarkusTest
 class CloudFormationSecurityGroupRuleTrafficIntegrationTest {
 
@@ -79,6 +87,34 @@ class CloudFormationSecurityGroupRuleTrafficIntegrationTest {
         awaitStatus("ROLLBACK_COMPLETE");
     }
 
+    @Test
+    void aPortRangeInReverseIsNotCreated() {
+        create(null, rule("tcp", 100, 50, STANDALONE));
+        awaitStatus("ROLLBACK_COMPLETE");
+
+        assertTrue(reason("Rule").contains("Invalid TCP/UDP port range(100:50)"), reason("Rule"));
+    }
+
+    /** The type and code limit the rule, so it is not made for every one when the parameter has no value. */
+    @ParameterizedTest
+    @ValueSource(strings = {"FromPort", "ToPort"})
+    void anIcmpv6RuleWhoseTypeOrCodeIsAnEmptyParameterIsNotCreated(String property) {
+        Map<String, Object> rule = new LinkedHashMap<>(Map.of("CidrIpv6", "2001:db8::/64", "IpProtocol", "icmpv6",
+                "FromPort", 128, "ToPort", 0));
+        rule.put(property, Map.of("Ref", "Empty"));
+        create(null, rule);
+        awaitStatus("ROLLBACK_COMPLETE");
+
+        assertTrue(reason("Rule").contains(property + " must not be empty"), reason("Rule"));
+    }
+
+    private String reason(String resource) {
+        return cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .filter(event -> resource.equals(event.logicalResourceId())
+                        && event.resourceStatus() == ResourceStatus.CREATE_FAILED)
+                .map(StackEvent::resourceStatusReason).findFirst().orElseThrow();
+    }
+
     private static Map<String, Object> rule(String protocol, Integer from, Integer to, String cidr) {
         Map<String, Object> rule = new LinkedHashMap<>(Map.of("CidrIp", cidr));
         if (protocol != null) {
@@ -119,7 +155,8 @@ class CloudFormationSecurityGroupRuleTrafficIntegrationTest {
             properties.put("GroupId", Map.of("Fn::GetAtt", List.of("Group", "GroupId")));
             resources.put("Rule", Map.of("Type", "AWS::EC2::SecurityGroupIngress", "Properties", properties));
         }
-        return JacksonConfig.jsonMapper().writeValueAsString(Map.of("Resources", resources));
+        return JacksonConfig.jsonMapper().writeValueAsString(Map.of("Resources", resources,
+                "Parameters", Map.of("Empty", Map.of("Type", "String", "Default", ""))));
     }
 
     private List<SecurityGroupRule> rules() {

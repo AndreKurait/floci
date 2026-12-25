@@ -1055,6 +1055,9 @@ public final class SecurityGroupNftCompiler {
             StringBuilder expression = new StringBuilder();
             Integer type = permission.getFromPort();
             Integer code = permission.getToPort();
+            if (!isIcmpNumber(type) || !isIcmpNumber(code)) {
+                return null;
+            }
             if (type != null && type >= 0) {
                 expression.append(normalized).append(" type ").append(type).append(' ');
             }
@@ -1072,6 +1075,11 @@ public final class SecurityGroupNftCompiler {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /** Whether a type or code is one that a packet can have, or stands for every one. */
+    private static boolean isIcmpNumber(Integer value) {
+        return value == null || value >= -1 && value <= 255;
     }
 
     private static boolean literal(String address) {

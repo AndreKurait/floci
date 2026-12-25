@@ -58,6 +58,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                     "SourceSecurityGroupName", "SourceSecurityGroupOwnerId");
     private static final Set<String> EGRESS_PROPERTIES =
             Set.of("DestinationPrefixListId", "DestinationSecurityGroupId");
+    private static final String RULE = "Security group rule";
     /** The description an in-place update replaced, for {@link #rollbackUpdate} to put back. */
     static final String DESCRIPTION_SNAPSHOT_ATTR = "__FlociSgRuleDescription";
 
@@ -519,6 +520,11 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         CloudFormationTemplateEngine engine = ctx.engine();
         IpPermission perm = new IpPermission();
         perm.setIpProtocol(resolve(rule, "IpProtocol", engine));
+        if (SecurityGroupPolicy.hasPorts(perm.getIpProtocol())) {
+            // One that is there but empty is refused: without it an ICMPv6 rule is for every type or code.
+            ctx.resolveOptionalLimit(rule, "FromPort", RULE);
+            ctx.resolveOptionalLimit(rule, "ToPort", RULE);
+        }
         perm.setFromPort(ctx.resolveOptionalInt(rule, "FromPort"));
         perm.setToPort(ctx.resolveOptionalInt(rule, "ToPort"));
         // One Description property covers whichever peer the rule names, matching CloudFormation.

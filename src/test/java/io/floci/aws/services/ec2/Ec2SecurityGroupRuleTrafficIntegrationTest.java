@@ -114,6 +114,64 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
         assertEquals(List.of(), rules());
     }
 
+    @ParameterizedTest
+    @CsvSource({"tcp, , ", "udp, 53, ", "6, , 443"})
+    void tcpAndUdpNeedBothPorts(String protocol, Integer from, Integer to) {
+        refused("InvalidParameterValue", "Invalid value for portRange. Must specify both from and to ports with"
+                + " TCP/UDP.", permission("tcp", 443, 443), permission(protocol, from, to));
+        assertEquals(List.of(), rules());
+    }
+
+    @Test
+    void aPortRangeInReverseIsRefused() {
+        refused("InvalidParameterValue", "Invalid TCP/UDP port range(443:80)", permission("tcp", 443, 80));
+        assertEquals(List.of("tcp 80 443"), authorize(permission("tcp", 80, 443)));
+    }
+
+    @Test
+    void oneCodeOfEveryIcmpTypeIsRefused() {
+        assertEquals(List.of("icmp 8 0"), authorize(permission("icmp", 8, 0)));
+        refused("InvalidParameterValue", "Wildcard ICMP type MUST have wildcard ICMP code", permission("icmp", -1, 0));
+        assertEquals(List.of("icmp 8 0"), rules());
+        assertEquals(List.of("icmp -1 -1"), authorize(permission("icmp", -1, -1)));
+    }
+
+    /** Otherwise it would be a rule for every type or code. AWS's own text is not recorded. */
+    @ParameterizedTest
+    @CsvSource({", ", "8, ", ", 0"})
+    void icmpNeedsATypeAndACode(Integer type, Integer code) {
+        refused("InvalidParameterValue", "Invalid value for portRange. Must specify both from and to ports with ICMP.",
+                permission("icmp", type, code));
+        assertEquals(List.of(), rules());
+    }
+
+    /** A rule without a type and code is the one for every type and code. */
+    @ParameterizedTest
+    @ValueSource(strings = {"icmpv6", "58"})
+    void icmpv6WithoutATypeIsForEveryTypeAndCode(String protocol) {
+        assertEquals(List.of("icmpv6 -1 -1"), authorize(permission(protocol, null, null)));
+
+        assertEquals(List.of("icmpv6 -1 -1"), permissions());
+        assertThrows(Ec2Exception.class, () -> authorize(permission(protocol, -1, -1)));
+        assertTrue(revoke(permission(protocol, null, null)));
+        assertEquals(List.of(), rules());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"icmpv6", "58"})
+    void icmpv6FromAnIpv4BlockHasNoType(String protocol) {
+        refused("InvalidParameterValue", "When protocol is 58 and remote-ip-range is specified, port range must either"
+                + " not be specified or must be specified as from=-1 and to=-1.", permission(protocol, 0, 0));
+        assertEquals(List.of(), rules());
+
+        assertEquals(List.of("icmpv6 128 0"), authorize(IpPermission.builder().ipProtocol(protocol).fromPort(128)
+                .toPort(0).userIdGroupPairs(pair -> pair.groupId(group)).build()));
+        assertEquals(List.of("icmpv6 128 0"), permissions());
+        ec2.revokeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(permission -> permission
+                .ipProtocol(protocol).fromPort(128).toPort(0).userIdGroupPairs(pair -> pair.groupId(group))));
+        assertEquals(List.of(), rules());
+    }
+
     private void refused(String code, String message, IpPermission... permissions) {
         Ec2Exception refusal = assertThrows(Ec2Exception.class, () -> authorize(permissions));
         assertEquals(code, refusal.awsErrorDetails().errorCode());
