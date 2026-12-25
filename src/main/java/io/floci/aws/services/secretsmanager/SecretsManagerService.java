@@ -720,6 +720,21 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return secret;
     }
 
+    /** Puts back the description, key and type a secret had, none included, which UpdateSecret cannot. */
+    public void restoreSecretSettings(String secretId, String description, String kmsKeyId, String type,
+                                      String region) {
+        String arn = resolveSecret(secretId, region).getArn();
+        synchronized (lockFor(arn)) {
+            if (!Objects.equals(resolveSecret(arn, region).getKmsKeyId(), kmsKeyId)) {
+                updateSecret(arn, null, kmsKeyId == null ? "" : kmsKeyId, region);
+            }
+            rewriteSecret(arn, null, region, stored -> {
+                stored.setDescription(description);
+                stored.setType(type);
+            });
+        }
+    }
+
     /**
      * Checks the secret and {@code kmsKeyId} (null for none), then under the secret's lock applies
      * {@code change} to it, stamps the change date and persists it.

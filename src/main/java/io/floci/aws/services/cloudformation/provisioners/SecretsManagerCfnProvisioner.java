@@ -11,6 +11,8 @@ import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -38,7 +40,7 @@ import java.util.function.Predicate;
  * <p>The secret deletes by physical id alone, so the id-only delete override serves it.
  */
 @ApplicationScoped
-public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
+public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final String TYPE = "AWS::SecretsManager::Secret";
     /** Whether the secret's name came from the template or was generated, so a removed explicit name replaces. */
@@ -53,6 +55,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final String GENERATE_IDENTITY_NONE = "none";
     private static final int GENERATED_NAME_SUFFIX_LENGTH = 12;
+    private static final String CURRENT_STAGE = "AWSCURRENT";
 
     private static final Logger LOG = Logger.getLogger(SecretsManagerCfnProvisioner.class);
 
@@ -97,9 +100,95 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
      * The secret a failed update created, and a stack delete, remove theirs at once as before.
      */
     @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource,
-                (resourceType, physicalId, region) -> deleteSecretSafe(physicalId, region, false));
+    ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
+        return (resourceType, physicalId, region) -> deleteSecretSafe(physicalId, region, false);
+    }
+
+    /**
+     * What a secret had before an update changed it in place.
+     *
+     * @param version the ID of the current version; its value is never kept outside the service
+     * @param madeVersion the version the update stored, null when it stored none
+     * @param replicas the key of the replica in each Region, null for the AWS managed one
+     * @param attributes what the stack keeps on the resource to tell a change of its name or value
+     */
+    @RegisterForReflection
+    record PriorSecret(String description, String kmsKeyId, String type, String version, String madeVersion,
+                       Map<String, String> tags, Map<String, String> replicas, Map<String, String> attributes) {
+    }
+
+    @Override
+    Object heldOf(StackResource owner, String region) {
+        Secret secret = secretsManagerService.describeSecret(owner.getPhysicalId(), region);
+        Map<String, String> attributes = new LinkedHashMap<>(owner.getAttributes());
+        attributes.keySet().retainAll(List.of(NAME_MODE_ATTR, GENERATE_IDENTITY_ATTR));
+        return new PriorSecret(secret.getDescription(), secret.getKmsKeyId(), secret.getType(),
+                secret.getCurrentVersionId(), null, tagMap(secret), replicaKeys(secret), attributes);
+    }
+
+    @Override
+    Object held(String resourceType, String arn, String region) {
+        throw new UnsupportedOperationException("A secret is held with what the stack keeps on it");
+    }
+
+    @Override
+    void restore(String resourceType, String arn, JsonNode held, String region) {
+        PriorSecret before = MAPPER.convertValue(held, PriorSecret.class);
+        secretsManagerService.restoreSecretSettings(arn, before.description(), before.kmsKeyId(), before.type(),
+                region);
+        Secret secret = secretsManagerService.describeSecret(arn, region);
+        // A value somebody stored after the update's own is newer than both, so it stays.
+        if (before.version() != null && before.madeVersion() != null
+                && before.madeVersion().equals(secret.getCurrentVersionId())) {
+            secretsManagerService.updateSecretVersionStage(arn, before.version(), before.madeVersion(),
+                    CURRENT_STAGE, region);
+        }
+        writeTags(arn, tagMap(secret), before.tags(), region);
+        Map<String, String> replicas = replicaKeys(secret);
+        List<String> added = replicas.keySet().stream().filter(key -> !before.replicas().containsKey(key)).toList();
+        if (!added.isEmpty()) {
+            secretsManagerService.removeRegionsFromReplication(arn, added, region);
+        }
+        List<ReplicaRegion> missing = before.replicas().entrySet().stream()
+                .filter(replica -> !replicas.containsKey(replica.getKey())
+                        || !Objects.equals(replicas.get(replica.getKey()), replica.getValue()))
+                .map(replica -> new ReplicaRegion(replica.getKey(), replica.getValue())).toList();
+        if (!missing.isEmpty()) {
+            replicate(arn, missing, region);
+        }
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        undoUpdate(resource);
+        if (snapshot != null) {
+            JsonNode before = snapshot.path("held").path("attributes");
+            for (String attribute : List.of(NAME_MODE_ATTR, GENERATE_IDENTITY_ATTR)) {
+                if (before.hasNonNull(attribute)) {
+                    resource.getAttributes().put(attribute, text(before, attribute));
+                } else {
+                    resource.getAttributes().remove(attribute);
+                }
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, String> tagMap(Secret secret) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (secret.getTags() != null) {
+            secret.getTags().forEach(tag -> tags.put(tag.key(), tag.value()));
+        }
+        return tags;
+    }
+
+    private static Map<String, String> replicaKeys(Secret secret) {
+        Map<String, String> replicas = new LinkedHashMap<>();
+        if (secret.getReplicationStatus() != null) {
+            secret.getReplicationStatus().forEach(replica -> replicas.put(replica.region(), replica.kmsKeyId()));
+        }
+        return replicas;
     }
 
     /**
@@ -115,6 +204,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
      * displaced one for deletion once the update commits, or deletes the new one if it rolls back.
      */
     private void provisionSecret(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         String region = ctx.region();
         Secret prior = priorSecret(ctx.priorPhysicalId(), region);
         String explicitName = ctx.resolveOptional(props, "Name");
@@ -145,11 +235,14 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
 
         Secret secret;
         if (prior != null && name.equals(prior.getName())) {
-            secret = reconcileExisting(prior, props, description, kmsKeyId, tags, generate, generateIdentity,
-                    r.getAttributes().get(GENERATE_IDENTITY_ATTR), ctx);
-            if (!ctx.leaves(TYPE, props, "ReplicaRegions")) {
-                reconcileReplicas(secret, replicas, ctx);
-            }
+            secret = prior;
+            r.setPhysicalId(prior.getArn());
+            change(r, ctx, () -> {
+                reconcileExisting(r, prior, props, description, kmsKeyId, tags, generate, generateIdentity, ctx);
+                if (!ctx.leaves(TYPE, props, "ReplicaRegions")) {
+                    reconcileReplicas(prior, replicas, ctx);
+                }
+            });
         } else {
             ctx.requireCreate(r, props);
             String value = resolveSecretValue(props, ctx);
@@ -251,9 +344,9 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private Secret reconcileExisting(Secret prior, JsonNode props, String description, String kmsKeyId,
-                                     Map<String, String> tags, JsonNode generate, String generateIdentity,
-                                     String priorGenerateIdentity, ProvisionContext ctx) {
+    private void reconcileExisting(StackResource r, Secret prior, JsonNode props, String description, String kmsKeyId,
+                                   Map<String, String> tags, JsonNode generate, String generateIdentity,
+                                   ProvisionContext ctx) {
         String region = ctx.region();
         String arn = prior.getArn();
         // A KmsKeyId the previous template declared and this one drops goes back to the AWS managed key, which
@@ -261,31 +354,32 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         String kmsKey = kmsKeyId == null && ctx.previouslyDeclared("KmsKeyId") ? "" : kmsKeyId;
         // What the update does not change stays as the secret has it, a value it was rotated to above all.
         Predicate<String> left = property -> ctx.leaves(TYPE, props, property);
-        Secret secret = prior;
         if (!left.test("Description") || !left.test("KmsKeyId") || !left.test("Type")) {
-            secret = secretsManagerService.updateSecret(arn, left.test("Description") ? null : description,
+            secretsManagerService.updateSecret(arn, left.test("Description") ? null : description,
                     left.test("KmsKeyId") ? null : kmsKey,
                     left.test("Type") ? null : ctx.resolveOptional(props, "Type"), region);
         }
         if (description == null && ctx.changes(TYPE, props).dropped().contains("Description")) {
-            secret = secretsManagerService.replaceSecretDescription(arn, null, region);
+            secretsManagerService.replaceSecretDescription(arn, null, region);
         }
         String secretString = ctx.resolveOptional(props, "SecretString");
         if (secretString != null && !left.test("SecretString") && !secretString.equals(currentValue(arn, region))) {
-            secretsManagerService.putSecretValue(arn, secretString, null, null, region, null);
+            putValue(r, arn, secretString, region);
         } else if (secretString == null && generate != null
-                && generateConfigChanged(generateIdentity, priorGenerateIdentity)) {
-            secretsManagerService.putSecretValue(arn, generateSecretString(generate), null, null, region, null);
+                && generateConfigChanged(generateIdentity, r.getAttributes().get(GENERATE_IDENTITY_ATTR))) {
+            putValue(r, arn, generateSecretString(generate), region);
         }
-        if (left.test("Tags")) {
-            return secret;
+        if (!left.test("Tags")) {
+            writeTags(arn, tagMap(prior), tags, region);
         }
-        Map<String, String> current = new LinkedHashMap<>();
-        if (prior.getTags() != null) {
-            for (Secret.Tag tag : prior.getTags()) {
-                current.put(tag.key(), tag.value());
-            }
-        }
+    }
+
+    private void putValue(StackResource r, String arn, String value, String region) {
+        SecretVersion made = secretsManagerService.putSecretValue(arn, value, null, null, region, null);
+        rememberForUndo(r, "madeVersion", MAPPER.valueToTree(made.getVersionId()));
+    }
+
+    private void writeTags(String arn, Map<String, String> current, Map<String, String> tags, String region) {
         List<String> stale = ProvisionContext.staleTagKeys(current, tags);
         if (!stale.isEmpty()) {
             secretsManagerService.untagResource(arn, stale, region);
@@ -293,7 +387,6 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty() && !tags.equals(current)) {
             secretsManagerService.tagResource(arn, tagList(tags), region);
         }
-        return secret;
     }
 
     /**

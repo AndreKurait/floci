@@ -1,14 +1,19 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * When an update references a missing SSM parameter, resolution fails before any resource is
@@ -20,6 +25,9 @@ import static org.hamcrest.Matchers.not;
 class CloudFormationUpdateRollbackParametersTest {
 
     private static final String SSM_CONTENT_TYPE = "application/x-amz-json-1.1";
+
+    @InjectSpy
+    SecretsManagerService secrets;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -177,8 +185,9 @@ class CloudFormationUpdateRollbackParametersTest {
             .statusCode(200);
 
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-        // Parameter updates its secret description in place. BadSecret then fails creation,
-        // and the Secrets Manager provisioner has no update rollback support.
+        // Parameter updates its secret description in place. BadSecret then fails creation, and the undo fails.
+        doThrow(new AwsException("InternalServiceError", "An error occurred on the server side.", 500))
+                .when(secrets).restoreSecretSettings(any(), any(), any(), any(), any());
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")

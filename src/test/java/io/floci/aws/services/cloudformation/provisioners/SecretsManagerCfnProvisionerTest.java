@@ -14,6 +14,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -55,6 +56,12 @@ class SecretsManagerCfnProvisionerTest {
 
     private SecretsManagerCfnProvisioner provisioner(SecretsManagerService service) {
         return new SecretsManagerCfnProvisioner(service, secretKeys, operationCaller);
+    }
+
+    @BeforeEach
+    void aStoredValueBecomesAVersion() {
+        when(secrets.putSecretValue(anyString(), any(), any(), any(), anyString(), any()))
+                .thenReturn(new SecretVersion());
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {

@@ -586,7 +586,7 @@ AWS::Scheduler::Schedule	own
 AWS::Scheduler::ScheduleGroup	own
 AWS::SecretsManager::ResourcePolicy	own
 AWS::SecretsManager::RotationSchedule	own
-AWS::SecretsManager::Secret	none:the update cannot clear every property
+AWS::SecretsManager::Secret	own
 AWS::SecretsManager::SecretTargetAttachment	replay
 AWS::SecurityHub::ActionTarget	own
 AWS::SecurityHub::AutomationRule	own

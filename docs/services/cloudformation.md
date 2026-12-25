@@ -3556,6 +3556,9 @@ stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with
 The rollback of a resource changed in place gives it back what it held before the update. That includes what was
 changed outside the stack before, and for some types more than the template says:
 
+- An `AWS::SecretsManager::Secret` whose value changed has its earlier version as `AWSCURRENT` again. The version the
+  update made stays as `AWSPREVIOUS`, as a secret's versions are not deleted. The stack's record of the update has no
+  secret value.
 - An `AWS::Kinesis::Stream` gets its shard count, mode, retention, encryption and metrics back. Its shards are split or
   merged again, so they are not the ones from before.
 - An `AWS::KinesisFirehose::DeliveryStream` gets its destination back. Floci holds a password or an access key of it in
