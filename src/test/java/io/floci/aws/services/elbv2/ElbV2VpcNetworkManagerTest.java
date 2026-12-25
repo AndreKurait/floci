@@ -504,6 +504,21 @@ class ElbV2VpcNetworkManagerTest {
         verify(ec2, never()).deleteNetworkInterface("us-east-1", "eni-old");
     }
 
+    @Test
+    void aSubnetIsServedWhileTheLoadBalancersInterfaceHasTheZonesAddresses() {
+        nativeDocker();
+        LoadBalancer balancer = networkLoadBalancer("static");
+        List<AvailabilityZone> zones = List.of(zone("subnet-a", "10.0.1.10"), zone("subnet-b", "10.0.1.10"));
+        assertEquals(Set.of(), manager.subnetsServed(balancer, zones));
+
+        balancer.setBackendNetworkInterfaceIds(new ArrayList<>(List.of("eni-old")));
+        when(ec2.describeNetworkInterfaces("111111111111", "us-east-1", List.of(),
+                Map.of("network-interface-id", List.of("eni-old")))).thenReturn(
+                        new NetworkInterfaceListResult(List.of(nodeInterface("eni-old", "10.0.1.10")), null));
+        assertEquals(Set.of("subnet-a"), manager.subnetsServed(balancer, zones));
+        assertEquals(Set.of(), manager.subnetsServed(balancer, List.of(zone("subnet-a", "10.0.1.11"))));
+    }
+
     private static NetworkInterface nodeInterface(String id, String address) {
         NetworkInterface eni = networkInterface(address);
         eni.setNetworkInterfaceId(id);

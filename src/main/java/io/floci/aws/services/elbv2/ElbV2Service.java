@@ -1518,10 +1518,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     vpcNetworks.reconcile(balancer, () -> persistRegion(loadBalancers, region));
                 }
             } catch (RuntimeException failure) {
-                balancer.setAvailabilityZones(new ArrayList<>(previous));
                 balancer.setVpcId(previousVpc);
                 previousSettings.restoreTo(balancer);
                 try {
+                    putZonesBack(region, balancer, previous);
                     persistRegion(loadBalancers, region);
                     vpcNetworks.reconcile(balancer, () -> persistRegion(loadBalancers, region));
                 } catch (RuntimeException rollbackFailure) {
@@ -1532,6 +1532,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
         }
         serveNodes(region, arn, subnetsLeft);
+    }
+
+    /** Another resource may have been given an address that the load balancer left: it does not lose it again. */
+    private void putZonesBack(String region, LoadBalancer balancer, List<AvailabilityZone> previous) {
+        Set<String> served = vpcNetworks.subnetsServed(balancer, previous);
+        ec2Service.runWithAddressesHeld(() -> {
+            ElbV2MappedAddresses.dropTaken(ec2Service, balancer, previous, served,
+                    loadBalancers.getOrDefault(region, Map.of()).values());
+            balancer.setAvailabilityZones(new ArrayList<>(previous));
+        });
     }
 
     private void retainFailedBackend(LoadBalancer balancer, String region, RuntimeException failure) {
