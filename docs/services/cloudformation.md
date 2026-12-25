@@ -3384,6 +3384,12 @@ commits, the stack enters `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` and the id it re
 handler fails is tried three times, then reported as `DELETE_FAILED`, and the update still completes.
 Under `UpdateReplacePolicy: Retain` the replaced id gets no `Delete`.
 
+`DeleteStack` leaves a custom resource and its stack `DELETE_FAILED`, with the reason, when the handler answers its
+`Delete` with `FAILED` or not at all, as when its function is gone: ["If a FAILED response or no response is returned,
+the operation fails"](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html).
+A second `DeleteStack` sends the `Delete` again, or leaves the resource out when `RetainResources` names it. The
+rollback of a stack's create ends in `ROLLBACK_FAILED` then.
+
 A failed stack update rolls back a custom resource whose handler was sent an `Update`, as
 CloudFormation does. This holds whether the handler applied the update and a later resource failed,
 or the handler answered `FAILED` itself. The handler is sent a second `Update` under the same
@@ -3396,7 +3402,8 @@ a new `PhysicalResourceId` replaced the resource. Its rollback sends no `Update`
 `Delete` with the attempted properties, and the resource goes back to the old id. CloudFormation sends
 that `Delete` in its `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` phase. Floci has no rollback
 cleanup phase and sends it during the rollback. As in that phase, a `Delete` the handler fails is
-logged and does not fail the rollback. When the rollback's own `Update` returns a new id, the id it
+reported as `DELETE_FAILED` and does not fail the rollback, and neither does that of a custom resource
+the failed update had added, itself or in a new nested stack. When the rollback's own `Update` returns a new id, the id it
 was sent gets a `Delete` straight away for the same reason. An update that changes `ServiceToken`
 reaches no handler: it fails with `Modifying service token is not allowed.`, as on AWS, and its
 rollback sends nothing.

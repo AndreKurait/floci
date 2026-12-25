@@ -149,7 +149,10 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
             handle("DeleteProject", mapper.createObjectNode().put("name", physicalId),
                     region, regionResolver.getAccountId());
         } catch (AwsException e) {
-            LOG.debugv("CodeBuild CFN delete of {0} tolerated: {1}", physicalId, e.getMessage());
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.debugv("CodeBuild project {0} is gone already: {1}", physicalId, e.getMessage());
         }
     }
 

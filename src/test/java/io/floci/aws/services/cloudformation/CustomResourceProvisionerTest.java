@@ -13,6 +13,8 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -405,6 +407,30 @@ class CustomResourceProvisionerTest {
         assertEquals(STACK_ID, deleteEvent.get("StackId").asString());
         assertEquals("phys-123", deleteEvent.get("PhysicalResourceId").asString());
         assertEquals("hi", deleteEvent.get("ResourceProperties").get("Message").asString());
+    }
+
+    /** "If a FAILED response or no response is returned, the operation fails". A function that is gone sends none. */
+    @ParameterizedTest
+    @CsvSource({"FAILED, still in use", "SILENT, ServiceTimeout of 1 seconds", "GONE, Function not found"})
+    void aDeleteThatTheHandlerDoesNotDoFails(String handler, String reason) {
+        StackResource r = new StackResource();
+        r.setLogicalId("MyCr");
+        r.setResourceType("Custom::Test");
+        r.setPhysicalId("phys-123");
+        r.getAttributes().put("__FlociServiceToken", SERVICE_TOKEN);
+        r.getAttributes().put("__FlociServiceTimeoutSeconds", "1");
+        switch (handler) {
+            case "FAILED" -> respond(event -> failed("still in use"));
+            case "SILENT" -> when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any())).thenReturn(
+                    CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1")));
+            default -> when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
+                    .thenThrow(new AwsException("ResourceNotFoundException", "Function not found", 404));
+        }
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(r, "us-east-1"));
+
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+        assertEquals(400, failure.getHttpStatus(), "a stack takes a resource whose delete answers 404 as gone");
     }
 
     @Test

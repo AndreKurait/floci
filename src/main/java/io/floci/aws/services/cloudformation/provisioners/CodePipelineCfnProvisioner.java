@@ -84,28 +84,24 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** Each of the three requests succeeds for one that is gone already. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         String account = regionResolver.getAccountId();
-        try {
-            switch (resourceType) {
-                case PIPELINE -> codePipelineService.handle("DeletePipeline",
-                        mapper.createObjectNode().put("name", physicalId), region, account);
-                case "AWS::CodePipeline::CustomActionType" -> {
-                    String[] parts = physicalId.split("\\|");
-                    codePipelineService.handle("DeleteCustomActionType", mapper.createObjectNode()
-                                    .put("category", parts[0])
-                                    .put("provider", parts.length > 2 ? parts[2] : "")
-                                    .put("version", parts.length > 3 ? parts[3] : "1"),
-                            region, account);
-                }
-                case WEBHOOK -> codePipelineService.handle("DeleteWebhook",
-                        mapper.createObjectNode().put("name", physicalId), region, account);
-                default -> { }
+        switch (resourceType) {
+            case PIPELINE -> codePipelineService.handle("DeletePipeline",
+                    mapper.createObjectNode().put("name", physicalId), region, account);
+            case "AWS::CodePipeline::CustomActionType" -> {
+                String[] parts = physicalId.split("\\|");
+                codePipelineService.handle("DeleteCustomActionType", mapper.createObjectNode()
+                                .put("category", parts[0])
+                                .put("provider", parts.length > 2 ? parts[2] : "")
+                                .put("version", parts.length > 3 ? parts[3] : "1"),
+                        region, account);
             }
-        } catch (AwsException e) {
-            LOG.debugv("CodePipeline CFN delete of {0} {1} tolerated: {2}",
-                    resourceType, physicalId, e.getMessage());
+            case WEBHOOK -> codePipelineService.handle("DeleteWebhook",
+                    mapper.createObjectNode().put("name", physicalId), region, account);
+            default -> { }
         }
     }
 

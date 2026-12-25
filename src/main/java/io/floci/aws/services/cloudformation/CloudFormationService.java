@@ -6649,21 +6649,16 @@ public class CloudFormationService implements ResourceProvider {
                 if (previous == null) {
                     boolean rollbackOwned = "true".equals(resource.getAttributes().get(
                             CfnRollback.ROLLBACK_OWNED_ATTR));
-                    String refused = null;
+                    String kept = null;
                     if (resource.getPhysicalId() != null || rollbackOwned) {
                         addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                                 resource.getResourceType(), "DELETE_IN_PROGRESS",
                                 "Resource creation cancelled during update rollback");
-                        refused = dispatcher.deleteRefusal(resource, region).orElse(null);
-                        if (refused == null) {
-                            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
-                        }
+                        kept = deleteAdded(stack, resource, region);
                     }
-                    // CloudFormation deletes new resources in UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the
-                    // stack already rolled back, so one that is not allowed to go stays behind and fails nothing.
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                            resource.getResourceType(), refused == null ? "DELETE_COMPLETE" : "DELETE_FAILED",
-                            refused == null ? "Resource creation cancelled during update rollback" : refused);
+                            resource.getResourceType(), kept == null ? "DELETE_COMPLETE" : "DELETE_FAILED",
+                            kept == null ? "Resource creation cancelled during update rollback" : kept);
                     stack.getResources().remove(attemptedId);
                     rolledBack(stack, attemptedId);
                 } else if (resource.getAttributes().containsKey(
@@ -6702,6 +6697,40 @@ public class CloudFormationService implements ResourceProvider {
         // Back to update order, as the ids are stored on the stack.
         Collections.reverse(failures);
         return failures;
+    }
+
+    /**
+     * Deletes a resource that the failed update had added. CloudFormation deletes these in
+     * UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the stack already rolled back, so one that is not allowed to
+     * go stays behind and fails nothing, and neither does a custom resource whose handler does not delete it.
+     *
+     * @return why the resource stays, or null when it is gone
+     */
+    private String deleteAdded(Stack stack, StackResource resource, String region) throws Exception {
+        Optional<String> refused = dispatcher.deleteRefusal(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
+        try {
+            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
+            return null;
+        } catch (AwsException | IllegalStateException failure) {
+            if (staysByItsHandler(resource, region, ownerAccount(stack))) {
+                return failure.getMessage();
+            }
+            throw failure;
+        }
+    }
+
+    /** Whether handlers of custom resources, its own or those of stacks nested in it, are all that kept a resource. */
+    private boolean staysByItsHandler(StackResource resource, String region, String accountId) {
+        if (!STACK_TYPE.equals(resource.getResourceType())) {
+            return dispatcher.isCustomResourceType(resource.getResourceType());
+        }
+        Stack child = resolveStack(resource.getPhysicalId(), region, accountId);
+        List<StackResource> kept = child == null ? List.of() : child.resourcesSnapshot().values().stream()
+                .filter(each -> "DELETE_FAILED".equals(each.getStatus())).toList();
+        return !kept.isEmpty() && kept.stream().allMatch(each -> staysByItsHandler(each, region, accountId));
     }
 
     /** Undoes what the update did to the resource, and answers false where nothing can. */

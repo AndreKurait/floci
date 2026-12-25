@@ -3,9 +3,6 @@
 AppConfigDeploymentCfnProvisioner.delete	no undo: the deployment ended before, so nothing is left to stop
 BackupVaultCfnProvisioner.removeQuietly	gap: a vault this provision made stays, and no event says so
 CfnEntityIdentities.record	no undo: a deleted entity is then not recognized as replaced by another of its name
-CodeBuildCfnProvisioner.delete	gap: a delete that fails is taken as done
-CodePipelineCfnProvisioner.delete	gap: a delete that fails is taken as done
-CustomResourceCfnProvisioner.deleteWith	gap: a delete that fails is taken as done
 Ec2InstanceCfnProvisioner.rollbackUpdate	told: the failure it is attached to is thrown
 EcsCfnProvisioner.deleteService	no undo: a service named without its ARN is deleted by its name
 ElbV2CfnLoadBalancerAttributes.apply	told: the first failure is thrown once every attribute was tried

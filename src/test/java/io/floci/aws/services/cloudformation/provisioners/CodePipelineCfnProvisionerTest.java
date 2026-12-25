@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -620,6 +621,19 @@ class CodePipelineCfnProvisionerTest {
         provisioner.completeUpdate(r);
 
         assertEquals(List.of("old-hook"), deletedWebhooks());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Pipeline, DeletePipeline, app", "Webhook, DeleteWebhook, hook",
+        "CustomActionType, DeleteCustomActionType, Build|Custom|Own|1"})
+    void aDeleteThatFailsIsReported(String type, String action, String id) {
+        AwsException failure = new AwsException("InternalFailure", "try again", 500);
+        when(service.handle(eq(action), any(), any(), any())).thenThrow(failure);
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::CodePipeline::" + type, id, "us-east-1"));
+
+        assertEquals(failure, thrown);
     }
 
     @Test
