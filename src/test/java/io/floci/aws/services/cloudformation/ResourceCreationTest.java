@@ -1,5 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.provisioners.LambdaAliasDeployment;
+import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
+import io.floci.aws.services.lambda.model.LambdaAlias;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -23,6 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** The order, the concurrency and the end of one run over the resources a stack creates. */
 @Timeout(30)
@@ -132,6 +144,35 @@ class ResourceCreationTest {
             } finally {
                 ResourceCreation.waitEnded();
             }
+            return null;
+        }));
+    }
+
+    // Catches: aliases of one stack that start their environments one after the other.
+    @Test
+    void aliasesWaitForTheirProvisionedConcurrencyAtTheSameTime() {
+        LambdaService lambda = mock(LambdaService.class);
+        when(lambda.getAlias(any(), any(), any()))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Alias not found", 404));
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(new LambdaAlias());
+        CountDownLatch bothAsked = new CountDownLatch(2);
+        ProvisionedConcurrencyPool environments = mock(ProvisionedConcurrencyPool.class);
+        when(environments.put(any(), any(), any(), anyInt(), any())).thenAnswer(put -> {
+            bothAsked.countDown();
+            return new ProvisionedConcurrencyPool.Status(1, 0, 0, "IN_PROGRESS", null, "2026-12-10T00:00:00Z");
+        });
+        when(environments.get(any(), any(), any(), any())).thenAnswer(get -> {
+            await(bothAsked);
+            return new ProvisionedConcurrencyPool.Status(1, 1, 1, "READY", null, "2026-12-10T00:00:00Z");
+        });
+        LambdaVersionAliasCfnProvisioner aliases = new LambdaVersionAliasCfnProvisioner(lambda,
+                CfnResourceAccesses.uncheckedFunctions(lambda), environments, mock(LambdaAliasDeployment.class));
+
+        assertEquals(List.of(), creation(List.of("live", "canary"), Map.of(), 1).run(id -> {
+            aliases.provision(ProvisionContexts.resource("AWS::Lambda::Alias", id), ProvisionContexts.json("""
+                    {"FunctionName": "orders", "FunctionVersion": "3", "Name": "%s",
+                     "ProvisionedConcurrencyConfig": {"ProvisionedConcurrentExecutions": 1}}""".formatted(id)),
+                    new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "shop"));
             return null;
         }));
     }
