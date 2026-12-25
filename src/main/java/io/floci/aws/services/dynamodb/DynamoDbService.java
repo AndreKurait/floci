@@ -18,6 +18,7 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.applicationautoscaling.DynamoDbRegistrationTarget;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.dynamodb.DynamoDbCapacityQuotas.Capacity;
@@ -257,7 +258,7 @@ public class DynamoDbService {
              storageFactory.create("dynamodb", "dynamodb-backups.json",
                 new TypeReference<Map<String, TableBackup>>() {}),
              storageFactory.create("dynamodb", "dynamodb-point-in-time.json",
-                new TypeReference<Map<String, PointInTimeChange>>() {}),
+                new TypeReference<Map<String, PointInTimeChange>>() {}, WriteProfile.APPEND_HEAVY),
              regionResolver, streamService, kinesisForwarder, s3Service, objectMapper,
              config.services().dynamodb().vectorIndexAllocationSeconds(),
              config.services().dynamodb().vectorIndexBackfillSeconds(),
