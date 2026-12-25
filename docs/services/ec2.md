@@ -3770,6 +3770,22 @@ volume there, the instance has no swap space. Nothing is written to the volume. 
 counts from the next replacement of the root volume on. A reboot, or a stop and a start, keep what the launch gave,
 where on AWS the image's boot looks again.
 
+### File systems in memory
+
+On AWS an image's boot can mount a `tmpfs`, from `/etc/fstab` or a systemd unit. A container without privileges cannot.
+An image in the catalog can name those mounts and their sizes instead:
+
+```yaml
+tmpfsMounts:
+  - target: /var/cache/metrics
+    sizeMib: 64
+```
+
+Docker mounts them before the image starts, and makes the directory if the image has none. Everybody can write to them
+and run programs from them, as with a `tmpfs` that is mounted with no other options. What they hold counts as memory of
+the instance and is gone after a stop or a reboot, as on AWS. An image that boots a guest virtual machine mounts its own
+and can't name any.
+
 ### Image-owned data-volume mounts
 
 An image with `guestRuntime: image` can declare its data mount:
