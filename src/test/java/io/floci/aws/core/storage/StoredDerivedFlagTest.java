@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /**
- * Files in {@code storage/derived-flags} hold one object each as builds stored it that wrote a flag the model computes.
+ * Files in {@code storage-derived-flags} hold one object each as builds stored it that wrote a flag the model computes.
  * The model does not take the flag, and reading such a file must neither fail nor lose anything else in it.
  */
 class StoredDerivedFlagTest {
@@ -117,7 +117,7 @@ class StoredDerivedFlagTest {
 
     private static JsonNode original(String file) throws IOException {
         try (InputStream original =
-                     StoredDerivedFlagTest.class.getResourceAsStream("/storage/derived-flags/" + file)) {
+                     StoredDerivedFlagTest.class.getResourceAsStream("/storage-derived-flags/" + file)) {
             return MAPPER.readTree(original);
         }
     }
