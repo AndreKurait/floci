@@ -1221,35 +1221,23 @@ public class ElbV2QueryHandler {
         xml.start("Values");
         for (String v : c.getValues()) xml.elem("member", v);
         xml.end("Values");
-        if (!c.getHostHeaderValues().isEmpty()) {
-            xml.start("HostHeaderConfig").start("Values");
-            for (String v : c.getHostHeaderValues()) xml.elem("member", v);
-            xml.end("Values").end("HostHeaderConfig");
+        if (!c.getHostHeaderValues().isEmpty() || !c.getHostHeaderRegexValues().isEmpty()) {
+            xml.start("HostHeaderConfig");
+            appendValues(xml, "Values", c.getHostHeaderValues());
+            appendValues(xml, "RegexValues", c.getHostHeaderRegexValues());
+            xml.end("HostHeaderConfig");
         }
         if (!c.getPathPatternValues().isEmpty() || !c.getPathPatternRegexValues().isEmpty()) {
             xml.start("PathPatternConfig");
-            if (!c.getPathPatternValues().isEmpty()) {
-                xml.start("Values");
-                for (String value : c.getPathPatternValues()) {
-                    xml.elem("member", value);
-                }
-                xml.end("Values");
-            }
-            if (!c.getPathPatternRegexValues().isEmpty()) {
-                xml.start("RegexValues");
-                for (String value : c.getPathPatternRegexValues()) {
-                    xml.elem("member", value);
-                }
-                xml.end("RegexValues");
-            }
+            appendValues(xml, "Values", c.getPathPatternValues());
+            appendValues(xml, "RegexValues", c.getPathPatternRegexValues());
             xml.end("PathPatternConfig");
         }
         if (c.getHttpHeaderName() != null) {
-            xml.start("HttpHeaderConfig")
-               .elem("HttpHeaderName", c.getHttpHeaderName())
-               .start("Values");
-            for (String v : c.getHttpHeaderValues()) xml.elem("member", v);
-            xml.end("Values").end("HttpHeaderConfig");
+            xml.start("HttpHeaderConfig").elem("HttpHeaderName", c.getHttpHeaderName());
+            appendValues(xml, "Values", c.getHttpHeaderValues());
+            appendValues(xml, "RegexValues", c.getHttpHeaderRegexValues());
+            xml.end("HttpHeaderConfig");
         }
         if (!c.getHttpMethodValues().isEmpty()) {
             xml.start("HttpRequestMethodConfig").start("Values");
@@ -1272,6 +1260,15 @@ public class ElbV2QueryHandler {
             xml.end("Values").end("QueryStringConfig");
         }
         return xml.build();
+    }
+
+    private static void appendValues(XmlBuilder xml, String name, List<String> values) {
+        if (values.isEmpty()) {
+            return;
+        }
+        xml.start(name);
+        values.forEach(value -> xml.elem("member", value));
+        xml.end(name);
     }
 
     // ── Parsing helpers ───────────────────────────────────────────────────────
@@ -1466,7 +1463,11 @@ public class ElbV2QueryHandler {
             // legacy flat values
             List<String> legacyValues = memberList(p, keys, condition + ".Values");
             c.setValues(legacyValues);
+            List<String> regexValues = memberList(p, keys, condition + ".RegexValues");
             c.setPathPatternRegexValues(memberList(p, keys, condition + ".PathPatternConfig.RegexValues"));
+            c.setHostHeaderRegexValues(memberList(p, keys, condition + ".HostHeaderConfig.RegexValues"));
+            c.setHttpHeaderRegexValues(memberList(p, keys, condition + ".HttpHeaderConfig.RegexValues"));
+            RuleRegexValues.useShortForm(c, regexValues);
 
             switch (c.getField()) {
                 case "host-header" -> {
@@ -1505,7 +1506,7 @@ public class ElbV2QueryHandler {
             }
             result.add(c);
         }
-        PathPatternRegexValues.validateConditions(result);
+        RuleRegexValues.validateConditions(result);
         return result;
     }
 
@@ -1538,7 +1539,7 @@ public class ElbV2QueryHandler {
      * Each regular expression is at most 128 characters and must compile.
      */
     static void validatePathPatternRegexValues(List<String> regexValues, boolean hasGlobValues) {
-        PathPatternRegexValues.validate(regexValues, hasGlobValues);
+        RuleRegexValues.validate(regexValues, hasGlobValues);
     }
 
     private List<TargetDescription> parseTargets(MultivaluedMap<String, String> p) {

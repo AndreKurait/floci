@@ -7,28 +7,23 @@ import io.floci.aws.services.elbv2.model.RuleCondition;
 
 import java.util.List;
 
-/** Shared admission and linear-time matching for path-pattern regex conditions. */
-public final class PathPatternRegexValues {
+/** Admission and linear-time matching of the regular expressions of a listener rule's conditions. */
+public final class RuleRegexValues {
 
     private static final int MAX_CONDITION_EVALUATIONS = 3;
     private static final int MAX_RULE_EVALUATIONS = 5;
 
-    private PathPatternRegexValues() {
+    private RuleRegexValues() {
     }
 
     /** Validates regex-bearing rules at both public admission paths before mutation. */
     public static void validateConditions(List<RuleCondition> conditions) {
-        boolean hasRegex = conditions.stream().anyMatch(c -> !c.getPathPatternRegexValues().isEmpty());
-        if (!hasRegex) {
+        conditions.forEach(RuleRegexValues::requireOwnField);
+        if (conditions.stream().allMatch(condition -> condition.regexValues().isEmpty())) {
             return;
         }
         int evaluations = 0;
         for (RuleCondition condition : conditions) {
-            List<String> regexValues = condition.getPathPatternRegexValues();
-            if (!regexValues.isEmpty() && !"path-pattern".equals(condition.getField())) {
-                throw new AwsException("ValidationError",
-                        "PathPatternConfig.RegexValues requires the path-pattern field.", 400);
-            }
             int conditionEvaluations = matchEvaluations(condition);
             if (conditionEvaluations > MAX_CONDITION_EVALUATIONS) {
                 throw new AwsException("ValidationError",
@@ -41,18 +36,59 @@ public final class PathPatternRegexValues {
             }
         }
         for (RuleCondition condition : conditions) {
-            if (!condition.getPathPatternRegexValues().isEmpty()) {
-                validate(condition.getPathPatternRegexValues(),
-                        !condition.getValues().isEmpty() || !condition.getPathPatternValues().isEmpty());
+            if (!condition.regexValues().isEmpty()) {
+                validate(condition.regexValues(), globCount(condition) > 0, configOf(condition.getField()));
             }
         }
     }
 
+    /**
+     * Gives {@code condition} the {@code RegexValues} beside its field, the short form of those in the configuration
+     * of the field, which count where it has any.
+     */
+    public static void useShortForm(RuleCondition condition, List<String> regexValues) {
+        if (regexValues.isEmpty() || !condition.regexValues().isEmpty()) {
+            return;
+        }
+        switch (condition.getField()) {
+            case "host-header" -> condition.setHostHeaderRegexValues(regexValues);
+            case "http-header" -> condition.setHttpHeaderRegexValues(regexValues);
+            case "path-pattern" -> condition.setPathPatternRegexValues(regexValues);
+            // The service refuses a condition without a field.
+            case null -> { }
+            default -> throw new AwsException("ValidationError",
+                    "'RegexValues' is not supported for a condition of type '" + condition.getField() + "'", 400);
+        }
+    }
+
+    private static void requireOwnField(RuleCondition condition) {
+        requireField(condition, "path-pattern", condition.getPathPatternRegexValues());
+        requireField(condition, "host-header", condition.getHostHeaderRegexValues());
+        requireField(condition, "http-header", condition.getHttpHeaderRegexValues());
+    }
+
+    private static void requireField(RuleCondition condition, String field, List<String> regexValues) {
+        if (!regexValues.isEmpty() && !field.equals(condition.getField())) {
+            throw new AwsException("ValidationError",
+                    configOf(field) + ".RegexValues requires the " + field + " field.", 400);
+        }
+    }
+
+    private static String configOf(String field) {
+        return switch (field) {
+            case "host-header" -> "HostHeaderConfig";
+            case "http-header" -> "HttpHeaderConfig";
+            default -> "PathPatternConfig";
+        };
+    }
+
     private static int matchEvaluations(RuleCondition condition) {
+        return condition.regexValues().isEmpty() ? globCount(condition) : condition.regexValues().size();
+    }
+
+    private static int globCount(RuleCondition condition) {
         return switch (condition.getField()) {
-            case "path-pattern" -> condition.getPathPatternRegexValues().isEmpty()
-                    ? valueCount(condition.getPathPatternValues(), condition.getValues())
-                    : condition.getPathPatternRegexValues().size();
+            case "path-pattern" -> valueCount(condition.getPathPatternValues(), condition.getValues());
             case "host-header" -> valueCount(condition.getHostHeaderValues(), condition.getValues());
             case "http-header" -> condition.getHttpHeaderValues().size();
             case "http-request-method" -> condition.getHttpMethodValues().size();
@@ -67,27 +103,37 @@ public final class PathPatternRegexValues {
     }
 
     public static void validate(List<String> regexValues, boolean hasGlobValues) {
+        validate(regexValues, hasGlobValues, "PathPatternConfig");
+    }
+
+    private static void validate(List<String> regexValues, boolean hasGlobValues, String config) {
         if (hasGlobValues) {
             throw new AwsException("ValidationError",
                     "You must provide exactly one of the following: ['Values' 'RegexValues']"
-                            + " for config of type 'PathPatternConfig'", 400);
+                            + " for config of type '" + config + "'", 400);
         }
         if (regexValues.size() > MAX_CONDITION_EVALUATIONS) {
             throw new AwsException("ValidationError",
                     "A condition can have at most three match evaluations.", 400);
         }
         for (String regex : regexValues) {
-            compile(regex);
+            compile(regex, "path-pattern");
         }
     }
 
-    static Compiled compile(String regex) {
+    /**
+     * Compiles an expression matched against the {@code field} of a request. Host names and header values are compared
+     * without regard to case, paths are not.
+     */
+    static Compiled compile(String regex, String field) {
         if (regex.isEmpty() || regex.length() > 128) {
             throw new AwsException("ValidationError",
-                    "Each path-pattern regex value must be between 1 and 128 characters.", 400);
+                    "Each condition regex value must be between 1 and 128 characters.", 400);
         }
         try {
-            return new Compiled(pattern(regex));
+            Pattern pattern = pattern(regex);
+            return new Compiled("path-pattern".equals(field) ? pattern
+                    : Pattern.compile(regex, Pattern.CASE_INSENSITIVE));
         } catch (PatternSyntaxException e) {
             throw new AwsException("ValidationError",
                     "One or more provided condition regex values are not valid", 400);
@@ -127,8 +173,8 @@ public final class PathPatternRegexValues {
     }
 
     record Compiled(Pattern pattern) {
-        boolean matches(String path) {
-            return pattern.matcher(path).matches();
+        boolean matches(String value) {
+            return pattern.matcher(value).matches();
         }
     }
 }

@@ -404,7 +404,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 
 - For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`. This is management API support. The current health checker and request forwarder still speak HTTP/1.1.
 - Each `CreateListener` automatically creates an immutable default rule (`priority=default`, `isDefault=true`). This rule cannot be deleted; use `ModifyListener` to change its action.
-- `PathPatternConfig.RegexValues` supports regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing path regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path, excluding its query string, and multiple expressions are ORed. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid. Existing `Values` glob matching is unchanged.
+- `RegexValues` of `PathPatternConfig`, `HostHeaderConfig` and `HttpHeaderConfig` support regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. `RegexValues` directly in the condition does the same and is described in the configuration of its field. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path without its query string, host name without its port, or header value, and multiple expressions are ORed. Host names and header values are matched without regard to case, paths with it. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid.
 - A rule can have one `host-header-rewrite` and one `url-rewrite` transform (`Transforms` of `CreateRule`, `ModifyRule`
   and CloudFormation's `ListenerRule`), which
   [rewrite a request](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-transforms.html) before a
@@ -905,9 +905,7 @@ A listener is chosen in this order:
    header. This uses the same matching as the rule evaluation that follows, so it is
    case-insensitive, ignores the port and final dot, and applies AWS's wildcards: `*` matches 0 or more
    characters and `?` matches exactly 1, which means `*.example.com` claims `test.example.com`
-   but not `example.com`. `HostHeaderConfig.RegexValues` is not supported, by rule evaluation or
-   by selection, so a load balancer that names itself only through a regex cannot be selected
-   this way.
+   but not `example.com`. A regular expression in `RegexValues` has to match the whole host name.
 4. Exactly one listener has a certificate hostname matching the Host header.
 5. Only one listener is on the port, in which case it answers any Host header.
 
@@ -1087,7 +1085,6 @@ its configured asynchronous flush semantics. Keep the ELB and EC2 persistent dat
 together when restoring a deployment. Process-crash and packet recovery require
 separate runtime qualification.
 
-Path-pattern `RegexValues` use a linear-time regex engine for admission and full-path matching.
+`RegexValues` of a rule's conditions use a linear-time regex engine for admission and matching.
 Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines,
 and Unicode character classes are rejected. Escaped or quoted literal text remains valid.
-Existing `Values` glob matching is unchanged.

@@ -13,7 +13,7 @@ import io.floci.aws.services.elbv2.ElbV2HealthChecker;
 import io.floci.aws.services.elbv2.ElbV2RuleTransforms;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2Service.ListenerCertificate;
-import io.floci.aws.services.elbv2.PathPatternRegexValues;
+import io.floci.aws.services.elbv2.RuleRegexValues;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
@@ -1559,12 +1559,21 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             if (hostCfg.path("Values").isArray()) {
                 condition.setHostHeaderValues(toStringList(hostCfg.path("Values")));
             }
+            if (hostCfg.path("RegexValues").isArray()) {
+                condition.setHostHeaderRegexValues(toStringList(hostCfg.path("RegexValues")));
+            }
             JsonNode httpHeaderCfg = item.path("HttpHeaderConfig");
             if (httpHeaderCfg.isObject()) {
                 condition.setHttpHeaderName(textOrNull(httpHeaderCfg, "HttpHeaderName"));
                 if (httpHeaderCfg.path("Values").isArray()) {
                     condition.setHttpHeaderValues(toStringList(httpHeaderCfg.path("Values")));
                 }
+                if (httpHeaderCfg.path("RegexValues").isArray()) {
+                    condition.setHttpHeaderRegexValues(toStringList(httpHeaderCfg.path("RegexValues")));
+                }
+            }
+            if (item.path("RegexValues").isArray()) {
+                RuleRegexValues.useShortForm(condition, toStringList(item.path("RegexValues")));
             }
             JsonNode methodCfg = item.path("HttpRequestMethodConfig");
             if (methodCfg.path("Values").isArray()) {
@@ -1587,7 +1596,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             result.add(condition);
         }
-        PathPatternRegexValues.validateConditions(result);
+        RuleRegexValues.validateConditions(result);
         return result;
     }
 

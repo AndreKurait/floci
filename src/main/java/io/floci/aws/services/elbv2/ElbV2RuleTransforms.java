@@ -90,7 +90,7 @@ public final class ElbV2RuleTransforms {
                     + " characters");
         }
         try {
-            PathPatternRegexValues.pattern(rewrite.regex());
+            RuleRegexValues.pattern(rewrite.regex());
         } catch (PatternSyntaxException e) {
             throw invalid("One or more provided transform regex values are not valid");
         }
@@ -207,7 +207,7 @@ public final class ElbV2RuleTransforms {
 
         static CompiledRewrite of(Rewrite rewrite) {
             try {
-                return new CompiledRewrite(PathPatternRegexValues.pattern(rewrite.regex()), rewrite.replace());
+                return new CompiledRewrite(RuleRegexValues.pattern(rewrite.regex()), rewrite.replace());
             } catch (PatternSyntaxException e) {
                 return new CompiledRewrite(null, rewrite.replace());
             }

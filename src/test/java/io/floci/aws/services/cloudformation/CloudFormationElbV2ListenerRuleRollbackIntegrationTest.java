@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.Tag;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -93,6 +94,38 @@ class CloudFormationElbV2ListenerRuleRollbackIntegrationTest {
         assertEquals(2, transforms(ruleArn).size());
         stack.update(withTransforms(plain, ""), "UPDATE_COMPLETE");
         assertEquals(List.of(), transforms(ruleArn));
+    }
+
+    // Catches: a rule of a stack dropped the regular expressions of its host-header and http-header conditions.
+    @Test
+    void theExpressionsOfARuleFollowTheTemplateAndGoBackWithAFailedUpdate() {
+        String conditions = """
+                {"Field": "host-header", "HostHeaderConfig": {"RegexValues": ["%1$s[.]example"]}},
+                {"Field": "http-header", "HttpHeaderConfig": {"HttpHeaderName": "X-Team", "RegexValues": ["%1$s.*"]}},
+                {"Field": "path-pattern", "RegexValues": ["/%1$s"]}""";
+        Stack created = stack.create(withConditions(false, conditions.formatted("a")));
+        String ruleArn = output(created, "RuleArn");
+        assertEquals(List.of("a[.]example", "a.*", "/a"), expressions(ruleArn));
+
+        stack.update(withConditions(true, conditions.formatted("b")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of("a[.]example", "a.*", "/a"), expressions(ruleArn));
+
+        stack.update(withConditions(false, conditions.formatted("b")), "UPDATE_COMPLETE");
+        assertEquals(List.of("b[.]example", "b.*", "/b"), expressions(ruleArn));
+    }
+
+    private static String withConditions(boolean laterFails, String conditions) {
+        return template(10, "/a", "10.0.0.0/8", "Tg1", "a", laterFails).replace(
+                "{\"Field\": \"path-pattern\", \"PathPatternConfig\": {\"Values\": [\"/a\"]}}", conditions);
+    }
+
+    private List<String> expressions(String ruleArn) {
+        return rule(ruleArn).conditions().stream().flatMap(condition -> switch (condition.field()) {
+            case "host-header" -> condition.hostHeaderConfig().regexValues().stream();
+            case "http-header" -> condition.httpHeaderConfig().regexValues().stream();
+            case "path-pattern" -> condition.pathPatternConfig().regexValues().stream();
+            default -> Stream.<String>empty();
+        }).toList();
     }
 
     private static String transform(String type, String config, String regex, String replace) {

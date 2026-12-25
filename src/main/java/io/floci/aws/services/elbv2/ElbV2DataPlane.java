@@ -34,7 +34,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager.CallerTarget;
 import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.BackendProxy;
-import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
+import io.floci.aws.services.elbv2.RuleRegexValues.Compiled;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -3932,19 +3932,23 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     static List<Compiled> compilePathRegexes(List<String> regexValues) {
+        return compileRegexes(regexValues, "path-pattern");
+    }
+
+    static List<Compiled> compileRegexes(List<String> regexValues, String field) {
         List<Compiled> compiled = new ArrayList<>();
         for (String regex : regexValues) {
             try {
-                compiled.add(PathPatternRegexValues.compile(regex));
+                compiled.add(RuleRegexValues.compile(regex, field));
             } catch (AwsException e) {
-                LOG.warnv("Ignoring path-pattern regex value that does not compile: {0}", regex);
+                LOG.warnv("Ignoring {0} regex value that does not compile: {1}", field, regex);
             }
         }
         return List.copyOf(compiled);
     }
 
-    static boolean pathRegexMatches(List<Compiled> patterns, String path) {
-        return path != null && patterns.stream().anyMatch(p -> p.matches(path));
+    static boolean pathRegexMatches(List<Compiled> patterns, String value) {
+        return value != null && patterns.stream().anyMatch(p -> p.matches(value));
     }
 
     /** Whether {@code text} matches {@code pattern} in any case, as host names, headers and query strings do. */
@@ -3975,8 +3979,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         final Action authentication;
         final Action unsupported;
         final ElbV2RuleTransforms transforms;
-        final List<String> hostHeaderPatterns;
-        private final Map<RuleCondition, List<Compiled>> pathRegexes =
+        final List<RuleCondition> hostConditions;
+        private final Map<RuleCondition, List<Compiled>> regexes =
                 Collections.synchronizedMap(new IdentityHashMap<>());
 
         CompiledRule(Rule rule) {
@@ -3985,7 +3989,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             this.authentication = getAuthenticationAction(rule);
             this.unsupported = getUnsupportedAction(rule);
             this.transforms = ElbV2RuleTransforms.compile(rule.getTransforms());
-            this.hostHeaderPatterns = hostHeaderPatterns(rule);
+            this.hostConditions = hostConditions(rule);
         }
 
         /** Whether the rule has an action a request has to pass before its forward, redirect or fixed-response runs. */
@@ -3994,40 +3998,42 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
 
         /**
-         * The hostnames this rule declares through its {@code host-header} conditions. Collected
+         * The {@code host-header} conditions through which this rule declares hostnames. Collected
          * at compile time because listener selection consults them on every request, before any
          * rule is evaluated. The default rule declares nothing: it matches every Host header, so
          * counting it would make every listener claim every hostname.
          */
-        private static List<String> hostHeaderPatterns(Rule rule) {
+        private static List<RuleCondition> hostConditions(Rule rule) {
             if (rule.isDefault() || rule.getConditions() == null) {
                 return List.of();
             }
-            List<String> patterns = new ArrayList<>();
-            for (RuleCondition condition : rule.getConditions()) {
-                if (!"host-header".equals(condition.getField())) {
-                    continue;
-                }
-                patterns.addAll(condition.getHostHeaderValues().isEmpty()
-                        ? condition.getValues()
-                        : condition.getHostHeaderValues());
-            }
-            return patterns;
+            return rule.getConditions().stream()
+                    .filter(condition -> "host-header".equals(condition.getField())).toList();
         }
 
         boolean declaresHost(String host) {
-            return hostHeaderPatterns.stream().anyMatch(p -> globMatches(p, host));
+            return hostConditions.stream().anyMatch(condition -> matchesHost(condition, host));
+        }
+
+        private boolean matchesHost(RuleCondition condition, String host) {
+            if (!condition.getHostHeaderRegexValues().isEmpty()) {
+                return matchesRegex(condition, host);
+            }
+            List<String> patterns = condition.getHostHeaderValues().isEmpty()
+                    ? condition.getValues()
+                    : condition.getHostHeaderValues();
+            return patterns.stream().anyMatch(p -> globMatches(p, host));
         }
 
         /**
-         * ALB regex path conditions: the condition holds when any expression matches the whole
-         * request path (not its query string). Expressions are compiled once per rule chain; one
-         * that does not compile never matches.
+         * ALB regex conditions: the condition holds when any expression matches the whole host name,
+         * value of the header or request path (not its query string). Expressions are compiled once
+         * per rule chain; one that does not compile never matches.
          */
-        private boolean matchesPathRegex(RuleCondition condition, String path) {
-            List<Compiled> patterns = pathRegexes.computeIfAbsent(condition,
-                    c -> compilePathRegexes(c.getPathPatternRegexValues()));
-            return pathRegexMatches(patterns, path);
+        private boolean matchesRegex(RuleCondition condition, String value) {
+            List<Compiled> patterns = regexes.computeIfAbsent(condition,
+                    c -> compileRegexes(c.regexValues(), c.getField()));
+            return pathRegexMatches(patterns, value);
         }
 
         boolean matches(HttpServerRequest req, SocketAddress source) {
@@ -4044,17 +4050,11 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
         private boolean matchesCondition(RuleCondition condition, HttpServerRequest req, SocketAddress source) {
             return switch (condition.getField()) {
-                case "host-header" -> {
-                    List<String> patterns = condition.getHostHeaderValues().isEmpty()
-                            ? condition.getValues()
-                            : condition.getHostHeaderValues();
-                    String effectiveHost = normalizeHost(RequestHost.of(req));
-                    yield patterns.stream().anyMatch(p -> globMatches(p, effectiveHost));
-                }
+                case "host-header" -> matchesHost(condition, normalizeHost(RequestHost.of(req)));
                 case "path-pattern" -> {
                     String path = req.path();
                     if (!condition.getPathPatternRegexValues().isEmpty()) {
-                        yield matchesPathRegex(condition, path);
+                        yield matchesRegex(condition, path);
                     }
                     List<String> patterns = condition.getPathPatternValues().isEmpty()
                             ? condition.getValues()
@@ -4067,7 +4067,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                         yield false;
                     }
                     yield req.headers().getAll(headerName).stream().anyMatch(value ->
-                            condition.getHttpHeaderValues().stream().anyMatch(p -> globMatches(p, value)));
+                            condition.getHttpHeaderRegexValues().isEmpty()
+                                    ? condition.getHttpHeaderValues().stream().anyMatch(p -> globMatches(p, value))
+                                    : matchesRegex(condition, value));
                 }
                 case "http-request-method" -> condition.getHttpMethodValues().contains(req.method().name());
                 case "query-string" -> {

@@ -2,7 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
+import io.floci.aws.services.elbv2.RuleRegexValues.Compiled;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -61,13 +61,13 @@ class ElbV2PathRegexTest {
 
     @Test
     void validationAcceptsSupportedExpressions() {
-        assertDoesNotThrow(() -> PathPatternRegexValues.validate(MATCH_PATTERNS, false));
+        assertDoesNotThrow(() -> RuleRegexValues.validate(MATCH_PATTERNS, false));
     }
 
     @Test
     void validationRejectsValuesTogetherWithRegexValues() {
         AwsException e = assertThrows(AwsException.class,
-                () -> PathPatternRegexValues.validate(List.of("^/a$"), true));
+                () -> RuleRegexValues.validate(List.of("^/a$"), true));
         assertEquals("ValidationError", e.getErrorCode());
         assertEquals("You must provide exactly one of the following: ['Values' 'RegexValues']"
                 + " for config of type 'PathPatternConfig'", e.getMessage());
@@ -75,9 +75,9 @@ class ElbV2PathRegexTest {
 
     @Test
     void validationRejectsAFourthExpressionBeforeCompiling() {
-        assertDoesNotThrow(() -> PathPatternRegexValues.validate(List.of("/a", "/b", "/c"), false));
+        assertDoesNotThrow(() -> RuleRegexValues.validate(List.of("/a", "/b", "/c"), false));
         AwsException error = assertThrows(AwsException.class,
-                () -> PathPatternRegexValues.validate(List.of("(", "/b", "/c", "/d"), false));
+                () -> RuleRegexValues.validate(List.of("(", "/b", "/c", "/d"), false));
         assertEquals("ValidationError", error.getErrorCode());
         assertEquals("A condition can have at most three match evaluations.", error.getMessage());
     }
@@ -85,14 +85,14 @@ class ElbV2PathRegexTest {
     @Test
     void validationRejectsInvalidAndOverlongExpressions() {
         assertThrows(AwsException.class,
-                () -> PathPatternRegexValues.validate(List.of(""), false));
+                () -> RuleRegexValues.validate(List.of(""), false));
         AwsException error = assertThrows(AwsException.class,
-                () -> PathPatternRegexValues.validate(List.of("(unclosed"), false));
+                () -> RuleRegexValues.validate(List.of("(unclosed"), false));
         assertEquals("ValidationError", error.getErrorCode());
         assertEquals("One or more provided condition regex values are not valid", error.getMessage());
         assertThrows(AwsException.class,
-                () -> PathPatternRegexValues.validate(List.of("a".repeat(129)), false));
-        assertDoesNotThrow(() -> PathPatternRegexValues.validate(List.of("a".repeat(128)), false));
+                () -> RuleRegexValues.validate(List.of("a".repeat(129)), false));
+        assertDoesNotThrow(() -> RuleRegexValues.validate(List.of("a".repeat(128)), false));
     }
 
     @Test
@@ -101,7 +101,7 @@ class ElbV2PathRegexTest {
                 "(/a)\\1", "(?<part>/a)\\k<part>", "(?>/a)", "/a*+", "/a++", "/a?+", "/a{1,2}+",
                 "(?R)", "(?1)", "(?&part)", "\\p{L}", "\\P{L}", "[\\p{L}]")) {
             AwsException error = assertThrows(AwsException.class,
-                    () -> PathPatternRegexValues.validate(List.of(regex), false), regex);
+                    () -> RuleRegexValues.validate(List.of(regex), false), regex);
             assertEquals("ValidationError", error.getErrorCode(), regex);
             assertEquals("One or more provided condition regex values are not valid", error.getMessage(), regex);
             assertTrue(ElbV2DataPlane.compilePathRegexes(List.of(regex)).isEmpty(), regex);
@@ -111,7 +111,7 @@ class ElbV2PathRegexTest {
     @Test
     void escapedUnsupportedSyntaxRemainsLiteral() {
         for (String regex : List.of("/\\(\\?=a\\)", "\\\\p\\{L\\}", "\\Q\\p{L}(?=a)\\E", "/(?:a|b)+?")) {
-            assertDoesNotThrow(() -> PathPatternRegexValues.validate(List.of(regex), false), regex);
+            assertDoesNotThrow(() -> RuleRegexValues.validate(List.of(regex), false), regex);
         }
         assertTrue(ElbV2DataPlane.pathRegexMatches(
                 ElbV2DataPlane.compilePathRegexes(List.of("\\Q\\p{L}(?=a)\\E")), "\\p{L}(?=a)"));
