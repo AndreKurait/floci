@@ -556,7 +556,7 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   code, as neither the guide nor the service quotas page gives one. A cluster or workspace in
   another Region than the scraper fails the scraper with the guide's Region limitation. Every
   collector holds a response to 50 MB: the configuration's global `body_size_limit` becomes 50MB
-  unless it is smaller, and so does a job's that is larger, 0 or null. Sizes are read as Prometheus
+  unless it is smaller, and so does a job's that is larger, 0 or less, or null. Sizes are read as Prometheus
   reads them (`1.5GB` and `1GB512MB` included). `CreateScraper` and `UpdateScraper` check a setting
   a YAML merge key (`<<`) gives as Prometheus reads it; the merge key itself then fails the scraper,
   as above.
