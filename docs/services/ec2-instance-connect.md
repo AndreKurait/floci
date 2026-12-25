@@ -82,7 +82,7 @@ prints:
 
 | Check | Refusal |
 | --- | --- |
-| The URL is presigned for `ec2-instance-connect`, `X-Amz-Expires` is 1 to 604800 seconds, the URL has not expired, and it was not signed more than five minutes ahead | 403 |
+| The URL is presigned for `ec2-instance-connect`, `X-Amz-Expires` is 1 to 604800 seconds, the URL has not expired, it was not signed more than five minutes ahead, and the date in its credential is that of `X-Amz-Date` | 403 |
 | With `floci.auth.validate-signatures`, the signature verifies against the access key's secret (the CLI signs `GET /openTunnel`, the query and `host`) | 403 |
 | With IAM enforcement, the access key is known and is allowed `ec2-instance-connect:OpenTunnel` on the endpoint's ARN | 403 |
 | `remotePort` is 22 or 3389, `maxTunnelDuration` is 1 to 3600 seconds | 400 |

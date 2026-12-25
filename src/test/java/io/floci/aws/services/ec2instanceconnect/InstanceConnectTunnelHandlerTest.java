@@ -138,6 +138,8 @@ class InstanceConnectTunnelHandlerTest {
     @Test
     void refusesWhatAwsRefuses() {
         assertEquals(403, refusal(CLI_QUERY.replace("ec2-instance-connect%2Faws4", "ec2%2Faws4")));
+        assertEquals(403, refusal(CLI_QUERY.replace("%2F20261019%2F", "%2F20261018%2F")),
+                "the credential's date is not that of X-Amz-Date");
         assertEquals(403, refusal(CLI_QUERY.replace("X-Amz-Algorithm=AWS4-HMAC-SHA256&", "")));
         assertEquals(400, refusal(CLI_QUERY.replace("remotePort=22", "remotePort=6443")));
         assertEquals(400, refusal(CLI_QUERY.replace("maxTunnelDuration=3600", "maxTunnelDuration=3601")));

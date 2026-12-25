@@ -213,6 +213,9 @@ public class InstanceConnectTunnelHandler {
                     + SigV4SignedRequest.MAX_PRESIGNED_EXPIRY_SECONDS + " seconds");
             case MALFORMED_DATE -> throw new Refusal(403, "The request has no valid X-Amz-Date");
         }
+        if (!signed.amzDate().startsWith(scope.date())) {
+            throw new Refusal(403, "The date in the credential is not that of X-Amz-Date");
+        }
         String akid = scope.accessKeyId();
         String accountId = accountResolver.resolveFromPresignedCredential(signed.credential());
         if (!AccountResolver.isAccountId(akid)) {
