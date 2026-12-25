@@ -179,7 +179,17 @@ class NullSettingIntegrationTest {
                         + "'Layers':null,'KMSKeyArn':null}"),
                 new Call("GET /2015-03-31/functions/%1$s/configuration", null),
                 List.of("Runtime", "Handler", "Role", "Description", "Timeout", "MemorySize", "Environment.Variables"),
-                new Call("DELETE /2015-03-31/functions/%1$s", null));
+                new Call("DELETE /2015-03-31/functions/%1$s", null)),
+        GRAPHQL_API("appsync", List.of(new Call("POST /v1/apis", "{'name':'%1$s','authenticationType':'API_KEY',"
+                        + "'xrayEnabled':true,'ownerContact':'team','queryDepthLimit':5,'introspectionConfig':'DISABLED',"
+                        + "'tags':{'stage':'test'}}", "graphqlApi.apiId")),
+                new Call("POST /v1/apis/%2$s", "{'name':null,'authenticationType':null,'xrayEnabled':null,"
+                        + "'ownerContact':null,'queryDepthLimit':null,'introspectionConfig':null,'tags':null}"),
+                new Call("GET /v1/apis/%2$s", null),
+                List.of("graphqlApi.name", "graphqlApi.authenticationType", "graphqlApi.xrayEnabled",
+                        "graphqlApi.ownerContact", "graphqlApi.queryDepthLimit", "graphqlApi.introspectionConfig",
+                        "graphqlApi.tags"),
+                new Call("DELETE /v1/apis/%2$s", null));
 
         private final String service;
         private final List<Call> create;

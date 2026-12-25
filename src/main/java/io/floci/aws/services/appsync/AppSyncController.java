@@ -1,5 +1,6 @@
 package io.floci.aws.services.appsync;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.ApiAssociation;
@@ -61,8 +62,7 @@ public class AppSyncController {
     @Path("/v1/apis")
     public Response createGraphqlApi(String body) throws IOException {
         String region = regionResolver.getRegion();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         GraphqlApi api = service.createGraphqlApi(request, region);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("graphqlApi", objectMapper.valueToTree(api));
@@ -83,8 +83,7 @@ public class AppSyncController {
     public Response updateGraphqlApi(@PathParam("apiId") String apiId,
                                       String body) throws IOException {
         String region = regionResolver.getRegion();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         GraphqlApi api = service.updateGraphqlApi(apiId, request, region);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("graphqlApi", objectMapper.valueToTree(api));
@@ -119,8 +118,7 @@ public class AppSyncController {
     @POST
     @Path("/v1/apis/{apiId}/schemacreation")
     public Response startSchemaCreation(@PathParam("apiId") String apiId, String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         String definition = (String) request.get("definition");
         if (definition != null) {
             try {
@@ -161,8 +159,7 @@ public class AppSyncController {
     public Response createDataSource(@PathParam("apiId") String apiId,
                                       String body) throws IOException {
         String region = regionResolver.getRegion();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         DataSource ds = service.createDataSource(apiId, request, region);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("dataSource", objectMapper.valueToTree(ds));
@@ -183,8 +180,7 @@ public class AppSyncController {
     public Response updateDataSource(@PathParam("apiId") String apiId,
                                       @PathParam("name") String name,
                                       String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         DataSource ds = service.updateDataSource(apiId, name, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("dataSource", objectMapper.valueToTree(ds));
@@ -224,8 +220,7 @@ public class AppSyncController {
                                     @PathParam("typeName") String typeName,
                                     String body) throws IOException {
         String region = regionResolver.getRegion();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         request.put("typeName", typeName);
         Resolver resolver = service.createResolver(apiId, request, region);
         ObjectNode root = objectMapper.createObjectNode();
@@ -268,8 +263,7 @@ public class AppSyncController {
                                     @PathParam("typeName") String typeName,
                                     @PathParam("fieldName") String fieldName,
                                     String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         Resolver resolver = service.updateResolver(apiId, typeName, fieldName, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("resolver", objectMapper.valueToTree(resolver));
@@ -309,8 +303,7 @@ public class AppSyncController {
     @Path("/v1/apis/{apiId}/functions")
     public Response createFunction(@PathParam("apiId") String apiId, String body) throws IOException {
         String region = regionResolver.getRegion();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         FunctionConfiguration fn = service.createFunction(apiId, request, region);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("functionConfiguration", objectMapper.valueToTree(fn));
@@ -331,8 +324,7 @@ public class AppSyncController {
     public Response updateFunction(@PathParam("apiId") String apiId,
                                    @PathParam("functionId") String functionId,
                                    String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         FunctionConfiguration fn = service.updateFunction(apiId, functionId, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("functionConfiguration", objectMapper.valueToTree(fn));
@@ -369,8 +361,7 @@ public class AppSyncController {
     @POST
     @Path("/v1/apis/{apiId}/types")
     public Response createType(@PathParam("apiId") String apiId, String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         AppSyncType type = service.createType(apiId, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("type", objectMapper.valueToTree(type));
@@ -392,8 +383,7 @@ public class AppSyncController {
     public Response updateType(@PathParam("apiId") String apiId,
                                @PathParam("typeName") String typeName,
                                String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         AppSyncType type = service.updateType(apiId, typeName, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("type", objectMapper.valueToTree(type));
@@ -431,8 +421,7 @@ public class AppSyncController {
     @POST
     @Path("/v1/apis/{apiId}/apikeys")
     public Response createApiKey(@PathParam("apiId") String apiId, String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         ApiKey key = service.createApiKey(apiId, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("apiKey", objectMapper.valueToTree(key));
@@ -461,8 +450,7 @@ public class AppSyncController {
     public Response updateApiKey(@PathParam("apiId") String apiId,
                                  @PathParam("keyId") String keyId,
                                  String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         ApiKey key = service.updateApiKey(apiId, keyId, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("apiKey", objectMapper.valueToTree(key));
@@ -495,8 +483,7 @@ public class AppSyncController {
     @Path("/v1/apis/{apiId}/environmentVariables")
     public Response putEnvironmentVariables(@PathParam("apiId") String apiId,
                                             String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         @SuppressWarnings("unchecked")
         Map<String, String> envVars = (Map<String, String>) request.get("environmentVariables");
         if (envVars == null) {
@@ -514,8 +501,7 @@ public class AppSyncController {
     @POST
     @Path("/v1/domainnames")
     public Response createDomainName(String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         DomainName dn = service.createDomainName(request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("domainNameConfig", objectMapper.valueToTree(dn));
@@ -551,8 +537,7 @@ public class AppSyncController {
     @Path("/v1/domainnames/{domainName}")
     public Response updateDomainName(@PathParam("domainName") String domainName,
                                       String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         DomainName dn = service.updateDomainName(domainName, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("domainNameConfig", objectMapper.valueToTree(dn));
@@ -569,8 +554,7 @@ public class AppSyncController {
     @POST
     @Path("/v1/domainnames/{domainName}/apiassociation")
     public Response associateApi(@PathParam("domainName") String domainName, String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         String apiId = (String) request.get("apiId");
         ApiAssociation assoc = service.associateApi(domainName, apiId);
         ObjectNode root = objectMapper.createObjectNode();
@@ -599,8 +583,7 @@ public class AppSyncController {
     @POST
     @Path("/v2/apis/{apiId}/channelNamespaces")
     public Response createChannelNamespace(@PathParam("apiId") String apiId, String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         ChannelNamespace ns = service.createChannelNamespace(apiId, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("channelNamespace", objectMapper.valueToTree(ns));
@@ -621,8 +604,7 @@ public class AppSyncController {
     public Response updateChannelNamespace(@PathParam("apiId") String apiId,
                                             @PathParam("name") String name,
                                             String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         ChannelNamespace ns = service.updateChannelNamespace(apiId, name, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("channelNamespace", objectMapper.valueToTree(ns));
@@ -660,8 +642,7 @@ public class AppSyncController {
     public Response associateMergedGraphqlApi(@PathParam("sourceApiIdentifier") String sourceApiIdentifier,
                                                 String body) throws IOException {
         String region = regionResolver.getRegion();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         SourceApiAssociation assoc = service.createMergedApiAssociation(sourceApiIdentifier, request, region);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("sourceApiAssociation", objectMapper.valueToTree(assoc));
@@ -673,8 +654,7 @@ public class AppSyncController {
     public Response associateSourceGraphqlApi(@PathParam("mergedApiIdentifier") String mergedApiIdentifier,
                                                 String body) throws IOException {
         String region = regionResolver.getRegion();
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         SourceApiAssociation assoc = service.createSourceApiAssociation(mergedApiIdentifier, request, region);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("sourceApiAssociation", objectMapper.valueToTree(assoc));
@@ -696,8 +676,7 @@ public class AppSyncController {
     public Response updateSourceApiAssociation(@PathParam("mergedApiIdentifier") String mergedApiIdentifier,
                                                 @PathParam("associationId") String associationId,
                                                 String body) throws IOException {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        Map<String, Object> request = JsonNodes.members(objectMapper, body);
         SourceApiAssociation assoc = service.updateSourceApiAssociation(mergedApiIdentifier, associationId, request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("sourceApiAssociation", objectMapper.valueToTree(assoc));
