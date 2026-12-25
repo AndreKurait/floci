@@ -533,7 +533,7 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 | `AWS::Cognito::IdentityPoolRoleAttachment` | `cognito-identity:SetIdentityPoolRoles`, with `iam:PassRole` for each role | the same | `cognito-identity:SetIdentityPoolRoles` |
 | `AWS::Route53::RecordSet`, `AWS::Route53::RecordSetGroup` | `route53:ChangeResourceRecordSets` | the same, for the record it leaves too | the same |
 | `AWS::ElasticLoadBalancingV2::ListenerCertificate` | `elasticloadbalancing:AddListenerCertificates` | `elasticloadbalancing:AddListenerCertificates`, `elasticloadbalancing:RemoveListenerCertificates` | `elasticloadbalancing:RemoveListenerCertificates` |
-| `Custom::DynamoDBReplica` | `dynamodb:UpdateTable`, as Floci makes the request itself and does not call the function | the same | the same |
+| `Custom::DynamoDBReplica` | `dynamodb:UpdateTable`, and what [adding a replica](dynamodb.md#iam-enforcement) needs on the table in the replica's Region, as Floci makes the request itself and does not call the function, whose role needs them on AWS | the same | `dynamodb:UpdateTable` |
 | `AWS::CloudFormation::CustomResource`, `Custom::*` | `lambda:InvokeFunction` on the function `ServiceToken` names, or `sns:Publish` on the topic | the same | the same |
 
 - A refusal fails the resource with `AccessDenied` and the reason the direct request is given, and the stack rolls
