@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -234,10 +235,19 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     s3Service.enableObjectLockOnCreate(bucketName);
                 }
             }
+            // CloudFormation changes only what the template changed. Any other setting stays as it is on the bucket,
+            // though it was changed outside the stack: nobody was asked whether they may write that one.
+            Predicate<String> left = property -> ctx.reusesPriorEntity(bucketName)
+                    && ctx.leaves(BUCKET, props, property);
+            BiConsumer<String, Runnable> settle = (property, write) -> {
+                if (!left.test(property)) {
+                    write.run();
+                }
+            };
             // Ahead of the other properties, so a destination S3 cannot validate fails the resource
             // before any of them has changed the bucket. An unchanged configuration is not put again:
             // each put sends a fresh s3:TestEvent to every queue and topic.
-            if (notifications != null) {
+            if (notifications != null && !left.test("NotificationConfiguration")) {
                 NotificationConfiguration current = s3Service.getBucketNotificationConfiguration(bucketName);
                 if (!sameConfiguration(notifications, current)) {
                     S3Service.NotificationRestorePoint replaced = s3Service.notificationRestorePoint(bucketName);
@@ -245,7 +255,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     unwind.replacedNotifications = replaced;
                 }
             }
-            applyBucketCorsConfiguration(bucketName, props, ctx);
+            settle.accept("CorsConfiguration", () -> applyBucketCorsConfiguration(bucketName, props, ctx));
             boolean replicates = replication != null && replication.isObject();
             // S3 refuses to suspend versioning while the bucket has a replication configuration, and to put one while
             // versioning is not enabled.
@@ -253,35 +263,50 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     && ctx.previouslyDeclared("ReplicationConfiguration")) {
                 s3Service.deleteBucketReplication(bucketName);
             }
-            applyBucketVersioningConfiguration(bucketName, props, ctx);
-            applyObjectLockConfiguration(bucketName, props, ctx, objectLockEnabledOnCreate);
-            applyPublicAccessBlockConfiguration(bucketName, props, ctx);
-            applyBucketEncryption(bucketName, props, ctx);
-            applyLifecycleConfiguration(bucketName, props, ctx);
-            applyBucketTags(bucketName, props, ctx);
-            boolean aclReset = resetBucketAccessControl(bucketName, cannedAcl, ctx);
-            applyBucketOwnershipControls(bucketName, ownershipControlsXml, ctx);
-            if (!aclReset) {
+            settle.accept("VersioningConfiguration",
+                    () -> applyBucketVersioningConfiguration(bucketName, props, ctx));
+            // One request sets both.
+            if (!left.test("ObjectLockConfiguration") || !left.test("ObjectLockEnabled")) {
+                applyObjectLockConfiguration(bucketName, props, ctx, objectLockEnabledOnCreate);
+            }
+            settle.accept("PublicAccessBlockConfiguration",
+                    () -> applyPublicAccessBlockConfiguration(bucketName, props, ctx));
+            settle.accept("BucketEncryption", () -> applyBucketEncryption(bucketName, props, ctx));
+            settle.accept("LifecycleConfiguration", () -> applyLifecycleConfiguration(bucketName, props, ctx));
+            settle.accept("Tags", () -> applyBucketTags(bucketName, props, ctx));
+            // An ownership that brings the stored ACL back into effect does so with the private one of the template.
+            boolean leavesAcl = left.test("AccessControl")
+                    && (left.test("OwnershipControls") || !"private".equals(cannedAcl));
+            boolean aclReset = !leavesAcl && resetBucketAccessControl(bucketName, cannedAcl, ctx);
+            settle.accept("OwnershipControls",
+                    () -> applyBucketOwnershipControls(bucketName, ownershipControlsXml, ctx));
+            if (!aclReset && !leavesAcl) {
                 applyBucketAccessControl(bucketName, cannedAcl, ctx);
             }
-            applyBucketWebsiteConfiguration(bucketName, props, ctx);
-            applyBucketAccelerateConfiguration(bucketName, props, ctx);
-            applyBucketDefaultStorageClass(bucketName, props, ctx);
-            applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
-            applyBucketMetricsConfigurations(bucketName, metricsConfigurations, ctx);
-            applyConfigurations(bucketName, "AnalyticsConfigurations", analytics,
-                    s3Service::putBucketAnalyticsConfiguration, s3Service::deleteBucketAnalyticsConfiguration, ctx);
-            applyConfigurations(bucketName, "IntelligentTieringConfigurations", intelligentTiering,
+            settle.accept("WebsiteConfiguration", () -> applyBucketWebsiteConfiguration(bucketName, props, ctx));
+            settle.accept("AccelerateConfiguration",
+                    () -> applyBucketAccelerateConfiguration(bucketName, props, ctx));
+            settle.accept("DefaultStorageClass", () -> applyBucketDefaultStorageClass(bucketName, props, ctx));
+            settle.accept("LoggingConfiguration", () -> applyBucketLoggingConfiguration(bucketName, loggingXml, ctx));
+            settle.accept("MetricsConfigurations",
+                    () -> applyBucketMetricsConfigurations(bucketName, metricsConfigurations, ctx));
+            settle.accept("AnalyticsConfigurations", () -> applyConfigurations(bucketName, "AnalyticsConfigurations",
+                    analytics, s3Service::putBucketAnalyticsConfiguration,
+                    s3Service::deleteBucketAnalyticsConfiguration, ctx));
+            settle.accept("IntelligentTieringConfigurations", () -> applyConfigurations(bucketName,
+                    "IntelligentTieringConfigurations", intelligentTiering,
                     s3Service::putBucketIntelligentTieringConfiguration,
-                    s3Service::deleteBucketIntelligentTieringConfiguration, ctx);
-            applyConfigurations(bucketName, "InventoryConfigurations", inventories,
-                    s3Service::putBucketInventoryConfiguration, s3Service::deleteBucketInventoryConfiguration, ctx);
-            if (replicates) {
+                    s3Service::deleteBucketIntelligentTieringConfiguration, ctx));
+            settle.accept("InventoryConfigurations", () -> applyConfigurations(bucketName, "InventoryConfigurations",
+                    inventories, s3Service::putBucketInventoryConfiguration,
+                    s3Service::deleteBucketInventoryConfiguration, ctx));
+            if (replicates && !left.test("ReplicationConfiguration")) {
                 s3Service.putBucketReplication(bucketName, S3CfnConfigurationXml.replication(replication));
             }
-            if (isSet(abacStatus)) {
+            if (isSet(abacStatus) && !left.test("AbacStatus")) {
                 s3Service.putBucketAbac(bucketName, abacStatus);
-            } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("AbacStatus")) {
+            } else if (!isSet(abacStatus) && ctx.reusesPriorEntity(bucketName)
+                    && ctx.previouslyDeclared("AbacStatus")) {
                 s3Service.putBucketAbac(bucketName, "Disabled");
             }
         } catch (RuntimeException failure) {

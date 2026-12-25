@@ -2397,6 +2397,12 @@ role is refused is not created, and an update leaves it as it was.
 - A bucket that never declares the property stores `BucketOwnerEnforced`, as `CreateBucket` does, and
   `GetBucketOwnershipControls` answers with it.
 
+## S3 properties an update leaves
+
+An update changes only the properties of the bucket that the template changed. Versioning, encryption, a public access
+block, a tag or another setting that was changed outside the stack stays as it is until the template changes that
+property.
+
 ## S3 properties a template drops
 
 An update that removes one of these from a template that declared it leaves the bucket in the state
@@ -2421,8 +2427,8 @@ a bucket policy (`LogDeliveryWrite`).
   such a value needs `OwnershipControls` with `ObjectOwnership` `ObjectWriter` or `BucketOwnerPreferred`. Without one,
   the resource fails with `AccessControlListNotSupported` before the bucket is created or changed. The CloudFormation
   reference says that the resource then fails to deploy.
-- An update that declares `Private` writes it whenever ACLs take effect, so it also replaces an ACL set outside the
-  stack.
+- An update that changes `AccessControl` to `Private` writes it whenever ACLs take effect, so it also replaces an ACL set
+  outside the stack. So does one that turns ACLs on again while the template declares `Private`.
 - An update that removes `AccessControl` puts the bucket's ACL back to `Private`, while ACLs still take effect. The
   CloudFormation reference does not say what a removal does; `Private` is S3's default canned ACL.
 - `PublicRead`, `PublicReadWrite` and `AuthenticatedRead` are written through the bucket's public access block. A
