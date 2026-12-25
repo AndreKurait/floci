@@ -343,6 +343,36 @@ class ElbV2Http2ListenerTest {
         get(target.close());
     }
 
+    /** An HTTP/2 target's stream reset is answered with a 502, or reaches the client with its code when the group asks. */
+    @Test
+    void aTargetsStreamResetIsAnsweredWith502OrForwardedWhenTheGroupAsksForIt() throws Exception {
+        HttpServer target = vertx.createHttpServer().requestHandler(request -> {
+            if (request.path().equals("/reset")) {
+                request.response().reset(0x8L);
+            } else {
+                request.response().end("ok");
+            }
+        }).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
+        plane.awaitPort(listener.getPort());
+
+        assertEquals("status 502", outcome("/reset"));
+        plane.elbV2Service.getTargetGroup(REGION, ELB + "targetgroup/web/1").getAttributes()
+                .put("routing.http2.rst_stream_error_forwarding.enabled", "true");
+        assertEquals("reset 8", outcome("/reset"));
+        assertEquals("status 200", outcome("/whole"));
+        get(target.close());
+    }
+
+    /** The status of the answer to a GET, or the code of the stream reset that ends it instead. */
+    private String outcome(String path) throws Exception {
+        try {
+            return "status " + get(request(path).send()).statusCode();
+        } catch (ExecutionException failure) {
+            return "reset " + assertInstanceOf(StreamResetException.class, failure.getCause()).getCode();
+        }
+    }
+
     private Future<String> grpcCall(String path) {
         return client.request(new RequestOptions().setMethod(HttpMethod.POST).setHost(HOST)
                         .setPort(listener.getPort()).setURI(path)

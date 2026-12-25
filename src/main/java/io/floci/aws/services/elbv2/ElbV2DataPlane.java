@@ -74,6 +74,7 @@ import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.http.StreamResetException;
 import io.vertx.core.net.ClientSSLOptions;
 import io.vertx.core.net.ConnectOptions;
 import io.vertx.core.net.HostAndPort;
@@ -173,6 +174,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     private static final String IDLE_TIMEOUT_ATTRIBUTE = "idle_timeout.timeout_seconds";
     static final String TCP_IDLE_TIMEOUT_ATTRIBUTE = "tcp.idle_timeout.seconds";
     static final String HTTP2_ATTRIBUTE = "routing.http2.enabled";
+    static final String RST_STREAM_FORWARDING_ATTRIBUTE = "routing.http2.rst_stream_error_forwarding.enabled";
     /** "You can send up to 128 requests in parallel using one HTTP/2 connection" (ALB guide, "Listeners"). */
     static final long MAX_HTTP2_REQUESTS = 128;
     /** The error code of RFC 9113 for a stream that ends because its sender can't go on. */
@@ -3283,7 +3285,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     idleTimeoutMillis(listenerArn, region), cookies, backend, accessLog);
             return;
         }
-        proxyRequest(req, host, targetPort, secure, sent, forwarded, cookies, backend, accessLog, http2Target(tg));
+        proxyRequest(req, host, targetPort, secure, sent, forwarded, cookies, backend, accessLog, http2Target(tg),
+                forwardsResets(tg));
     }
 
     /** Whether a listener's own HTTPS socket offers HTTP/2, which its load balancer's attribute decides. */
@@ -3615,12 +3618,12 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     private void proxyRequest(HttpServerRequest req, String host, int port, boolean secure, ElbV2TargetRequest sent,
                               ElbV2ForwardedHeaders forwarded, List<String> cookies, BackendProxy backend,
-                              ElbV2AccessLogEntry accessLog, boolean http2) {
+                              ElbV2AccessLogEntry accessLog, boolean http2, boolean forwardResets) {
         req.pause();
         if (ElbV2TargetResolver.isIpLiteral(host)) {
             try {
                 proxyRequestTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), host, port,
-                        secure, sent, forwarded, cookies, backend, accessLog, http2);
+                        secure, sent, forwarded, cookies, backend, accessLog, http2, forwardResets);
             } catch (IOException e) {
                 rejectTarget(req, host, e);
             }
@@ -3628,7 +3631,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         vertx.<String>executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .onSuccess(address -> proxyRequestTo(req, address, host, port,
-                        secure, sent, forwarded, cookies, backend, accessLog, http2))
+                        secure, sent, forwarded, cookies, backend, accessLog, http2, forwardResets))
                 .onFailure(err -> rejectTarget(req, host, err));
     }
 
@@ -3640,7 +3643,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     private void proxyRequestTo(HttpServerRequest req, String address, String host, int port, boolean secure,
                                 ElbV2TargetRequest sent, ElbV2ForwardedHeaders forwarded, List<String> cookies,
-                                BackendProxy backend, ElbV2AccessLogEntry accessLog, boolean http2) {
+                                BackendProxy backend, ElbV2AccessLogEntry accessLog, boolean http2,
+                                boolean forwardResets) {
         RequestOptions opts = new RequestOptions()
                 .setProxyOptions(backend.vertxProxy())
                 .setSsl(secure)
@@ -3707,10 +3711,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                             if (req.response().headWritten()) {
                                 // The response never ends, so its entry is recorded as it is cut.
                                 accessLog.finish();
-                                breakOff(req);
+                                if (!forwardedReset(req, error, forwardResets)) {
+                                    breakOff(req);
+                                }
                             } else {
                                 accessLog.targetFailed(null);
-                                req.response().setStatusCode(502).end("Body error");
+                                if (!forwardedReset(req, error, forwardResets)) {
+                                    req.response().setStatusCode(502).end("Body error");
+                                }
                             }
                         });
                     }).onFailure(error -> {
@@ -3718,10 +3726,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                             if (requestFailed.compareAndSet(false, true)) {
                                 if (responseStarted.get() || req.response().headWritten()) {
                                     accessLog.finish();
-                                    breakOff(req);
+                                    if (!forwardedReset(req, error, forwardResets)) {
+                                        breakOff(req);
+                                    }
                                 } else {
                                     accessLog.targetFailed(null);
-                                    req.response().setStatusCode(502).end("Bad gateway");
+                                    if (!forwardedReset(req, error, forwardResets)) {
+                                        req.response().setStatusCode(502).end("Bad gateway");
+                                    }
                                 }
                             }
                         });
@@ -3749,6 +3761,25 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      * Cuts an answer whose head the client has, so that it does not take the rest for complete. HTTP/1.1 can only close
      * the connection. An HTTP/2 connection carries the client's other requests too, so only this one's stream is reset.
      */
+    /** Whether a target group asks for an HTTP/2 or GRPC target's RST_STREAM code to reach the client as it is. */
+    private static boolean forwardsResets(TargetGroup tg) {
+        return tg.getAttributes() != null
+                && Boolean.parseBoolean(tg.getAttributes().get(RST_STREAM_FORWARDING_ATTRIBUTE));
+    }
+
+    /**
+     * Resets the client's stream with the code of the target's RST_STREAM, when the target group forwards it and the
+     * client speaks HTTP/2. False when the answer is to be handled as before.
+     */
+    private static boolean forwardedReset(HttpServerRequest req, Throwable error, boolean forwardResets) {
+        if (!forwardResets || !(error instanceof StreamResetException reset)
+                || req.version() != HttpVersion.HTTP_2) {
+            return false;
+        }
+        req.response().reset(reset.getCode());
+        return true;
+    }
+
     private static void breakOff(HttpServerRequest req) {
         if (req.version() == HttpVersion.HTTP_2) {
             req.response().reset(HTTP2_INTERNAL_ERROR);
