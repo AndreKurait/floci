@@ -27,6 +27,7 @@ import io.floci.aws.services.ssm.SsmStateManagerService;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -1265,29 +1266,35 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2, never()).modifyInstanceGroups(anyString(), anyString(), anyList());
     }
 
-    @Test
-    void droppingTheLaunchTemplateKeepsTheInstanceAndResizesItToTheDefaultType() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setInstanceType("m5.large");
+    /** CloudFormation replaces it for the change of the template alone, whatever the instance has. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "ImageId":"ami-1","KeyName":"key" | "ImageId":"ami-1"
+            "ImageId":"ami-1","SubnetId":"subnet-1" | "ImageId":"ami-1"
+            "ImageId":"ami-1","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"} | "ImageId":"ami-1"
+            "ImageId":"ami-1","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"} \
+              | "LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"}
+            "LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"} \
+              | "LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"2"}
+            """)
+    void anotherLaunchTemplateOrADroppedCreateOnlyPropertyReplacesTheInstance(String before, String after)
+            throws Exception {
+        templateVersion("lt-1", "1");
+        templateVersion("lt-1", "2");
+        Instance first = stubLaunches("i-1", "i-2").getFirst();
+        first.setKeyName("key");
+        first.setSubnetId("subnet-1");
         StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
+        provisioner.provision(r, props("{" + before + "}"), ctx(null));
 
-        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{" + after + "}"),
+                ctx("i-1", props("{" + before + "}")));
 
-        assertEquals("i-1", r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
-        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.micro");
-    }
-
-    @Test
-    void droppingTheLaunchTemplateDisassociatesTheProfileItSupplied() throws Exception {
-        StackResource r = launchedWithTemplateProfile();
-
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\", \"Version\": \"1\"}}")));
-
-        verifyProfileDisassociated();
+        assertEquals("i-2", r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        provisioner.completeUpdate(r);
+        verify(ec2).terminateInstances("us-east-1", List.of("i-1"));
     }
 
     @Test
@@ -1298,22 +1305,6 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, fromTemplate("1", PROFILE_B), ctx("i-1", previous));
 
         verifyProfileReplacedWith(PROFILE_B);
-    }
-
-    @Test
-    void droppingCreateOnlyAndLaunchOnlyPropertiesKeepsTheInstance() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setKeyName("key");
-        i1.setSubnetId("subnet-1");
-        String previous = "{\"ImageId\": \"ami-1\", \"KeyName\": \"key\", \"SubnetId\": \"subnet-1\"}";
-        StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
-
-        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{}"), ctx("i-1", props(previous)));
-
-        assertEquals("i-1", r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
-        runInstancesWithAnyArguments(verify(ec2, never()));
     }
 
     @Test
@@ -1356,22 +1347,6 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
-    void droppingImageIdWhileTheLaunchTemplateSuppliesTheSameImageKeepsTheInstance() throws Exception {
-        templateVersion("lt-1", null);
-        reusable("i-1");
-        StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
-
-        r = ProvisionContexts.provisionUpdate(provisioner, r,
-                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
-
-        assertEquals("i-1", r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
-        runInstancesWithAnyArguments(verify(ec2, never()));
-    }
-
-    @Test
     void droppingKeyNameWhileTheLaunchTemplateSuppliesADifferentKeyReplacesTheInstance() throws Exception {
         templateVersion("lt-1", null).setKeyName("key-2");
         List<Instance> instances = stubLaunches("i-1", "i-2");
@@ -1388,23 +1363,6 @@ class Ec2InstanceCfnProvisionerTest {
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
-    }
-
-    @Test
-    void droppingKeyNameWhileTheLaunchTemplateSuppliesTheSameKeyKeepsTheInstance() throws Exception {
-        templateVersion("lt-1", null).setKeyName("key-1");
-        Instance i1 = reusable("i-1");
-        i1.setKeyName("key-1");
-        StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
-
-        r = ProvisionContexts.provisionUpdate(provisioner, r,
-                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"KeyName\": \"key-1\", "
-                        + "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
-
-        assertEquals("i-1", r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
     @Test
@@ -1425,7 +1383,7 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setMetadataOptions(applied);
 
         r = ProvisionContexts.provisionUpdate(provisioner, r,
-                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+                props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-1", r.getPhysicalId());

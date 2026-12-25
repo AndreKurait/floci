@@ -189,16 +189,16 @@ AWS::EC2::Instance	EbsOptimized	keep:no AWS page gives a default, which depends 
 AWS::EC2::Instance	EnclaveOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	HibernationOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
-AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
+AWS::EC2::Instance	ImageId	create-only
 AWS::EC2::Instance	InstanceInitiatedShutdownBehavior	default:stop
 AWS::EC2::Instance	InstanceType	default:t3.micro	when no launch template supplies a type
 AWS::EC2::Instance	Ipv6AddressCount	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	Ipv6Addresses	create-only	a drop differs from the declared value, so the instance is replaced
-AWS::EC2::Instance	KeyName	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different key, which replaces it
-AWS::EC2::Instance	LaunchTemplate	keep:the instance is kept, the instance type and the MetadataOptions members the template supplied go back to their defaults, and the instance profile it supplied is disassociated
+AWS::EC2::Instance	KeyName	create-only
+AWS::EC2::Instance	LaunchTemplate	create-only
 AWS::EC2::Instance	MetadataOptions	default:launch defaults, member by member	a member the launch template still supplies takes the template's value
 AWS::EC2::Instance	Monitoring	default:false
-AWS::EC2::Instance	NetworkInterfaces	keep:read only when an instance launches
+AWS::EC2::Instance	NetworkInterfaces	create-only
 AWS::EC2::Instance	PlacementGroupName	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	PrivateDnsNameOptions	keep:no AWS page gives a default, and a launch takes what is not given from the subnet
 AWS::EC2::Instance	PrivateIpAddress	create-only	a drop differs from the declared value, so the instance is replaced
@@ -207,7 +207,7 @@ AWS::EC2::Instance	SecurityGroupIds	keep:only a declared set is applied
 AWS::EC2::Instance	SecurityGroups	create-only	currently read only to reject instance-level group names with NetworkInterfaces; names are not applied to native instance groups
 AWS::EC2::Instance	SourceDestCheck	default:true
 AWS::EC2::Instance	SsmAssociations	clear	only the associations the stack made
-AWS::EC2::Instance	SubnetId	create-only	a drop is read as no preference and the instance is kept
+AWS::EC2::Instance	SubnetId	create-only
 AWS::EC2::Instance	Tags	clear	only the keys the stack wrote
 AWS::EC2::Instance	Tenancy	keep:read only when an instance launches
 AWS::EC2::Instance	UserData	clear	a running instance is stopped for the rewrite and started again

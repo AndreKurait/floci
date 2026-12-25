@@ -262,29 +262,26 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         String tenancy = declaredText(ctx.resolveOptional(props, "Tenancy"));
         String cpuCredits = cpuCredits(props, engine);
 
-        // On update, keep the existing instance unless a createOnly property changed: a changed
-        // ImageId, SubnetId or KeyName replaces it (compared against the instance, which carries
-        // them), as does a changed PrivateIpAddress or AvailabilityZone (compared against the value
-        // declared last time, see DECLARED_PRIVATE_IP_ATTR). A mutable-only change (tags, and the
-        // like) reuses it. Launching unconditionally would leak the prior instance every update. A
-        // changed LaunchTemplate reuses it too, where AWS replaces the instance: the change-set
-        // preview and the template's own versioning would have to agree on that property first.
-        // What the template declares is reconciled in place instead, unless the ImageId or KeyName
-        // it supplies changed, which replaces the instance as above.
+        // On update, keep the existing instance unless a createOnly property changed, its LaunchTemplate
+        // among them, or was dropped. Where the templates do not show it, a changed ImageId, SubnetId
+        // or KeyName is compared against the instance, which carries them, and a changed
+        // PrivateIpAddress or AvailabilityZone against the value declared last time, see
+        // DECLARED_PRIVATE_IP_ATTR. A mutable-only change (tags, and the like) reuses the instance:
+        // launching unconditionally would leak the prior one every update.
         Instance prior = ctx.isUpdate() ? findInstance(region, ctx.priorPhysicalId()) : null;
-        if (prior != null && !createOnlyChanged(prior, imageId, subnetId, keyName)
+        if (prior != null && !ctx.changes(INSTANCE, props).requiresReplacement()
+                && !createOnlyChanged(prior, imageId, subnetId, keyName)
                 && !primaryInterfaceChanged(attributesBefore, primaryInterface, ctx)
                 && !furtherInterfacesChanged(attributesBefore, furtherInterfaces, props, ctx)
                 && !declaredCreateOnlyChanged(attributesBefore, declaredCreateOnly)) {
             // A reused instance still has its mutable properties reconciled to the template rather
             // than left at their prior values; re-read it so the published attributes reflect them.
-            // One the update leaves, here and in the launch template, is not written again: it may have been changed
-            // outside the stack since.
+            // One the update leaves is not written again: it may have been changed outside the stack since.
             LaunchTemplateData.MetadataOptions metadataOptionsToApply =
-                    ctx.leaves(INSTANCE, props, "MetadataOptions", "LaunchTemplate") ? null
+                    ctx.leaves(INSTANCE, props, "MetadataOptions") ? null
                             : Ec2CfnMetadataOptions.toApply(Ec2CfnMetadataOptions.parseDeclaredMembers(
                                     attributesBefore.get(DECLARED_METADATA_OPTIONS_ATTR)), metadataOptions);
-            String profileToApply = ctx.leaves(INSTANCE, props, "IamInstanceProfile", "LaunchTemplate")
+            String profileToApply = ctx.leaves(INSTANCE, props, "IamInstanceProfile")
                     ? prior.getIamInstanceProfileArn() : iamInstanceProfileArn;
             if (profileToApply != null && !profileToApply.equals(prior.getIamInstanceProfileArn())) {
                 ctx.passRoles(r, props, List.of(
@@ -345,7 +342,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             // was before the update.
             try {
                 reconcileMutableProperties(region, prior,
-                        ctx.leaves(INSTANCE, props, "InstanceType", "LaunchTemplate") ? null : instanceType,
+                        ctx.leaves(INSTANCE, props, "InstanceType") ? null : instanceType,
                         ctx.leaves(INSTANCE, props, "SecurityGroupIds", "SecurityGroups", "NetworkInterfaces")
                                 ? List.of() : securityGroupIds);
                 if (rewritesUserData) {
