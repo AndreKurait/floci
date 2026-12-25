@@ -128,6 +128,29 @@ class LambdaServiceTest {
         service = new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory, ec2);
     }
 
+    @Test
+    void aFunctionOfAnotherAccountPinsASubnetOnlyThatAccountDoesNotHoldItself() {
+        LambdaFunctionStore functions = new LambdaFunctionStore(
+                AccountAwareStorageBackend.<LambdaFunction>inMemory("000000000000"));
+        LambdaFunction member = new LambdaFunction();
+        member.setFunctionName("member-fn");
+        member.setAccountId("222222222222");
+        member.setVersion("$LATEST");
+        member.setFunctionArn("arn:aws:lambda:" + REGION + ":222222222222:function:member-fn");
+        member.setVpcConfig(Map.of("SubnetIds", List.of("subnet-pinned")));
+        functions.saveForAccount("222222222222", REGION, member);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
+        LambdaService other = new LambdaService(functions, new WarmPool(),
+                new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
+                new RegionResolver(REGION, "000000000000"), storageFactory, mock(Ec2Service.class));
+
+        assertTrue(other.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-pinned", account -> false));
+        assertFalse(other.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-pinned", "222222222222"::equals));
+        assertFalse(other.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-other", account -> false));
+    }
+
     private Map<String, Object> baseRequest(String name) {
         return new HashMap<>(Map.of(
                 "FunctionName", name,

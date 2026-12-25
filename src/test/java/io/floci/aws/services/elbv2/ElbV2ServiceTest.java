@@ -166,6 +166,17 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void aLoadBalancerOfAnotherAccountPinsASubnetOnlyThatAccountDoesNotHoldItself() {
+        ElbV2Service stored = serviceWithStorage(sharedStorageFactory(), dataPlane, healthChecker);
+        RequestScopes.runAs("111111111111", () -> stored.createLoadBalancer(REGION, "pinning", "internal",
+                "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
+
+        assertTrue(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-a", account -> false));
+        assertFalse(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-a", "111111111111"::equals));
+        assertFalse(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-other", account -> false));
+    }
+
+    @Test
     void dnsLookupIncludesForeignOwnersAndKeepsAmbiguousMatches() {
         ElbV2Service stored = serviceWithStorage(sharedStorageFactory(), dataPlane, healthChecker);
         String name = "shared.elb.example.test";

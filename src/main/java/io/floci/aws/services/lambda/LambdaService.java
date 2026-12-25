@@ -117,6 +117,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -4060,14 +4061,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /**
      * Whether a function of another account, or a version of one, names the subnet: a subnet shared with that
      * account through RAM holds the function's interface in the owner's subnet, so the owner's DeleteSubnet is
-     * refused while it exists, also after the share ended.
+     * refused while it exists, also after the share ended. Not a function of an account that holds a subnet of that
+     * id itself, whose function is in its own.
      */
     @Override
-    public boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId) {
+    public boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId,
+                                                      Predicate<String> accountHoldsSubnet) {
         String caller = regionResolver.getAccountId();
         return functionStore.listAll().stream()
                 .filter(fn -> region.equals(AwsArnUtils.regionOrDefault(fn.getFunctionArn(), "")))
-                .filter(fn -> !caller.equals(ownerAccount(fn)))
+                .filter(fn -> !caller.equals(ownerAccount(fn)) && !accountHoldsSubnet.test(ownerAccount(fn)))
                 .anyMatch(fn -> namesSubnet(fn, subnetId));
     }
 

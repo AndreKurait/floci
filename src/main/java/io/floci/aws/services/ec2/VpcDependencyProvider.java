@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Implemented by services whose resources reference EC2 subnets, VPCs or Elastic IPs, so DeleteSubnet,
@@ -22,9 +23,12 @@ public interface VpcDependencyProvider {
      * Whether a resource of an account other than the caller's names the subnet, which that account made in a subnet
      * shared with it through AWS RAM. It pins the subnet of its owner as the owner's own do, and goes on doing so after
      * the share has ended. Not asked about a VPC: a VPC a resource is in has the subnet it is in. The service records
-     * such a resource inside {@link Ec2Service#supplyWithSubnetReferencesHeld}, as it does any other.
+     * such a resource inside {@link Ec2Service#supplyWithSubnetReferencesHeld}, as it does any other. A resource of an
+     * account for which {@code accountHoldsSubnet} is true does not count: that account has a subnet of the same id
+     * of its own, as default subnets that earlier versions stored do in every account, and the resource names that.
      */
-    default boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId) {
+    default boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId,
+                                                       Predicate<String> accountHoldsSubnet) {
         return false;
     }
 

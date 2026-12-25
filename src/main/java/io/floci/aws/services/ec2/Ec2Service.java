@@ -15561,7 +15561,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
             requireNoProviderDependency(provider -> provider.hasSubnetDependency(region, subnetId),
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
-            requireNoProviderDependency(provider -> provider.hasSubnetDependencyOfOtherAccounts(region, subnetId),
+            requireNoProviderDependency(provider -> provider.hasSubnetDependencyOfOtherAccounts(region, subnetId,
+                            account -> holdsSubnet(account, region, subnetId)),
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
             if (dryRun) {
                 throw dryRunOperation();
@@ -24988,6 +24989,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return subnetIds.stream().distinct().flatMap(id -> AccountAwareStorageBackend.readInAccount(subnets, accountId,
                         key(region, id)).or(() -> subnets instanceof AccountAwareStorageBackend<Subnet> aware
                         ? aware.findAnyAccount(key(region, id)) : Optional.empty()).stream()).toList();
+    }
+
+    /** Whether {@code accountId} itself holds the subnet {@code subnetId} in {@code region}. */
+    boolean holdsSubnet(String accountId, String region, String subnetId) {
+        return AccountAwareStorageBackend.readInAccount(subnets, accountId, key(region, subnetId)).isPresent();
     }
 
     /** Whether {@code accountId} itself holds the VPC {@code vpcId} in {@code region}. */

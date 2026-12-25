@@ -74,6 +74,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -962,15 +963,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .anyMatch(lb -> vpcId.equals(lb.getVpcId()));
     }
 
-    /** As {@link #hasSubnetDependency}, for the load balancers that accounts other than the caller's have. */
+    /**
+     * As {@link #hasSubnetDependency}, for the load balancers that accounts other than the caller's have; not those
+     * of an account that holds a subnet of that id itself, whose balancer is in its own.
+     */
     @Override
-    public boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId) {
+    public boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId,
+                                                      Predicate<String> accountHoldsSubnet) {
         String caller = regionResolver.getAccountId();
         Collection<Map<String, LoadBalancer>> regions =
                 loadBalancerStore != null ? loadBalancerStore.scanAllAccounts() : List.of();
         return regions.stream().flatMap(regionLbs -> regionLbs.values().stream())
                 .filter(lb -> region.equals(lb.getRegion()) && accountOf(lb) != null
-                        && !caller.equals(accountOf(lb)))
+                        && !caller.equals(accountOf(lb)) && !accountHoldsSubnet.test(accountOf(lb)))
                 .anyMatch(lb -> lb.getAvailabilityZones().stream()
                         .anyMatch(zone -> subnetId.equals(zone.getSubnetId())));
     }
