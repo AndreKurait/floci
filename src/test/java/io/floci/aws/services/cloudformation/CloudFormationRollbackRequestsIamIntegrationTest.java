@@ -101,6 +101,30 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 .formatted(suffix, account, regions));
     }
 
+    /** Another caller may continue the rollback, who needs the action of CUR that an export of its table takes too. */
+    @Test
+    void aDataExportIsPutBackOnlyByWhoMay() {
+        String put = "cur:PutReportDefinition";
+        String tag = "bcm-data-exports:TagResource";
+        deploy("CreateStack", root, export("a", ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"),
+                "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", tag, "*")), export("b", ""), tag);
+
+        continueRollback(caller(ALL, statement("Deny", put, "*")), "UPDATE_ROLLBACK_FAILED");
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String export(String description, String more) {
+        return resource("AWS::BCMDataExports::Export", """
+                "Export": {"Name": "%s", "Description": "%s",
+                  "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT"},
+                  "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
+                    "S3Bucket": "reports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
+                      "Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM",
+                      "Overwrite": "OVERWRITE_REPORT"}}}}%s""".formatted(stack, description, more));
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             kms:EnableKey | kms:DisableKey | AWS::KMS::Key | "Enabled": false | "Enabled": true

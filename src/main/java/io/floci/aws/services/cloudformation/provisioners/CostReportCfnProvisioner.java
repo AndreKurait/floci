@@ -105,7 +105,7 @@ public class CostReportCfnProvisioner extends InPlaceCfnLifecycle {
             String arn = r.getPhysicalId();
             request.put("ExportArn", arn);
             // The update handler's permissions name no action of CUR, which an update of the same exports needs too.
-            ctx.requireUpdateCall(r, "bcm-data-exports:UpdateExport", request);
+            ctx.requireCall(r, "bcm-data-exports:UpdateExport", request);
             change(r, arn, tags, ctx, () -> exportsApi.handle("UpdateExport", request, ctx.region()));
         }
         r.getAttributes().put("ExportArn", r.getPhysicalId());
