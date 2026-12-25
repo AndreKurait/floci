@@ -88,6 +88,22 @@ class CfnHandlerAccessTest {
             | arn:aws:aps:us-east-1:000000000000:workspace/ws-1
             SES::ConfigurationSet | ses:CreateConfigurationSet | {"ArchivingOptions": {"ArchiveArn": "%s"}} \
             | arn:aws:ses:us-east-1:000000000000:mailmanager-archive/a-1
+            Batch::JobQueue | batch:CreateJobQueue | {"JobQueueName": "q", "ComputeEnvironmentOrder": [\
+            {"ComputeEnvironment": "arn:aws:batch:us-east-1:000000000000:compute-environment/first"}, \
+            {"ComputeEnvironment": "%s"}]} | arn:aws:batch:us-east-1:000000000000:compute-environment/second
+            DataSync::LocationNFS | datasync:CreateLocationNfs | {"OnPremConfig": {"AgentArns": ["%s"]}} \
+            | arn:aws:datasync:us-east-1:000000000000:agent/agent-1
+            EC2::Instance | ec2:RunInstances | {"BlockDeviceMappings": [{"DeviceName": "/dev/sda1"}, \
+            {"Ebs": {"SnapshotId": "snap-1"}}]} | arn:aws:ec2:us-east-1::snapshot/snap-1
+            EC2::Instance | ec2:RunInstances | {"NetworkInterfaces": [{"DeviceIndex": "0", "SubnetId": "subnet-1"}]} \
+            | arn:aws:ec2:us-east-1:000000000000:subnet/subnet-1
+            Glue::Database | glue:CreateDatabase | {"DatabaseInput": {"Name": "sales"}} \
+            | arn:aws:glue:us-east-1:000000000000:database/sales
+            Glue::Database | glue:CreateDatabase | {"DatabaseName": "sales", "DatabaseInput": {}} \
+            | arn:aws:glue:us-east-1:000000000000:database/sales
+            FIS::ExperimentTemplate | fis:CreateExperimentTemplate | {"Actions": {\
+            "wait": {"ActionId": "aws:fis:wait"}, "stop": {"ActionId": "aws:ec2:stop-instances"}}} \
+            | arn:aws:fis:us-east-1:000000000000:action/aws:ec2:stop-instances
             """)
     void aCreateIsCheckedOnTheResourceAStructureOfTheTemplateNames(String type, String action, String properties,
                                                                    String named) {

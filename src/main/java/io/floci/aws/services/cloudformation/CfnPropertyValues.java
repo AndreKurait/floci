@@ -13,10 +13,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -30,6 +32,7 @@ public final class CfnPropertyValues {
     private static final Set<String> OFF = Set.of("false", "disabled", "suspended", "inactive", "off", "none");
     private static final Set<String> ON = Set.of("true", "enabled", "active", "on");
     private static final String FIRST_ENTRY = "[0]";
+    private static final Pattern EITHER = Pattern.compile("\\|");
     /** What the members are or end with that an entry of a list is known by, what is its own before what it is of. */
     private static final List<Set<String>> NAMING = List.of(Set.of("name", "id", "key"), Set.of("arn", "region"));
 
@@ -43,23 +46,27 @@ public final class CfnPropertyValues {
 
     /**
      * What {@code properties} give a property, or the part of one ({@code Export/DataQuery/QueryStatement}), or of the
-     * first entry of a list ({@code VPCs[0]/VPCId}).
+     * first entry of a list ({@code VPCs[0]/VPCId}), or the first of several that has a value
+     * ({@code DatabaseInput/Name|DatabaseName}).
      */
     public static Function<String, JsonNode> given(JsonNode properties, UnaryOperator<JsonNode> resolve) {
-        return name -> {
-            String property = property(name);
-            if (properties == null || !properties.hasNonNull(property)) {
-                return null;
-            }
-            JsonNode value = resolve.apply(properties.get(property));
-            if (name.startsWith(FIRST_ENTRY, property.length())) {
-                ArrayNode entries = entries(value);
-                JsonNode first = entries == null ? null : entries.get(0);
-                return first == null ? null : part(property + name.substring(property.length() + FIRST_ENTRY.length()),
-                        first).get("");
-            }
-            return name.equals(property) ? value : part(name, value).get("");
-        };
+        return names -> EITHER.splitAsStream(names).map(name -> value(name, properties, resolve))
+                .filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private static JsonNode value(String name, JsonNode properties, UnaryOperator<JsonNode> resolve) {
+        String property = property(name);
+        if (properties == null || !properties.hasNonNull(property)) {
+            return null;
+        }
+        JsonNode value = resolve.apply(properties.get(property));
+        if (name.startsWith(FIRST_ENTRY, property.length())) {
+            ArrayNode entries = entries(value);
+            JsonNode first = entries == null ? null : entries.get(0);
+            return first == null ? null : part(property + name.substring(property.length() + FIRST_ENTRY.length()),
+                    first).get("");
+        }
+        return name.equals(property) ? value : part(name, value).get("");
     }
 
     /**

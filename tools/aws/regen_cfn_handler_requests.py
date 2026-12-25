@@ -133,7 +133,12 @@ has the resource's identifier alone, so it reads the properties of the primary i
 and the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves
 out a member no property gives, and an update's reads the type's other properties too, a delete's those named as the
 member (`BackupPlanId`, of a BackupSelection), which a stack may hold of the resource. An identifier that is an ID also
-gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`).
+gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`). A create's or an update's member
+inside a structure is before all of these given where the property's schema has it at its own place, letter case aside:
+`modelSource.copyFrom`, by `ModelSource/CopyFrom`, one of each structure of a list
+(`computeEnvironmentOrder[].computeEnvironment`, by `ComputeEnvironmentOrder[]/ComputeEnvironment`) or of a map
+(`actions{}.actionId`, by `Actions{}/ActionId`) for every entry the template has. Of two properties that a page says
+give one member, in `DatabaseInput/Name|DatabaseName`, the first that has a value does.
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
@@ -192,6 +197,8 @@ SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE, AUTH
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 LISTED = "[]"
+# A step into each entry of a list or a map, with where its shape names what the entries are.
+ENTRIES = {"*": ("list", "member"), "{}": ("map", "value")}
 # An entry of a list at the path of a condition key, which one of its members tells from the others: `.*(name)`.
 ENTRY = re.compile(r"\.\*\((\w+)\)")
 # The value a patch operation gives the member at the path it names, with `/*` after the one of a list.
@@ -657,6 +664,9 @@ SET_PARAMETERS = {
     "AWS::RDS::DBParameterGroup": ("rds", "Parameters", "rds:ModifyDBParameterGroup"),
     "AWS::RDS::OptionGroup": ("rds", "OptionConfigurations", "rds:ModifyOptionGroup"),
     "AWS::Redshift::ClusterParameterGroup": ("redshift", "Parameters", "redshift:ModifyClusterParameterGroup")}
+NODES_BY_TARGET = {
+    "page": "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-state-manager-iam.html",
+    "open": ("Targets[].Values[]",)}
 PAGES = {
     **{(resource_type, CREATE): reference(service, **by(action, name)) | {"unless": {name: "{}"}}
        for resource_type, (service, name, action) in SET_PARAMETERS.items()},
@@ -682,6 +692,10 @@ PAGES = {
         # "SnapshotIdentifier": "The name of the snapshot from which to create the new cluster."
         "with": {"redshift:RestoreFromClusterSnapshot": ("SnapshotIdentifier",)}},
     ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY | {"writes": WAREHOUSE},
+    # "DatabaseName": "The name of the catalog database", as the `Name` of its input is, and neither is required.
+    ("AWS::Glue::Database", CREATE): {
+        "page": TEMPLATE.format("glue-database"),
+        "members": {"DatabaseInput.Name": "DatabaseInput/Name|DatabaseName"}},
     # "Creates a scheduled action", "Modifies a scheduled action"; the schema also lists what the action does later,
     # with its own role.
     ("AWS::Redshift::ScheduledAction", CREATE): {
@@ -1156,6 +1170,9 @@ PAGES = {
     # "put a maintenance configuration on a table bucket".
     ("AWS::S3Tables::TableBucket", UPDATE): reference(
         "s3tables", by("s3tables:PutTableBucketMaintenanceConfiguration", "UnreferencedFileRemoval")),
+    # "The Targets parameter for each resource in the account isn't checked for that InstanceId."
+    ("AWS::SSM::Association", CREATE): NODES_BY_TARGET,
+    ("AWS::SSM::Association", UPDATE): NODES_BY_TARGET,
     # "specify the default patch baseline for an operating system type".
     ("AWS::SSM::PatchBaseline", CREATE): reference("ssm", DefaultBaseline=("ssm:RegisterDefaultPatchBaseline",)) | {
         "unless": {"DefaultBaseline": "false"}},
@@ -1288,16 +1305,17 @@ def entry_members(path: str) -> list[str]:
 
 
 def holding(shapes: dict[str, dict], resource_type: str) -> Callable[[str, list[str]], list[str] | None]:
-    """The steps below a property of the type that the steps below a request's member are, `*` for each entry of a list,
-    or None where it has none of them."""
+    """The steps below a property of the type that the steps below a request's member are, `*` for each entry of a list
+    and `{}` for each of a map, or None where it has none of them."""
     def held(name: str, steps: list[str]) -> list[str] | None:
         shape = shapes.get(resource_type, {}).get("members", {}).get(name)
         place = []
         for step in steps:
             shape = shapes.get(shape, {})
-            if step == "*":
+            if step in ENTRIES:
+                kind, entry = ENTRIES[step]
                 place.append(step)
-                shape = shape.get("member") if shape.get("type") == "list" else None
+                shape = shape.get(entry) if shape.get("type") == kind else None
                 continue
             members = shape.get("members", {})
             own = step if step in members else next((each for each in members if each.lower() == step.lower()), None)
@@ -1724,12 +1742,15 @@ class Needs:
     def part(self, resource_type: str, member: str) -> str | None:
         """The part of a property that gives a request member inside structures, where the type's schema has a property
         and structures of the same names: `Export/DataQuery/QueryStatement` the `Export.DataQuery.QueryStatement` of a
-        Data Exports request, `Source/EksConfiguration/ClusterArn` the `source.eksConfiguration.clusterArn` of a
-        scraper's."""
-        name, *steps = member.split(".")
+        Data Exports request, `ComputeEnvironmentOrder[]/ComputeEnvironment` the
+        `computeEnvironmentOrder[].computeEnvironment` of a job queue's."""
+        name, *steps = re.sub(r"\[]|{}", lambda each: ".*" if each[0] == LISTED else ".{}", member).split(".")
         given = next((each for each in self.properties[resource_type] if each.lower() == name.lower()), None)
         place = holding(self.shapes, resource_type)(given, steps) if steps else None
-        return "/".join((given, *place)) if place else None
+        if not place:
+            return None
+        # A list of values is given as a whole.
+        return "/".join((given, *place)).removesuffix("/*").replace("/*", LISTED).replace("/{}", "{}")
 
     def request(self, resource_type: str, operation: str, action: str, named: str | None = None) -> dict:
         """The action with the request it is needed for, the one of `named` or as far as the table reads one."""
@@ -1810,10 +1831,15 @@ class Needs:
         if operation in ("tag", "untag") and len(identifier) == 1:
             # The `ResourceId` of the TagResource of EFS and Organizations is the id of whatever of theirs is tagged.
             members |= {member: identifier[0] for member in reaching.union(*(naming if kinds else ())) & {"ResourceId"}}
+        asked = reaching.union(*map(named_by, resources))
         if operation in (CREATE, UPDATE):
-            members |= {member: part for member in sorted(reaching.union(*naming) - members.keys())
-                        if (part := self.part(resource_type, member)) is not None}
-        members |= {member: name for member, name in page.get("members", {}).items() if member in reaching}
+            # The property that has it at its own place is a better source than one named as the thing, but for the
+            # identifier of what an update is of: `Export.ExportArn`, of an Export.
+            members |= {member: part for member in sorted(asked.difference(page.get("open", ())))
+                        if (part := self.part(resource_type, member)) is not None
+                        and (operation == CREATE or members.get(member) not in identifier
+                             or singular(re.split(r"\W+", member)[-2]) not in nouns(resource_type))}
+        members |= {member: name for member, name in page.get("members", {}).items() if member in asked}
         listed = self.requests[call].get("targets", {}).get("member")
         given = page.get("members", {}).get(listed) or next(
             (name for name in identifier if len(identifier) == 1 and name.endswith("Id")), None)

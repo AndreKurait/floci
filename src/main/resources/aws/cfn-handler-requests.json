@@ -2603,7 +2603,8 @@
             "action": "appconfig:CreateEnvironment",
             "call": "appconfig:CreateEnvironment",
             "members": {
-              "ApplicationId": "ApplicationId"
+              "ApplicationId": "ApplicationId",
+              "Monitors[].AlarmArn": "Monitors[]/AlarmArn"
             },
             "requestTags": true
           }
@@ -2614,7 +2615,8 @@
             "call": "appconfig:UpdateEnvironment",
             "members": {
               "ApplicationId": "ApplicationId",
-              "EnvironmentId": "EnvironmentId"
+              "EnvironmentId": "EnvironmentId",
+              "Monitors[].AlarmArn": "Monitors[]/AlarmArn"
             }
           }
         ],
@@ -2786,7 +2788,10 @@
             "call": "appsync:CreateDataSource",
             "members": {
               "name": "Name",
-              "apiId": "ApiId"
+              "apiId": "ApiId",
+              "eventBridgeConfig.eventBusArn": "EventBridgeConfig/EventBusArn",
+              "lambdaConfig.lambdaFunctionArn": "LambdaConfig/LambdaFunctionArn",
+              "relationalDatabaseConfig.rdsHttpEndpointConfig.awsSecretStoreArn": "RelationalDatabaseConfig/RdsHttpEndpointConfig/AwsSecretStoreArn"
             }
           }
         ],
@@ -2796,7 +2801,10 @@
             "call": "appsync:UpdateDataSource",
             "members": {
               "name": "Name",
-              "apiId": "ApiId"
+              "apiId": "ApiId",
+              "eventBridgeConfig.eventBusArn": "EventBridgeConfig/EventBusArn",
+              "lambdaConfig.lambdaFunctionArn": "LambdaConfig/LambdaFunctionArn",
+              "relationalDatabaseConfig.rdsHttpEndpointConfig.awsSecretStoreArn": "RelationalDatabaseConfig/RdsHttpEndpointConfig/AwsSecretStoreArn"
             }
           }
         ],
@@ -2910,7 +2918,8 @@
             "action": "appsync:CreateFunction",
             "call": "appsync:CreateFunction",
             "members": {
-              "apiId": "ApiId"
+              "apiId": "ApiId",
+              "syncConfig.lambdaConflictHandlerConfig.lambdaConflictHandlerArn": "SyncConfig/LambdaConflictHandlerConfig/LambdaConflictHandlerArn"
             }
           }
         ],
@@ -2919,7 +2928,8 @@
             "action": "appsync:UpdateFunction",
             "call": "appsync:UpdateFunction",
             "members": {
-              "apiId": "ApiId"
+              "apiId": "ApiId",
+              "syncConfig.lambdaConflictHandlerConfig.lambdaConflictHandlerArn": "SyncConfig/LambdaConflictHandlerConfig/LambdaConflictHandlerArn"
             }
           }
         ],
@@ -3058,7 +3068,8 @@
             "action": "appsync:CreateResolver",
             "call": "appsync:CreateResolver",
             "members": {
-              "apiId": "ApiId"
+              "apiId": "ApiId",
+              "syncConfig.lambdaConflictHandlerConfig.lambdaConflictHandlerArn": "SyncConfig/LambdaConflictHandlerConfig/LambdaConflictHandlerArn"
             }
           }
         ],
@@ -3067,7 +3078,8 @@
             "action": "appsync:UpdateResolver",
             "call": "appsync:UpdateResolver",
             "members": {
-              "apiId": "ApiId"
+              "apiId": "ApiId",
+              "syncConfig.lambdaConflictHandlerConfig.lambdaConflictHandlerArn": "SyncConfig/LambdaConflictHandlerConfig/LambdaConflictHandlerArn"
             }
           }
         ],
@@ -3402,7 +3414,8 @@
             "call": "autoscaling:CreateAutoScalingGroup",
             "members": {
               "TargetGroupARNs[]": "TargetGroupARNs",
-              "AutoScalingGroupName": "AutoScalingGroupName"
+              "AutoScalingGroupName": "AutoScalingGroupName",
+              "LifecycleHookSpecificationList[].NotificationTargetARN": "LifecycleHookSpecificationList[]/NotificationTargetARN"
             },
             "conditions": {
               "LaunchConfigurationName": "LaunchConfigurationName",
@@ -4547,7 +4560,8 @@
             "action": "backup:CreateReportPlan",
             "call": "backup:CreateReportPlan",
             "members": {
-              "ReportPlanName": "ReportPlanName"
+              "ReportPlanName": "ReportPlanName",
+              "ReportSetting.FrameworkArns[]": "ReportSetting/FrameworkArns"
             },
             "conditions": {
               "ReportSetting.FrameworkArns[]": "ReportSetting/FrameworkArns"
@@ -4560,7 +4574,8 @@
             "action": "backup:UpdateReportPlan",
             "call": "backup:UpdateReportPlan",
             "members": {
-              "ReportPlanName": "ReportPlanName"
+              "ReportPlanName": "ReportPlanName",
+              "ReportSetting.FrameworkArns[]": "ReportSetting/FrameworkArns"
             },
             "changed": {
               "ReportSetting.FrameworkArns[]": "ReportSetting/FrameworkArns"
@@ -4691,7 +4706,8 @@
             "action": "batch:CreateComputeEnvironment",
             "call": "batch:CreateComputeEnvironment",
             "members": {
-              "computeEnvironmentName": "ComputeEnvironmentName"
+              "computeEnvironmentName": "ComputeEnvironmentName",
+              "eksConfiguration.eksClusterArn": "EksConfiguration/EksClusterArn"
             },
             "requestTags": true
           }
@@ -4798,7 +4814,8 @@
             "call": "batch:CreateJobQueue",
             "members": {
               "schedulingPolicyArn": "SchedulingPolicyArn",
-              "jobQueueName": "JobQueueName"
+              "jobQueueName": "JobQueueName",
+              "computeEnvironmentOrder[].computeEnvironment": "ComputeEnvironmentOrder[]/ComputeEnvironment"
             },
             "requestTags": true
           }
@@ -4809,7 +4826,8 @@
             "call": "batch:UpdateJobQueue",
             "members": {
               "schedulingPolicyArn": "SchedulingPolicyArn",
-              "jobQueue": "JobQueueName"
+              "jobQueue": "JobQueueName",
+              "computeEnvironmentOrder[].computeEnvironment": "ComputeEnvironmentOrder[]/ComputeEnvironment"
             }
           }
         ],
@@ -8044,7 +8062,8 @@
             "call": "codedeploy:CreateDeploymentGroup",
             "members": {
               "applicationName": "ApplicationName",
-              "deploymentGroupName": "DeploymentGroupName"
+              "deploymentGroupName": "DeploymentGroupName",
+              "triggerConfigurations[].triggerTargetArn": "TriggerConfigurations[]/TriggerTargetArn"
             },
             "requestTags": true
           }
@@ -8055,7 +8074,8 @@
             "call": "codedeploy:UpdateDeploymentGroup",
             "members": {
               "applicationName": "ApplicationName",
-              "currentDeploymentGroupName": "DeploymentGroupName"
+              "currentDeploymentGroupName": "DeploymentGroupName",
+              "triggerConfigurations[].triggerTargetArn": "TriggerConfigurations[]/TriggerTargetArn"
             }
           },
           {
@@ -8609,7 +8629,13 @@
             "action": "cognito-idp:UpdateUserPool",
             "call": "cognito-idp:UpdateUserPool",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "EmailConfiguration.SourceArn": "EmailConfiguration/SourceArn",
+              "KeyConfiguration.KmsKeyArn": "KeyConfiguration/KmsKeyArn",
+              "LambdaConfig.CustomEmailSender.LambdaArn": "LambdaConfig/CustomEmailSender/LambdaArn",
+              "LambdaConfig.CustomSMSSender.LambdaArn": "LambdaConfig/CustomSMSSender/LambdaArn",
+              "LambdaConfig.InboundFederation.LambdaArn": "LambdaConfig/InboundFederation/LambdaArn",
+              "LambdaConfig.PreTokenGenerationConfig.LambdaArn": "LambdaConfig/PreTokenGenerationConfig/LambdaArn"
             }
           },
           {
@@ -8774,7 +8800,8 @@
             "action": "cognito-idp:CreateUserPoolClient",
             "call": "cognito-idp:CreateUserPoolClient",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "AnalyticsConfiguration.ApplicationArn": "AnalyticsConfiguration/ApplicationArn"
             }
           }
         ],
@@ -8783,7 +8810,8 @@
             "action": "cognito-idp:UpdateUserPoolClient",
             "call": "cognito-idp:UpdateUserPoolClient",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "AnalyticsConfiguration.ApplicationArn": "AnalyticsConfiguration/ApplicationArn"
             }
           }
         ],
@@ -8809,7 +8837,8 @@
             "action": "cognito-idp:CreateUserPoolDomain",
             "call": "cognito-idp:CreateUserPoolDomain",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "CustomDomainConfig.CertificateArn": "CustomDomainConfig/CertificateArn"
             }
           }
         ],
@@ -8818,7 +8847,8 @@
             "action": "cognito-idp:UpdateUserPoolDomain",
             "call": "cognito-idp:UpdateUserPoolDomain",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "CustomDomainConfig.CertificateArn": "CustomDomainConfig/CertificateArn"
             }
           }
         ],
@@ -10302,6 +10332,9 @@
           {
             "action": "datasync:CreateLocationNfs",
             "call": "datasync:CreateLocationNfs",
+            "members": {
+              "OnPremConfig.AgentArns[]": "OnPremConfig/AgentArns"
+            },
             "requestTags": true
           }
         ],
@@ -10310,7 +10343,8 @@
             "action": "datasync:UpdateLocationNfs",
             "call": "datasync:UpdateLocationNfs",
             "members": {
-              "LocationArn": "LocationArn"
+              "LocationArn": "LocationArn",
+              "OnPremConfig.AgentArns[]": "OnPremConfig/AgentArns"
             }
           }
         ],
@@ -11833,6 +11867,13 @@
           {
             "action": "ec2:CreateFleet",
             "call": "ec2:CreateFleet",
+            "members": {
+              "LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateId": "LaunchTemplateConfigs[]/LaunchTemplateSpecification/LaunchTemplateId",
+              "LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName": "LaunchTemplateConfigs[]/LaunchTemplateSpecification/LaunchTemplateName",
+              "LaunchTemplateConfigs[].Overrides[].Placement.GroupName": "LaunchTemplateConfigs[]/Overrides[]/Placement/GroupName",
+              "LaunchTemplateConfigs[].Overrides[].SubnetId": "LaunchTemplateConfigs[]/Overrides[]/SubnetId",
+              "ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]": "ReservedCapacityOptions/CapacityReservationTarget/CapacityReservationIds"
+            },
             "requestTags": true
           }
         ],
@@ -11841,7 +11882,10 @@
             "action": "ec2:ModifyFleet",
             "call": "ec2:ModifyFleet",
             "members": {
-              "FleetId": "FleetId"
+              "FleetId": "FleetId",
+              "LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateId": "LaunchTemplateConfigs[]/LaunchTemplateSpecification/LaunchTemplateId",
+              "LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName": "LaunchTemplateConfigs[]/LaunchTemplateSpecification/LaunchTemplateName",
+              "LaunchTemplateConfigs[].Overrides[].SubnetId": "LaunchTemplateConfigs[]/Overrides[]/SubnetId"
             },
             "changed": {
               "Context": "Context",
@@ -12391,9 +12435,12 @@
               "SecurityGroupIds[]": "SecurityGroupIds",
               "Placement.GroupName": "PlacementGroupName",
               "SubnetId": "SubnetId",
-              "NetworkInterfaces[].SubnetId": "SubnetId",
+              "NetworkInterfaces[].SubnetId": "NetworkInterfaces[]/SubnetId",
+              "BlockDeviceMappings[].Ebs.SnapshotId": "BlockDeviceMappings[]/Ebs/SnapshotId",
               "LaunchTemplate.LaunchTemplateId": "LaunchTemplate/LaunchTemplateId",
-              "LaunchTemplate.LaunchTemplateName": "LaunchTemplate/LaunchTemplateName"
+              "LaunchTemplate.LaunchTemplateName": "LaunchTemplate/LaunchTemplateName",
+              "LicenseSpecifications[].LicenseConfigurationArn": "LicenseSpecifications[]/LicenseConfigurationArn",
+              "NetworkInterfaces[].NetworkInterfaceId": "NetworkInterfaces[]/NetworkInterfaceId"
             },
             "requestTags": true
           }
@@ -16028,7 +16075,10 @@
             "call": "ecs:CreateService",
             "members": {
               "cluster": "Cluster",
-              "serviceName": "ServiceName"
+              "serviceName": "ServiceName",
+              "loadBalancers[].targetGroupArn": "LoadBalancers[]/TargetGroupArn",
+              "serviceRegistries[].registryArn": "ServiceRegistries[]/RegistryArn",
+              "vpcLatticeConfigurations[].targetGroupArn": "VpcLatticeConfigurations[]/TargetGroupArn"
             },
             "conditions": {
               "capacityProviderStrategy[].capacityProvider": "CapacityProviderStrategy[]/CapacityProvider",
@@ -16051,7 +16101,10 @@
             "call": "ecs:UpdateService",
             "members": {
               "cluster": "Cluster",
-              "service": "ServiceName"
+              "service": "ServiceName",
+              "loadBalancers[].targetGroupArn": "LoadBalancers[]/TargetGroupArn",
+              "serviceRegistries[].registryArn": "ServiceRegistries[]/RegistryArn",
+              "vpcLatticeConfigurations[].targetGroupArn": "VpcLatticeConfigurations[]/TargetGroupArn"
             },
             "changed": {
               "capacityProviderStrategy[].capacityProvider": "CapacityProviderStrategy[]/CapacityProvider",
@@ -16174,7 +16227,9 @@
             "call": "ecs:CreateTaskSet",
             "members": {
               "cluster": "Cluster",
-              "service": "Service"
+              "service": "Service",
+              "loadBalancers[].targetGroupArn": "LoadBalancers[]/TargetGroupArn",
+              "serviceRegistries[].registryArn": "ServiceRegistries[]/RegistryArn"
             },
             "conditions": {
               "capacityProviderStrategy[].capacityProvider": "CapacityProviderStrategy[]/CapacityProvider",
@@ -18781,7 +18836,9 @@
             "action": "elasticloadbalancing:CreateListener",
             "call": "elasticloadbalancing:CreateListener",
             "members": {
-              "LoadBalancerArn": "LoadBalancerArn"
+              "LoadBalancerArn": "LoadBalancerArn",
+              "Certificates[].CertificateArn": "Certificates[]/CertificateArn",
+              "DefaultActions[].TargetGroupArn": "DefaultActions[]/TargetGroupArn"
             },
             "requestTags": true
           }
@@ -18791,7 +18848,9 @@
             "action": "elasticloadbalancing:ModifyListener",
             "call": "elasticloadbalancing:ModifyListener",
             "members": {
-              "ListenerArn": "ListenerArn"
+              "ListenerArn": "ListenerArn",
+              "Certificates[].CertificateArn": "Certificates[]/CertificateArn",
+              "DefaultActions[].TargetGroupArn": "DefaultActions[]/TargetGroupArn"
             }
           },
           {
@@ -18863,7 +18922,8 @@
             "action": "elasticloadbalancing:CreateRule",
             "call": "elasticloadbalancing:CreateRule",
             "members": {
-              "ListenerArn": "ListenerArn"
+              "ListenerArn": "ListenerArn",
+              "Actions[].TargetGroupArn": "Actions[]/TargetGroupArn"
             },
             "requestTags": true
           }
@@ -18873,7 +18933,8 @@
             "action": "elasticloadbalancing:ModifyRule",
             "call": "elasticloadbalancing:ModifyRule",
             "members": {
-              "RuleArn": "RuleArn"
+              "RuleArn": "RuleArn",
+              "Actions[].TargetGroupArn": "Actions[]/TargetGroupArn"
             }
           },
           {
@@ -19422,7 +19483,8 @@
             "action": "events:CreateEventBus",
             "call": "events:CreateEventBus",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "DeadLetterConfig.Arn": "DeadLetterConfig/Arn"
             },
             "requestTags": true
           }
@@ -19436,7 +19498,8 @@
             "action": "events:UpdateEventBus",
             "call": "events:UpdateEventBus",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "DeadLetterConfig.Arn": "DeadLetterConfig/Arn"
             }
           }
         ],
@@ -19561,7 +19624,8 @@
             "action": "events:PutTargets",
             "call": "events:PutTargets",
             "members": {
-              "EventBusName": "EventBusName"
+              "EventBusName": "EventBusName",
+              "Targets[].Arn": "Targets[]/Arn"
             },
             "changed": {
               "Targets": "Targets"
@@ -19618,7 +19682,8 @@
             "call": "events:PutTargets",
             "members": {
               "EventBusName": "EventBusName",
-              "Rule": "Name"
+              "Rule": "Name",
+              "Targets[].Arn": "Targets[]/Arn"
             },
             "conditions": {
               "Targets": "Targets"
@@ -19771,6 +19836,7 @@
             "action": "fis:CreateExperimentTemplate",
             "call": "fis:CreateExperimentTemplate",
             "members": {
+              "actions{}.actionId": "Actions{}/ActionId",
               "logConfiguration.cloudWatchLogsConfiguration.logGroupArn": "LogConfiguration/CloudWatchLogsConfiguration/LogGroupArn"
             },
             "requestTags": true
@@ -19782,6 +19848,7 @@
             "call": "fis:UpdateExperimentTemplate",
             "members": {
               "id": "Id",
+              "actions{}.actionId": "Actions{}/ActionId",
               "logConfiguration.cloudWatchLogsConfiguration.logGroupArn": "LogConfiguration/CloudWatchLogsConfiguration/LogGroupArn"
             }
           }
@@ -19946,7 +20013,8 @@
             "action": "globalaccelerator:CreateEndpointGroup",
             "call": "globalaccelerator:CreateEndpointGroup",
             "members": {
-              "ListenerArn": "ListenerArn"
+              "ListenerArn": "ListenerArn",
+              "EndpointConfigurations[].AttachmentArn": "EndpointConfigurations[]/AttachmentArn"
             }
           }
         ],
@@ -19955,7 +20023,8 @@
             "action": "globalaccelerator:UpdateEndpointGroup",
             "call": "globalaccelerator:UpdateEndpointGroup",
             "members": {
-              "EndpointGroupArn": "EndpointGroupArn"
+              "EndpointGroupArn": "EndpointGroupArn",
+              "EndpointConfigurations[].AttachmentArn": "EndpointConfigurations[]/AttachmentArn"
             }
           }
         ],
@@ -20257,7 +20326,7 @@
             "action": "glue:CreateDatabase",
             "call": "glue:CreateDatabase",
             "members": {
-              "DatabaseInput.Name": "DatabaseName"
+              "DatabaseInput.Name": "DatabaseInput/Name|DatabaseName"
             },
             "requestTags": true
           }
@@ -22411,7 +22480,9 @@
             "action": "iot:CreateDomainConfiguration",
             "call": "iot:CreateDomainConfiguration",
             "members": {
-              "domainConfigurationName": "DomainConfigurationName"
+              "domainConfigurationName": "DomainConfigurationName",
+              "clientCertificateConfig.clientCertificateCallbackArn": "ClientCertificateConfig/ClientCertificateCallbackArn",
+              "serverCertificateConfig.ocspLambdaArn": "ServerCertificateConfig/OcspLambdaArn"
             },
             "conditions": {
               "domainName": "DomainName"
@@ -22424,7 +22495,9 @@
             "action": "iot:UpdateDomainConfiguration",
             "call": "iot:UpdateDomainConfiguration",
             "members": {
-              "domainConfigurationName": "DomainConfigurationName"
+              "domainConfigurationName": "DomainConfigurationName",
+              "clientCertificateConfig.clientCertificateCallbackArn": "ClientCertificateConfig/ClientCertificateCallbackArn",
+              "serverCertificateConfig.ocspLambdaArn": "ServerCertificateConfig/OcspLambdaArn"
             }
           }
         ],
@@ -22463,7 +22536,9 @@
               "action": "iot:UpdateDomainConfiguration",
               "call": "iot:UpdateDomainConfiguration",
               "members": {
-                "domainConfigurationName": "DomainConfigurationName"
+                "domainConfigurationName": "DomainConfigurationName",
+                "clientCertificateConfig.clientCertificateCallbackArn": "ClientCertificateConfig/ClientCertificateCallbackArn",
+                "serverCertificateConfig.ocspLambdaArn": "ServerCertificateConfig/OcspLambdaArn"
               },
               "unless": "ENABLED"
             }
@@ -23698,7 +23773,23 @@
             "action": "firehose:CreateDeliveryStream",
             "call": "firehose:CreateDeliveryStream",
             "members": {
-              "DeliveryStreamName": "DeliveryStreamName"
+              "DeliveryStreamName": "DeliveryStreamName",
+              "AmazonOpenSearchServerlessDestinationConfiguration.S3Configuration.BucketARN": "AmazonOpenSearchServerlessDestinationConfiguration/S3Configuration/BucketARN",
+              "AmazonopensearchserviceDestinationConfiguration.S3Configuration.BucketARN": "AmazonopensearchserviceDestinationConfiguration/S3Configuration/BucketARN",
+              "ElasticsearchDestinationConfiguration.S3Configuration.BucketARN": "ElasticsearchDestinationConfiguration/S3Configuration/BucketARN",
+              "ExtendedS3DestinationConfiguration.S3BackupConfiguration.BucketARN": "ExtendedS3DestinationConfiguration/S3BackupConfiguration/BucketARN",
+              "HttpEndpointDestinationConfiguration.S3Configuration.BucketARN": "HttpEndpointDestinationConfiguration/S3Configuration/BucketARN",
+              "HttpEndpointDestinationConfiguration.SecretsManagerConfiguration.SecretARN": "HttpEndpointDestinationConfiguration/SecretsManagerConfiguration/SecretARN",
+              "IcebergDestinationConfiguration.CatalogConfiguration.CatalogARN": "IcebergDestinationConfiguration/CatalogConfiguration/CatalogArn",
+              "IcebergDestinationConfiguration.S3Configuration.BucketARN": "IcebergDestinationConfiguration/S3Configuration/BucketARN",
+              "MSKSourceConfiguration.MSKClusterARN": "MSKSourceConfiguration/MSKClusterARN",
+              "RedshiftDestinationConfiguration.S3BackupConfiguration.BucketARN": "RedshiftDestinationConfiguration/S3BackupConfiguration/BucketARN",
+              "RedshiftDestinationConfiguration.S3Configuration.BucketARN": "RedshiftDestinationConfiguration/S3Configuration/BucketARN",
+              "RedshiftDestinationConfiguration.SecretsManagerConfiguration.SecretARN": "RedshiftDestinationConfiguration/SecretsManagerConfiguration/SecretARN",
+              "SnowflakeDestinationConfiguration.S3Configuration.BucketARN": "SnowflakeDestinationConfiguration/S3Configuration/BucketARN",
+              "SnowflakeDestinationConfiguration.SecretsManagerConfiguration.SecretARN": "SnowflakeDestinationConfiguration/SecretsManagerConfiguration/SecretARN",
+              "SplunkDestinationConfiguration.S3Configuration.BucketARN": "SplunkDestinationConfiguration/S3Configuration/BucketARN",
+              "SplunkDestinationConfiguration.SecretsManagerConfiguration.SecretARN": "SplunkDestinationConfiguration/SecretsManagerConfiguration/SecretARN"
             },
             "requestTags": true
           }
@@ -24096,7 +24187,8 @@
             "action": "lambda:UpdateCodeSigningConfig",
             "call": "lambda:UpdateCodeSigningConfig",
             "members": {
-              "CodeSigningConfigArn": "CodeSigningConfigArn"
+              "CodeSigningConfigArn": "CodeSigningConfigArn",
+              "AllowedPublishers.SigningProfileVersionArns[]": "AllowedPublishers/SigningProfileVersionArns"
             }
           }
         ],
@@ -24219,13 +24311,14 @@
             "call": "lambda:CreateFunction",
             "members": {
               "CodeSigningConfigArn": "CodeSigningConfigArn",
-              "DurableConfig.KMSKeyArn": "KmsKeyArn",
+              "DurableConfig.KMSKeyArn": "DurableConfig/KMSKeyArn",
               "KMSKeyArn": "KmsKeyArn",
               "FunctionName": "FunctionName",
               "Layers[]": "Layers",
               "CapacityProviderConfig.LambdaManagedInstancesCapacityProviderConfig.CapacityProviderArn": "CapacityProviderConfig/LambdaManagedInstancesCapacityProviderConfig/CapacityProviderArn",
               "Code.SourceKMSKeyArn": "Code/SourceKMSKeyArn",
-              "DeadLetterConfig.TargetArn": "DeadLetterConfig/TargetArn"
+              "DeadLetterConfig.TargetArn": "DeadLetterConfig/TargetArn",
+              "FileSystemConfigs[].Arn": "FileSystemConfigs[]/Arn"
             },
             "conditions": {
               "Layers[]": "Layers",
@@ -24254,12 +24347,13 @@
             "action": "lambda:UpdateFunctionConfiguration",
             "call": "lambda:UpdateFunctionConfiguration",
             "members": {
-              "DurableConfig.KMSKeyArn": "KmsKeyArn",
+              "DurableConfig.KMSKeyArn": "DurableConfig/KMSKeyArn",
               "KMSKeyArn": "KmsKeyArn",
               "FunctionName": "FunctionName",
               "Layers[]": "Layers",
               "CapacityProviderConfig.LambdaManagedInstancesCapacityProviderConfig.CapacityProviderArn": "CapacityProviderConfig/LambdaManagedInstancesCapacityProviderConfig/CapacityProviderArn",
-              "DeadLetterConfig.TargetArn": "DeadLetterConfig/TargetArn"
+              "DeadLetterConfig.TargetArn": "DeadLetterConfig/TargetArn",
+              "FileSystemConfigs[].Arn": "FileSystemConfigs[]/Arn"
             },
             "changed": {
               "Layers[]": "Layers",
@@ -24890,7 +24984,8 @@
             "action": "lambda:CreateWebFunctionRevision",
             "call": "lambda:CreateWebFunctionRevision",
             "members": {
-              "functionName": "FunctionName"
+              "functionName": "FunctionName",
+              "serviceConfig.egressNetworkConnectorArn": "ServiceConfig/EgressNetworkConnectorArn"
             }
           }
         ],
@@ -26027,7 +26122,7 @@
             "action": "kafka:CreateCluster",
             "call": "kafka:CreateCluster",
             "members": {
-              "configurationInfo.arn": "Arn",
+              "configurationInfo.arn": "ConfigurationInfo/Arn",
               "clusterName": "ClusterName"
             },
             "requestTags": true
@@ -26052,7 +26147,7 @@
             "action": "kafka:UpdateClusterConfiguration",
             "call": "kafka:UpdateClusterConfiguration",
             "members": {
-              "configurationInfo.arn": "Arn"
+              "configurationInfo.arn": "ConfigurationInfo/Arn"
             }
           },
           {
@@ -26292,7 +26387,7 @@
             "action": "airflow:CreateEnvironment",
             "call": "airflow:CreateEnvironment",
             "members": {
-              "Teams{}.SourceBucketArn": "SourceBucketArn",
+              "Teams{}.SourceBucketArn": "Teams{}/SourceBucketArn",
               "Name": "Name"
             },
             "requestTags": true
@@ -26618,7 +26713,8 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "GlobalClusterIdentifier": "GlobalClusterIdentifier",
-              "DBSubnetGroupName": "DBSubnetGroupName"
+              "DBSubnetGroupName": "DBSubnetGroupName",
+              "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "fixed": {
               "Engine": "neptune"
@@ -26635,7 +26731,8 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "DBSubnetGroupName": "DBSubnetGroupName",
-              "SnapshotIdentifier": "SnapshotIdentifier"
+              "SnapshotIdentifier": "SnapshotIdentifier",
+              "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "with": [
               "SnapshotIdentifier",
@@ -26649,7 +26746,8 @@
             "members": {
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBSubnetGroupName": "DBSubnetGroupName",
-              "DBClusterParameterGroupName": "DBClusterParameterGroupName"
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "with": [
               "SourceDBClusterIdentifier"
@@ -27557,7 +27655,8 @@
               "DomainName": "DomainName",
               "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
               "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
-              "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
+              "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN",
+              "LogPublishingOptions{}.CloudWatchLogsLogGroupArn": "LogPublishingOptions{}/CloudWatchLogsLogGroupArn"
             },
             "conditions": {
               "VPCOptions.SecurityGroupIds[]": "VPCOptions/SecurityGroupIds",
@@ -27574,7 +27673,8 @@
               "DomainName": "DomainName",
               "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
               "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
-              "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
+              "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN",
+              "LogPublishingOptions{}.CloudWatchLogsLogGroupArn": "LogPublishingOptions{}/CloudWatchLogsLogGroupArn"
             }
           },
           {
@@ -27653,7 +27753,8 @@
                 "DomainName": "DomainName",
                 "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
                 "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
-                "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
+                "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN",
+                "LogPublishingOptions{}.CloudWatchLogsLogGroupArn": "LogPublishingOptions{}/CloudWatchLogsLogGroupArn"
               }
             }
           ],
@@ -27665,7 +27766,8 @@
                 "DomainName": "DomainName",
                 "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
                 "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
-                "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
+                "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN",
+                "LogPublishingOptions{}.CloudWatchLogsLogGroupArn": "LogPublishingOptions{}/CloudWatchLogsLogGroupArn"
               }
             }
           ]
@@ -28134,7 +28236,11 @@
             "action": "pipes:CreatePipe",
             "call": "pipes:CreatePipe",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "LogConfiguration.CloudwatchLogsLogDestination.LogGroupArn": "LogConfiguration/CloudwatchLogsLogDestination/LogGroupArn",
+              "LogConfiguration.FirehoseLogDestination.DeliveryStreamArn": "LogConfiguration/FirehoseLogDestination/DeliveryStreamArn",
+              "TargetParameters.EcsTaskParameters.TaskDefinitionArn": "TargetParameters/EcsTaskParameters/TaskDefinitionArn",
+              "TargetParameters.RedshiftDataParameters.SecretManagerArn": "TargetParameters/RedshiftDataParameters/SecretManagerArn"
             },
             "requestTags": true
           }
@@ -28144,7 +28250,11 @@
             "action": "pipes:UpdatePipe",
             "call": "pipes:UpdatePipe",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "LogConfiguration.CloudwatchLogsLogDestination.LogGroupArn": "LogConfiguration/CloudwatchLogsLogDestination/LogGroupArn",
+              "LogConfiguration.FirehoseLogDestination.DeliveryStreamArn": "LogConfiguration/FirehoseLogDestination/DeliveryStreamArn",
+              "TargetParameters.EcsTaskParameters.TaskDefinitionArn": "TargetParameters/EcsTaskParameters/TaskDefinitionArn",
+              "TargetParameters.RedshiftDataParameters.SecretManagerArn": "TargetParameters/RedshiftDataParameters/SecretManagerArn"
             }
           }
         ],
@@ -28240,7 +28350,8 @@
             "call": "ram:CreateResourceShare",
             "members": {
               "permissionArns[]": "PermissionArns",
-              "resourceArns[]": "ResourceArns"
+              "resourceArns[]": "ResourceArns",
+              "permissionTemplateParameters[].permissionArn": "PermissionTemplateParameters[]/PermissionArn"
             },
             "conditions": {
               "allowExternalPrincipals": "AllowExternalPrincipals",
@@ -28392,7 +28503,8 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "GlobalClusterIdentifier": "GlobalClusterIdentifier",
-              "DBSubnetGroupName": "DBSubnetGroupName"
+              "DBSubnetGroupName": "DBSubnetGroupName",
+              "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "conditions": {
               "AllocatedStorage": "AllocatedStorage",
@@ -28412,7 +28524,8 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "DBSubnetGroupName": "DBSubnetGroupName",
-              "SnapshotIdentifier": "SnapshotIdentifier"
+              "SnapshotIdentifier": "SnapshotIdentifier",
+              "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "conditions": {
               "DBClusterInstanceClass": "DBClusterInstanceClass",
@@ -28433,7 +28546,8 @@
             "members": {
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBSubnetGroupName": "DBSubnetGroupName",
-              "DBClusterParameterGroupName": "DBClusterParameterGroupName"
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "conditions": {
               "DBClusterInstanceClass": "DBClusterInstanceClass",
@@ -29220,7 +29334,8 @@
             "action": "rds:ModifyDBProxy",
             "call": "rds:ModifyDBProxy",
             "members": {
-              "DBProxyName": "DBProxyName"
+              "DBProxyName": "DBProxyName",
+              "Auth[].SecretArn": "Auth[]/SecretArn"
             }
           }
         ],
@@ -35781,7 +35896,10 @@
             "call": "scheduler:CreateSchedule",
             "members": {
               "Name": "Name",
-              "GroupName": "GroupName"
+              "GroupName": "GroupName",
+              "Target.Arn": "Target/Arn",
+              "Target.DeadLetterConfig.Arn": "Target/DeadLetterConfig/Arn",
+              "Target.EcsParameters.TaskDefinitionArn": "Target/EcsParameters/TaskDefinitionArn"
             }
           }
         ],
@@ -35791,7 +35909,10 @@
             "call": "scheduler:UpdateSchedule",
             "members": {
               "GroupName": "GroupName",
-              "Name": "Name"
+              "Name": "Name",
+              "Target.Arn": "Target/Arn",
+              "Target.DeadLetterConfig.Arn": "Target/DeadLetterConfig/Arn",
+              "Target.EcsParameters.TaskDefinitionArn": "Target/EcsParameters/TaskDefinitionArn"
             }
           }
         ],
@@ -37028,7 +37149,7 @@
             "call": "servicediscovery:CreateService",
             "members": {
               "NamespaceId": "NamespaceId",
-              "DnsConfig.NamespaceId": "NamespaceId"
+              "DnsConfig.NamespaceId": "DnsConfig/NamespaceId"
             },
             "requestTags": true
           }
@@ -37310,6 +37431,9 @@
           {
             "action": "states:CreateStateMachineAlias",
             "call": "states:CreateStateMachineAlias",
+            "members": {
+              "routingConfiguration[].stateMachineVersionArn": "RoutingConfiguration[]/StateMachineVersionArn"
+            },
             "conditions": {
               "name": "Name",
               "routingConfiguration[].stateMachineVersionArn": "RoutingConfiguration[]/StateMachineVersionArn"
@@ -37320,6 +37444,9 @@
           {
             "action": "states:UpdateStateMachineAlias",
             "call": "states:UpdateStateMachineAlias",
+            "members": {
+              "routingConfiguration[].stateMachineVersionArn": "RoutingConfiguration[]/StateMachineVersionArn"
+            },
             "changed": {
               "routingConfiguration[].stateMachineVersionArn": "RoutingConfiguration[]/StateMachineVersionArn"
             }
@@ -38103,7 +38230,7 @@
             "action": "xray:CreateSamplingRule",
             "call": "xray:CreateSamplingRule",
             "members": {
-              "SamplingRule.RuleARN": "RuleARN",
+              "SamplingRule.RuleARN": "SamplingRule/RuleARN",
               "SamplingRule.ResourceARN": "SamplingRule/ResourceARN",
               "SamplingRule.RuleName": "SamplingRule/RuleName"
             },

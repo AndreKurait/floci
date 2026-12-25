@@ -5,6 +5,7 @@ Run with: pytest tools/aws -q  (or: make aws-data-test)
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -141,7 +142,7 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
         "AWS::EC2::NetworkInterfaceAttachment", "AWS::EC2::Subnet", "AWS::EC2::VPC", "AWS::EC2::Volume",
         "AWS::ElasticLoadBalancing::LoadBalancer", "AWS::Lambda::WebFunction", "AWS::Route53::HostedZone",
         "AWS::Route53::RecordSet", "AWS::S3::Bucket", "AWS::SSO::Instance", "AWS::SecretsManager::Secret",
-        "AWS::ServiceDiscovery::Service", "AWS::WAFv2::LoggingConfiguration"}
+        "AWS::WAFv2::LoggingConfiguration"}
     unread = set()
     for resource_type, entry in json.loads(r.OUTPUT.read_text())["types"].items():
         for need in (each for work in ("create", "update") for each in entry.get("needs", {}).get(work, [])):
@@ -794,6 +795,53 @@ def test_what_a_request_names_a_resource_by_may_be_inside_a_property_of_the_same
     # The schema has no `OtherArn` in it, and nobody gives a delete its properties.
     given = {"source.groupName": "Source/GroupName", "source.thingArn": "Source/ThingArn"}
     assert [needed[operation][0].get("members") for operation in calls] == [given, given, None]
+
+
+def test_a_request_names_a_resource_in_each_structure_of_a_list_or_a_map_as_the_property_does():
+    named = [{"types": ["thing"], "arn": "parts[].thingArn"}, fill("GroupName", "actions{}.groupName"),
+             {"types": ["thing"], "arn": "source.thingArns[]"}, fill("ThingId", "parts[].others[].thingId"),
+             {"types": ["thing"], "arn": "parts{}.thingArn"}, {"types": ["thing"], "arn": "actions[].thingArn"}]
+    shapes = {THING: {"type": "structure", "members": {"Parts": "Parts", "Actions": "Actions", "Source": "Source"}},
+              "Parts": {"type": "list", "member": "Part"}, "Actions": {"type": "map", "value": "Action"},
+              "Part": {"type": "structure", "members": {"ThingArn": "Text", "Others": "Others"}},
+              "Others": {"type": "list", "member": "Other"},
+              "Other": {"type": "structure", "members": {"ThingId": "Text"}},
+              "Action": {"type": "structure", "members": {"GroupName": "Text", "ThingArn": "Text"}},
+              "Source": {"type": "structure", "members": {"ThingArns": "Arns"}},
+              "Arns": {"type": "list", "member": "Text"}, "Text": {"type": "string"}}
+    needed, _ = needs({"create": ["test:CreateThing"]}, operations={"test:CreateThing": named}, identifier=("Id",),
+                      properties=("Parts", "Actions", "Source"), shapes=shapes)
+
+    # A list is no map, and a map no list.
+    assert needed["create"][0]["members"] == {
+        "actions{}.groupName": "Actions{}/GroupName", "parts[].others[].thingId": "Parts[]/Others[]/ThingId",
+        "parts[].thingArn": "Parts[]/ThingArn", "source.thingArns[]": "Source/ThingArns"}
+
+
+def test_a_page_leaves_a_member_open_that_a_part_of_a_property_would_give(monkeypatch):
+    monkeypatch.setitem(r.PAGES, (THING, r.CREATE), {"page": "", "open": ("parts[].thingArn",)})
+    shapes = {THING: {"type": "structure", "members": {"Parts": "Parts"}}, "Parts": {"type": "list", "member": "Part"},
+              "Part": {"type": "structure", "members": {"ThingArn": "Text"}}, "Text": {"type": "string"}}
+    needed, _ = needs({"create": ["test:CreateThing"]}, identifier=("Id",), properties=("Parts",), shapes=shapes,
+                      operations={"test:CreateThing": [{"types": ["thing"], "arn": "parts[].thingArn"}]})
+
+    assert "members" not in needed["create"][0]
+
+
+def test_every_type_whose_requests_name_a_resource_inside_a_property_has_its_shapes():
+    operations = json.loads(r.REQUESTS.read_text(encoding="utf-8"))["operations"]
+    shapes = r.property_shapes()
+    properties = r.provisioned_properties()
+    unread = set()
+    for resource_type, entry in json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"].items():
+        names = {name.lower() for name in properties.get(resource_type, ())}
+        for need in (each for work in ("create", "update") for each in entry.get("needs", {}).get(work, [])):
+            resources = operations.get(need.get("call"), {}).get("resources", [])
+            if resource_type not in shapes and any(
+                    "." in member and re.split(r"[\[{.]", member)[0].lower() in names for resource in resources
+                    for member in (*r.named_by(resource), resource.get("through", ""))):
+                unread.add(resource_type)
+    assert not unread, "add them to REQUEST_TYPES of regen_cfn_property_types.py"
 
 
 def test_the_model_an_inference_profile_copies_is_the_one_its_template_gives():

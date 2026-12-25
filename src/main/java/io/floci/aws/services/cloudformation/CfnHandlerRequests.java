@@ -44,9 +44,10 @@ public final class CfnHandlerRequests {
     private static final String LIST_MEMBER = "[]";
     /** What ends a member that a request sends a JSON document in, as text. */
     private static final String DOCUMENT_MEMBER = "#";
-    /** What ends the list in a property that is one of each of its structures, and in the request's member. */
-    private static final Pattern ENTRY_PROPERTY = Pattern.compile("\\[]/");
-    private static final Pattern ENTRY_MEMBER = Pattern.compile("\\[]\\.");
+    private static final String MAP_MEMBER = "{}";
+    /** What ends the list or map in a property that is one of each of its structures, and in the request's member. */
+    private static final Pattern ENTRY_PROPERTY = Pattern.compile("(?:\\[]|\\{})/");
+    private static final Pattern ENTRY_MEMBER = Pattern.compile("(?:\\[]|\\{})\\.");
     /** The value a patch operation gives what is at a path, with {@code /*} after the one of a list. */
     private static final Pattern PATCHED_MEMBER = Pattern.compile("(\\w+)\\[path=(/[^]*]+?)(/\\*)?]\\.value");
     /** Where a schema holds its properties, which its pointers start with and a resource's model does not have. */
@@ -403,11 +404,11 @@ public final class CfnHandlerRequests {
     /**
      * The JSON body of a request, each of {@code members} with what {@code value} gives its property, one inside a
      * structure in it and one of a list, or of each structure of a list, as its only entry, unless the property is a
-     * list too. A member whose property has no value is left out.
+     * list too or one of each of its structures. A member whose property has no value is left out.
      */
     public static ObjectNode body(Map<String, String> members, Function<String, JsonNode> value) {
         ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
-        members.forEach((member, property) -> add(body, member, value.apply(property)));
+        members.forEach((member, property) -> add(body, member, property, value));
         return body;
     }
 
@@ -502,8 +503,9 @@ public final class CfnHandlerRequests {
     /**
      * Adds what {@code given} gives {@code property}. One of each structure of a list, as
      * {@code ContainerDefinitions[]/Privileged}, is the member of the same entry of the request's list
-     * ({@code containerDefinitions[].privileged}). A member an update changes by its path, as
-     * {@code patchOperations[path=/name].value}, is an operation of its own, and so is each entry of a list there.
+     * ({@code containerDefinitions[].privileged}), and one of each of a map ({@code Actions{}/ActionId}) that of the
+     * entry with the same key. A member an update changes by its path, as {@code patchOperations[path=/name].value},
+     * is an operation of its own, and so is each entry of a list there.
      */
     static void add(ObjectNode body, String member, String property, Function<String, JsonNode> given) {
         Matcher patched = PATCHED_MEMBER.matcher(member);
@@ -532,6 +534,13 @@ public final class CfnHandlerRequests {
         ObjectNode holder = body;
         for (int i = 0; i < places.length - 1; i++) {
             holder = holder.withObjectProperty(places[i]);
+        }
+        if (member.startsWith(MAP_MEMBER, steps[0].length())) {
+            ObjectNode map = holder.withObjectProperty(places[places.length - 1]);
+            entries.valueStream().flatMap(each -> each.properties().stream()).forEach(each ->
+                    add(map.withObjectProperty(each.getKey()), steps[1], listed[1],
+                            CfnPropertyValues.given(each.getValue(), UnaryOperator.identity())));
+            return;
         }
         ArrayNode list = holder.withArrayProperty(places[places.length - 1]);
         for (int i = 0; i < entries.size(); i++) {

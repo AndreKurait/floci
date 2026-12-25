@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -199,6 +201,20 @@ class CfnHandlerRequestsTest {
                 "{\"RulePriorities\": [{\"RuleArn\": \"arn:rule\", \"Priority\": \"4\"}]}"),
                 CfnHandlerRequests.body(Map.of("RulePriorities[].RuleArn", "RuleArn", "RulePriorities[].Priority",
                         "Priority"), values::get));
+    }
+
+    @Test
+    void aBodyHasTheMembersOfEachStructureOfAMapUnderItsKeyAndOfAListAtItsPlace() {
+        JsonNode values = JacksonConfig.jsonMapper().readTree("""
+                {"Actions": {"stop.all": {"ActionId": "stop"}, "none": {"Description": "d"}},
+                 "Parts": [{"Kind": "k"}, {"Others": [{"Id": "one"}, {"Id": "two"}]}]}""");
+
+        assertEquals(JacksonConfig.jsonMapper().readTree("""
+                {"set": {"actions": {"stop.all": {"actionId": "stop"}, "none": {}}},
+                 "parts": [{}, {"others": [{"id": "one"}, {"id": "two"}]}]}"""),
+                CfnHandlerRequests.body(Map.of("set.actions{}.actionId", "Actions{}/ActionId",
+                        "parts[].others[].id", "Parts[]/Others[]/Id", "gone[].id", "Gone[]/Id"),
+                        CfnPropertyValues.given(values, UnaryOperator.identity())));
     }
 
     private static ObjectNode object() {
