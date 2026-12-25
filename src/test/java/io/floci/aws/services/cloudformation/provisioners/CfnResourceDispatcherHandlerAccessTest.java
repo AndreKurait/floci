@@ -361,28 +361,29 @@ class CfnResourceDispatcherHandlerAccessTest {
     /** Whoever gave a property may take it back, and only who may give it gives back one that was taken. */
     @Test
     void undoingAPropertyNeedsWhatChangingItTheOtherWayRoundNeeds() {
-        type = "AWS::Lambda::Function";
-        String limited = "{\"FunctionName\": \"one\", \"ReservedConcurrentExecutions\": 5}";
-        String free = "{\"FunctionName\": \"one\"}";
-        String limit = "lambda:PutFunctionConcurrency";
-        String unlimit = "lambda:DeleteFunctionConcurrency";
+        type = "AWS::Backup::BackupVault";
+        String notifying = "{\"BackupVaultName\": \"one\", \"Notifications\": {\"SNSTopicArn\": \"a\"}}";
+        String silent = "{\"BackupVaultName\": \"one\"}";
+        String notify = "backup:PutBackupVaultNotifications";
+        String silence = "backup:DeleteBackupVaultNotifications";
+        String other = "backup:PutBackupVaultLockConfiguration";
 
-        assertRefused(update(allowed("lambda:UpdateFunctionCode", unlimit), free, limited), limit);
-        StackResource set = update(allowed(limit), free, limited);
+        assertRefused(update(allowed(other, silence), silent, notifying), notify);
+        StackResource set = update(allowed(notify), silent, notifying);
         assertAllowed(set);
-        assertThrows(AwsException.class, () -> rollback(allowed("lambda:UpdateFunctionCode"), set));
-        rollback(allowed(limit), set);
+        assertThrows(AwsException.class, () -> rollback(allowed(other), set));
+        rollback(allowed(notify), set);
 
-        StackResource unset = update(allowed(unlimit), limited, free);
+        StackResource unset = update(allowed(silence), notifying, silent);
         assertAllowed(unset);
-        assertThrows(AwsException.class, () -> rollback(allowed(unlimit), unset));
-        rollback(allowed(limit), unset);
+        assertThrows(AwsException.class, () -> rollback(allowed(silence), unset));
+        rollback(allowed(notify), unset);
         // What an older version recorded of an update says only which properties it wrote.
-        unset.getAttributes().put(CfnHandlerWork.WRITTEN_ATTR, "ReservedConcurrentExecutions");
-        rollback(allowed(unlimit), unset);
+        unset.getAttributes().put(CfnHandlerWork.WRITTEN_ATTR, "Notifications");
+        rollback(allowed(silence), unset);
     }
 
-    /** The handlers AWS published take each away by a request of its own, which who may write it need not have. */
+    /** Each is taken away by a request of its own, which who may write it need not be allowed. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             AWS::CodeArtifact::Domain | PermissionsPolicyDocument | {"a": "b"} | codeartifact:PutDomainPermissionsPolicy | codeartifact:DeleteDomainPermissionsPolicy
@@ -399,6 +400,29 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::Redshift::Cluster | LoggingProperties | {"BucketName": "a"} | redshift:EnableLogging | redshift:DisableLogging
             AWS::SSO::PermissionSet | InlinePolicy | {"a": "b"} | sso:PutInlinePolicyToPermissionSet | sso:DeleteInlinePolicyFromPermissionSet
             AWS::SageMaker::ModelPackageGroup | ModelPackageGroupPolicy | {"a": "b"} | sagemaker:PutModelPackageGroupPolicy | sagemaker:DeleteModelPackageGroupPolicy
+            AWS::APS::Scraper | ScraperLoggingConfiguration | {"a": "b"} | aps:UpdateScraperLoggingConfiguration | aps:DeleteScraperLoggingConfiguration
+            AWS::APS::Workspace | AlertManagerDefinition | "a" | aps:PutAlertManagerDefinition | aps:DeleteAlertManagerDefinition
+            AWS::APS::Workspace | LoggingConfiguration | {"a": "b"} | aps:UpdateLoggingConfiguration | aps:DeleteLoggingConfiguration
+            AWS::APS::Workspace | QueryLoggingConfiguration | {"a": "b"} | aps:UpdateQueryLoggingConfiguration | aps:DeleteQueryLoggingConfiguration
+            AWS::Backup::LogicallyAirGappedBackupVault | Notifications | {"a": "b"} | backup:PutBackupVaultNotifications | backup:DeleteBackupVaultNotifications
+            AWS::DSQL::Cluster | PolicyDocument | "a" | dsql:PutClusterPolicy | dsql:DeleteClusterPolicy
+            AWS::EC2::Instance | IamInstanceProfile | "a" | ec2:AssociateIamInstanceProfile | ec2:DisassociateIamInstanceProfile
+            AWS::EC2::Instance | Monitoring | true | ec2:MonitorInstances | ec2:UnmonitorInstances
+            AWS::EC2::VPCGatewayAttachment | InternetGatewayId | "a" | ec2:AttachInternetGateway | ec2:DetachInternetGateway
+            AWS::EC2::VPCGatewayAttachment | VpnGatewayId | "a" | ec2:AttachVpnGateway | ec2:DetachVpnGateway
+            AWS::EFS::FileSystem | FileSystemPolicy | {"a": "b"} | elasticfilesystem:PutFileSystemPolicy | elasticfilesystem:DeleteFileSystemPolicy
+            AWS::EFS::FileSystem | ReplicationConfiguration | {"a": "b"} | elasticfilesystem:CreateReplicationConfiguration | elasticfilesystem:DeleteReplicationConfiguration
+            AWS::EMR::Cluster | ManagedScalingPolicy | {"a": "b"} | elasticmapreduce:PutManagedScalingPolicy | elasticmapreduce:RemoveManagedScalingPolicy
+            AWS::EMR::InstanceGroupConfig | AutoScalingPolicy | {"a": "b"} | elasticmapreduce:PutAutoScalingPolicy | elasticmapreduce:RemoveAutoScalingPolicy
+            AWS::ElasticBeanstalk::Environment | OperationsRole | "a" | elasticbeanstalk:AssociateEnvironmentOperationsRole | elasticbeanstalk:DisassociateEnvironmentOperationsRole
+            AWS::Kinesis::Stream | StreamEncryption | {"a": "b"} | kinesis:StartStreamEncryption | kinesis:StopStreamEncryption
+            AWS::Lambda::Alias | ProvisionedConcurrencyConfig | {"a": "b"} | lambda:PutProvisionedConcurrencyConfig | lambda:DeleteProvisionedConcurrencyConfig
+            AWS::Lambda::Function | CodeSigningConfigArn | "a" | lambda:PutFunctionCodeSigningConfig | lambda:DeleteFunctionCodeSigningConfig
+            AWS::Lambda::Function | ReservedConcurrentExecutions | 0 | lambda:PutFunctionConcurrency | lambda:DeleteFunctionConcurrency
+            AWS::PaymentCryptography::Key | Policy | "a" | payment-cryptography:PutResourcePolicy | payment-cryptography:DeleteResourcePolicy
+            AWS::S3::Bucket | WebsiteConfiguration | {"a": "b"} | s3:PutBucketWebsite | s3:DeleteBucketWebsite
+            AWS::S3Tables::TableBucket | EncryptionConfiguration | {"a": "b"} | s3tables:PutTableBucketEncryption | s3tables:DeleteTableBucketEncryption
+            AWS::SSO::PermissionSet | PermissionsBoundary | {"a": "b"} | sso:PutPermissionsBoundaryToPermissionSet | sso:DeletePermissionsBoundaryFromPermissionSet
             """)
     void takingAPropertyAwayNeedsTheActionThatDoes(String resourceType, String property, String value, String give,
                                                    String take) {

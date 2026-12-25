@@ -110,10 +110,10 @@ the taking one: a key without `Enabled` is enabled, so to take `Enabled: false` 
 a create has no member for, where the resource is made otherwise: an attachment without `DeleteOnTermination` is made
 with it on, which AttachNetworkInterface does not do.
 
-`removed` are the properties for which the handler AWS published makes a request that only takes away when the template
-has them no more (`REMOVED`). An update that takes one away needs an action of `takes` or `drops`, or the `take` of
-`granting`, and none that writes it is good for that. An action of the request alone does not say so: the handler of a
-Redshift cluster lists DeleteResourcePolicy and leaves the policy where the template has none.
+`removed` are the properties that only an action of `takes` or `drops`, or the `take` of `granting`, takes away when the
+template has them no more, and none that writes them. The handler AWS published says so (`REMOVED`), or each request
+that writes the property has to have a value for it and Floci takes it away (`VALUED`). An action the handler lists does
+not say so: that of a Redshift cluster lists DeleteResourcePolicy and leaves the policy where the template has none.
 
 `creating` are the properties the request of a create does not take, though it has members for others, with the action
 its handler lists that is named after each, as `needs` has them: ECR's CreateRepository takes no lifecycle policy, so a
@@ -765,6 +765,34 @@ REMOVED = {
     "AWS::SSO::PermissionSet": published(
         "sso", "a9214a0928d24e01c31b4f273903fe8522a50947", "aws-sso-permissionset/src/main/java/software/amazon/sso/"
         "permissionset/UpdateHandler.java#L125-L130", "InlinePolicy"),
+}
+# What Floci takes away when the template no longer has it, of a type whose handler AWS has not published. The request
+# that writes each has to have the member, so that one gives the property another value and does not take it away; None
+# where it has no value to give, as MonitorInstances only turns the monitoring on. A handler that leaves the property as
+# it is would need no action for that, so what Floci leaves is not here.
+VALUED = {
+    "AWS::APS::Scraper": {"ScraperLoggingConfiguration": "loggingDestination"},
+    "AWS::APS::Workspace": {"AlertManagerDefinition": "data", "LoggingConfiguration": "logGroupArn",
+                            "QueryLoggingConfiguration": "destinations"},
+    "AWS::Backup::LogicallyAirGappedBackupVault": {"Notifications": "SNSTopicArn"},
+    "AWS::DSQL::Cluster": {"PolicyDocument": "policy"},
+    "AWS::EC2::Instance": {"IamInstanceProfile": "IamInstanceProfile", "Monitoring": None},
+    "AWS::EC2::VPCGatewayAttachment": {"InternetGatewayId": "InternetGatewayId", "VpnGatewayId": "VpnGatewayId"},
+    "AWS::EFS::FileSystem": {"FileSystemPolicy": "Policy", "ReplicationConfiguration": "Destinations"},
+    "AWS::EMR::Cluster": {"ManagedScalingPolicy": "ManagedScalingPolicy"},
+    "AWS::EMR::InstanceGroupConfig": {"AutoScalingPolicy": "AutoScalingPolicy"},
+    "AWS::ElasticBeanstalk::Environment": {"OperationsRole": "OperationsRole"},
+    # "The `update` handler must make multiple API calls during an update, including [...] `StartStreamEncryption` or
+    # `StopStreamEncryption`".
+    # https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract.html
+    "AWS::Kinesis::Stream": {"StreamEncryption": "EncryptionType"},
+    "AWS::Lambda::Alias": {"ProvisionedConcurrencyConfig": "ProvisionedConcurrentExecutions"},
+    "AWS::Lambda::Function": {"CodeSigningConfigArn": "CodeSigningConfigArn",
+                              "ReservedConcurrentExecutions": "ReservedConcurrentExecutions"},
+    "AWS::PaymentCryptography::Key": {"Policy": "Policy"},
+    "AWS::S3::Bucket": {"WebsiteConfiguration": "WebsiteConfiguration"},
+    "AWS::S3Tables::TableBucket": {"EncryptionConfiguration": "encryptionConfiguration"},
+    "AWS::SSO::PermissionSet": {"PermissionsBoundary": "PermissionsBoundary"},
 }
 PAGES = {
     **{(resource_type, CREATE): reference(service, **by(action, name)) | {"unless": {name: "{}"}}
@@ -1552,16 +1580,19 @@ class Models:
     def __init__(self, data: Path):
         self.requests: dict[str, dict[str, dict[str, list[str]]]] = {}
         self.secrets: set[tuple[str, str]] = set()
+        self.required: dict[str, set[str]] = {}
         for client in sorted(path for path in data.iterdir() if path.is_dir()):
             version = latest_version(client)
             model = load_model(version) if version and service_model(version) else {"metadata": {}, "operations": {}}
             shapes = model.get("shapes", {})
             for name, operation in model["operations"].items():
-                given = shapes.get(operation.get("input", {}).get("shape"), {}).get("members", {})
+                taken = shapes.get(operation.get("input", {}).get("shape"), {})
+                given = taken.get("members", {})
                 members = {member: list(shapes[held["shape"]].get("members", {})) for member, held in given.items()}
                 for namespace in {client.name, model["metadata"]["endpointPrefix"],
                                   model["metadata"].get("signingName", client.name)}:
                     self.requests.setdefault(namespace, {}).setdefault(name, {}).update(members)
+                    self.required.setdefault(f"{namespace}:{name}", set()).update(taken.get("required", ()))
                     self.secrets |= {(f"{namespace}:{name}", member) for member, held in given.items()
                                      if shapes[held["shape"]].get("sensitive")}
 
@@ -1569,6 +1600,10 @@ class Models:
         """The members of the call's request, each with those of the structure it is; none for a call the SDK lacks."""
         namespace, name = call.split(":")
         return self.requests.get(namespace, {}).get(name, {})
+
+    def requires(self, call: str, member: str) -> bool:
+        """Whether the call's request has to have the member."""
+        return member in self.required.get(call, ())
 
     def secret(self, call: str, member: str) -> bool:
         """Whether the SDK keeps the member of the call's request, or the structure it is in, out of its logs."""
@@ -2294,11 +2329,23 @@ def joins(action: str, type_name: str, operation: str) -> bool:
     return False
 
 
+def removed(resource_type: str, written: dict, granting: dict, requires: Callable[[str, str], bool]) -> list[str]:
+    """The properties that no action takes away that writes them."""
+    valued = VALUED.get(resource_type, {})
+    for name, member in valued.items():
+        writing = [need["action"] for need in granting.get(name, {}).get("give", ())] or [
+            action for action, given in written.get("writes", {}).items() if name in given]
+        if not writing or member and not all(requires(action, member) for action in writing):
+            raise ValueError(f"{resource_type}: {name} may be taken away by what writes it: {writing}")
+    return sorted({*REMOVED.get(resource_type, {}).get("properties", ()), *valued})
+
+
 def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict, tag_on_create: dict,
           authorized: dict, routes: dict, properties: dict[str, list[str]],
           members: Callable[[str], dict[str, list[str]]] = lambda call: {},
           shapes: dict[str, dict] | None = None,
-          secret: Callable[[str, str], bool] = lambda call, member: False) -> dict:
+          secret: Callable[[str, str], bool] = lambda call, member: False,
+          requires: Callable[[str, str], bool] = lambda call, member: False) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     reads = condition_reads(condition_keys)
     for resource_type, entry in calls["types"].items():
@@ -2340,8 +2387,9 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                        if "missing" in PAGES.get(page, {})]
             if missing:
                 entry["missing"] = missing[0]
-            if resource_type in REMOVED:
-                entry["removed"] = sorted(REMOVED[resource_type]["properties"])
+            gone = removed(resource_type, written, granting, requires)
+            if gone:
+                entry["removed"] = gone
             if granting:
                 entry["granting"] = granting
             creating = needs.creating(resource_type, granting)
@@ -2393,7 +2441,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     models = Models(resolve_botocore_data(args.botocore_data)[0])
     built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties(),
-                  models.members, property_shapes(), models.secret)
+                  models.members, property_shapes(), models.secret, models.requires)
     text = json.dumps(built, indent=2) + "\n"
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:

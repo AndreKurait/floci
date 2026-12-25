@@ -159,6 +159,8 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     @CsvSource(delimiter = '|', textBlock = """
             logs:PutRetentionPolicy | logs:DeleteRetentionPolicy | AWS::Logs::LogGroup | "LogGroupClass": "STANDARD" | "RetentionInDays": 7
             kms:EnableKeyRotation | kms:DisableKeyRotation | AWS::KMS::Key | "Description": "k" | "EnableKeyRotation": true
+            s3:PutBucketWebsite | s3:DeleteBucketWebsite | AWS::S3::Bucket | "AccessControl": "Private" | "WebsiteConfiguration": {"IndexDocument": "index.html"}
+            elasticfilesystem:PutFileSystemPolicy | elasticfilesystem:DeleteFileSystemPolicy | AWS::EFS::FileSystem | "PerformanceMode": "generalPurpose" | "FileSystemPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "elasticfilesystem:ClientMount"}]}
             codeartifact:PutDomainPermissionsPolicy | codeartifact:DeleteDomainPermissionsPolicy | AWS::CodeArtifact::Domain | "DomainName": "removals" | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "codeartifact:DescribeDomain", "Resource": "*"}]}
             """)
     void aPropertyIsTakenAwayOnlyByWhoMay(String give, String take, String type, String kept, String removed) {

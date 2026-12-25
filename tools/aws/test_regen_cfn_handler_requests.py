@@ -1300,15 +1300,25 @@ def test_what_gives_a_property_in_the_vendored_table_is_not_what_takes_it_away(r
 def test_what_a_handler_takes_away_by_a_request_of_its_own_has_the_action_and_the_code_that_says_so():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 
-    assert {name: set(entry["removed"]) for name, entry in types.items() if "removed" in entry} == {
-        name: set(entry["properties"]) for name, entry in r.REMOVED.items()}
+    assert {name for name, entry in types.items() if "removed" in entry} == {*r.REMOVED, *r.VALUED}
     for name, entry in r.REMOVED.items():
         assert re.search("/blob/[0-9a-f]{40}/.+[.]java#L[0-9]+-L[0-9]+$", entry["page"]), name
-        for each in entry["properties"]:
+    for name in (*r.REMOVED, *r.VALUED):
+        for each in types[name]["removed"]:
             taking = {action for kind in ("takes", "drops") for action, taken in types[name].get(kind, {}).items()
                       if each in taken}
             own = types[name].get("granting", {}).get(each, {})
             assert taking or own["take"] != own["give"], (name, each)
+
+
+def test_what_a_request_may_write_with_no_value_is_not_said_to_be_taken_away_by_another(monkeypatch):
+    monkeypatch.setattr(r, "VALUED", {THING: {"Rule": "Text"}})
+    written = {"writes": {"test:PutRule": ["Rule"]}}
+
+    assert r.removed(THING, written, {}, lambda call, member: (call, member) == ("test:PutRule", "Text")) == ["Rule"]
+    for writes, needed in ((written, "Other"), ({}, "Text")):
+        with pytest.raises(ValueError, match="Rule"):
+            r.removed(THING, writes, {}, lambda call, member: member == needed)
 
 
 # What AWS publishes no need of. The provisioner of a type asks for its requests itself, or makes nothing in Floci. Only

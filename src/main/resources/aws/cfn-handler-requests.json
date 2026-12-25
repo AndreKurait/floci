@@ -382,6 +382,9 @@
           "ScraperLoggingConfiguration"
         ]
       },
+      "removed": [
+        "ScraperLoggingConfiguration"
+      ],
       "creating": {
         "ScraperLoggingConfiguration": [
           {
@@ -548,6 +551,11 @@
           "QueryLoggingConfiguration"
         ]
       },
+      "removed": [
+        "AlertManagerDefinition",
+        "LoggingConfiguration",
+        "QueryLoggingConfiguration"
+      ],
       "creating": {
         "AlertManagerDefinition": [
           {
@@ -4500,6 +4508,9 @@
           "MinRetentionDays"
         ]
       },
+      "removed": [
+        "Notifications"
+      ],
       "granting": {
         "MpaApprovalTeamArn": {
           "create": [
@@ -10069,6 +10080,9 @@
           "MultiRegionProperties"
         ]
       },
+      "removed": [
+        "PolicyDocument"
+      ],
       "granting": {
         "Source": {
           "create": [
@@ -12872,6 +12886,10 @@
           "IamInstanceProfile"
         ]
       },
+      "removed": [
+        "IamInstanceProfile",
+        "Monitoring"
+      ],
       "granting": {
         "SecurityGroupIds": {
           "give": [
@@ -15271,6 +15289,10 @@
           }
         ]
       },
+      "removed": [
+        "InternetGatewayId",
+        "VpnGatewayId"
+      ],
       "granting": {
         "InternetGatewayId": {
           "create": [
@@ -16686,6 +16708,10 @@
           "ReplicationConfiguration"
         ]
       },
+      "removed": [
+        "FileSystemPolicy",
+        "ReplicationConfiguration"
+      ],
       "granting": {
         "FileSystemPolicy": {
           "create": [
@@ -17439,6 +17465,9 @@
           "StepConcurrencyLevel"
         ]
       },
+      "removed": [
+        "ManagedScalingPolicy"
+      ],
       "granting": {
         "ManagedScalingPolicy": {
           "take": [
@@ -17571,6 +17600,9 @@
           "InstanceCount"
         ]
       },
+      "removed": [
+        "AutoScalingPolicy"
+      ],
       "granting": {
         "AutoScalingPolicy": {
           "give": [
@@ -18625,7 +18657,10 @@
         "elasticbeanstalk:DisassociateEnvironmentOperationsRole": [
           "OperationsRole"
         ]
-      }
+      },
+      "removed": [
+        "OperationsRole"
+      ]
     },
     "AWS::ElasticLoadBalancing::LoadBalancer": {
       "identifier": [
@@ -24018,6 +24053,9 @@
           "StreamEncryption"
         ]
       },
+      "removed": [
+        "StreamEncryption"
+      ],
       "granting": {
         "DesiredShardLevelMetrics": {
           "create": [
@@ -24517,6 +24555,9 @@
           "ProvisionedConcurrencyConfig"
         ]
       },
+      "removed": [
+        "ProvisionedConcurrencyConfig"
+      ],
       "creating": {
         "ProvisionedConcurrencyConfig": [
           {
@@ -24854,6 +24895,10 @@
           "CodeSigningConfigArn"
         ]
       },
+      "removed": [
+        "CodeSigningConfigArn",
+        "ReservedConcurrentExecutions"
+      ],
       "granting": {
         "ReservedConcurrentExecutions": {
           "create": [
@@ -28596,6 +28641,9 @@
           "ReplicationRegions"
         ]
       },
+      "removed": [
+        "Policy"
+      ],
       "granting": {
         "Policy": {
           "create": [
@@ -33216,6 +33264,9 @@
           "WebsiteConfiguration"
         ]
       },
+      "removed": [
+        "WebsiteConfiguration"
+      ],
       "granting": {
         "AbacStatus": {
           "create": [
@@ -33774,6 +33825,9 @@
           "ReplicationConfiguration"
         ]
       },
+      "removed": [
+        "EncryptionConfiguration"
+      ],
       "creating": {
         "LoggingConfiguration": [
           {
@@ -35973,7 +36027,8 @@
         ]
       },
       "removed": [
-        "InlinePolicy"
+        "InlinePolicy",
+        "PermissionsBoundary"
       ]
     },
     "AWS::SageMaker::CodeRepository": {

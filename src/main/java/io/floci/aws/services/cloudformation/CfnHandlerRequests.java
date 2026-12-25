@@ -215,8 +215,8 @@ public final class CfnHandlerRequests {
     }
 
     /**
-     * Whether AWS's own handler of {@code resourceType} makes a request that only takes away when the template has
-     * {@code property} no more, so that what writes the property is no good for that.
+     * Whether only a request that takes away removes {@code property} of {@code resourceType} when the template has it
+     * no more, so that what writes the property is no good for that.
      */
     static boolean removes(String resourceType, String property) {
         ResourceType type = Holder.TYPES.get(resourceType);
