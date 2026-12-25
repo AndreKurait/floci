@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Address;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
+import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerSchemeEnum;
@@ -293,6 +294,39 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 .post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
         assertEquals(from == null ? null : from + "-" + suffix, profile(id));
+    }
+
+    /** User data changes on a stopped instance only, so the update stops the instance and starts it again. */
+    @Test
+    void anInstanceIsRestartedForItsUserDataOnlyByWhoMayStopAndStartIt() {
+        String template = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"UserData\":\"%s\"");
+        String first = "Zmlyc3Q=";
+        String second = "c2Vjb25k";
+        deploy("CreateStack", root, template.formatted(first), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String on = arn("instance/" + id);
+        String modify = "ec2:ModifyInstanceAttribute";
+
+        for (String asked : List.of("ec2:StopInstances", "ec2:StartInstances")) {
+            assertUpdateRefused(template.formatted(second), asked,
+                    allow(modify, "ec2:StopInstances", "ec2:StartInstances"), statement("Deny", asked, on));
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("on resource: " + on));
+            assertEquals(first, userData(id));
+        }
+        deploy("UpdateStack", deployer(statement("Allow", modify, on), statement("Allow", "ec2:StopInstances", on),
+                statement("Allow", "ec2:StartInstances", on)), template.formatted(second), "UPDATE_COMPLETE");
+        assertEquals(second, userData(id));
+        // One that is stopped already is neither stopped nor started.
+        ec2.stopInstances(request -> request.instanceIds(id));
+        deploy("UpdateStack", deployer(statement("Allow", modify, on)), template.formatted(first), "UPDATE_COMPLETE");
+        assertEquals(first, userData(id));
+        deleteStack(root);
+    }
+
+    private String userData(String instanceId) {
+        return ec2.describeInstanceAttribute(request -> request.instanceId(instanceId)
+                .attribute(InstanceAttributeName.USER_DATA)).userData().value();
     }
 
     private String instanceWith(String profile) {

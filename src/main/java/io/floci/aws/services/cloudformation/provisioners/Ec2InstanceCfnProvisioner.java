@@ -270,15 +270,19 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                         new RoleRequest("ec2:AssociateIamInstanceProfile", profileRequest(iamInstanceProfileArn))));
             }
             requireProfileChange(r, prior, iamInstanceProfileArn, attributesBefore.get(DECLARED_IAM_PROFILE_ATTR), ctx);
+            PropertyChanges.Kind userDataChange = ctx.changes(INSTANCE, props).kindOf("UserData");
+            boolean rewritesUserData = (ownUserData || userDataChange == PropertyChanges.Kind.DROPPED
+                    || userDataChange == PropertyChanges.Kind.CHANGED)
+                    && userDataDiffers(prior, userData, encodedUserData);
+            if (rewritesUserData) {
+                requireRestart(r, prior, ctx);
+            }
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
             boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds);
-            PropertyChanges.Kind userDataChange = ctx.changes(INSTANCE, props).kindOf("UserData");
-            if ((ownUserData || userDataChange == PropertyChanges.Kind.DROPPED
-                    || userDataChange == PropertyChanges.Kind.CHANGED)
-                    && userDataDiffers(prior, userData, encodedUserData)) {
+            if (rewritesUserData) {
                 rewriteUserData(region, prior, userData, encodedUserData);
                 otherChange = true;
             }
@@ -711,6 +715,20 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return declaredText(JsonNodes.asText(credit.path("CPUCredits"), null));
     }
 
+    private static boolean isStopped(Instance instance) {
+        return instance.getState() != null && "stopped".equals(instance.getState().getName());
+    }
+
+    /** Requires the requests that stop the instance for a change and start it again, before anything changes. */
+    private static void requireRestart(StackResource r, Instance prior, ProvisionContext ctx) {
+        if (!isStopped(prior)) {
+            ObjectNode request = MAPPER.createObjectNode();
+            request.putArray("InstanceIds").add(prior.getInstanceId());
+            ctx.requireUpdateCall(r, "ec2:StopInstances", request);
+            ctx.requireUpdateCall(r, "ec2:StartInstances", request);
+        }
+    }
+
     /**
      * User data can only be modified on a stopped instance, so a running one is stopped for the
      * rewrite and started again after it, as CloudFormation's "some interruptions" update does; an
@@ -718,7 +736,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      */
     private void rewriteUserData(String region, Instance prior, String userData, String encodedUserData) {
         String instanceId = prior.getInstanceId();
-        boolean wasStopped = prior.getState() != null && "stopped".equals(prior.getState().getName());
+        boolean wasStopped = isStopped(prior);
         if (!wasStopped) {
             ec2Service.stopInstances(region, List.of(instanceId));
         }
