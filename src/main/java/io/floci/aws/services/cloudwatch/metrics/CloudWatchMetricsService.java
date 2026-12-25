@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -2180,6 +2181,15 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                 .map(Alarm::getTags)
                 .<Map<String, String>>map(HashMap::new)
                 .orElse(Map.of());
+    }
+
+    /**
+     * Whether {@code accountId} holds the alarm {@code resourceArn} names by {@code name} in {@code region}, tagged or
+     * not, read in place ({@link StoredResourceArns#holds}).
+     */
+    Optional<Boolean> holdsInAccount(String accountId, String resourceArn, String name, String region) {
+        return StoredResourceArns.held(AccountAwareStorageBackend.readInAccount(alarmStore, accountId,
+                region + "::" + name), alarm -> resourceArn.equals(alarm.getAlarmArn()));
     }
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {

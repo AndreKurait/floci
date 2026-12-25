@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * Finds the ARN a service stores a resource under, for a type of the request-resources table whose ARN only that
@@ -429,6 +430,15 @@ public interface StoredResourceArns {
             }
         }
         return encoded.toString();
+    }
+
+    /**
+     * What {@link #holds} answers of an ARN whose name the service keeps {@code kept} under: no where it keeps nothing
+     * under it, yes where that is what the ARN names, as {@code named} says, and unknown where the ARN gives the name
+     * another way than the service stores it (in another partition).
+     */
+    static <T> Optional<Boolean> held(Optional<T> kept, Predicate<T> named) {
+        return kept.isEmpty() ? Optional.of(false) : kept.filter(named).map(resource -> true);
     }
 
     static Map<String, String> withEmptyValues(Map<String, String> tags) {

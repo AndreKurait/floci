@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -234,6 +235,15 @@ public class CloudWatchMetricStreamsService {
                 .map(MetricStream::getTags)
                 .<Map<String, String>>map(LinkedHashMap::new)
                 .orElse(Map.of());
+    }
+
+    /**
+     * Whether {@code accountId} holds the stream {@code resourceArn} names by {@code name} in {@code region}, tagged or
+     * not, read in place ({@link StoredResourceArns#holds}).
+     */
+    public Optional<Boolean> holdsInAccount(String accountId, String resourceArn, String name, String region) {
+        return StoredResourceArns.held(AccountAwareStorageBackend.readInAccount(streamStore, accountId,
+                key(region, name)), stream -> resourceArn.equals(stream.getArn()));
     }
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {

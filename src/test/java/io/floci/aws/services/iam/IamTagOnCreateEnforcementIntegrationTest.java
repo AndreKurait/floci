@@ -992,10 +992,11 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     /**
      * PutMetricAlarm "creates or updates an alarm": the tags it carries are not those of an alarm that is there
-     * already, so they don't meet a policy requiring one of it, while a Deny on one refuses a new alarm with it.
+     * already, so they don't meet a policy requiring one of it. A new alarm is made with them, so they meet it, and a
+     * Deny on one refuses it.
      */
     @Test
-    void anAlarmThereAlreadyIsNotCheckedWithTheTagsOfAPutAsItsOwnAlone() {
+    void anAlarmIsCheckedWithTheTagsOfAPutAsItsOwnOnlyWhereThePutMakesIt() {
         User user = user("tag-put-alarm");
         String untagged = "tag-put-alarm-" + suffix();
         String blue = "tag-put-alarm-" + suffix();
@@ -1010,6 +1011,12 @@ class IamTagOnCreateEnforcementIntegrationTest {
         refused(putAlarm(user.query("monitoring", "PutMetricAlarm"), untagged, "blue").then(),
                 "cloudwatch:PutMetricAlarm");
         putAlarm(user.query("monitoring", "PutMetricAlarm"), blue, "blue").then().statusCode(200);
+        String made = "tag-put-alarm-" + suffix();
+        refused(putAlarm(user.query("monitoring", "PutMetricAlarm"), made, "red").then(),
+                "cloudwatch:PutMetricAlarm");
+        putAlarm(user.query("monitoring", "PutMetricAlarm"), made, "blue").then().statusCode(200);
+        cleanup.register(() -> admin("monitoring").formParam("Action", "DeleteAlarms")
+                .formParam("AlarmNames.member.1", made).post("/"));
 
         user.policy(allow("cloudwatch:PutMetricAlarm") + "," + allow("cloudwatch:TagResource") + ","
                 + onTeam("Deny", "cloudwatch:PutMetricAlarm", "red"));

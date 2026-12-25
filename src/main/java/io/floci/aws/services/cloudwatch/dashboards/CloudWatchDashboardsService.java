@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -340,6 +341,15 @@ public class CloudWatchDashboardsService {
                 .map(Dashboard::getTags)
                 .<Map<String, String>>map(LinkedHashMap::new)
                 .orElse(Map.of());
+    }
+
+    /**
+     * Whether {@code accountId} holds the dashboard {@code resourceArn} names by {@code name}, tagged or not, read in
+     * place ({@link StoredResourceArns#holds}).
+     */
+    public Optional<Boolean> holdsInAccount(String accountId, String resourceArn, String name) {
+        return StoredResourceArns.held(AccountAwareStorageBackend.readInAccount(dashboardStore, accountId, name),
+                dashboard -> namesDashboard(resourceArn, withoutRegion(dashboard.getDashboardArn())));
     }
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {

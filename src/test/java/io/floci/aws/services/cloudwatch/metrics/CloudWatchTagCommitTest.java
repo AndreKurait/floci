@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -130,6 +131,29 @@ class CloudWatchTagCommitTest {
             case DASHBOARD -> dashboards.get("tagged").orElseThrow().getTags();
             case STREAM -> streams.get(REGION + "::tagged").orElseThrow().getTags();
         };
+    }
+
+    /** Its tags or their absence don't say whether a resource is there: the store does, in the ARN's own scope. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aResourceIsHeldWithTagsAndWithout(Kind kind) {
+        String arn = arn(kind);
+        assertEquals(Optional.of(true), iam.holds(arn));
+        untag(kind, List.copyOf(SEED.keySet()));
+        assertEquals(Map.of(), authorized(kind));
+        assertEquals(Optional.of(true), iam.holds(arn));
+
+        assertEquals(Optional.of(false), iam.holds(arn.replace("tagged", "absent")));
+        if (kind != Kind.DASHBOARD) {
+            assertEquals(Optional.of(false), iam.holds(arn.replace(REGION, "eu-central-1")));
+            assertEquals(Optional.empty(), iam.holds(arn.replace(REGION, "")));
+        }
+        for (String unknown : List.of(arn.replace("arn:aws:", "arn:aws-cn:"), arn.replace(ACCOUNT, ""),
+                arn.replace(":cloudwatch:", ":logs:"))) {
+            assertEquals(Optional.empty(), iam.holds(unknown), unknown);
+        }
+        assertEquals(Optional.empty(), iam.holds("arn:aws:cloudwatch:" + REGION + ":" + ACCOUNT
+                + ":insight-rule/tagged"));
     }
 
     @ParameterizedTest

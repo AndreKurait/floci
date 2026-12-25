@@ -13,9 +13,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks CloudWatch of the resources a request names: the tags it keeps on an alarm, a dashboard or a metric
- * stream, which the request-resources table's resource-tag keys for those types take as their values
- * ({@code aws:ResourceTag/<key>}).
+ * What IAM asks CloudWatch of the resources a request names: whether it holds an alarm, a dashboard or a metric stream,
+ * and the tags it keeps on one, which the request-resources table's resource-tag keys for those types take as their
+ * values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class CloudWatchStoredResourceArns implements StoredResourceArns {
@@ -75,5 +75,41 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         return StoredResourceArns.withEmptyValues(tags);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Of an alarm, a dashboard or a metric stream, from the service that keeps it, in the account and Region the ARN
+     * names; of another kind, or an ARN giving no account, or no Region for a kind kept by Region, it can't tell.
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "cloudwatch")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String resource = parsed.resource();
+        if (account.isBlank()) {
+            return Optional.empty();
+        }
+        if (resource.startsWith(CloudWatchResourceType.DASHBOARD.prefix())) {
+            return dashboards.holdsInAccount(account, arn,
+                    resource.substring(CloudWatchResourceType.DASHBOARD.prefix().length()));
+        }
+        if (region.isBlank()) {
+            return Optional.empty();
+        }
+        if (resource.startsWith(CloudWatchResourceType.ALARM.prefix())) {
+            return metrics.holdsInAccount(account, arn,
+                    resource.substring(CloudWatchResourceType.ALARM.prefix().length()), region);
+        }
+        if (resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix())) {
+            return streams.holdsInAccount(account, arn,
+                    resource.substring(CloudWatchResourceType.METRIC_STREAM.prefix().length()), region);
+        }
+        return Optional.empty();
     }
 }
