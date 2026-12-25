@@ -166,6 +166,9 @@ public class LambdaUrlInvocationController {
                 && headers.getHeaderString("Access-Control-Request-Method") != null) {
             return withCors(Response.ok().build(), cors, headers);
         }
+        if (urlAuthorizer.isSignedForAnotherService(urlConfig, headers, uriInfo)) {
+            return withCors(signedForAnotherService(), cors, headers);
+        }
         if (!urlAuthorizer.allows(urlConfig, headers, uriInfo)) {
             return withCors(forbidden(), cors, headers);
         }
@@ -408,6 +411,15 @@ public class LambdaUrlInvocationController {
         return Response.status(403).type(MediaType.APPLICATION_JSON)
                 .header("x-amzn-ErrorType", "AccessDeniedException")
                 .entity(objectMapper.createObjectNode().put("Message", FORBIDDEN_MESSAGE).toString())
+                .build();
+    }
+
+    /** Lambda's answer to a request that is signed for another service, down to the space that ends its message. */
+    private Response signedForAnotherService() {
+        return Response.status(403).type(MediaType.APPLICATION_JSON)
+                .header("x-amzn-ErrorType", "InvalidSignatureException")
+                .entity(jsonMessage("Credential should be scoped to correct service: '"
+                        + LambdaUrlAuthorizer.SIGNING_NAME + "'. "))
                 .build();
     }
 

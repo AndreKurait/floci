@@ -5317,18 +5317,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         throw new AwsException("ResourceNotFoundException", "No Lambda found for URL ID: " + urlId, 404);
     }
 
-    /**
-     * Whether an invocation of the function URL has to be signed: its auth type is {@code AWS_IAM}. Under {@code NONE}
-     * "Lambda doesn't use IAM to authenticate requests to your function URL". False for an ID that is no URL's.
-     */
-    public boolean functionUrlTakesSignature(String urlId) {
-        LambdaUrlConfig url = functionStore.getByUrlId(urlId).map(LambdaFunction::getUrlConfig).orElse(null);
-        if (url == null && aliasStore != null) {
-            url = aliasStore.getByUrlId(urlId).map(LambdaAlias::getUrlConfig).orElse(null);
-        }
-        return url != null && "AWS_IAM".equals(url.getAuthType());
-    }
-
     private String[] toStringArray(Object obj) {
         if (obj instanceof List<?> list) {
             return list.stream().map(Object::toString).toArray(String[]::new);

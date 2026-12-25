@@ -59,7 +59,7 @@ class SigV4VerifiedSessionTest {
         when(iam.ec2InstanceProfileSession(KEY)).thenReturn(Optional.of(session));
         when(iam.findSecretKeyForVerification(eq(KEY), eq(TOKEN), anyString())).thenReturn(Optional.of(SECRET));
         when(iam.withoutAddition(TOKEN)).thenReturn(TOKEN);
-        filter = new SigV4HeaderSignatureFilter(() -> config, iam, catalog, null, context, null);
+        filter = new SigV4HeaderSignatureFilter(() -> config, iam, catalog, null, context);
         filter.resourceInfo = mock(ResourceInfo.class);
         doReturn(AwsJson11Controller.class).when(filter.resourceInfo).getResourceClass();
     }

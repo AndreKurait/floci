@@ -23,7 +23,6 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -70,9 +69,23 @@ class LambdaFunctionUrlSignatureIntegrationTest {
         for (boolean presigned : new boolean[]{false, true}) {
             invoke(url, "lambda", presigned).statusCode(200).body(equalTo("invoked"));
             invoke(url, "execute-api", presigned).statusCode(403)
-                    .header("x-amzn-ErrorType", startsWith("InvalidSignatureException"))
-                    .body(containsString("Credential should be scoped to correct service: 'lambda'"));
+                    .header("x-amzn-ErrorType", "InvalidSignatureException")
+                    .body(equalTo("{\"message\":\"Credential should be scoped to correct service: 'lambda'. \"}"));
         }
+    }
+
+    @Test
+    void aSignatureForAnotherServiceIsRefusedWhateverElseItsHeaderNames() throws Exception {
+        URI url = url("AWS_IAM", LATEST);
+        Map<String, String> signed = AwsRequestSigner.signedAs("test", "test", "execute-api")
+                .headersFor("GET", url, Map.of(), new byte[0]);
+        String parameters = signed.get("Authorization").substring("AWS4-HMAC-SHA256 ".length());
+        String lambda = parameters.substring("Credential=".length(), parameters.indexOf(','))
+                .replace("/execute-api/", "/lambda/");
+
+        given().header("X-Amz-Date", signed.get("X-Amz-Date"))
+                .header("Authorization", "AWS4-HMAC-SHA256 OtherCredential=" + lambda + ", " + parameters)
+                .get(url).then().statusCode(400).body("message", containsString("'Credential'"));
     }
 
     @Test
