@@ -988,8 +988,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             updateParameters(r, props, ctx, name, region);
         } catch (RuntimeException failure) {
-            if (undo != null) {
-                undoTagChange(arn, undo, failure);
+            // The engine does not roll back the resource that failed, unless its undo is refused here.
+            if (ctx.mayUndo(r)) {
+                undoStep(() -> RdsCfnParameters.rollback(rdsService, r), failure);
+                if (undo != null) {
+                    undoTagChange(arn, undo, failure);
+                }
+            } else {
+                recordTagUndo(r, undo);
             }
             throw failure;
         }
@@ -1001,14 +1007,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
         Map<String, String> declared = RdsCfnParameters.declared(
                 props == null ? null : props.get("Parameters"), ctx.engine());
-        try {
-            RdsCfnParameters.update(r, RdsCfnParameters.group(rdsService, r.getResourceType(), name, region),
-                    name, region, before, declared);
-        } catch (RuntimeException failure) {
-            // The engine does not roll back the resource that failed.
-            undoStep(() -> RdsCfnParameters.rollback(rdsService, r), failure);
-            throw failure;
-        }
+        RdsCfnParameters.update(r, RdsCfnParameters.group(rdsService, r.getResourceType(), name, region),
+                name, region, before, declared);
     }
 
     /** Sets a new group's parameters; the group goes again when RDS refuses them, as no later step names it. */
@@ -2345,28 +2345,23 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         List<DbRoleAssociation> removed = changes.removed();
         List<DbRoleAssociation> added = changes.added();
-        try {
-            List<DbRoleAssociation> current = cluster.getAssociatedRoles();
-            for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
-                if (containsRole(current, dropped)) {
-                    cluster = rdsService.removeRoleFromDbCluster(region, id, dropped.getRoleArn(),
-                            dropped.getFeatureName());
-                    removed.add(dropped);
-                }
+        List<DbRoleAssociation> current = cluster.getAssociatedRoles();
+        for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
+            if (containsRole(current, dropped)) {
+                cluster = rdsService.removeRoleFromDbCluster(region, id, dropped.getRoleArn(),
+                        dropped.getFeatureName());
+                removed.add(dropped);
             }
-            // A role the last template already declared is left as it is. One the template newly
-            // declares is always added, so a role attached by hand first fails the update with
-            // DBClusterRoleAlreadyExists, as it does on AWS.
-            List<DbRoleAssociation> declared = readAssociatedRoles(ASSOCIATED_ROLES.read(r.getAttributes()));
-            for (DbRoleAssociation role : roles) {
-                if (!containsRole(declared, role) || !containsRole(cluster.getAssociatedRoles(), role)) {
-                    cluster = rdsService.addRoleToDbCluster(region, id, role.getRoleArn(), role.getFeatureName());
-                    added.add(role);
-                }
+        }
+        // A role the last template already declared is left as it is. One the template newly
+        // declares is always added, so a role attached by hand first fails the update with
+        // DBClusterRoleAlreadyExists, as it does on AWS.
+        List<DbRoleAssociation> declared = readAssociatedRoles(ASSOCIATED_ROLES.read(r.getAttributes()));
+        for (DbRoleAssociation role : roles) {
+            if (!containsRole(declared, role) || !containsRole(cluster.getAssociatedRoles(), role)) {
+                cluster = rdsService.addRoleToDbCluster(region, id, role.getRoleArn(), role.getFeatureName());
+                added.add(role);
             }
-        } catch (AwsException e) {
-            undoClusterRoleChanges(id, region, added, removed);
-            throw e;
         }
         return new RoleReconcile(cluster, added, removed);
     }
@@ -2417,22 +2412,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts a cluster's roles back as they were before a failed update: the roles it added are
-     * removed and the ones it removed are added again, so the cluster matches the record the stack
-     * restores and a retry starts from there. A step that fails here is logged and the rest go on,
-     * so the original refusal is what the stack reports.
-     */
-    private void undoClusterRoleChanges(String id, String region, List<DbRoleAssociation> added,
-                                        List<DbRoleAssociation> removed) {
-        added.removeIf(role -> undoStep(() -> rdsService.removeRoleFromDbCluster(region, id, role.getRoleArn(),
-                role.getFeatureName()), "remove", role, "DB cluster", id));
-        removed.removeIf(role -> undoStep(() -> rdsService.addRoleToDbCluster(region, id, role.getRoleArn(),
-                role.getFeatureName()), "restore", role, "DB cluster", id));
-    }
-
-    /**
      * Puts a failed in-place cluster update back at once, because the engine drops a failed attempt's
-     * record: the settings from {@code stateBefore} and the role changes not yet undone. A cluster
+     * record: the settings from {@code stateBefore} and the role changes. A cluster
      * that cannot be put back fails the rollback, as {@code UPDATE_ROLLBACK_FAILED}, and its record is
      * carried to the restored resource for a retry.
      */
@@ -2443,6 +2424,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         dropInPlaceRecord(r);
         ObjectNode record = clusterRecord(stateBefore, passwordReference, region, ctx, roleChanges.added(),
                 roleChanges.removed());
+        if (!ctx.mayUndo(r)) {
+            r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
+            return;
+        }
         boolean restored;
         try {
             restored = DbClusterInPlaceState.restore(rdsService, id, record, recordPassword(record),
@@ -2467,7 +2452,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
     }
 
-    /** As {@link #undoClusterRoleChanges}, for an instance. */
+    /**
+     * Puts an instance's roles back as they were before a failed update: the roles it added are
+     * removed and the ones it removed are added again, so the instance matches the record the stack
+     * restores and a retry starts from there. A step that fails here is logged and the rest go on,
+     * so the original refusal is what the stack reports.
+     */
     private void undoInstanceRoleChanges(String id, String region, List<DbRoleAssociation> added,
                                          List<DbRoleAssociation> removed) {
         for (DbRoleAssociation role : added) {

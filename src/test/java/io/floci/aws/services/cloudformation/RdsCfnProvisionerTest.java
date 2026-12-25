@@ -49,9 +49,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -171,15 +173,19 @@ class RdsCfnProvisionerTest {
 
     /** A dispatcher that checks access, for a caller whose policy allows {@code actions} alone. */
     private CfnResourceDispatcher dispatcherAllowing(String... actions) {
-        String policy = """
-                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
-                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
+        return dispatcherAllowing(Set.of(actions));
+    }
+
+    /** As above, where {@code actions} may change between two checks. */
+    private CfnResourceDispatcher dispatcherAllowing(Set<String> actions) {
         return CfnProvisionerFixture.builder()
                 .ssm(ssmService)
                 .secretsManager(secretsManagerService)
                 .objectMapper(mapper)
                 .rds(rdsService, operationCaller)
-                .access(CfnResourceAccesses.enforcing(policy))
+                .access(CfnResourceAccesses.enforcing(() -> """
+                        {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                        actions.stream().map(action -> "\"" + action + "\"").collect(Collectors.joining(",")))))
                 .build();
     }
 
@@ -1835,6 +1841,41 @@ class RdsCfnProvisionerTest {
         assertEquals("my-pg", r.getPhysicalId());
         assertEquals("my-pg", r.getAttributes().get("DBParameterGroupName"));
         verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), anyMap(), any());
+    }
+
+    @Test
+    void aParameterGroupItsCallerMayNotPutBackIsLeftToTheStack() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:pg:my-pg";
+        DbParameterGroup existing = mock(DbParameterGroup.class);
+        when(existing.getDbParameterGroupName()).thenReturn("my-pg");
+        when(existing.getDbParameterGroupArn()).thenReturn(arn);
+        when(existing.getParameters()).thenReturn(Map.of("work_mem", "1"));
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(existing);
+        when(rdsService.replaceTags(arn, Map.of("env", "prod"), List.of())).thenReturn(Map.of("env", "dev"));
+        Set<String> allowed = new HashSet<>(Set.of("rds:*"));
+        when(rdsService.modifyDbParameterGroup("my-pg", Map.of("work_mem", "2"), null, "us-east-1"))
+                .thenAnswer(call -> {
+                    allowed.clear();
+                    allowed.add("rds:ModifyDBParameterGroup");
+                    throw new AwsException("InvalidDBParameterGroupState", "busy", 400);
+                });
+        String template = """
+                {"DBParameterGroupName": "my-pg", "Family": "postgres16", "Description": "params",
+                 "Parameters": {"work_mem": "%s"}, "Tags": [{"Key": "env", "Value": "%s"}]}""";
+
+        StackResource r = dispatcherAllowing(allowed).provision("Pg", "AWS::RDS::DBParameterGroup",
+                props(template.formatted("2", "prod")), engine(), "us-east-1", "000000000000", "my-stack", "my-pg",
+                Map.of("DBParameterGroupArn", arn), event -> { }, props(template.formatted("1", "dev")), null, null,
+                engine());
+
+        assertEquals("busy", r.getStatusReason());
+        verify(rdsService, never()).replaceTags(arn, Map.of("env", "dev"), List.of());
+        verify(rdsService, never()).modifyDbParameterGroup("my-pg", Map.of("work_mem", "1"),
+                Map.of("work_mem", "immediate"), "us-east-1");
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(rdsService).replaceTags(arn, Map.of("env", "dev"), List.of());
+        verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "1"),
+                Map.of("work_mem", "immediate"), "us-east-1");
     }
 
     @Test
@@ -4089,6 +4130,40 @@ class RdsCfnProvisionerTest {
                 .modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
         assertTrue(provisioner.rollbackUpdate(previous));
         verify(rdsService, times(2)).modifyDbCluster(eq("mycluster"), eq("declared"), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+    }
+
+    @Test
+    void aClusterItsCallerMayNotPutBackIsLeftToTheStack() {
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(onFile.getAssociatedRoles()).thenReturn(List.of(new DbRoleAssociation("arn:role/old", null)));
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
+                .thenReturn(onFile);
+        DbCluster without = mock(DbCluster.class);
+        when(rdsService.removeRoleFromDbCluster("us-east-1", "mycluster", "arn:role/old", null)).thenReturn(without);
+        Set<String> allowed = new HashSet<>(Set.of("rds:*"));
+        when(rdsService.addRoleToDbCluster("us-east-1", "mycluster", "arn:role/new", null)).thenAnswer(call -> {
+            allowed.remove("rds:*");
+            allowed.add("rds:ModifyDBCluster");
+            throw new AwsException("InvalidDBClusterStateFault", "busy", 400);
+        });
+
+        StackResource r = dispatcherAllowing(allowed).provision("Cluster",
+                "AWS::RDS::DBCluster", props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
+                        + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/new\"}]}"),
+                engine(), "us-east-1", "000000000000", "my-stack", "mycluster",
+                Map.of("__FlociAssociatedRoles", "[{\"RoleArn\":\"arn:role/old\"}]"), event -> { },
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\","
+                        + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/old\"}]}"), null, null, engine());
+
+        assertEquals("busy", r.getStatusReason());
+        verify(rdsService, never()).addRoleToDbCluster("us-east-1", "mycluster", "arn:role/old", null);
+        verify(rdsService, never()).modifyDbCluster(eq("mycluster"), eq("declared"), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(rdsService).addRoleToDbCluster("us-east-1", "mycluster", "arn:role/old", null);
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("declared"), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
     }
 
     @Test
