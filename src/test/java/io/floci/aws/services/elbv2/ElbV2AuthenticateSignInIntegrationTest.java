@@ -27,8 +27,11 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -91,6 +94,12 @@ class ElbV2AuthenticateSignInIntegrationTest {
         target.createContext("/", exchange -> {
             TARGET_HITS.incrementAndGet();
             ElbV2AuthenticateTestSupport.echoHeaders(exchange);
+        });
+        target.createContext("/hash", exchange -> {
+            byte[] received = exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("X-Received-Length", String.valueOf(received.length));
+            exchange.getResponseHeaders().set("X-Received-Sha256", sha256(received));
+            ElbV2AuthenticateTestSupport.writeResponse(exchange, 200, "");
         });
         target.start();
         provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -424,6 +433,68 @@ class ElbV2AuthenticateSignInIntegrationTest {
     private static void changeRule(Gateway gateway, AuthenticateOidcActionConfig config) {
         ElbV2AuthenticateTestSupport.changeRule(gateway, Action.builder()
                 .type(ActionTypeEnum.AUTHENTICATE_OIDC).authenticateOidcConfig(config).build());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {8192, 1048576})
+    void aSignedInPostReachesTheTargetWholeWithItsLengthAndDigest(int size) throws Exception {
+        Gateway gateway = gateway("signin-body-" + size);
+        addRule(gateway, 10, "/hash*", oidc("client-a", "authenticate", providerUrl("/token")));
+        String session = signIn(gateway, "/hash").cookie(SESSION_COOKIE);
+        assertNotNull(session);
+        String body = bodyOf(size);
+
+        Reply reply = ElbV2AuthenticateTestSupport.post(port, gateway.dns(), "/hash", body,
+                "Cookie: " + SESSION_COOKIE + "=" + session);
+
+        assertEquals(200, reply.status());
+        assertEquals(String.valueOf(size), reply.header("x-received-length"));
+        assertEquals(sha256(body.getBytes(StandardCharsets.US_ASCII)), reply.header("x-received-sha256"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {8192, 1048576})
+    void aPostThatWaitsForARenewedTokenReachesTheTargetWhole(int size) throws Exception {
+        Gateway gateway = gateway("renew-body-" + size);
+        addRule(gateway, 10, "/hash*", oidc("client-a", "authenticate", providerUrl("/token")));
+        String session = signIn(gateway, "/hash", "slow-later").cookie(SESSION_COOKIE);
+        assertNotNull(session);
+        ElbV2AuthenticateTestSupport.endAccessToken(authentication, session);
+        String body = bodyOf(size);
+
+        Reply reply = ElbV2AuthenticateTestSupport.post(port, gateway.dns(), "/hash", body,
+                "Cookie: " + SESSION_COOKIE + "=" + session);
+
+        assertEquals(200, reply.status());
+        assertEquals(String.valueOf(size), reply.header("x-received-length"));
+        assertEquals(sha256(body.getBytes(StandardCharsets.US_ASCII)), reply.header("x-received-sha256"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {8192, 1048576})
+    void aPostWithoutASessionReachesTheTargetWholeWhenTheRuleAllowsIt(int size) throws Exception {
+        Gateway gateway = gateway("allow-body-" + size);
+        addRule(gateway, 10, "/hash*", oidc("client-a", "allow", providerUrl("/token")));
+        String body = bodyOf(size);
+
+        Reply reply = ElbV2AuthenticateTestSupport.post(port, gateway.dns(), "/hash", body);
+
+        assertEquals(200, reply.status());
+        assertEquals(String.valueOf(size), reply.header("x-received-length"));
+        assertEquals(sha256(body.getBytes(StandardCharsets.US_ASCII)), reply.header("x-received-sha256"));
+    }
+
+    private static String bodyOf(int size) {
+        String letters = "abcdefghijklmnopqrstuvwxyz0123456789";
+        return letters.repeat(size / letters.length() + 1).substring(0, size);
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private Reply signIn(Gateway gateway, String path) throws Exception {
