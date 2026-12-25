@@ -173,8 +173,9 @@ ghcr.io/example/floci@sha256:...
 
 The fork can optionally deliver the original provenance archive to a private
 cache ingress after its build, smoke, stock-agent, and tag-promotion jobs succeed.
-Set all three repository variables, `FLOCI_CACHE_ROLE_ARN`, `FLOCI_CACHE_BUCKET`,
-and `FLOCI_CACHE_REGION`, to enable this job. The role must trust the fork's
+Set the repository secrets `FLOCI_CACHE_ROLE_ARN` and `FLOCI_CACHE_BUCKET`, which
+GitHub masks in its logs, and then the repository variable `FLOCI_CACHE_REGION`,
+which enables this job. The role must trust the fork's
 `refs/heads/dev` OIDC subject and permit object reads and writes only under
 `fleet-releases/floci-ingress/v1/` in the configured versioned bucket. Delivery
 uses conditional creation. No personal GitHub token is copied to AWS.
