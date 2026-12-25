@@ -265,9 +265,34 @@ class ApiGatewayV2DomainCfnProvisionerTest {
         ObjectNode props = domainProps(CERTIFICATE_ARN, "TLS_1_2");
         ((ObjectNode) props.get("Tags")).put("team", "api");
 
-        assertThrows(AwsException.class, () -> provisioner.provision(provisionedDomain(DOMAIN), props, ctx(DOMAIN)));
+        StackResource r = provisionedDomain(DOMAIN);
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx(DOMAIN)));
 
         verify(apiGateway, never()).tagDomainName(any(), any(), anyMap());
+        assertFalse(provisioner.leavesUndoToTheStack(r), "it changed nothing");
+    }
+
+    @Test
+    void domainUpdateWhoseTagsAreRefusedLeavesTheUndoToTheStack() {
+        CustomDomain domain = regionalDomain(DOMAIN);
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(domain);
+        when(apiGateway.replaceV2DomainConfiguration(eq(REGION), eq(DOMAIN), anyMap())).thenReturn(domain);
+        doThrow(new AwsException("TooManyRequestsException", "Rate exceeded", 429)).doNothing()
+                .when(apiGateway).tagDomainName(any(), any(), anyMap());
+        ObjectNode props = domainProps(RENEWED_CERTIFICATE_ARN, "TLS_1_2");
+        ((ObjectNode) props.get("Tags")).put("team", "api");
+        StackResource r = provisionedDomain(DOMAIN);
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx(DOMAIN)));
+
+        assertTrue(provisioner.leavesUndoToTheStack(r));
+        Map<String, Object> before = new LinkedHashMap<>(domainRequest(CERTIFICATE_ARN, "TLS_1_2"));
+        before.remove("tags");
+        when(apiGateway.replaceV2DomainConfiguration(REGION, DOMAIN, before))
+                .thenThrow(new AwsException("TooManyRequestsException", "Rate exceeded", 429)).thenReturn(domain);
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.leavesUndoToTheStack(r), "an undo that failed is tried again");
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertFalse(provisioner.leavesUndoToTheStack(r));
     }
 
     @Test

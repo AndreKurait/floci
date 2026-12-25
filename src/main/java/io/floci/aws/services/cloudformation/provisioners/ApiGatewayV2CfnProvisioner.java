@@ -76,6 +76,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
     private static final String API_SNAPSHOT = CfnRollback.API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR;
     private static final String DEPLOYMENT_SNAPSHOT = CfnRollback.API_GATEWAY_V2_DEPLOYMENT_UPDATE_SNAPSHOT_ATTR;
+    private static final String INTEGRATION_SNAPSHOT = CfnRollback.API_GATEWAY_V2_INTEGRATION_UPDATE_SNAPSHOT_ATTR;
     private static final String ROUTE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR;
     private static final String STAGE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR;
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
@@ -292,7 +293,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(ROUTE_SNAPSHOT);
         resource.getAttributes().remove(STAGE_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
-        resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(INTEGRATION_SNAPSHOT);
         ReplacementCleanup.clear(resource);
     }
 
@@ -317,7 +318,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return rollbackVpcLinkUpdate(resource);
         }
         if (INTEGRATION.equals(resource.getResourceType())) {
-            return rollbackIntegrationConnection(resource);
+            return rollbackIntegrationUpdate(resource);
         }
         if (ROUTE.equals(resource.getResourceType())) {
             return rollbackRouteUpdate(resource);
@@ -339,6 +340,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (AUTHORIZER.equals(previous.getResourceType())) {
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, AUTHORIZER_SNAPSHOT);
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+            return;
+        }
+        if (INTEGRATION.equals(previous.getResourceType())) {
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, INTEGRATION_SNAPSHOT);
             return;
         }
         if (ROUTE.equals(previous.getResourceType())) {
@@ -1549,10 +1554,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("credentialsArn", ctx.resolveOptional(props, "CredentialsArn"));
         req.put("payloadFormatVersion", ctx.resolveOrDefault(props, "PayloadFormatVersion",
                 ApiGatewayV2Service.defaultPayloadFormatVersion(integrationSubtype)));
-        String connectionType = ctx.resolveOptional(props, "ConnectionType");
-        String connectionId = ctx.resolveOptional(props, "ConnectionId");
-        req.put("connectionType", connectionType);
-        req.put("connectionId", connectionId);
+        req.put("connectionType", ctx.resolveOptional(props, "ConnectionType"));
+        req.put("connectionId", ctx.resolveOptional(props, "ConnectionId"));
         JsonNode tlsConfig = objectOrNull(props, "TlsConfig", ctx.engine());
         if (tlsConfig != null) {
             Map<String, Object> tls = new HashMap<>();
@@ -1566,11 +1569,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("templateSelectionExpression",
                 ctx.resolveOrDefault(props, "TemplateSelectionExpression", null));
         String timeout = ctx.resolveOrDefault(props, "TimeoutInMillis", null);
-        int timeoutInMillis = 0;
         if (timeout != null) {
             try {
-                timeoutInMillis = Integer.parseInt(timeout);
-                req.put("timeoutInMillis", timeoutInMillis);
+                req.put("timeoutInMillis", Integer.parseInt(timeout));
             } catch (NumberFormatException e) {
                 throw new AwsException("ValidationError", "TimeoutInMillis must be an integer", 400);
             }
@@ -1588,102 +1589,65 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             req.put("requestTemplates", requestTemplates);
         }
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
-        r.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
+        r.getAttributes().remove(INTEGRATION_SNAPSHOT);
 
-        Integration integration;
+        String integrationId;
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)) {
             ctx.requireCreate(r, props);
-            integration = apiGatewayV2Service.createIntegration(region, apiId, req);
+            integrationId = apiGatewayV2Service.createIntegration(region, apiId, req).getIntegrationId();
         } else {
-            Integration prior = apiGatewayV2Service.getIntegration(region, apiId, r.getPhysicalId());
-            r.getAttributes().put(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR,
-                    integrationConnectionSnapshot(region, apiId, prior, req,
-                            ctx.changes(INTEGRATION, props).dropped()));
-            // Restore the tracked fields if a later part of this update fails.
-            try {
-                // A connection removed from the template is removed here too. INTERNET is the AWS default.
-                apiGatewayV2Service.replaceIntegrationConnection(region, apiId, r.getPhysicalId(),
-                        connectionType != null ? connectionType : "INTERNET", connectionId);
-                // These fields are exactly what the template says: one it dropped is removed, and a
-                // dropped TimeoutInMillis is 0, the value CreateIntegration stores when it is absent.
-                apiGatewayV2Service.replaceIntegrationSettings(region, apiId, r.getPhysicalId(),
-                        (String) req.get("integrationMethod"),
-                        (String) req.get("templateSelectionExpression"), timeoutInMillis,
-                        requestParameters, responseParameters, requestTemplates);
-                if (integrationSubtype == null && prior.getIntegrationSubtype() != null) {
-                    apiGatewayV2Service.replaceIntegrationSubtype(region, apiId, r.getPhysicalId(), null);
-                }
-                integration = apiGatewayV2Service.updateIntegration(region, apiId, r.getPhysicalId(), req);
-                Set<String> dropped = ctx.changes(INTEGRATION, props).dropped();
-                if (dropped.contains("CredentialsArn")) {
-                    apiGatewayV2Service.replaceIntegrationCredentials(region, apiId, r.getPhysicalId(), null);
-                }
-                boolean websocketMember = dropped.contains("PassthroughBehavior")
-                        || dropped.contains("ContentHandlingStrategy");
-                boolean websocket = websocketMember && isWebSocket(region, apiId);
-                if (dropped.contains("Description") || websocket) {
-                    apiGatewayV2Service.clearIntegrationMembers(region, apiId, r.getPhysicalId(),
-                            dropped.contains("Description"),
-                            websocket && dropped.contains("PassthroughBehavior"),
-                            websocket && dropped.contains("ContentHandlingStrategy"));
-                }
-            } catch (RuntimeException failure) {
-                // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
-                if (!ctx.mayUndo(r)) {
-                    throw failure;
-                }
-                try {
-                    rollbackIntegrationConnection(r);
-                } catch (RuntimeException restoreFailure) {
-                    r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
-                            "Could not roll back integration " + r.getPhysicalId() + ": "
-                                    + restoreFailure.getMessage());
-                    if (restoreFailure != failure) {
-                        failure.addSuppressed(restoreFailure);
-                    }
-                }
-                throw failure;
-            }
+            integrationId = r.getPhysicalId();
+            Set<String> dropped = ctx.changes(INTEGRATION, props).dropped();
+            rememberIntegration(r, region, apiId, integrationId);
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackIntegrationUpdate(r),
+                    () -> updateIntegration(region, apiId, integrationId, req, dropped));
         }
-        r.setPhysicalId(integration.getIntegrationId());
-        r.getAttributes().put("IntegrationId", integration.getIntegrationId());
+        r.setPhysicalId(integrationId);
+        r.getAttributes().put("IntegrationId", integrationId);
         r.getAttributes().put("ApiId", apiId);
     }
 
-    /**
-     * The connection, settings, subtype and credentials the integration had before this update, and
-     * whether the update also changes another field. UpdateIntegration keeps a field the request
-     * leaves out, so only a value that is set and differs counts as a change.
-     */
-    private String integrationConnectionSnapshot(String region, String apiId, Integration prior,
-                                                 Map<String, Object> req, Set<String> dropped) {
-        boolean otherFieldChanged = changes(req.get("integrationType"), prior.getIntegrationType())
-                || removes(dropped, "Description", prior.getDescription())
-                || removes(dropped, "PassthroughBehavior", prior.getPassthroughBehavior())
-                || removes(dropped, "ContentHandlingStrategy", prior.getContentHandlingStrategy())
-                || changes(req.get("integrationUri"), prior.getIntegrationUri())
-                || changes(req.get("payloadFormatVersion"), prior.getPayloadFormatVersion())
-                || changes(req.get("description"), prior.getDescription())
-                || ((req.get("passthroughBehavior") != null || req.get("contentHandlingStrategy") != null)
-                    && isWebSocket(region, apiId)
-                    && (changes(req.get("passthroughBehavior"), prior.getPassthroughBehavior())
-                        || changes(req.get("contentHandlingStrategy"), prior.getContentHandlingStrategy())));
+    @SuppressWarnings("unchecked")
+    private void updateIntegration(String region, String apiId, String integrationId, Map<String, Object> req,
+                                   Set<String> dropped) {
+        // A connection removed from the template is removed here too. INTERNET is the AWS default.
+        String connectionType = (String) req.get("connectionType");
+        apiGatewayV2Service.replaceIntegrationConnection(region, apiId, integrationId,
+                connectionType != null ? connectionType : "INTERNET", (String) req.get("connectionId"));
+        // These fields are exactly what the template says: one it dropped is removed, and a
+        // dropped TimeoutInMillis is 0, the value CreateIntegration stores when it is absent.
+        apiGatewayV2Service.replaceIntegrationSettings(region, apiId, integrationId,
+                (String) req.get("integrationMethod"), (String) req.get("templateSelectionExpression"),
+                (Integer) req.getOrDefault("timeoutInMillis", 0),
+                (Map<String, String>) req.get("requestParameters"),
+                (Map<String, Map<String, String>>) req.get("responseParameters"),
+                (Map<String, String>) req.get("requestTemplates"));
+        if (req.get("integrationSubtype") == null
+                && apiGatewayV2Service.getIntegration(region, apiId, integrationId).getIntegrationSubtype() != null) {
+            apiGatewayV2Service.replaceIntegrationSubtype(region, apiId, integrationId, null);
+        }
+        apiGatewayV2Service.updateIntegration(region, apiId, integrationId, req);
+        if (dropped.contains("CredentialsArn")) {
+            apiGatewayV2Service.replaceIntegrationCredentials(region, apiId, integrationId, null);
+        }
+        boolean websocketMember = dropped.contains("PassthroughBehavior")
+                || dropped.contains("ContentHandlingStrategy");
+        boolean websocket = websocketMember && isWebSocket(region, apiId);
+        if (dropped.contains("Description") || websocket) {
+            apiGatewayV2Service.clearIntegrationMembers(region, apiId, integrationId,
+                    dropped.contains("Description"),
+                    websocket && dropped.contains("PassthroughBehavior"),
+                    websocket && dropped.contains("ContentHandlingStrategy"));
+        }
+    }
+
+    private void rememberIntegration(StackResource resource, String region, String apiId, String integrationId) {
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("apiId", apiId);
-        snapshot.put("connectionType", prior.getConnectionType());
-        snapshot.put("connectionId", prior.getConnectionId());
-        snapshot.put("integrationMethod", prior.getIntegrationMethod());
-        snapshot.put("templateSelectionExpression", prior.getTemplateSelectionExpression());
-        snapshot.put("timeoutInMillis", prior.getTimeoutInMillis());
-        snapshot.set("requestParameters", objectMapper.valueToTree(prior.getRequestParameters()));
-        snapshot.set("responseParameters", objectMapper.valueToTree(prior.getResponseParameters()));
-        snapshot.set("requestTemplates", objectMapper.valueToTree(prior.getRequestTemplates()));
-        snapshot.put("integrationSubtype", prior.getIntegrationSubtype());
-        snapshot.put("credentialsArn", prior.getCredentialsArn());
-        snapshot.set("tlsConfig", objectMapper.valueToTree(prior.getTlsConfig()));
-        snapshot.put("otherFieldChanged", otherFieldChanged);
-        return snapshot.toString();
+        snapshot.set("integration",
+                objectMapper.valueToTree(apiGatewayV2Service.getIntegration(region, apiId, integrationId)));
+        resource.getAttributes().put(INTEGRATION_SNAPSHOT, snapshot.toString());
     }
 
     // UpdateIntegration applies PassthroughBehavior and ContentHandlingStrategy on WebSocket APIs only.
@@ -1691,75 +1655,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         return "WEBSOCKET".equals(apiGatewayV2Service.getApi(region, apiId).getProtocolType());
     }
 
-    private static boolean removes(Set<String> dropped, String property, String current) {
-        return current != null && dropped.contains(property);
-    }
-
-    private static boolean changes(Object requested, String current) {
-        return requested != null && !requested.equals(current);
-    }
-
-    /**
-     * Puts the connection, settings and credentials back from the snapshot taken before the update. Answers
-     * true only when the update changed nothing else: this provisioner keeps no copy of the other
-     * fields, so the stack must still report that their rollback is not implemented.
-     */
-    private boolean rollbackIntegrationConnection(StackResource resource) {
-        String raw = resource.getAttributes().get(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
-        if (raw == null) {
+    /** Puts the integration back from the snapshot taken before an in-place update. */
+    private boolean rollbackIntegrationUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, INTEGRATION_SNAPSHOT);
+        if (snapshot == null) {
             return false;
         }
-        JsonNode snapshot;
-        try {
-            snapshot = objectMapper.readTree(raw);
-        } catch (JacksonException e) {
-            LOG.errorv("Could not parse integration connection snapshot for {0}: {1}",
-                    resource.getLogicalId(), e.getMessage());
-            return false;
-        }
-        apiGatewayV2Service.replaceIntegrationConnection(JsonNodes.asText(snapshot.path("region")),
-                JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
-                textOrNull(snapshot, "connectionType"), textOrNull(snapshot, "connectionId"));
-        apiGatewayV2Service.replaceIntegrationSettings(JsonNodes.asText(snapshot.path("region")),
-                JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
-                textOrNull(snapshot, "integrationMethod"), textOrNull(snapshot, "templateSelectionExpression"),
-                JsonNodes.asInt(snapshot.path("timeoutInMillis"), 0), stringMapOrNull(snapshot.path("requestParameters")),
-                responseParametersOrNull(snapshot.path("responseParameters")),
-                stringMapOrNull(snapshot.path("requestTemplates")));
-        if (snapshot.has("integrationSubtype")) {
-            apiGatewayV2Service.replaceIntegrationSubtype(JsonNodes.asText(snapshot.path("region")),
-                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
-                    textOrNull(snapshot, "integrationSubtype"));
-        }
-        if (snapshot.has("credentialsArn")) {
-            apiGatewayV2Service.replaceIntegrationCredentials(JsonNodes.asText(snapshot.path("region")),
-                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
-                    textOrNull(snapshot, "credentialsArn"));
-        }
-        if (snapshot.has("tlsConfig")) {
-            apiGatewayV2Service.replaceIntegrationTlsConfig(JsonNodes.asText(snapshot.path("region")),
-                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
-                    objectMapper.convertValue(snapshot.get("tlsConfig"), Integration.TlsConfig.class));
-        }
+        apiGatewayV2Service.restoreIntegration(JsonNodes.asText(snapshot.required("region")),
+                JsonNodes.asText(snapshot.required("apiId")),
+                objectMapper.convertValue(snapshot.required("integration"), Integration.class));
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
-        resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
-        return !JsonNodes.asBoolean(snapshot.path("otherFieldChanged"), false);
-    }
-
-    private static Map<String, String> stringMapOrNull(JsonNode node) {
-        if (node == null || !node.isObject()) {
-            return null;
-        }
-        Map<String, String> out = new LinkedHashMap<>();
-        node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
-        return out;
-    }
-
-    private Map<String, Map<String, String>> responseParametersOrNull(JsonNode node) {
-        if (node == null || !node.isObject()) {
-            return null;
-        }
-        return objectMapper.convertValue(node, new TypeReference<Map<String, Map<String, String>>>() {});
+        resource.getAttributes().remove(INTEGRATION_SNAPSHOT);
+        return true;
     }
 
     // ── Stage ────────────────────────────────────────────────────────────────
