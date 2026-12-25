@@ -392,6 +392,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final Ec2ImageCatalog imageCatalog;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
     private final Ec2GpuResolver gpuResolver;
+    private final Ec2HostMemory hostMemory;
     private final Ec2GpuDeviceHolds gpuDeviceHolds;
 
     // region::id → resource (persisted via StorageFactory so state survives a restart in
@@ -2034,6 +2035,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.imageCatalog = imageCatalog;
         this.instanceTypeCatalog = instanceTypeCatalog;
         this.gpuResolver = new Ec2GpuResolver(config, instanceTypeCatalog);
+        this.hostMemory = new Ec2HostMemory(config.services().ec2().mock() ? 0 : config.services().ec2().hostMemoryReserveMb(),
+                config.services().ec2().instanceMemoryMb(), instanceTypeCatalog, this::availableHostMemoryMb,
+                this::capacityReservationNow);
         this.vpcs = vpcs;
         this.dhcpOptions = dhcpOptions;
         this.subnets = subnets;
@@ -7552,6 +7556,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 synchronized (privateIpAllocationLock) {
                     int requested = !config.services().ec2().enforceVcpuQuotas() || spot || "host".equals(tenancy)
                             ? count : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
+                    // Only makes a batch smaller, never less than MinCount: acquireCapacity refuses what does not fit.
+                    if (hostMemory.enforced()) {
+                        Instance like = new Instance();
+                        like.setRegion(region);
+                        like.setOwnerId(callerAccountId());
+                        like.setInstanceType(effectiveInstanceType);
+                        like.setPlacement(instancePlacement(region, az, tenancy, hostId));
+                        like.setCapacityReservationPlatform(capacityReservationPlatform(region, imageId));
+                        requested = hostMemory.fitting(effectiveInstanceType, Math.max(minCount, 1), requested,
+                                reservedHostMemoryMb(Map.of()), allCapacityReservations(region).stream()
+                                        .filter(one -> matchesCapacityReservation(like, one))
+                                        .mapToInt(CapacityReservation::unusedPlaces).sum());
+                    }
                     // Chosen under this lock, which every launch holds until its instances are stored,
                     // so two launches cannot both take the same free device.
                     List<List<String>> gpuDevices = gpuResolver.reserve(effectiveInstanceType,
@@ -21923,6 +21940,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return clock.instant();
     }
 
+    long availableHostMemoryMb() {
+        return Ec2HostMemory.availableOnThisMachine();
+    }
+
+    /** What the unused places of every Capacity Reservation can still take, with {@code changed} in place of its stored form. */
+    private long reservedHostMemoryMb(Map<String, CapacityReservation> changed) {
+        if (!hostMemory.enforced()) {
+            return 0;
+        }
+        List<CapacityReservation> all = capacityReservations instanceof AccountAwareStorageBackend<CapacityReservation> accountAware
+                ? accountAware.scanAllAccountEntries(k -> true).stream().map(AccountAwareStorageBackend.AccountEntry::value).toList()
+                : capacityReservations.scan(k -> true);
+        return all.stream().map(stored -> changed.getOrDefault(stored.getOwnerId() + "/"
+                        + key(stored.getRegion(), stored.getCapacityReservationId()), stored))
+                .mapToLong(one -> one.unusedPlaces() * hostMemory.instanceMb(one.getInstanceType())).sum();
+    }
+
+    /**
+     * An application may reserve what it is about to launch and not name the reservation at the launch. Such a launch uses
+     * up a place of the oldest reservation of its account that it fits. It does so once: when the instance ends, its place
+     * is not promised to anybody again. Takes the instances with a place out of {@code unreserved}.
+     */
+    private void useUnnamedPlaces(String region, List<Instance> admitted, List<CapacityReservation> candidates,
+            Map<String, CapacityReservation> changed, Map<String, String> unreserved) {
+        for (Instance instance : admitted) {
+            if (!unreserved.containsKey(instance.getInstanceId())) {
+                continue;
+            }
+            candidates.stream().filter(one -> one.unusedPlaces() > 0 && one.getOwnerId().equals(instance.getOwnerId())
+                            && matchesCapacityReservation(instance, one))
+                    .min(Comparator.comparing(CapacityReservation::getCreateDate)).ifPresent(one -> {
+                        one.setUnnamedLaunches(one.getUnnamedLaunches() + 1);
+                        changed.put(one.getOwnerId() + "/" + key(region, one.getCapacityReservationId()), one);
+                        unreserved.remove(instance.getInstanceId());
+                    });
+        }
+    }
+
     private void validateCapacityReservationSchedule(Instant start, Long duration, String delivery,
             Instant end, Instant now) {
         if (start == null) {
@@ -22152,13 +22207,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             List<CapacityReservation> candidates = allCapacityReservations(region).stream()
                     .map(CapacityReservation::new).toList();
             Map<String, CapacityReservation> changed = new LinkedHashMap<>();
+            Map<String, String> unreserved = new LinkedHashMap<>();
             for (Instance instance : admitted) {
+                if (dryRun || holdsCapacity(instance)) {
+                    unreserved.put(instance.getInstanceId(), instance.getInstanceType());
+                }
                 if ((!dryRun && !holdsCapacity(instance)) || instance.isSpot()
                         || "none".equals(instance.getCapacityReservationPreference())) {
                     continue;
                 }
                 if (candidates.stream().anyMatch(r -> r.getInstanceIds().contains(instance.getInstanceId())
                         && Objects.equals(instance.getOwnerId(), capacityMemberOwner(r, instance.getInstanceId())))) {
+                    unreserved.remove(instance.getInstanceId());
                     continue;
                 }
                 String target = instance.getCapacityReservationTarget();
@@ -22197,9 +22257,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 selected.getInstanceOwners().put(instance.getInstanceId(), instance.getOwnerId());
                 selected.setAvailableInstanceCount(selected.getAvailableInstanceCount() - 1);
                 changed.put(selected.getOwnerId() + "/" + key(region, selected.getCapacityReservationId()), selected);
+                unreserved.remove(instance.getInstanceId());
             }
+            if (hostMemory.enforced()) {
+                useUnnamedPlaces(region, admitted, candidates, changed, unreserved);
+            }
+            // Those with a place are not refused, but the others have to fit beside them.
+            long placedMb = admitted.stream().filter(instance -> (dryRun || holdsCapacity(instance))
+                            && !unreserved.containsKey(instance.getInstanceId()))
+                    .mapToLong(instance -> hostMemory.instanceMb(instance.getInstanceType())).sum();
+            hostMemory.require(unreserved.values(), admitted.isEmpty() || admitted.getFirst().getPlacement() == null ? region
+                    : admitted.getFirst().getPlacement().getAvailabilityZone(), reservedHostMemoryMb(changed) + placedMb);
             if (!changed.isEmpty() && !dryRun) {
                 persistCapacityMembership(changed);
+            }
+            if (!dryRun) {
+                hostMemory.launched(admitted.stream().filter(this::holdsCapacity)
+                        .collect(Collectors.toMap(Instance::getInstanceId, Instance::getInstanceType, (first, same) -> first)));
             }
         }
     }
@@ -22416,6 +22490,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             reconcileCapacityMembership(region);
             Set<String> associated = new HashSet<>(capacityReservationAssociations(region).keySet());
             matchOpenCapacityInstances(region, reservation, associated);
+            if (startDate == null) {
+                hostMemory.require(Collections.nCopies(reservation.getAvailableInstanceCount(), instanceType),
+                        isSet(availabilityZone) ? availabilityZone : availabilityZoneId, reservedHostMemoryMb(Map.of()));
+            }
             if (!reservation.getTags().isEmpty()) {
                 putTags(region, reservation.getCapacityReservationId(), new ArrayList<>(reservation.getTags()));
             }
@@ -22530,6 +22608,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throw new AwsException("InvalidParameterValue",
                             "The instance count cannot be less than the consumed capacity.", 400);
                 }
+                hostMemory.require(Collections.nCopies(Math.max(delta, 0), reservation.getInstanceType()),
+                        reservation.getAvailabilityZone(), reservedHostMemoryMb(Map.of()));
                 reservation.setTotalInstanceCount(instanceCount);
                 reservation.setAvailableInstanceCount(reservation.getAvailableInstanceCount() + delta);
             }
