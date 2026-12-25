@@ -44,6 +44,9 @@ public final class CfnRollback {
      */
     public static final String UPDATE_ROLLBACK_RESTORED_ATTR = "__FlociUpdateRollbackRestored";
 
+    /** The value of the marker above where no provisioner says so, but none keeps anything to restore from either. */
+    public static final String RESTORED_AS_FAR_AS_KNOWN = "unknown";
+
     /**
      * Carries the reason a provisioner's own restoration attempt did not complete after a failed
      * update. {@code CloudFormationService} copies it onto the committed resource so the rollback

@@ -961,8 +961,8 @@ are all it may need, more than one request takes, so Floci asks for less:
 - A resource that is gone when a property of it changes needs the action that makes it too, where Floci makes it again.
 - A moved `AWS::Logs::SubscriptionFilter` needs the action that deletes the replaced resource along with the update,
   because Floci deletes that one before the update is through and not in the cleanup after it.
-- A resource whose create failed after it was made, which a stack with `DisableRollback` keeps, is finished by the next
-  update that touches it, and that needs what creating it does.
+- A resource whose create failed after it was made, which a stack with `DisableRollback` keeps, is deleted by the next
+  update and made again, and that needs what deleting and creating it does.
 - Undoing an update needs what the update needed, and nothing where the update was refused. What the update created and
   the rollback may not delete stays, with a `DELETE_FAILED` event, and the stack ends in `UPDATE_ROLLBACK_COMPLETE`:
   CloudFormation [removes new resources](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html)
@@ -3436,12 +3436,36 @@ not to every custom-resource handler.
 
 `DisableRollback=true` is the same as `DO_NOTHING`. `DescribeStacks` reports `DisableRollback` as
 true for both, including after a storage reload. The two parameters cannot both be supplied, even
-when `DisableRollback` is false. Neither changes the rollback of a later update.
+when `DisableRollback` is false. A later update sets `DisableRollback` anew, see
+[Updates without a rollback](#updates-without-a-rollback).
 
 `ROLLBACK` and `DELETE` keep a resource with `DeletionPolicy: Retain`, and delete one with
 `RetainExceptOnCreate`.
 
 The stack of a stack instance is created with `DELETE`, as on AWS.
+
+## Updates without a rollback
+
+`UpdateStack` and `ExecuteChangeSet` with `DisableRollback=true`
+[keep what an update that fails did](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html):
+
+- A resource the update changed or created before the failure stays that way.
+- A resource that failed is put back as it was, and is `UPDATE_FAILED` with the reason. One that cannot be put back,
+  as where the caller may not, keeps what the update changed. The next operation undoes that before anything else, and
+  needs the right to. Where Floci cannot tell whether a failed resource is as it was, the next update writes all its
+  properties, and needs the right to that. One the update could not create is `CREATE_FAILED`.
+- The stack ends in `UPDATE_FAILED`. It has the template, the parameters and the tags of the update, and the outputs
+  and exports from before it.
+- A change that replaces a resource fails with `Replacement type updates not supported on stack with
+  disable-rollback.`, and the resource stays as it is.
+
+A stack in `UPDATE_FAILED`, or in `CREATE_FAILED` after a create with `DisableRollback`, takes an update only with
+`DisableRollback=true` again. Without it the update is refused with `ValidationError`. The update needs no new template:
+`UsePreviousTemplate` tries again. It first deletes what is `CREATE_FAILED`, and then changes what the failed update did
+not reach or put back, which is also what a change set for it lists. A resource that cannot be deleted fails the update.
+`DeleteStack` deletes the stack from either state.
+
+Floci has no `RollbackStack`. An update to the last template that worked, with its parameters, has the same result.
 
 ## Wait Conditions
 

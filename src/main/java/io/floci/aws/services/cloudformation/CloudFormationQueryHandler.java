@@ -231,6 +231,8 @@ public class CloudFormationQueryHandler {
         String templateUrl = params.getFirst("TemplateURL");
         boolean usePreviousTemplate = Boolean.parseBoolean(params.getFirst("UsePreviousTemplate"));
         cfnService.validateTemplateSource(templateBody, templateUrl, usePreviousTemplate);
+        boolean disableRollback = Boolean.parseBoolean(params.getFirst("DisableRollback"));
+        cfnService.requireRollbackDisabledAfterFailure(stackName, region, disableRollback);
         Map<String, String> parameters =
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
@@ -255,7 +257,7 @@ public class CloudFormationQueryHandler {
         // An update is managing the stack's roles, which the guide caps the same way as creating
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
-        cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region,
+        cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region, disableRollback,
                 params.getFirst("ClientRequestToken"));
 
         String xml = new XmlBuilder()
@@ -480,7 +482,7 @@ public class CloudFormationQueryHandler {
         String changeSetName = params.getFirst("ChangeSetName");
         try {
             cfnService.executeChangeSetForRequest(stackName, changeSetName, region,
-                    params.getFirst("ClientRequestToken"));
+                    Boolean.parseBoolean(params.getFirst("DisableRollback")), params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }

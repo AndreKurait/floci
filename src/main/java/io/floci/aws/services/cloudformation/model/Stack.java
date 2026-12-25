@@ -106,6 +106,11 @@ public class Stack {
     private StackUpdateSnapshot updateRollbackSnapshot;
     private List<String> updateRollbackResourceIds;
     /**
+     * Set when an update fails and is not undone, and kept until one succeeds: the template each resource is deployed
+     * from, which is not that of the failed update for the resources it did not reach.
+     */
+    private String deployedTemplateBody;
+    /**
      * The {@code RetainResources} of the last DeleteStack that started a delete. A DeleteStack
      * repeated while that delete runs must name the same list, in the same order.
      */
@@ -299,6 +304,10 @@ public class Stack {
     public void setUpdateRollbackSnapshot(StackUpdateSnapshot updateRollbackSnapshot) { this.updateRollbackSnapshot = updateRollbackSnapshot; }
     public List<String> getUpdateRollbackResourceIds() { return updateRollbackResourceIds; }
     public void setUpdateRollbackResourceIds(List<String> updateRollbackResourceIds) { this.updateRollbackResourceIds = updateRollbackResourceIds; }
+    public String getDeployedTemplateBody() { return deployedTemplateBody; }
+    public void setDeployedTemplateBody(String deployedTemplateBody) {
+        this.deployedTemplateBody = deployedTemplateBody;
+    }
     public List<String> getRetainResources() { return retainResources; }
     public void setRetainResources(List<String> retainResources) { this.retainResources = retainResources; }
 }

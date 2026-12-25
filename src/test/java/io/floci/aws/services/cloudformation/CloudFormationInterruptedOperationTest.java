@@ -77,7 +77,8 @@ class CloudFormationInterruptedOperationTest {
                     held.countDown();
                     release.await(20, TimeUnit.SECONDS);
                 }
-                return resource(logicalId, call.getArgument(1), "CREATE_COMPLETE");
+                return resource(logicalId, call.getArgument(1),
+                        "Refused".equals(logicalId) ? "CREATE_FAILED" : "CREATE_COMPLETE");
             }
             case "delete" -> {
                 if (holdDeletes) {
@@ -229,6 +230,30 @@ class CloudFormationInterruptedOperationTest {
         assertEquals(List.of("First"), rolledBack);
         assertEquals(List.of("First"), List.copyOf(stack.resourcesSnapshot().keySet()));
         assertEquals(previous, stack.getTemplateBody());
+    }
+
+    @Test
+    void continueUpdateRollbackOfAKilledRetryLeavesTheUpdateBeforeItFailed() throws Exception {
+        CloudFormationService first = start(directory.resolve("stacks.json"));
+        String previous = QUEUES.substring(0, QUEUES.indexOf("  Held")).formatted(1);
+        first.createChangeSet(STACK, "create", "CREATE", previous, null, Map.of(), List.of(), Map.of(), REGION);
+        first.executeChangeSet(STACK, "create", REGION).get(10, TimeUnit.SECONDS);
+        first.createChangeSet(STACK, "failing", "UPDATE", QUEUES.formatted(2).replace("Held", "Refused"), null,
+                Map.of(), List.of(), Map.of(), REGION);
+        first.executeChangeSetForRequest(STACK, "failing", REGION, true, null).get(10, TimeUnit.SECONDS);
+        assertEquals("UPDATE_FAILED", stack(first, STACK).getStatus());
+        first.createChangeSet(STACK, "retry", "UPDATE", QUEUES.formatted(3), null, Map.of(), List.of(), Map.of(),
+                REGION);
+        killed = first.executeChangeSetForRequest(STACK, "retry", REGION, true, null);
+
+        CloudFormationService service = start(kill());
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(service, STACK).getStatus());
+        service.continueUpdateRollback(STACK, List.of(), false, REGION).get(10, TimeUnit.SECONDS);
+
+        Stack stack = stack(service, STACK);
+        assertEquals("UPDATE_FAILED", stack.getStatus());
+        assertEquals(List.of("First"), rolledBack);
+        assertTrue(stack.getDeployedTemplateBody().contains("\"DelaySeconds\":2"), stack.getDeployedTemplateBody());
     }
 
     @ParameterizedTest

@@ -13,9 +13,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * A template in the form CloudFormation compares when it decides what an update changes. Measured
@@ -34,8 +36,10 @@ final class ComparedTemplate {
 
     private static final List<String> RESOURCE_KEYS = List.of(
             "Type", "Properties", "Metadata", "DeletionPolicy", "UpdateReplacePolicy", "UpdatePolicy");
+    private static final List<String> CREATION_KEYS = List.of("DependsOn", "CreationPolicy");
     private static final List<String> OUTPUT_KEYS = List.of("Value", "Description", "Export");
     private static final Pattern SUB_VARIABLE = Pattern.compile("\\$\\{([^}]*)}");
+    private static final Pattern VARIABLE_START = Pattern.compile("\\$\\{(?=[^}]*})");
 
     private final ObjectMapper objectMapper;
     private final CloudFormationTemplateEngine engine;
@@ -68,12 +72,28 @@ final class ComparedTemplate {
         ComparedTemplate compared = new ComparedTemplate(objectMapper, engine, conditions, dynamicReferenceValue);
         template.path("Resources").propertyNames().iterator().forEachRemaining(compared.resourceIds::add);
         ObjectNode result = objectMapper.createObjectNode();
-        result.set("Resources", compared.section(template.path("Resources"), RESOURCE_KEYS));
-        result.set("Outputs", compared.section(template.path("Outputs"), OUTPUT_KEYS));
+        // CloudFormation converts a property to its schema's type before it compares.
+        result.set("Resources", compared.section(template.path("Resources"), RESOURCE_KEYS,
+                CfnPropertyCoercion::coerce));
+        result.set("Outputs", compared.section(template.path("Outputs"), OUTPUT_KEYS, (type, value) -> value));
         return result;
     }
 
-    private ObjectNode section(JsonNode entries, List<String> keys) {
+    /**
+     * The active resources of {@code template} with all resolved that does not depend on a resource, so they read no
+     * parameter, mapping or condition any more. Their values keep the types and the dynamic references they have, and
+     * they keep how they are created.
+     */
+    static ObjectNode definitions(JsonNode template, ObjectMapper objectMapper, CloudFormationTemplateEngine engine,
+                                  Map<String, Boolean> conditions) {
+        ComparedTemplate resolved = new ComparedTemplate(objectMapper, engine, conditions, UnaryOperator.identity());
+        template.path("Resources").propertyNames().iterator().forEachRemaining(resolved.resourceIds::add);
+        return resolved.section(template.path("Resources"),
+                Stream.concat(RESOURCE_KEYS.stream(), CREATION_KEYS.stream()).toList(), (type, value) -> value);
+    }
+
+    /** @param properties the form of a resource's {@code Properties}, given its type */
+    private ObjectNode section(JsonNode entries, List<String> keys, BiFunction<String, JsonNode, JsonNode> properties) {
         ObjectNode section = objectMapper.createObjectNode();
         entries.properties().iterator().forEachRemaining(entry -> {
             JsonNode definition = entry.getValue();
@@ -86,9 +106,8 @@ final class ComparedTemplate {
                 JsonNode value = definition.get(key);
                 if (value != null) {
                     JsonNode form = compared(value, false);
-                    // CloudFormation converts a property to its schema's type before it compares.
                     compared.set(key, "Properties".equals(key)
-                            ? CfnPropertyCoercion.coerce(JsonNodes.asText(definition.path("Type"), ""), form) : form);
+                            ? properties.apply(JsonNodes.asText(definition.path("Type"), ""), form) : form);
                 }
             }
             section.set(entry.getKey(), compared);
@@ -216,7 +235,8 @@ final class ComparedTemplate {
     /**
      * An {@code Fn::Sub} string that reads a resource, with every other variable (a parameter, a
      * pseudo parameter) replaced by its value, so only the resource reads remain as written. A
-     * variable its own map defines stays as written: the map is compared beside it.
+     * variable its own map defines stays as written: the map is compared beside it. A variable in
+     * a value is none, so it becomes the literal {@code ${!Name}}.
      */
     private String substituteStaticVariables(String text, JsonNode variables) {
         Matcher matcher = SUB_VARIABLE.matcher(text);
@@ -228,7 +248,8 @@ final class ComparedTemplate {
                     && resourceIds.contains(dot < 0 ? name : name.substring(0, dot));
             String replacement = name.startsWith("!") || readsResource || variables.has(name)
                     ? matcher.group()
-                    : engine.resolve(objectMapper.createObjectNode().put("Ref", name));
+                    : VARIABLE_START.matcher(engine.resolve(objectMapper.createObjectNode().put("Ref", name)))
+                            .replaceAll("\\${!");
             matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(result);
@@ -254,8 +275,9 @@ final class ComparedTemplate {
         return node;
     }
 
-    private static String intrinsicName(JsonNode node) {
-        if (node.size() != 1) {
+    /** The function a node calls, or null for any other node. */
+    static String intrinsicName(JsonNode node) {
+        if (!node.isObject() || node.size() != 1) {
             return null;
         }
         String name = node.propertyNames().iterator().next();

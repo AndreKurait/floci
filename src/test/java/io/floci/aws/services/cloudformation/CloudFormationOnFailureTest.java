@@ -6,6 +6,8 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -20,8 +22,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -39,6 +45,7 @@ class CloudFormationOnFailureTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String STACK = "on-failure";
+    private static final String OWED = "owed";
     private static final String FAILING = """
             Resources:
               Queue:
@@ -60,9 +67,40 @@ class CloudFormationOnFailureTest {
     private final InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
     private final List<String> deleted = new CopyOnWriteArrayList<>();
     private volatile boolean refuseDeletes;
+    private volatile String deleteRefusal;
+    private volatile boolean breaksOff;
+    private volatile boolean undoes;
+    private volatile boolean fails;
+    private volatile boolean writesAll;
+    private volatile PropertyChanges changes;
+    private final Map<String, Optional<String>> priorIds = new ConcurrentHashMap<>();
     private final CfnResourceDispatcher dispatcher = mock(CfnResourceDispatcher.class, call ->
             switch (call.getMethod().getName()) {
-                case "provision" -> resource(call.getArgument(0), call.getArgument(1));
+                case "provision" -> {
+                    if (breaksOff) {
+                        throw new IllegalStateException("broken off");
+                    }
+                    changes = Stream.of(call.getArguments()).filter(PropertyChanges.class::isInstance)
+                            .map(PropertyChanges.class::cast).findFirst().orElse(null);
+                    priorIds.put(call.getArgument(0), Optional.ofNullable(call.getArgument(7)));
+                    writesAll = Stream.of(call.getArguments()).anyMatch(argument ->
+                            argument instanceof Map<?, ?> attributes && attributes.containsKey(OWED));
+                    StackResource resource = resource(call.getArgument(0), call.getArgument(1));
+                    if (fails) {
+                        resource.setStatus("CREATE_FAILED");
+                    }
+                    yield resource;
+                }
+                case "oweUndo" -> {
+                    call.<StackResource>getArgument(0).getAttributes().put(OWED, "true");
+                    yield null;
+                }
+                case "rollbackUpdate" -> {
+                    if (breaksOff) {
+                        throw new IllegalStateException("not undone");
+                    }
+                    yield undoes;
+                }
                 case "delete" -> {
                     if (refuseDeletes) {
                         throw new AwsException("ServiceUnavailable", "not now", 503);
@@ -70,7 +108,8 @@ class CloudFormationOnFailureTest {
                     deleted.add(call.<StackResource>getArgument(0).getLogicalId());
                     yield null;
                 }
-                case "completeDeleteCleanup" -> UpdateCleanupResult.notApplicable();
+                case "deleteRefusal" -> Optional.ofNullable(deleteRefusal);
+                case "completeDeleteCleanup", "completeUpdate" -> UpdateCleanupResult.notApplicable();
                 default -> RETURNS_DEFAULTS.answer(call);
             });
     private final CloudFormationService service =
@@ -140,6 +179,92 @@ class CloudFormationOnFailureTest {
         assertGone();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theNextUpdateDeletesWhatTheFailedCreateLeftWhereItMay(boolean allowed) throws Exception {
+        String template = "Resources: {Queue: {Type: AWS::SQS::Queue}, HalfMade: {Type: AWS::SQS::Queue}}";
+        Stack stack = create(template, OnFailure.DO_NOTHING);
+        deleteRefusal = allowed ? null : "sqs:DeleteQueue is not allowed";
+
+        update(template);
+
+        assertEquals("UPDATE_FAILED", stack.getStatus());
+        assertEquals(allowed ? "The following resource(s) failed to create: [HalfMade]." : deleteRefusal,
+                stack.getStatusReason());
+        assertEquals(allowed ? List.of("HalfMade") : List.of(), deleted);
+        assertEquals("CREATE_FAILED", stack.getResources().get("HalfMade").getStatus());
+    }
+
+    /** A create that failed and took away again what it had made has an ID that may be somebody else's by now. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theNextUpdateLeavesWhatTheFailedCreateTookAwayItself(boolean dropped) throws Exception {
+        String template = "Resources: {Queue: {Type: AWS::SQS::Queue}, Undone: {Type: AWS::SQS::Queue}}";
+        Stack stack = create(template, OnFailure.DO_NOTHING);
+        assertEquals("Undone-id", stack.getResources().get("Undone").getPhysicalId());
+
+        update(dropped ? "Resources: {Queue: {Type: AWS::SQS::Queue}}" : template);
+
+        assertEquals(dropped ? "UPDATE_COMPLETE" : "UPDATE_FAILED", stack.getStatus());
+        assertEquals(List.of(), deleted);
+        assertEquals(!dropped, stack.getResources().containsKey("Undone"));
+        if (!dropped) {
+            assertEquals(Optional.empty(), priorIds.get("Undone"));
+        }
+    }
+
+    /** A resource whose work ended in an exception has failed, or the next update would take it as done. */
+    @Test
+    void whatBrokeOffIsDoneAgainByTheNextUpdate() throws Exception {
+        String template = "Resources: {Queue: {Type: AWS::SQS::Queue, Properties: {DelaySeconds: 1}}}";
+        for (String attempt : List.of(template, template.replace('1', '2'))) {
+            breaksOff = true;
+            if (attempt.equals(template)) {
+                create(attempt, OnFailure.DO_NOTHING);
+            } else {
+                update(attempt);
+            }
+            Stack stack = service.describeStacks(STACK, REGION).getFirst();
+            String operation = attempt.equals(template) ? "CREATE" : "UPDATE";
+            assertEquals(operation + "_FAILED", stack.getStatus());
+            assertEquals("broken off", stack.getStatusReason());
+            assertEquals(operation + "_FAILED", stack.getResources().get("Queue").getStatus());
+
+            breaksOff = false;
+            update(attempt);
+
+            assertEquals("UPDATE_COMPLETE", stack.getStatus());
+            assertEquals(operation + "_COMPLETE", stack.getResources().get("Queue").getStatus());
+        }
+    }
+
+    /**
+     * The next update first undoes the failed one. Where there is no record of what the resource had, it changes back
+     * what the failed one may have given it, and does so too where nothing tells that the resource was put back.
+     */
+    @ParameterizedTest
+    @CsvSource({"BREAKS_OFF, true", "BREAKS_OFF, false", "FAILS, false"})
+    void aResourceThatWasNotPutBackIsSoByTheNextUpdate(String end, boolean recorded) throws Exception {
+        String template = "Resources: {Queue: {Type: AWS::SQS::Queue, Properties: {DelaySeconds: 1}}}";
+        Stack stack = create(template, OnFailure.DO_NOTHING);
+        breaksOff = "BREAKS_OFF".equals(end);
+        fails = !breaksOff;
+        update(template.replace("1", "2, VisibilityTimeout: 3"));
+        assertEquals("UPDATE_FAILED", stack.getStatus());
+        assertEquals(breaksOff, stack.getResources().get("Queue").getAttributes().containsKey(OWED));
+        breaksOff = false;
+        fails = false;
+        undoes = recorded;
+
+        update(template);
+
+        assertEquals("UPDATE_COMPLETE", stack.getStatus());
+        assertEquals(recorded ? Set.of("DelaySeconds") : Set.of(), changes.unchanged());
+        assertEquals(recorded ? Set.of() : Set.of("DelaySeconds"), changes.changed());
+        assertEquals(recorded ? Set.of() : Set.of("VisibilityTimeout"), changes.dropped());
+        assertEquals(!recorded, writesAll);
+    }
+
     @Test
     void deleteLeavesAStackThatIsCreated() throws Exception {
         Stack stack = create("Resources: {Queue: {Type: AWS::SQS::Queue}}", OnFailure.DELETE);
@@ -178,6 +303,12 @@ class CloudFormationOnFailureTest {
         return stack;
     }
 
+    /** Updates the stack with rollback disabled. */
+    private void update(String template) throws Exception {
+        service.createChangeSet(STACK, "retry", "UPDATE", template, null, Map.of(), List.of(), Map.of(), REGION);
+        service.executeChangeSetForRequest(STACK, "retry", REGION, true, null).get(10, TimeUnit.SECONDS);
+    }
+
     private AwsException refusal(String onFailure, String disableRollback) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("StackName", STACK);
@@ -212,6 +343,12 @@ class CloudFormationOnFailureTest {
         if ("Bad".equals(logicalId)) {
             resource.setStatus("CREATE_FAILED");
             resource.setStatusReason("refused");
+        } else if (Set.of("HalfMade", "Undone").contains(logicalId)) {
+            resource.setPhysicalId(logicalId + "-id");
+            resource.setStatus("CREATE_FAILED");
+            if ("HalfMade".equals(logicalId)) {
+                resource.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+            }
         } else {
             resource.setPhysicalId(logicalId + "-id");
             resource.setStatus("CREATE_COMPLETE");

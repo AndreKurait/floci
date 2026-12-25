@@ -1,0 +1,257 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Capability;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetSummary;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.cloudformation.model.StackResource;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
+import software.amazon.awssdk.services.cloudformation.model.Tag;
+import software.amazon.awssdk.services.ssm.SsmClient;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * An update that fails with {@code DisableRollback}, and what a next one makes of the stack
+ * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
+ */
+@QuarkusTest
+class CloudFormationUpdateWithoutRollbackIntegrationTest {
+
+    private static final String REFUSED = "This stack is currently in a non-terminal [%s] state. To update the stack"
+            + " from this state, please use the disable-rollback parameter with update-stack API. To rollback to the"
+            + " last known good state, use the rollback-stack API";
+    /** Fails, as the value does not match. */
+    private static final String MISMATCH = "','AllowedPattern':'none";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-kept-update");
+
+    @Test
+    void whatSucceededStaysAndTheNextUpdateDoesTheRest() {
+        stack.create(template(parameter("Good", "a"), parameter("Bad", "a", "Good"), parameter("Later", "a", "Bad")));
+        String failing = template(parameter("Good", "b"), parameter("Bad", "b" + MISMATCH, "Good"),
+                parameter("Later", "b", "Bad"), parameter("New", "b", "Later"));
+
+        Stack failed = update(failing, "UPDATE_FAILED");
+
+        assertTrue(failed.disableRollback());
+        assertEquals("The following resource(s) failed to update: [Bad].", failed.stackStatusReason());
+        assertEquals(Map.of("Good", "UPDATE_COMPLETE", "Bad", "UPDATE_FAILED", "Later", "CREATE_COMPLETE"), statuses());
+        assertEquals(List.of("b", "a", "a"), values("Good", "Bad", "Later"));
+
+        List<String> changeSets = changeSets();
+        assertEquals(REFUSED.formatted("UPDATE_FAILED"), assertThrows(CloudFormationException.class,
+                () -> cloudFormation().updateStack(request -> request.stackName(stack.name()).templateBody(failing)))
+                .awsErrorDetails().errorMessage());
+        assertEquals(changeSets, changeSets());
+        assertEquals("UPDATE_FAILED", describe().stackStatusAsString());
+
+        String repaired = template(parameter("Good", "b"), parameter("Bad", "b", "Good"),
+                parameter("Later", "b", "Bad"), parameter("New", "b", "Later"));
+        assertEquals(Map.of("Bad", "Modify", "Later", "Modify", "New", "Add"), changes(repaired));
+
+        update(null, "UPDATE_FAILED");
+        assertEquals(List.of("b", "a", "a"), values("Good", "Bad", "Later"));
+        Stack updated = update(repaired, "UPDATE_COMPLETE");
+
+        assertTrue(updated.disableRollback());
+        assertEquals(List.of("b", "b", "b", "b"), values("Good", "Bad", "Later", "New"));
+        assertEquals(List.of("CREATE_IN_PROGRESS", "CREATE_COMPLETE", "UPDATE_IN_PROGRESS", "UPDATE_COMPLETE"),
+                events("Good"));
+        assertFalse(stack.update(template(parameter("Good", "c")), "UPDATE_COMPLETE").disableRollback());
+    }
+
+    /** What reads a value the failed update moved is still to be updated, though its own definition did not change. */
+    @Test
+    void aResourceThatReadsWhatTheFailedUpdateMovedIsUpdatedByTheNext() {
+        String reader = parameter("Reader", "READ", "Bad").replace("'READ'", "{'Fn::GetAtt':['Good','Value']}");
+        stack.create(template(parameter("Good", "a"), parameter("Bad", "a", "Good"), reader));
+        assertEquals(List.of("a"), values("Reader"));
+
+        update(template(parameter("Good", "b"), parameter("Bad", "b" + MISMATCH, "Good"), reader),
+                "UPDATE_FAILED");
+        assertEquals(List.of("b", "a"), values("Good", "Reader"));
+        update(template(parameter("Good", "b"), parameter("Bad", "a", "Good"), reader), "UPDATE_COMPLETE");
+
+        assertEquals(List.of("b", "a", "b"), values("Good", "Bad", "Reader"));
+    }
+
+    /** {@code ${Other}} is text of the parameter's value, and no variable of the Fn::Sub it stands in. */
+    @Test
+    void aValueThatLooksLikeAVariableStaysAsItIs() {
+        String parameters = "{'Parameters':{'Text':{'Type':'String','Default':'a ${Other}'}},'Resources'"
+                .replace('\'', '"');
+        String reader = parameter("Reader", "READ", "Good").replace("'READ'", "{'Fn::Sub':'${Text} ${Good.Value}'}");
+        stack.create(template(parameter("Good", "a"), reader, parameter("Bad", "a", "Reader"))
+                .replace("{\"Resources\"", parameters));
+
+        update(template(parameter("Good", "b"), reader, parameter("Bad", "b" + MISMATCH, "Reader"))
+                .replace("{\"Resources\"", parameters), "UPDATE_FAILED");
+
+        assertEquals(List.of("a ${Other} b"), values("Reader"));
+        assertEquals(Map.of("Bad", "Modify"), changes(template(parameter("Good", "b"), reader,
+                parameter("Bad", "b", "Reader")).replace("{\"Resources\"", parameters)));
+    }
+
+    @Test
+    void aDynamicReferenceThatMovedOnlyForTheFailedUpdateIsReadAgain() {
+        SsmClient ssm = stack.client(SsmClient.builder());
+        String stored = "/" + stack.name() + "/value";
+        ssm.putParameter(request -> request.name(stored).value("then").type("String"));
+        try {
+            String good = parameter("Good", "{{resolve:ssm:" + stored + "}}");
+            stack.create(template(good));
+            ssm.putParameter(request -> request.name(stored).value("meanwhile").overwrite(true));
+            update(template(good, parameter("Bad", "b" + MISMATCH, "Good")), "UPDATE_FAILED");
+            assertEquals(List.of("meanwhile"), values("Good"));
+            ssm.putParameter(request -> request.name(stored).value("then").overwrite(true));
+
+            update(template(good), "UPDATE_COMPLETE");
+
+            assertEquals(List.of("then"), values("Good"));
+        } finally {
+            ssm.deleteParameter(request -> request.name(stored));
+        }
+    }
+
+    @Test
+    void aReplacementIsRefusedAndTheStacksTagsStay() {
+        stack.create(template(topic("first")));
+        cloudFormation().createChangeSet(request -> request.stackName(stack.name()).changeSetName("replace")
+                .changeSetType(ChangeSetType.UPDATE).templateBody(template(topic("second")))
+                .tags(Tag.builder().key("stage").value("two").build()));
+        cloudFormation().executeChangeSet(request -> request.stackName(stack.name()).changeSetName("replace")
+                .disableRollback(true));
+        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_FAILED");
+
+        StackResourceDetail topic = resource("Topic");
+        assertEquals("Replacement type updates not supported on stack with disable-rollback.",
+                topic.resourceStatusReason());
+        assertTrue(topic.physicalResourceId().endsWith("first"), topic.physicalResourceId());
+        assertEquals(List.of("stage"), describe().tags().stream().map(Tag::key).toList());
+        update(template(topic("first")), "UPDATE_COMPLETE");
+    }
+
+    @Test
+    void whatACreateLeftFailedIsDeletedAndMadeAgain() {
+        String template = template(parameter("Good", "a"),
+                "'Waiting':{'Type':'AWS::CloudFormation::WaitCondition','DependsOn':'Good',"
+                        + "'CreationPolicy':{'ResourceSignal':{'Timeout':'PT1M'}}}");
+        try {
+            cloudFormation().createStack(request -> request.stackName(stack.name()).templateBody(template)
+                    .disableRollback(true));
+            signal("FAILURE");
+            CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "CREATE_FAILED");
+            assertEquals(REFUSED.formatted("CREATE_FAILED"), assertThrows(CloudFormationException.class,
+                    () -> cloudFormation().updateStack(request -> request.stackName(stack.name())
+                            .usePreviousTemplate(true))).awsErrorDetails().errorMessage());
+
+            cloudFormation().updateStack(request -> request.stackName(stack.name()).usePreviousTemplate(true)
+                    .disableRollback(true));
+            signal("SUCCESS");
+            CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_COMPLETE");
+
+            assertEquals(List.of("CREATE_FAILED", "DELETE_COMPLETE", "CREATE_COMPLETE"), events("Waiting").stream()
+                    .filter(status -> !status.endsWith("_IN_PROGRESS")).toList());
+            assertEquals(Map.of("Good", "CREATE_COMPLETE", "Waiting", "CREATE_COMPLETE"), statuses());
+        } finally {
+            CfnStackWaits.deleteStack(stack.name());
+        }
+    }
+
+    private static String template(String... resources) {
+        return ("{'Resources':{" + String.join(",", resources) + "}}").replace('\'', '"');
+    }
+
+    private static String parameter(String name, String value, String... dependsOn) {
+        String parameter = "'" + name + "':{'Type':'AWS::SSM::Parameter','Properties':{'Type':'String','Value':'"
+                + value + "'}}";
+        return dependsOn.length == 0 ? parameter : after(parameter, dependsOn[0]);
+    }
+
+    private static String after(String resource, String dependsOn) {
+        return resource.replaceFirst("\\{", "{'DependsOn':['" + dependsOn + "'],");
+    }
+
+    private String topic(String name) {
+        return "'Topic':{'Type':'AWS::SNS::Topic','Properties':{'TopicName':'" + stack.name() + "-" + name + "'}}";
+    }
+
+    /** Updates the stack with rollback disabled, to its previous template where none is given. */
+    private Stack update(String template, String expectedStatus) {
+        cloudFormation().updateStack(request -> request.stackName(stack.name()).templateBody(template)
+                .usePreviousTemplate(template == null).disableRollback(true).capabilities(Capability.CAPABILITY_IAM));
+        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), expectedStatus);
+        return describe();
+    }
+
+    private Map<String, String> changes(String template) {
+        cloudFormation().createChangeSet(request -> request.stackName(stack.name()).changeSetName("preview")
+                .changeSetType(ChangeSetType.UPDATE).templateBody(template));
+        return cloudFormation().describeChangeSet(request -> request.stackName(stack.name()).changeSetName("preview"))
+                .changes().stream().collect(Collectors.toMap(change -> change.resourceChange().logicalResourceId(),
+                        change -> change.resourceChange().actionAsString()));
+    }
+
+    private void signal(String status) {
+        await().atMost(Duration.ofSeconds(20)).ignoreExceptionsInstanceOf(CloudFormationException.class).until(() -> {
+            cloudFormation().signalResource(request -> request.stackName(stack.name()).logicalResourceId("Waiting")
+                    .uniqueId("test").status(status));
+            return true;
+        });
+    }
+
+    private List<String> values(String... resources) {
+        SsmClient ssm = stack.client(SsmClient.builder());
+        return List.of(resources).stream().map(name -> ssm.getParameter(request -> request.name(
+                resource(name).physicalResourceId())).parameter().value()).toList();
+    }
+
+    private Map<String, String> statuses() {
+        return cloudFormation().describeStackResources(request -> request.stackName(stack.name())).stackResources()
+                .stream().collect(Collectors.toMap(StackResource::logicalResourceId,
+                        StackResource::resourceStatusAsString));
+    }
+
+    private StackResourceDetail resource(String name) {
+        return cloudFormation().describeStackResource(request -> request.stackName(stack.name())
+                .logicalResourceId(name)).stackResourceDetail();
+    }
+
+    private List<String> changeSets() {
+        return cloudFormation().listChangeSets(request -> request.stackName(stack.name())).summaries().stream()
+                .map(ChangeSetSummary::changeSetId).toList();
+    }
+
+    private List<String> events(String resource) {
+        return cloudFormation().describeStackEvents(request -> request.stackName(stack.name())).stackEvents().stream()
+                .filter(event -> resource.equals(event.logicalResourceId())).map(StackEvent::resourceStatusAsString)
+                .toList().reversed();
+    }
+
+    private Stack describe() {
+        return cloudFormation().describeStacks(request -> request.stackName(stack.name())).stacks().getFirst();
+    }
+
+    private CloudFormationClient cloudFormation() {
+        return stack.client(CloudFormationClient.builder());
+    }
+}

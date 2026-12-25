@@ -853,6 +853,11 @@ public class CfnResourceDispatcher {
                 .orElse(false);
     }
 
+    /** Has the next update write all of a resource whose failed update could not be undone. */
+    public void oweUndo(StackResource resource) {
+        CfnHandlerWork.oweUndo(resource);
+    }
+
     public boolean requiresUpdateRecovery(StackResource resource) {
         return CfnHandlerWork.owesUndo(resource) || registry.forType(resource.getResourceType())
                 .map(owner -> owner.requiresUpdateRecovery(resource))

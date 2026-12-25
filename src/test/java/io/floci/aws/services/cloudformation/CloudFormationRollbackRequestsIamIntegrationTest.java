@@ -234,6 +234,78 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** With rollback disabled the half that is there stays too where it may not be undone, until an update may. */
+    @Test
+    void anUpdateThatFailedHalfWayAndWasNotUndoneIsWrittenWholeByTheNext() {
+        String type = "AWS::S3Tables::TableBucket";
+        String take = "s3tables:DeleteTableBucketEncryption";
+        String name = "\"TableBucketName\": \"" + stack + "\"";
+        Map<String, String> mayNot = caller(ALL, statement("Deny", take, "*"));
+        deploy("CreateStack", root, resource(type, name), "CREATE_COMPLETE");
+
+        updateWithoutRollback(mayNot, resource(type, name
+                + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
+                + "\"KMSKeyArn\": \"arn:aws:kms:us-east-1:" + account + ":key/1234abcd-12ab-34cd-56ef-1234567890ab\"}, "
+                + "\"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}"), "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        assertEquals("aws:kms", encryption());
+        updateWithoutRollback(mayNot, resource(type, name), "UPDATE_FAILED");
+        assertEquals("aws:kms", encryption());
+
+        updateWithoutRollback(root, resource(type, name), "UPDATE_COMPLETE");
+        assertEquals("AES256", encryption());
+        deleteStack(root);
+    }
+
+    /** The next template has the encryption as the one before the failed update, which took it away. */
+    @Test
+    void whatAnUpdateThatWasNotUndoneTookAwayIsGivenAgainByTheNext() {
+        String type = "AWS::S3Tables::TableBucket";
+        String give = "s3tables:PutTableBucketEncryption";
+        String name = "\"TableBucketName\": \"" + stack + "\"";
+        String encrypted = resource(type, name + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
+                + "\"KMSKeyArn\": \"arn:aws:kms:us-east-1:" + account + ":key/1234abcd-12ab-34cd-56ef-1234567890ab\"}");
+        Map<String, String> mayNot = caller(ALL, statement("Deny", give, "*"));
+        deploy("CreateStack", root, encrypted, "CREATE_COMPLETE");
+
+        updateWithoutRollback(mayNot, resource(type, name
+                + ", \"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}"), "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + give));
+        assertEquals("AES256", encryption());
+        updateWithoutRollback(mayNot, encrypted, "UPDATE_FAILED");
+        assertEquals("AES256", encryption());
+
+        updateWithoutRollback(root, encrypted, "UPDATE_COMPLETE");
+        assertEquals("aws:kms", encryption());
+        deleteStack(root);
+    }
+
+    /** Nothing tells how far the failed update came, so the next one gives the queue its settings and tags again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sqs:SetQueueAttributes", "sqs:TagQueue", "sqs:UntagQueue"})
+    void whatAFailedUpdateMayHaveChangedIsWrittenOnlyByWhoMay(String action) {
+        String type = "AWS::SQS::Queue";
+        String before = resource(type,
+                "\"VisibilityTimeout\": 40, \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]");
+        deploy("CreateStack", root, before, "CREATE_COMPLETE");
+        updateWithoutRollback(root, resource(type, "\"VisibilityTimeout\": 99999, \"Tags\": "
+                + "[{\"Key\": \"team\", \"Value\": \"blue\"}, {\"Key\": \"more\", \"Value\": \"x\"}]"),
+                "UPDATE_FAILED");
+        assertThat(stackEvents(), not(containsString("is not authorized to perform")));
+
+        updateWithoutRollback(caller(ALL, statement("Deny", action, "*")), before, "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+
+        updateWithoutRollback(root, before, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private void updateWithoutRollback(Map<String, String> caller, String template, String expectedStatus) {
+        cfn("UpdateStack", caller).formParam("TemplateBody", template).formParam("DisableRollback", "true")
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
+    }
+
     /** The rate is refused before anything is written, so there is nothing to undo and no action is asked for. */
     @Test
     void anUpdateThatFailsBeforeItWritesIsRolledBackByWhoMayNotUndoIt() {

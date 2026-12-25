@@ -64,7 +64,7 @@ public final class CfnHandlerWork {
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
     private static final String UNFINISHED_ATTR = "__FlociHandlerUnfinished";
-    /** The update failed and undoing it was refused, so the resource still has what that update changed. */
+    /** The update failed and could not be undone, so the resource may still have what that update changed. */
     private static final String UNDO_OWED_ATTR = "__FlociHandlerUndoOwed";
 
     private final CfnResourceAccess access;
@@ -182,7 +182,7 @@ public final class CfnHandlerWork {
     private static Done done(String resourceType, PropertyChanges changes, Set<String> required, Side from, Side to,
                              boolean again) {
         Set<String> written = again ? new LinkedHashSet<>(changes.byName().keySet()) : changes.written();
-        List<Work> works = tagWorks(resourceType, changes, written, from, to);
+        List<Work> works = tagWorks(resourceType, changes, written, from, to, again);
         Map<String, List<Grant>> grants = updateGrants(resourceType, changes, from, to, again);
         written.removeIf(name -> grants.containsKey(name)
                 && !CfnHandlerRequests.writtenBeside(resourceType, name));
@@ -290,9 +290,11 @@ public final class CfnHandlerWork {
      * What the change of the tags is, which are taken out of {@code written} where they have actions of their own:
      * giving some, taking some away, or both. One that is neither, as of whether an Auto Scaling group gives a tag to
      * its instances, gives the tag again.
+     *
+     * @param again whether it gives those again that did not change
      */
     private static List<Work> tagWorks(String resourceType, PropertyChanges changes, Set<String> written, Side from,
-                                       Side to) {
+                                       Side to, boolean again) {
         List<Work> works = new ArrayList<>();
         String tags = CfnHandlerRequests.tagPointer(resourceType);
         String holder = tags == null ? null : tags.split("/")[1];
@@ -302,7 +304,7 @@ public final class CfnHandlerWork {
                 Map<String, String> before = tags(resourceType, changes.byName().get(holder), from);
                 Map<String, String> after = tags(resourceType, changes.byName().get(holder), to);
                 boolean takes = !after.keySet().containsAll(before.keySet());
-                if (!takes || !before.entrySet().containsAll(after.entrySet())) {
+                if (!takes || again && !after.isEmpty() || !before.entrySet().containsAll(after.entrySet())) {
                     works.add(Work.TAG);
                 }
                 if (takes) {
@@ -584,12 +586,17 @@ public final class CfnHandlerWork {
             return true;
         } catch (RuntimeException refused) {
             LOG.warnv("The failed update of {0} is not undone: {1}", resource.getLogicalId(), refused.getMessage());
-            resource.getAttributes().put(UNDO_OWED_ATTR, "true");
+            oweUndo(resource);
             return false;
         }
     }
 
-    /** Whether undoing the last update was refused ({@link #mayUndo}). */
+    /** Has the resource keep that its last update is not undone, so the next one writes every property. */
+    static void oweUndo(StackResource resource) {
+        resource.getAttributes().put(UNDO_OWED_ATTR, "true");
+    }
+
+    /** Whether the last update failed and is not undone, as where that was refused ({@link #mayUndo}). */
     static boolean owesUndo(StackResource resource) {
         return resource.getAttributes().containsKey(UNDO_OWED_ATTR);
     }
