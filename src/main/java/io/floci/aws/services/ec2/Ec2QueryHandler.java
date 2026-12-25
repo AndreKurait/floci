@@ -158,8 +158,8 @@ public class Ec2QueryHandler {
             .withZone(ZoneOffset.UTC);
 
     /** ModifyNetworkInterfaceAttribute members Floci does not apply, as their query names prefix them. */
-    private static final List<String> UNAPPLIED_INTERFACE_ATTRIBUTES = List.of("EnablePrimaryIpv6",
-            "EnaSrdSpecification", "ConnectionTrackingSpecification", "AssociatePublicIpAddress", "AssociatedSubnetId",
+    private static final List<String> UNAPPLIED_INTERFACE_ATTRIBUTES = List.of("EnaSrdSpecification",
+            "ConnectionTrackingSpecification", "AssociatePublicIpAddress", "AssociatedSubnetId",
             "Attachment.DefaultEnaQueueCount", "Attachment.EnaQueueCount");
     /**
      * The route targets beyond the ones CreateRoute and ReplaceRoute take as members of their own here, counted towards
@@ -6764,7 +6764,7 @@ public class Ec2QueryHandler {
         if (ni.getIpv6Addresses() != null && !ni.getIpv6Addresses().isEmpty()) {
             xml.elem("ipv6Address", ni.getIpv6Addresses().getFirst());
         }
-        xml.raw(ipv6AddressesSetXml(ni.getIpv6Addresses()));
+        xml.raw(ipv6AddressesSetXml(ni.getIpv6Addresses(), ni.isPrimaryIpv6()));
         xml.raw(prefixSetXml("ipv4PrefixSet", "ipv4Prefix", ni.getIpv4Prefixes()));
         xml.raw(prefixSetXml("ipv6PrefixSet", "ipv6Prefix", ni.getIpv6Prefixes()));
         return xml.build();
@@ -6793,14 +6793,15 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
-    /** An interface's {@code ipv6AddressesSet}, left out when it holds no IPv6 address. */
-    private static String ipv6AddressesSetXml(List<String> addresses) {
+    /** An interface's {@code ipv6AddressesSet}, left out when it holds no IPv6 address; its first may be primary. */
+    private static String ipv6AddressesSetXml(List<String> addresses, boolean primary) {
         if (addresses == null || addresses.isEmpty()) {
             return "";
         }
         XmlBuilder xml = new XmlBuilder().start("ipv6AddressesSet");
         for (String address : addresses) {
-            xml.start("item").elem("ipv6Address", address).elem("isPrimaryIpv6", "false").end("item");
+            xml.start("item").elem("ipv6Address", address)
+                    .elem("isPrimaryIpv6", String.valueOf(primary && address.equals(addresses.getFirst()))).end("item");
         }
         return xml.end("ipv6AddressesSet").build();
     }
@@ -6874,11 +6875,15 @@ public class Ec2QueryHandler {
                 ipv6AddressCount);
         Ec2Service.requirePrefixesAlone(listed || secondaryCount != null, ipv4Prefixes,
                 !ipv6Addresses.isEmpty() || ipv6AddressCount != null, ipv6Prefixes);
+        Boolean primaryIpv6 = parseOptionalBoolean(p.getFirst("EnablePrimaryIpv6"), "EnablePrimaryIpv6");
         checkDryRun(p, "SubnetId");
 
         NetworkInterface ni = service.createNetworkInterface(region, subnetId, description,
                 privateIpAddress, privateIpAddresses, ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList,
                 secondaryCount, ipv4Prefixes, ipv6Prefixes);
+        if (Boolean.TRUE.equals(primaryIpv6)) {
+            ni = service.enablePrimaryIpv6(region, ni.getNetworkInterfaceId());
+        }
 
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNetworkInterfaceResponse", AwsNamespaces.EC2)
@@ -7013,7 +7018,8 @@ public class Ec2QueryHandler {
                 p.getFirst("Description.Value"),
                 parseOptionalBoolean(p.getFirst("SourceDestCheck.Value"), "SourceDestCheck"),
                 p.getFirst("Attachment.AttachmentId"),
-                parseOptionalBoolean(p.getFirst("Attachment.DeleteOnTermination"), "Attachment.DeleteOnTermination"));
+                parseOptionalBoolean(p.getFirst("Attachment.DeleteOnTermination"), "Attachment.DeleteOnTermination"),
+                parseOptionalBoolean(p.getFirst("EnablePrimaryIpv6"), "EnablePrimaryIpv6"));
         service.modifyNetworkInterfaceAttribute(region, networkInterfaceId, change, dryRun(p));
         return booleanResponse("ModifyNetworkInterfaceAttribute");
     }
@@ -7192,7 +7198,7 @@ public class Ec2QueryHandler {
                     .end("item")
                     .raw(secondaryAddressesXml(standalone))
                     .end("privateIpAddressesSet")
-                    .raw(ipv6AddressesSetXml(eni.getIpv6Addresses()))
+                    .raw(ipv6AddressesSetXml(eni.getIpv6Addresses(), eni.isPrimaryIpv6()))
                     .raw(prefixSetXml("ipv4PrefixSet", "ipv4Prefix", eni.getIpv4Prefixes()))
                     .raw(prefixSetXml("ipv6PrefixSet", "ipv6Prefix", eni.getIpv6Prefixes()))
                     .end("item");
@@ -7740,6 +7746,7 @@ public class Ec2QueryHandler {
                         .elem("networkCardIndex", str(networkInterface.getNetworkCardIndex()))
                         .elem("ipv4PrefixCount", str(networkInterface.getIpv4PrefixCount()))
                         .elem("ipv6PrefixCount", str(networkInterface.getIpv6PrefixCount()))
+                        .elem("primaryIpv6", str(networkInterface.getPrimaryIpv6()))
                         .raw(prefixSetXml("ipv6AddressesSet", "ipv6Address", networkInterface.getIpv6Addresses()
                                 .stream().map(LaunchTemplateData.Ipv6Address::ipv6Address).toList()))
                         .raw(prefixSetXml("ipv4PrefixSet", "ipv4Prefix", networkInterface.getIpv4Prefixes()

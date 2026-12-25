@@ -209,13 +209,11 @@ class Ec2InstanceGroupSynchronizationIntegrationTest {
         assertEquals(List.of(fixture.original()), groupIds(instance(fixture).securityGroups()));
     }
 
-    // Catches: a member the action does not apply answering true with nothing changed; Terraform sends
-    // EnablePrimaryIpv6 through this action for aws_instance.
+    // Catches: a member the action does not apply answering true with nothing changed.
     @Test
     void membersTheActionDoesNotApplyAreRefused() {
         Fixture fixture = fixture(false);
         List<Consumer<ModifyNetworkInterfaceAttributeRequest.Builder>> unapplied = List.of(
-                request -> request.enablePrimaryIpv6(true),
                 request -> request.associatePublicIpAddress(true),
                 request -> request.associatedSubnetIds("subnet-00000000000000000"),
                 request -> request.enaSrdSpecification(EnaSrdSpecification.builder().enaSrdEnabled(true).build()),

@@ -83,7 +83,6 @@ AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored: Floci's NAT gateway carries no connections to wait for, so a secondary address it gives up is released at once
 AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkInterface	ConnectionTrackingSpecification	accepted and ignored: Floci has no connection tracking timeouts
-AWS::EC2::NetworkInterface	EnablePrimaryIpv6	accepted and ignored: Floci does not mark an IPv6 address as primary
 AWS::EC2::NetworkInterface	InterfaceType	accepted and ignored: every Floci interface is of type interface
 AWS::EC2::NetworkInterfaceAttachment	EnaQueueCount	accepted and ignored: Floci interfaces have no ENA queues
 AWS::EC2::NetworkInterfaceAttachment	EnaSrdSpecification	accepted and ignored: Floci has no ENA Express

@@ -7750,6 +7750,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     : suppliedEni.getIpv4Prefixes()));
                             eni.setIpv6Prefixes(new ArrayList<>(suppliedEni == null ? own.ipv6Prefixes()
                                     : suppliedEni.getIpv6Prefixes()));
+                            eni.setPrimaryIpv6(launchAddresses.primaryIpv6()
+                                    || suppliedEni != null && suppliedEni.isPrimaryIpv6());
                             carrySubnetIpv6Blocks(region, finalSubnetId, eni);
                             inst.getNetworkInterfaces().add(eni);
                             if (suppliedEni == null) {
@@ -7773,6 +7775,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 launchAttachment.setDeleteOnTermination(eni.isDeleteOnTermination());
                                 suppliedEni.setAttachment(launchAttachment);
                                 suppliedEni.setStatus("in-use");
+                                suppliedEni.setPrimaryIpv6(eni.isPrimaryIpv6());
                                 persistLaunchResource(networkInterfaces, key(region, suppliedEni.getNetworkInterfaceId()), suppliedEni, attempt);
                                 // An Elastic IP the interface kept from an earlier instance is this one's
                                 // public address; with a container, the launch re-points it once it runs.
@@ -8283,8 +8286,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         if (eni != null && eni.getAttachment() != null
                                 && allocation.instanceId().equals(eni.getAttachment().getInstanceId())) {
                             NetworkInterface released = REPLAY_MAPPER.convertValue(eni, NetworkInterface.class);
-                            released.setAttachment(null);
-                            released.setStatus("available");
+                            markReleased(released);
                             networkInterfaces.putAllAtomically(Map.of(eniKey, released));
                         }
                     } else {
@@ -30251,6 +30253,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setIpv6Addresses(new ArrayList<>(eni.getIpv6Addresses()));
         ni.setIpv4Prefixes(new ArrayList<>(eni.getIpv4Prefixes()));
         ni.setIpv6Prefixes(new ArrayList<>(eni.getIpv6Prefixes()));
+        ni.setPrimaryIpv6(eni.isPrimaryIpv6());
         // Phase 3: availability zone, tags, interface type
         if (inst.getPlacement() != null) {
             ni.setAvailabilityZone(inst.getPlacement().getAvailabilityZone());
@@ -30549,6 +30552,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setIpv6Addresses(new ArrayList<>(eni.getIpv6Addresses()));
         ni.setIpv4Prefixes(new ArrayList<>(eni.getIpv4Prefixes()));
         ni.setIpv6Prefixes(new ArrayList<>(eni.getIpv6Prefixes()));
+        ni.setPrimaryIpv6(eni.isPrimaryIpv6());
         if (inst.getPlacement() != null) {
             ni.setAvailabilityZone(inst.getPlacement().getAvailabilityZone());
         }
@@ -30626,7 +30630,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The attributes one ModifyNetworkInterfaceAttribute call names: empty or null where it names none. */
     public record NetworkInterfaceAttributeChange(List<String> groupIds, String description, Boolean sourceDestCheck,
-                                                  String attachmentId, Boolean deleteOnTermination) {
+                                                  String attachmentId, Boolean deleteOnTermination,
+                                                  Boolean enablePrimaryIpv6) {
+        public NetworkInterfaceAttributeChange(List<String> groupIds, String description, Boolean sourceDestCheck,
+                                               String attachmentId, Boolean deleteOnTermination) {
+            this(groupIds, description, sourceDestCheck, attachmentId, deleteOnTermination, null);
+        }
+    }
+
+    /**
+     * Makes the first IPv6 address of an interface, or the first one it gets, its primary one, and returns the
+     * interface.
+     */
+    public NetworkInterface enablePrimaryIpv6(String region, String networkInterfaceId) {
+        modifyNetworkInterfaceAttribute(region, networkInterfaceId,
+                new NetworkInterfaceAttributeChange(List.of(), null, null, null, null, true), false);
+        return describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of()).networkInterfaces()
+                .getFirst();
+    }
+
+    /** Undoes {@link #enablePrimaryIpv6} for a stack update that is rolled back; no request can. */
+    public void undoPrimaryIpv6(String region, String networkInterfaceId) {
+        synchronized (attachmentTopologyLock(region)) {
+            applyNetworkInterfaceAttributeChange(region, networkInterfaceId,
+                    new NetworkInterfaceAttributeChange(List.of(), null, null, null, null, false), List.of());
+        }
     }
 
     /**
@@ -31015,6 +31043,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return List.copyOf(stored != null ? stored.getIpv6Prefixes() : copy.getIpv6Prefixes());
         }
 
+        boolean primary(String address) {
+            return (stored != null ? stored.isPrimaryIpv6() : copy.isPrimaryIpv6())
+                    && address.equals(addresses().getFirst());
+        }
+
         /**
          * Writes the addresses and prefixes to what is stored now, read again under the topology lock: an interface
          * termination deleted is not written back, and a terminating instance's copy is left alone.
@@ -31137,6 +31170,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The attachment ID '" + change.attachmentId() + "' does not exist", 400);
             }
         }
+        // "Once you enable an IPv6 GUA address to be a primary IPv6, you cannot disable it."
+        if (Boolean.FALSE.equals(change.enablePrimaryIpv6())
+                && (stored != null ? stored.isPrimaryIpv6() : copy.isPrimaryIpv6())) {
+            throw new AwsException("InvalidParameterValue", "The primary IPv6 address of network interface "
+                    + networkInterfaceId + " cannot be disabled", 400);
+        }
         return identifiers;
     }
 
@@ -31154,6 +31193,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             if (change.sourceDestCheck() != null) {
                 stored.setSourceDestCheck(change.sourceDestCheck());
+            }
+            if (change.enablePrimaryIpv6() != null) {
+                stored.setPrimaryIpv6(change.enablePrimaryIpv6());
             }
             networkInterfaces.put(key(region, networkInterfaceId), stored);
         }
@@ -31177,6 +31219,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (primary) {
                 host.setSourceDestCheck(change.sourceDestCheck());
             }
+        }
+        if (change.enablePrimaryIpv6() != null) {
+            copy.setPrimaryIpv6(change.enablePrimaryIpv6());
         }
         if (change.deleteOnTermination() != null) {
             setDeleteOnTermination(region, host, copy, change.deleteOnTermination());
@@ -31296,9 +31341,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Ipv6Change change;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
-                List<String> held = ipv6Holder(region, networkInterfaceId).addresses();
+                Ipv6Holder holder = ipv6Holder(region, networkInterfaceId);
+                List<String> held = holder.addresses();
                 List<String> removed = addresses.stream().map(address -> canonicalIpv6Literal(address).orElse(address))
                         .filter(held::contains).distinct().toList();
+                if (removed.stream().anyMatch(holder::primary)) {
+                    throw new AwsException("InvalidParameterValue", "The primary IPv6 address of network interface "
+                            + networkInterfaceId + " cannot be unassigned", 400);
+                }
                 List<String> updated = new ArrayList<>(held);
                 updated.removeAll(removed);
                 change = new Ipv6Change(removed, updated, held);
@@ -32132,6 +32182,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attached.setGroups(new ArrayList<>(ni.getGroups()));
         attached.setIpv4Prefixes(new ArrayList<>(ni.getIpv4Prefixes()));
         attached.setIpv6Prefixes(new ArrayList<>(ni.getIpv6Prefixes()));
+        attached.setPrimaryIpv6(ni.isPrimaryIpv6());
         if (!ni.getIpv6Addresses().isEmpty()) {
             attached.setIpv6Addresses(new ArrayList<>(ni.getIpv6Addresses()));
             carrySubnetIpv6Blocks(account, region, ni.getSubnetId(), attached);
@@ -32249,6 +32300,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     own.ipv4Prefixes(), own.ipv6Prefixes());
                             launch.getLaunchInterfaceIds().add(ni.getNetworkInterfaceId());
                         }
+                        ni.setPrimaryIpv6(ni.isPrimaryIpv6() || each.addresses().primaryIpv6());
                         recordAttachment(callerAccountId(), region, ni, instance, each.asked().getDeviceIndex(),
                                 each.networkCardIndex(), each.deleteOnTermination());
                         persistLaunchResource(instances, key(region, instance.getInstanceId()), instance, attempt);
@@ -32388,8 +32440,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface device = holder == null ? null : holder.getNetworkInterfaces().stream()
                     .filter(e -> ni.getNetworkInterfaceId().equals(e.getNetworkInterfaceId()))
                     .findFirst().orElse(null);
-            ni.setAttachment(null);
-            ni.setStatus("available");
+            markReleased(ni);
             putNetworkInterface(held.account(), region, ni);
             detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
             instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
@@ -32708,8 +32759,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             removeTags(region, e.getNetworkInterfaceId());
                             return;
                         }
-                        ni.setAttachment(null);
-                        ni.setStatus("available");
+                        markReleased(ni);
                         networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
                     });
                     releasedVpcs.add(e.getVpcId());
@@ -33035,10 +33085,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return released;
     }
 
-    /** An interface as a release leaves it, stored by {@link #releaseIfHostIsGone} or answered by a read. */
+    /**
+     * An interface as a release leaves it, stored or, by {@link #releaseIfHostIsGone}, answered by a read. An IPv6
+     * address is the primary one "until the instance is terminated or the network interface is detached".
+     */
     private static void markReleased(NetworkInterface ni) {
         ni.setAttachment(null);
         ni.setStatus("available");
+        ni.setPrimaryIpv6(false);
     }
 
     private String interfaceAccount(String accountId, NetworkInterface ni) {

@@ -83,6 +83,7 @@ public final class Ec2LaunchTemplateInputs {
             placed.setIpv4PrefixCount(primary.getIpv4PrefixCount());
             placed.setIpv6Prefixes(primary.getIpv6Prefixes());
             placed.setIpv6PrefixCount(primary.getIpv6PrefixCount());
+            placed.setPrimaryIpv6(primary.getPrimaryIpv6());
             placed.setAssociatePublicIpAddress(primary.getAssociatePublicIpAddress());
             placed.setNetworkInterfaceId(primary.getNetworkInterfaceId());
             List<LaunchTemplateData.NetworkInterface> interfaces = new ArrayList<>(List.of(placed));
@@ -249,6 +250,7 @@ public final class Ec2LaunchTemplateInputs {
         networkInterface.setIpv6Prefixes(fieldOfEach(p, base + ".Ipv6Prefix", "Ipv6Prefix").stream()
                 .map(LaunchTemplateData.Ipv6Prefix::new).toList());
         networkInterface.setIpv6PrefixCount(intParam(p, base + ".Ipv6PrefixCount"));
+        networkInterface.setPrimaryIpv6(boolParam(p, base + ".PrimaryIpv6"));
         String trackingPrefix = base + ".ConnectionTrackingSpecification.";
         if (anyParamStartsWith(p, trackingPrefix)) {
             LaunchTemplateData.ConnectionTrackingSpecification tracking =

@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Ec2InstanceNetworkInterfaceSnapshotTest {
 
@@ -16,12 +17,14 @@ class Ec2InstanceNetworkInterfaceSnapshotTest {
         original.setNetworkInterfaceId("eni-held");
         original.setIpv4Prefixes(new ArrayList<>(List.of("10.0.1.0/28")));
         original.setIpv6Prefixes(new ArrayList<>(List.of("2001:db8:1:0:1::/80")));
+        original.setPrimaryIpv6(true);
         original.setIpv6Addresses(new ArrayList<>(List.of("2001:db8:1::1")));
         original.setSubnetIpv6CidrBlocks(new ArrayList<>(List.of("2001:db8:1::/64")));
         original.setVpcIpv6CidrBlocks(new ArrayList<>(List.of("2001:db8:1::/56")));
 
         InstanceNetworkInterface snapshot = original.copy();
         assertEquals("eni-held", snapshot.getNetworkInterfaceId());
+        assertTrue(snapshot.isPrimaryIpv6());
         assertEquals(List.of("10.0.1.0/28"), snapshot.getIpv4Prefixes());
         assertEquals(List.of("2001:db8:1:0:1::/80"), snapshot.getIpv6Prefixes());
         assertEquals(List.of("2001:db8:1::1"), snapshot.getIpv6Addresses());

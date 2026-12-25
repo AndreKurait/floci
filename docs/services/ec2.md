@@ -1100,7 +1100,7 @@ An `AWS::EC2::Instance` attaches its `Volumes` and associates the documents of i
 
 An `AWS::EC2::Instance` launched from a template gets the template's tags for the instance under its own `Tags`, and its volumes and network interface get those the template has for them, as with `RunInstances`. With `PropagateTagsToVolumeOnCreation` the instance's own `Tags` go over the volume tags. The template's tags are applied at launch only: an update to another template version leaves them as they are.
 
-A stack update changes the secondary private IPv4 addresses, the IPv6 addresses and the [prefixes](#prefixes-of-network-interfaces) of an [`AWS::EC2::NetworkInterface`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-networkinterface.html) in place: what the template no longer names, or what is above its count, leaves before the new addresses come, and a failed update gives the former ones back. A property the template drops or doesn't change leaves the addresses or prefixes as they are, those assigned outside the stack too. Another primary address in `PrivateIpAddresses` fails with `UnsupportedOperation`; another `PrivateIpAddress` replaces the interface.
+A stack update changes the secondary private IPv4 addresses, the IPv6 addresses and the [prefixes](#prefixes-of-network-interfaces) of an [`AWS::EC2::NetworkInterface`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-networkinterface.html) in place: what the template no longer names, or what is above its count, leaves before the new addresses come, and a failed update gives the former ones back. A property the template drops or doesn't change leaves the addresses or prefixes as they are, those assigned outside the stack too. `EnablePrimaryIpv6` gives it a [primary IPv6 address](#primary-ipv6-address), which `Fn::GetAtt` returns as `PrimaryIpv6Address`; changing it to `false` later fails, and dropping it leaves the address primary. Another primary address in `PrivateIpAddresses` fails with `UnsupportedOperation`; another `PrivateIpAddress` replaces the interface.
 
 ## Instance Metadata Service (IMDS)
 
@@ -2807,8 +2807,8 @@ Members the service model declares that are accepted and ignored rather than sto
 `NetworkPerformanceOptions`, `Operator`, `SecondaryInterfaces` and
 `SecurityGroups` (security groups by name, where resolving names to IDs would need lookup machinery,
 including ambiguity handling across VPCs, that no other EC2 action here has either; `RunInstances`
-itself only accepts `SecurityGroupId`). Within `NetworkInterfaces`, the IPv4/IPv6 address and
-prefix lists, `EnaSrdSpecification`, `PrimaryIpv6` and `EnaQueueCount` are likewise ignored.
+itself only accepts `SecurityGroupId`). Within `NetworkInterfaces`, `EnaSrdSpecification` and
+`EnaQueueCount` are likewise ignored.
 
 ### IAM Instance Profiles
 
@@ -2846,7 +2846,7 @@ The `client-token` instance filter selects only matching launches.
 | UnassignPrivateIpAddresses | Takes the named secondary private IPv4 addresses (`PrivateIpAddress.N`) and prefixes (`Ipv4Prefix.N`) from an interface, all or none, and disassociates the addresses' Elastic IPs. The primary address, or an address or prefix the interface does not have, answers `InvalidParameterValue`. |
 | AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`), and [prefixes](#prefixes-of-network-interfaces) (`Ipv6Prefix.N` or `Ipv6PrefixCount`); one of the four is required. `assignedIpv6Addresses` and `assignedIpv6PrefixSet` list only what the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. |
 | UnassignIpv6Addresses | Removes the named IPv6 addresses (`Ipv6Addresses.N`) and prefixes (`Ipv6Prefix.N`) from an interface; `unassignedIpv6Addresses` and `unassignedIpv6PrefixSet` list only the ones it held. |
-| ModifyNetworkInterfaceAttribute | Changes a standalone ENI or an instance's launch-created interface: its security groups (`SecurityGroupId.N`), `Description`, `SourceDestCheck`, or its attachment's `DeleteOnTermination`. On an instance's primary interface the groups and the check are the instance's too. With security-group enforcement on, a group change reaches the interface's firewall before it is stored. The members Floci does not apply (`EnablePrimaryIpv6`, `EnaSrdSpecification`, `ConnectionTrackingSpecification`, `AssociatePublicIpAddress`, `AssociatedSubnetIds`, and the attachment's `DefaultEnaQueueCount` and `EnaQueueCount`) answer `UnsupportedOperation` rather than `true` with nothing changed. |
+| ModifyNetworkInterfaceAttribute | Changes a standalone ENI or an instance's launch-created interface: its security groups (`SecurityGroupId.N`), `Description`, `SourceDestCheck`, its attachment's `DeleteOnTermination`, or whether it has a [primary IPv6 address](#primary-ipv6-address) (`EnablePrimaryIpv6`). On an instance's primary interface the groups and the check are the instance's too. With security-group enforcement on, a group change reaches the interface's firewall before it is stored. The members Floci does not apply (`EnaSrdSpecification`, `ConnectionTrackingSpecification`, `AssociatePublicIpAddress`, `AssociatedSubnetIds`, and the attachment's `DefaultEnaQueueCount` and `EnaQueueCount`) answer `UnsupportedOperation` rather than `true` with nothing changed. |
 | DeleteNetworkInterface | Deletes a standalone ENI. Fails while the ENI is still attached, matching AWS. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown or attached interface still gets it, and the interface stays; a missing `NetworkInterfaceId` is refused first. |
 | CreateNetworkInterfacePermission | The interface's owner grants another account `INSTANCE-ATTACH` over it. `EIP-ASSOCIATE` and `AwsService` are `UnsupportedOperation`. |
 | DescribeNetworkInterfacePermissions | The permissions granted over the caller's interfaces, by `NetworkInterfacePermissionId.N` and the five `network-interface-permission.*` filters; `MaxResults` 5-255, default 50. A name AWS does not document is refused with `InvalidParameterValue`, and a filter with no values matches nothing. |
@@ -2908,6 +2908,19 @@ All of that is checked before the launch makes anything, and a launch that can't
 nonetheless leaves none. AWS documents no error code for some of these; Floci's are its own reading. In
 container mode an interface gets its device once the instance runs, as one that `AttachNetworkInterface`
 attaches. An `efa-only` interface, which has no IP address, is left out, and an `efa` one is a plain interface.
+
+#### Primary IPv6 address
+
+`EnablePrimaryIpv6` of `CreateNetworkInterface`, `ModifyNetworkInterfaceAttribute` and `RunInstances`, or
+`PrimaryIpv6` of an interface in `RunInstances` or a launch template, makes the interface's first IPv6
+address its primary one: `isPrimaryIpv6` is `true` for it, and the
+`network-interface.ipv6-addresses.is-primary-ipv6` filter finds its instance. An interface without an IPv6
+address gets its primary one with the first address. As the EC2 pages on
+[ModifyNetworkInterfaceAttribute](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html)
+and [managing IP addresses](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/managing-network-interface-ip-addresses.html)
+say, it cannot be disabled or changed, and it is the primary one until the instance is terminated or the
+interface is detached. Floci refuses to disable it and to unassign that address with `InvalidParameterValue`;
+AWS documents no error code for either.
 
 #### Network interface permissions
 

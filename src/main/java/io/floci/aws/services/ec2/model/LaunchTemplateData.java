@@ -618,6 +618,7 @@ public class LaunchTemplateData {
         private Integer ipv4PrefixCount;
         private List<Ipv6Prefix> ipv6Prefixes = new ArrayList<>();
         private Integer ipv6PrefixCount;
+        private Boolean primaryIpv6;
 
         public Boolean getAssociatePublicIpAddress() { return associatePublicIpAddress; }
         public void setAssociatePublicIpAddress(Boolean associatePublicIpAddress) {
@@ -704,6 +705,9 @@ public class LaunchTemplateData {
 
         public Integer getIpv6PrefixCount() { return ipv6PrefixCount; }
         public void setIpv6PrefixCount(Integer ipv6PrefixCount) { this.ipv6PrefixCount = ipv6PrefixCount; }
+
+        public Boolean getPrimaryIpv6() { return primaryIpv6; }
+        public void setPrimaryIpv6(Boolean primaryIpv6) { this.primaryIpv6 = primaryIpv6; }
     }
 
     @RegisterForReflection

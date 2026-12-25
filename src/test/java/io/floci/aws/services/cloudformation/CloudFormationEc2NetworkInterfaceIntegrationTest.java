@@ -163,6 +163,36 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
     }
 
     @Test
+    void anInterfaceOfAStackGetsAPrimaryIpv6AddressAndKeepsIt() {
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName,
+                template("\"Description\":\"plain\"", ""), "CREATE_COMPLETE"), "Id");
+        String enabled = "\"Ipv6AddressCount\":2,\"EnablePrimaryIpv6\":true";
+        CfnStackWaits.updateStack(cfn, stackName, template(enabled, CfnStackWaits.failingResourceAfter("Port")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(), networkInterface(id).ipv6Addresses());
+
+        String published = "\"Outputs\": {\"PrimaryIpv6\": {\"Value\": {\"Fn::GetAtt\": [\"Port\","
+                + "\"PrimaryIpv6Address\"]}},";
+        Stack changed = CfnStackWaits.updateStack(cfn, stackName, template(enabled, "").replace("\"Outputs\": {",
+                published), "UPDATE_COMPLETE");
+        List<NetworkInterfaceIpv6Address> held = networkInterface(id).ipv6Addresses();
+        assertEquals(List.of(true, false), held.stream().map(NetworkInterfaceIpv6Address::isPrimaryIpv6).toList());
+        assertEquals(held.getFirst().ipv6Address(), CfnStackWaits.output(changed, "PrimaryIpv6"));
+
+        CfnStackWaits.updateStack(cfn, stackName, template(enabled.replace("true", "false"), ""),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("cannot be disabled"));
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Description\":\"plain\"", ""), "UPDATE_COMPLETE");
+        assertEquals(held.toString(), networkInterface(id).ipv6Addresses().toString());
+
+        CfnStackWaits.deleteStack(cfn, stackName);
+        Stack made = CfnStackWaits.createStack(cfn, stackName, template(enabled, "").replace("\"Outputs\": {",
+                published), "CREATE_COMPLETE");
+        assertEquals(networkInterface(CfnStackWaits.output(made, "Id")).ipv6Addresses().getFirst().ipv6Address(),
+                CfnStackWaits.output(made, "PrimaryIpv6"));
+    }
+
+    @Test
     void anInterfaceIsAttachedAndItsTerminationSettingChanges() {
         String attached = template("\"Description\":\"second\"", """
                 ,

@@ -219,6 +219,7 @@ AWS::EC2::NatGateway	SecondaryPrivateIpAddresses	clear	one address set with the 
 AWS::EC2::NatGateway	SubnetId	create-only	a drop is refused
 AWS::EC2::NatGateway	Tags	clear	only the keys the stack wrote
 AWS::EC2::NetworkInterface	Description	keep:no AWS page gives a value a drop returns to, so the stored text stays
+AWS::EC2::NetworkInterface	EnablePrimaryIpv6	keep:it cannot be disabled once it is enabled, so the interface keeps it
 AWS::EC2::NetworkInterface	GroupSet	keep:only a declared set is applied
 AWS::EC2::NetworkInterface	Ipv4PrefixCount	keep:the interface keeps the prefixes it has when a template names none
 AWS::EC2::NetworkInterface	Ipv4Prefixes	keep:the interface keeps the prefixes it has when a template names none

@@ -389,7 +389,8 @@ final class Ec2InstanceFilters {
         v.put("network-interface.ipv6-addresses.ipv6-address",
                 s -> s.eniList(InstanceNetworkInterface::getIpv6Addresses));
         v.put("network-interface.ipv6-addresses.is-primary-ipv6",
-                s -> s.eniList(eni -> eni.getIpv6Addresses().stream().map(address -> "false").toList()));
+                s -> s.eniList(eni -> eni.getIpv6Addresses().stream().map(address -> String.valueOf(
+                        eni.isPrimaryIpv6() && address.equals(eni.getIpv6Addresses().getFirst()))).toList()));
         v.put("network-interface.ipv6-native", s -> s.eni(eni -> "false"));
         v.put("network-interface.ipv6-prefixes.ipv6-prefix", s -> s.eniList(InstanceNetworkInterface::getIpv6Prefixes));
         v.put("network-interface.mac-address", s -> s.eni(InstanceNetworkInterface::getMacAddress));

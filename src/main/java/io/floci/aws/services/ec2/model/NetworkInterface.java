@@ -44,6 +44,8 @@ public class NetworkInterface {
     private List<String> ipv6Addresses = new ArrayList<>();
     private List<String> ipv4Prefixes = new ArrayList<>();
     private List<String> ipv6Prefixes = new ArrayList<>();
+    /** Whether the first IPv6 address is the primary one, which the interface then keeps while it is attached. */
+    private boolean primaryIpv6;
     /** The permissions this interface's owner has granted other accounts over it. */
     private List<NetworkInterfacePermission> permissions = new ArrayList<>();
 
@@ -112,6 +114,9 @@ public class NetworkInterface {
     public List<String> getIpv4Prefixes() { return ipv4Prefixes; }
     public void setIpv4Prefixes(List<String> ipv4Prefixes) { this.ipv4Prefixes = ipv4Prefixes; }
 
+    public boolean isPrimaryIpv6() { return primaryIpv6; }
+    public void setPrimaryIpv6(boolean primaryIpv6) { this.primaryIpv6 = primaryIpv6; }
+
     public List<String> getIpv6Prefixes() { return ipv6Prefixes; }
     public void setIpv6Prefixes(List<String> ipv6Prefixes) {
         this.ipv6Prefixes = ipv6Prefixes != null ? ipv6Prefixes : new ArrayList<>();
@@ -150,6 +155,7 @@ public class NetworkInterface {
         copy.ipv6Addresses = listCopy(ipv6Addresses);
         copy.ipv4Prefixes = listCopy(ipv4Prefixes);
         copy.ipv6Prefixes = listCopy(ipv6Prefixes);
+        copy.primaryIpv6 = primaryIpv6;
         copy.permissions = listCopy(permissions);
         return copy;
     }

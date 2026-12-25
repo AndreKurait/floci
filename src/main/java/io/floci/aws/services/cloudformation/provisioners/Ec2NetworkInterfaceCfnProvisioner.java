@@ -105,6 +105,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         Ec2Service.validateNewResourceTags(interfaceTags);
         boolean unchecked = Boolean.FALSE.equals(ctx.resolveOptionalBoolean(props, "SourceDestCheck"));
         String hostnameType = ctx.resolveOptionalWritten(props, "PublicIpDnsHostnameTypeSpecification");
+        boolean primaryIpv6 = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "EnablePrimaryIpv6"));
 
         NetworkInterface made = ec2.createNetworkInterface(region, ctx.resolveOptional(props, "SubnetId"),
                 ctx.resolveOptional(props, "Description"), primary != null ? primary : named.primary(),
@@ -116,6 +117,9 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         publish(r, made);
         // CreateNetworkInterface has a member for neither, so each takes a request of its own.
         CfnRollback.guarded(r, ctx, true, () -> ec2.deleteNetworkInterface(region, id), () -> { }, () -> {
+            if (primaryIpv6) {
+                publish(r, ec2.enablePrimaryIpv6(region, id));
+            }
             if (hostnameType != null) {
                 ctx.requireCall(r, "ec2:ModifyPublicIpDnsNameOptions", JsonNodeFactory.instance.objectNode()
                         .put("NetworkInterfaceId", id).put("HostnameType", hostnameType));
@@ -159,6 +163,9 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         // "The default value is true".
         boolean check = declaredCheck != null ? declaredCheck
                 : ctx.changes(INTERFACE, props).dropped().contains("SourceDestCheck") || held.isSourceDestCheck();
+        // Left alone where the template does not change it: a detach has ended it.
+        Boolean primaryIpv6 = ctx.leaves(INTERFACE, props, "EnablePrimaryIpv6") ? null
+                : ctx.resolveOptionalBoolean(props, "EnablePrimaryIpv6");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Map<String, String> currentTags = Ec2Tags.current(ec2, region, id);
@@ -166,7 +173,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         requireMove(r, id, moves.ipv6(), "Ipv6Addresses", ctx);
 
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("id", id)
-                .put("description", held.getDescription()).put("sourceDestCheck", held.isSourceDestCheck());
+                .put("description", held.getDescription()).put("sourceDestCheck", held.isSourceDestCheck())
+                .put("primaryIpv6", held.isPrimaryIpv6());
         groupIds(held).forEach(snapshot.putArray("groups")::add);
         secondaries(held).forEach(snapshot.putArray("privateIpAddresses")::add);
         held.getIpv4Prefixes().forEach(snapshot.putArray("ipv4Prefixes")::add);
@@ -180,6 +188,10 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             settle(region, held, groups, description, check, moves);
+            if (primaryIpv6 != null) {
+                ec2.modifyNetworkInterfaceAttribute(region, id,
+                        new NetworkInterfaceAttributeChange(List.of(), null, null, null, null, primaryIpv6), false);
+            }
             publish(r, networkInterface(region, id));
         });
     }
@@ -332,6 +344,9 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         if (before.has("deleteOnTermination")) {
             deleteOnTermination(region, id, r.getPhysicalId(), before.path("deleteOnTermination").booleanValue());
         } else {
+            if (before.has("primaryIpv6") && !before.path("primaryIpv6").booleanValue()) {
+                ec2.undoPrimaryIpv6(region, id);
+            }
             String description = CfnRollback.snapshotText(before, "description");
             NetworkInterface held = networkInterface(region, id);
             settle(region, held, texts(before.path("groups")), description == null ? "" : description,
@@ -400,6 +415,11 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         r.getAttributes().put("VpcId", held.getVpcId());
         r.getAttributes().put("PrimaryPrivateIpAddress", held.getPrivateIpAddress());
         r.getAttributes().put("SecondaryPrivateIpAddresses", String.join(",", secondaries(held)));
+        if (held.isPrimaryIpv6() && !held.getIpv6Addresses().isEmpty()) {
+            r.getAttributes().put("PrimaryIpv6Address", held.getIpv6Addresses().getFirst());
+        } else {
+            r.getAttributes().remove("PrimaryIpv6Address");
+        }
     }
 
     private static List<String> secondaries(NetworkInterface held) {
