@@ -49,21 +49,25 @@ class ServiceCallAuthorizerTest {
     private EmulatorConfig.IamServiceConfig iamConfig;
     private final List<ResourcePolicyProvider> providers = new ArrayList<>();
     private final List<String> scopesAsked = new ArrayList<>();
+    private final EmulatorConfig config = mock(EmulatorConfig.class);
+    @SuppressWarnings("unchecked")
+    private final Instance<ResourcePolicyProvider> instance = mock(Instance.class);
     private ServiceCallAuthorizer authorizer;
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         iamConfig = mock(EmulatorConfig.IamServiceConfig.class);
         when(config.services()).thenReturn(services);
         when(services.iam()).thenReturn(iamConfig);
         when(iamConfig.enforcementEnabled()).thenReturn(true);
-        @SuppressWarnings("unchecked")
-        Instance<ResourcePolicyProvider> instance = mock(Instance.class);
         when(instance.isUnsatisfied()).thenAnswer(invocation -> providers.isEmpty());
         when(instance.iterator()).thenAnswer(invocation -> providers.iterator());
-        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), instance);
+        authorizer = authorizer();
+    }
+
+    private ServiceCallAuthorizer authorizer() {
+        return new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), instance);
     }
 
     private void topicPolicy(String policy) {
@@ -282,7 +286,10 @@ class ServiceCallAuthorizerTest {
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
     }
 
-    /** The logs bucket in {@code region}, or in one not known when null, its policy the {@code statements}. */
+    /**
+     * The logs bucket in {@code region}, or in one not known when null, its policy the {@code statements}, and an
+     * authorizer for it: one keeps the providers it has asked, which are fixed while Floci runs.
+     */
     private void logsBucket(String region, String... statements) {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
         providers.clear();
@@ -297,6 +304,7 @@ class ServiceCallAuthorizerTest {
                 return region;
             }
         });
+        authorizer = authorizer();
     }
 
     private static String logStatement(String effect, String principal, String region) {
