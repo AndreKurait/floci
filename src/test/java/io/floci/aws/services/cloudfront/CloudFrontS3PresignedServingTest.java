@@ -47,6 +47,7 @@ import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.pre
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toDistribution;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toHost;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.uploadDistribution;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.viewerSignedDistribution;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.withTamperedSignature;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -457,6 +458,30 @@ class CloudFrontS3PresignedServingTest {
                     .statusCode(answer.getValue());
             }
         }
+    }
+
+    @Test
+    void s3TakesAViewersSignaturePassedOnToItOnlyWhenItIsMadeForS3() throws Exception {
+        String bucket = bucket("viewersigned");
+        Distribution distribution = viewerSignedDistribution(cloudFrontService, s3Service, bucket);
+        s3Service.putObject(bucket, "page.html", "page".getBytes(StandardCharsets.UTF_8), "text/html", Map.of());
+        URI page = URI.create("http://" + distribution.getDomainName() + "/page.html");
+
+        for (String service : List.of("s3", "lambda", "execute-api")) {
+            boolean forS3 = "s3".equals(service);
+            given()
+                .headers(AwsRequestSigner.signedAs("test", "test", service)
+                        .headersFor("GET", page, Map.of(), new byte[0]))
+                .header("Host", distribution.getDomainName())
+            .when()
+                .get("/page.html")
+            .then()
+                .statusCode(forS3 ? 200 : 400)
+                .body(forS3 ? equalTo("page") : containsString("incorrect service \"" + service
+                        + "\". This endpoint belongs to \"s3\"."));
+        }
+        given().header("Host", distribution.getDomainName()).header("Authorization", "Basic dmlld2VyOnB3")
+                .when().get("/page.html").then().statusCode(200).body(equalTo("page"));
     }
 
     @Test

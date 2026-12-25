@@ -646,7 +646,8 @@ viewer field encryption and profile-reference deletion constraints are outside t
   `floci.auth.validate-signatures` does not check a viewer request's presigned query, and a browser
   preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization`
   header is still verified, whatever service it is signed for, since OAC `no-override` reads take
-  their principal from it.
+  their principal from it. Such a read reaches S3 with that header, so whenever S3 verifies signatures a header
+  signed for another service than `s3` is refused there with 400, as S3 refuses it on its own endpoint.
 - Origin responses are streamed to the viewer, from in-process S3 origins and custom origins alike,
   so a large object is never held in memory. A custom origin's `Content-Length` is passed on, and a
   response it sends chunked stays chunked. Floci does not cache, so it serves objects larger than
