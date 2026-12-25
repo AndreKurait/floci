@@ -20,8 +20,11 @@ import io.floci.aws.services.elbv2.ElbV2DataPlane.VpcOriginListener;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2VpcOriginRelay;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.time.Instant;
 import java.util.List;
@@ -43,6 +46,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** With security groups enforced, a VPC origin's own groups decide whether CloudFront gets a connection. */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CloudFrontVpcOriginRoutesTest {
 
     private static final String ACCOUNT = "111122223333";
