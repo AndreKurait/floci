@@ -257,6 +257,8 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", caller(ALL, statement("Deny", delete, "*")), half, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(stackEvents(), containsString("DELETE_FAILED"));
         assertThat(stackEvents(), containsString("is not authorized to perform: " + delete));
+        // What failed the update comes first, the delete it led to after it.
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), not(containsString(delete)));
         assertThat(stackEvents(), not(containsString("DELETE_COMPLETE")));
 
         deploy("UpdateStack", root, resource(type, before + ", " + setting), "UPDATE_COMPLETE");

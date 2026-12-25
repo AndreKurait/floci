@@ -5118,6 +5118,8 @@ public class CloudFormationService implements ResourceProvider {
                                 resource.getStatus(), resource.getStatusReason());
                         return resource;
                     }
+                    // Written after the resource's own event, so that a failure stands before the clean-up it caused.
+                    List<StackEvent> failedDeletes = new ArrayList<>();
                     if (STACK_TYPE.equals(type)) {
                         resource = executeNestedStack(stack, logicalId,
                                 props.isMissingNode() ? null : props,
@@ -5172,7 +5174,9 @@ public class CloudFormationService implements ResourceProvider {
                                 engine, region, accountId, stack.getStackName(),
                                 resource.getPhysicalId(), attributes,
                                 event -> {
-                                    if (signals == null || !"CREATE_COMPLETE".equals(event.getResourceStatus())
+                                    if ("DELETE_FAILED".equals(event.getResourceStatus())) {
+                                        failedDeletes.add(event);
+                                    } else if (signals == null || !"CREATE_COMPLETE".equals(event.getResourceStatus())
                                             && !"UPDATE_COMPLETE".equals(event.getResourceStatus())) {
                                         addEvent(stack, logicalId, event.getPhysicalResourceId(), type,
                                                 event.getResourceStatus(), event.getResourceStatusReason());
@@ -5252,6 +5256,10 @@ public class CloudFormationService implements ResourceProvider {
 
                     addEvent(stack, logicalId, resource.getPhysicalId(), type,
                             resource.getStatus(), resource.getStatusReason());
+                    for (StackEvent failed : failedDeletes) {
+                        addEvent(stack, logicalId, failed.getPhysicalResourceId(), type,
+                                failed.getResourceStatus(), failed.getResourceStatusReason());
+                    }
                     persistProgress(stack);
 
                     if ("CREATE_FAILED".equals(resource.getStatus())
