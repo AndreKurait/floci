@@ -127,15 +127,15 @@ public final class CfnHandlerAccess {
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
             if (values.stream().anyMatch(value -> gives(value)
                     && granting.stream().noneMatch(need -> value.asString("").equals(need.unless())))) {
-                refuse(anyRefusal(granting, need -> refusal(new Needed(create.action(), need.apart() ? null : call,
-                        need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, need, given), region)));
+                refuse(anyRefusal(granting, need -> refusal(further(create, need, call),
+                        bodies(create, need, given), region)));
             }
         }
         CfnHandlerRequests.creating(resourceType).forEach((property, own) -> {
             JsonNode value = given.apply(property);
             if (value != null && CfnPropertyValues.sets(value)) {
-                refuse(anyRefusal(own, need -> refusal(new Needed(create.action(), need.apart() ? null : call,
-                        need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, need, given), region)));
+                refuse(anyRefusal(own, need -> refusal(further(create, need, call),
+                        bodies(create, need, given), region)));
             }
         });
         // Tags that cannot be read, as two of one key, are tags too.
@@ -296,8 +296,9 @@ public final class CfnHandlerAccess {
                 && arns.stream().noneMatch(arn -> AwsArnUtils.isArnFor(arn, service(need.action())))) {
             // The request deleting the resource takes the name it is known by.
             Need delete = deletes.getFirst();
-            return refusal(new Needed(delete.action(), delete.call(), need.action(), null, List.of(), Map.of(),
-                    ANY_TAGS), bodiesOfHeld(delete, known), region);
+            List<ObjectNode> bodies = bodiesOfHeld(delete, known);
+            bodies.forEach(body -> updated.addTo(body, resourceType, need));
+            return refusal(further(delete, need, delete.call()), bodies, region);
         }
         List<ObjectNode> bodies = bodiesOfHeld(need, known);
         bodies.forEach(body -> updated.addTo(body, resourceType, need));
@@ -408,6 +409,12 @@ public final class CfnHandlerAccess {
     private static Optional<String> on(Need need, Function<String, JsonNode> properties) {
         return Optional.ofNullable(need.on()).map(properties).map(value -> value.asString(""))
                 .filter(AwsArnUtils::isArn);
+    }
+
+    /** What {@code need}, a request of its own, needs on the resource that {@code call}, that of {@code named}, names. */
+    private static Needed further(Need named, Need need, String call) {
+        return new Needed(named.action(), need.apart() ? null : call, need.action(), null, List.of(), Map.of(),
+                ANY_TAGS, need.call());
     }
 
     private Optional<String> refusal(Needed needed, List<ObjectNode> bodies, String region) {

@@ -128,9 +128,16 @@ public class RoleResourceAccessAuthorizer {
      * @param held      the ARNs known of the resource the request is for
      * @param known     the condition keys known of the request beside those it gives
      * @param open      those it may have beside them, named as {@link IamPolicyEvaluator#OPEN_KEYS} names its own
+     * @param further   the operation whose own request {@code tags} is needed for, after the one that makes what it is
+     *                  on, or null: the condition keys it has are then those the request's members give that operation
      */
     public record Needed(String action, String operation, String tags, String on, List<String> held,
-                         Map<String, List<String>> known, List<String> open) {
+                         Map<String, List<String>> known, List<String> open, String further) {
+
+        public Needed(String action, String operation, String tags, String on, List<String> held,
+                      Map<String, List<String>> known, List<String> open) {
+            this(action, operation, tags, on, held, known, open, null);
+        }
 
         String decided() {
             return tags == null ? action : tags;
@@ -157,7 +164,10 @@ public class RoleResourceAccessAuthorizer {
                     && RequestResources.actsOnNoResource(operation)
                     || RequestResources.recordedOn(operation, check.resource()));
             String resource = anyResource ? check.resource() : settled(operation, check.resource(), needed.held());
-            List<Map<String, List<String>>> carried = operation == null || needed.tags() != null ? List.of(Map.of())
+            List<Map<String, List<String>>> carried = needed.further() != null
+                    ? checkContexts(needed.further(), request, region, accountId,
+                            new RequestChecks.Check(action, resource, Map.of()))
+                    : operation == null || needed.tags() != null ? List.of(Map.of())
                     : checkContexts(operation, request, region, accountId, check);
             for (Map<String, List<String>> keys : carried) {
                 Map<String, List<String>> known = action.startsWith("ec2:")

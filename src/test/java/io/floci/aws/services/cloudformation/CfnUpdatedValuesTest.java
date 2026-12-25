@@ -89,6 +89,11 @@ class CfnUpdatedValuesTest {
             case "Targets" -> "[{\"Arn\": \"arn:aws:sqs:us-east-1:000000000000:%s\"}]";
             case "EventPattern#" -> "{\"source\": [\"%s\"]}";
             case "taskDefinition" -> "\"arn:aws:ecs:us-east-1:000000000000:task-definition/a:%s\"";
+            case "serviceConnectConfiguration.namespace" ->
+                    "\"arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-%s\"";
+            case "routingConfiguration[].stateMachineVersionArn" ->
+                    "\"arn:aws:states:us-east-1:000000000000:stateMachine:a:%s\"";
+            case "AddReplicaRegions" -> "[{\"Region\": \"us-west-%s\"}]";
             default -> arn ? "\"arn:aws:sns:us-east-1:000000000000:%s\"" : "\"%s\"";
         };
         String list = CfnHandlerRequests.whole(property);
