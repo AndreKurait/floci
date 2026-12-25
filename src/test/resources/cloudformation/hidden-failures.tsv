@@ -17,4 +17,4 @@ RdsCfnProvisioner.setParameters	gap: a parameter group this provision made stays
 SesCfnProvisioner.optionalWholeNumber	no undo: the value is refused right after
 SnsCfnProvisioner.undoTakeover	told: the first failure is thrown once every topic was tried
 SqsCfnProvisioner.undoTakeover	told: the first failure is thrown once every queue was tried
-WaitConditionHandleCfnProvisioner.provision	gap: the bucket this provision made stays, and no event says so
+WaitConditionHandleCfnProvisioner.provision	left on purpose: an empty bucket of Floci itself, which no account sees and no stack has
