@@ -661,6 +661,9 @@ Rejections are `403`, and never reach the integration:
 | `X-Amz-Date` outside the 5-minute window, or a presigned URL past `X-Amz-Expires` | `Signature expired` / `InvalidSignatureException` | `Forbidden` |
 | Signature mismatch | `The request signature we calculated does not match…` / `InvalidSignatureException` | `Forbidden` |
 
+No answer of AWS is recorded for a credential of another Region on an HTTP API, nor for one of another service or Region
+on a WebSocket API's `$connect`. There Floci answers as it does a signature that does not match, `403` with `Forbidden`.
+
 A verified caller reaches the integration as `requestContext.identity.{accessKey, accountId, caller,
 user, userArn}` on a REST proxy or HTTP API 1.0 event, and as `requestContext.authorizer.iam` on an
 HTTP API 2.0 event.
