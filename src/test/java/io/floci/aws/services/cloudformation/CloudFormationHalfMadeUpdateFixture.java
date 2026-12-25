@@ -49,7 +49,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -97,8 +96,6 @@ abstract class CloudFormationHalfMadeUpdateFixture {
             "AWS::CloudWatch::", "|cwalarms", "AWS::ResourceExplorer2::", "|resourceexplorer2",
             "AWS::Scheduler::", "|scheduler-groups");
     private static final ServiceCalls CALLS = new ServiceCalls();
-    /** Numbers the stacks whose update is let through, as one that is protected stays for the next test. */
-    private static final AtomicInteger WATCHED = new AtomicInteger();
     /** The call that makes the log group which {@link #withLater} adds. */
     private static final String LATER = "CloudWatchLogsService.createLogGroup#1";
 
@@ -331,7 +328,7 @@ abstract class CloudFormationHalfMadeUpdateFixture {
     private void fail(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
                       Failure failure, List<Left> found) {
         String type = one.get("type").asString();
-        String stack = ("w" + name + WATCHED.incrementAndGet()).toLowerCase();
+        String stack = ("w" + name).toLowerCase();
         List<String> calls = List.of();
         try {
             String id = create(client, stack, template(one, type, first, stack, false));
