@@ -287,7 +287,8 @@ public final class RequestChecks {
             combined.putAll(context);
             besideContexts.add(combined);
         }
-        checks.addAll(companionChecks(operation, sent, besideContexts, resources, partition, region, accountId));
+        checks.addAll(companionChecks(operation, sent, besideContexts, resources, partition, region, accountId,
+                stored));
         checks.addAll(settingChecks(operation, sent, besideContexts, resources, checks));
         checks.addAll(preconditionChecks(operation, sent, resources, checks));
         checks.addAll(taggingApiChecks(operation, body));
@@ -456,14 +457,17 @@ public final class RequestChecks {
      * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent. One needed for some of the resources the
      * operation acts on ({@link IamAuthorizedActions.Companion#actingOn}) is checked where it is checked on one of
      * them. A member a direct request sends in a header calls for it at the values the header would ({@link #setIn}).
-     * A member sent in a query parameter or a label of a URI is none the request sets, and a value only a copy's
-     * source or the caller carries is none either, nor is one a resource's record holds ({@link
-     * IamAuthorizedActions.Companion#held}), or what a companion's own service asks another for on what one holds
+     * One a resource's record calls for ({@link IamAuthorizedActions.Companion#held}) is read from what {@code stored}
+     * keeps, as the filter reads it: a DeleteDBCluster setting {@code DeleteDBInstances} needs
+     * {@code rds:DeleteDBInstance} on each instance its cluster holds. A member sent in a query parameter or a label of
+     * a URI is none the request sets, and a value only a copy's source or the caller carries is none either, nor is
+     * what a companion's own service asks another for on what a record holds
      * ({@link IamAuthorizedActions.Companion#forwarded}), which only the filter reads.
      */
     private static List<Check> companionChecks(String operation, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,
-                                               String partition, String region, String accountId) {
+                                               String partition, String region, String accountId,
+                                               StoredResourceArns stored) {
         List<Check> checks = new ArrayList<>();
         for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
             if (companion.keyResource() != null) {
@@ -474,8 +478,18 @@ public final class RequestChecks {
                 }
                 continue;
             }
+            if (companion.held() != null) {
+                if (companion.member() == null || companion.setTo(request.values(companion.member()))) {
+                    for (String resource : IamEnforcementFilter.heldBy(companion, resources,
+                            namespace -> stored != null && namespace.equals(stored.namespace()) ? stored : null)) {
+                        contexts.forEach(context -> checks.add(new Check(companion.action(), resource,
+                                Map.copyOf(context))));
+                    }
+                }
+                continue;
+            }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || companion.held() != null || !companion.actsOn(resources) || !setIn(companion, request)
+                    || !companion.actsOn(resources) || !setIn(companion, request)
                     || S3ObjectActions.isDefaultPrivateAcl(companion, sentHeaders(request))) {
                 continue;
             }

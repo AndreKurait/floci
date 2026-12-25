@@ -9,6 +9,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -76,6 +77,44 @@ class RequestChecksTest {
                 + table("aaa").replace("us-east-1", "eu-west-1")));
         assertEquals("us-west-2", calledIn.get("dynamodb:DeleteTableReplica "
                 + table("aaa").replace("us-east-1", "us-west-2")));
+    }
+
+    /** What a stored resource holds calls for an action as it does of the same request made directly. */
+    @Test
+    void whatAStoredResourceHoldsIsCheckedToo() throws Exception {
+        String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:c";
+        StoredResourceArns clusters = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "rds";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return cluster.equals(arn) ? Map.of("DBClusterMembers.DBInstanceIdentifier", List.of("i1", "i2"))
+                        : Map.of();
+            }
+        };
+        assertEquals(List.of(cluster, "arn:aws:rds:us-east-1:000000000000:db:i1",
+                        "arn:aws:rds:us-east-1:000000000000:db:i2"),
+                clusterDelete("c", "true", clusters));
+        assertEquals(List.of(cluster), clusterDelete("c", "false", clusters));
+        assertEquals(List.of(cluster), clusterDelete("c", "true", null));
+        assertEquals(List.of("arn:aws:rds:us-east-1:000000000000:cluster:other"),
+                clusterDelete("other", "true", clusters));
+    }
+
+    private static List<String> clusterDelete(String cluster, String instances, StoredResourceArns stored)
+            throws Exception {
+        return RequestChecks.of("rds:DeleteDBCluster", MAPPER.readTree("""
+                        {"DBClusterIdentifier":"%s","DeleteDBInstances":%s}""".formatted(cluster, instances)), "aws",
+                "us-east-1", "000000000000", stored, new PassedRoleLookups(null, List.of())).stream()
+                .map(RequestChecks.Check::resource).toList();
     }
 
     @Test
