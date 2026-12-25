@@ -433,6 +433,26 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     static Stream<Kept> others() {
         String keys = "PaymentCryptographyControlPlane.";
         return Stream.of(
+                kept("AWS::SES::EmailIdentity", """
+                        'EmailIdentity':'{name}.example.com','DkimAttributes':{'SigningEnabled':true},
+                        'FeedbackAttributes':{'EmailForwardingEnabled':true}""" + LIST)
+                        .tags("ses:TagResource")
+                        .change(rest("ses", "PUT", "/v2/email/identities/{name}.example.com/dkim",
+                                "{'SigningEnabled':false}"))
+                        .read(rest("ses", "GET", "/v2/email/identities/{name}.example.com", null),
+                                "\"SigningEnabled\":false")
+                        .then("'EmailForwardingEnabled':true", "'EmailForwardingEnabled':false",
+                                "ses:PutEmailIdentityFeedbackAttributes"),
+                kept("AWS::SES::ConfigurationSet", """
+                        'Name':'{name}','SendingOptions':{'SendingEnabled':true},
+                        'ReputationOptions':{'ReputationMetricsEnabled':false}""" + LIST)
+                        .tags("ses:TagResource")
+                        .change(rest("ses", "PUT", "/v2/email/configuration-sets/{name}/sending",
+                                "{'SendingEnabled':false}"))
+                        .read(rest("ses", "GET", "/v2/email/configuration-sets/{name}", null),
+                                "\"SendingEnabled\":false")
+                        .then("'ReputationMetricsEnabled':false", "'ReputationMetricsEnabled':true",
+                                "ses:PutConfigurationSetReputationOptions"),
                 kept("AWS::PaymentCryptography::Key", """
                         'Enabled':true,'Exportable':true,'KeyAttributes':{
                         'KeyUsage':'TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY',

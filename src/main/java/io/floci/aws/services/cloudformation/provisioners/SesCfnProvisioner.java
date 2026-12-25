@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 @ApplicationScoped
 public class SesCfnProvisioner implements CfnResourceProvisioner {
@@ -111,7 +112,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                         desired.tags(), ctx.region());
                 created = true;
             }
-            reconcile(resource, identity, desired, ctx);
+            reconcile(resource, identity, desired, left(TYPE, props, updating, ctx), ctx);
             Identity current = identityService.getIdentityVerificationAttributes(identityName, ctx.region());
             if (current == null) {
                 throw new AwsException("NotFoundException", "Email identity " + identityName + " does not exist.", 404);
@@ -195,8 +196,12 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(resource, props);
             sesService.createConfigurationSet(desired.toConfigurationSet(name), ctx.region());
         } else {
-            updateConfigurationSet(resource, name, desired, ctx.changes(CONFIGURATION_SET_TYPE, props).dropped(),
-                    ctx);
+            // Each option has an action of its own, so those the update does not change stay as the set has them.
+            Predicate<String> left = left(CONFIGURATION_SET_TYPE, props, true, ctx);
+            Set<String> written = new HashSet<>(desired.declared());
+            written.addAll(ctx.changes(CONFIGURATION_SET_TYPE, props).dropped());
+            written.removeIf(left);
+            updateConfigurationSet(resource, name, desired, written, !left.test("Tags"), ctx);
         }
         resource.setPhysicalId(name);
         Ec2Tags.recordKeys(resource, CONFIGURATION_SET_TAG_KEYS_ATTR, desired.tags());
@@ -216,37 +221,37 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
      * that check refuses fails the update with nothing changed.
      */
     private void updateConfigurationSet(StackResource resource, String name, ConfigurationSetProperties desired,
-                                        Set<String> dropped, ProvisionContext ctx) {
+                                        Set<String> written, boolean retags, ProvisionContext ctx) {
         String region = ctx.region();
         ConfigurationSet current = configurationSets.get(name, region);
         ObjectNode priorOptions = MAPPER.createObjectNode();
         List<Runnable> optionWrites = new ArrayList<>();
 
-        if (applies("TrackingOptions", desired, dropped)
+        if (written.contains("TrackingOptions")
                 && !sameTree(current.getTrackingOptions(), desired.tracking())) {
             priorOptions.set("TrackingOptions", MAPPER.valueToTree(current.getTrackingOptions()));
             optionWrites.add(() -> sesService.setConfigurationSetTrackingOptions(name, desired.tracking(), region));
         }
-        if (applies("DeliveryOptions", desired, dropped)
+        if (written.contains("DeliveryOptions")
                 && !sameDelivery(current.getDeliveryOptions(), desired.delivery())) {
             priorOptions.set("DeliveryOptions", MAPPER.valueToTree(current.getDeliveryOptions()));
             optionWrites.add(() -> sesService.setConfigurationSetDeliveryOptions(name, desired.delivery(), region));
         }
-        if (applies("ReputationOptions", desired, dropped)) {
+        if (written.contains("ReputationOptions")) {
             boolean enabled = desired.reputationMetricsEnabled() == null || desired.reputationMetricsEnabled();
             if (enabled != current.isReputationMetricsEnabledEffective()) {
                 priorOptions.set("ReputationMetricsEnabled", MAPPER.valueToTree(current.getReputationMetricsEnabled()));
                 optionWrites.add(() -> configurationSets.setReputationMetricsEnabled(name, enabled, region));
             }
         }
-        if (applies("SendingOptions", desired, dropped)) {
+        if (written.contains("SendingOptions")) {
             boolean enabled = desired.sendingEnabled() == null || desired.sendingEnabled();
             if (enabled != current.isSendingEnabledEffective()) {
                 priorOptions.set("SendingEnabled", MAPPER.valueToTree(current.getSendingEnabled()));
                 optionWrites.add(() -> configurationSets.setSendingEnabled(name, enabled, region));
             }
         }
-        if (applies("SuppressionOptions", desired, dropped)) {
+        if (written.contains("SuppressionOptions")) {
             List<String> stored = current.getSuppressionOptions() == null
                     ? null : current.getSuppressionOptions().getSuppressedReasons();
             List<String> wanted = desired.suppressedReasons();
@@ -264,11 +269,11 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                 });
             }
         }
-        if (applies("VdmOptions", desired, dropped) && !sameTree(current.getVdmOptions(), desired.vdm())) {
+        if (written.contains("VdmOptions") && !sameTree(current.getVdmOptions(), desired.vdm())) {
             priorOptions.set("VdmOptions", MAPPER.valueToTree(current.getVdmOptions()));
             optionWrites.add(() -> configurationSets.setVdmOptions(name, desired.vdm(), region));
         }
-        if (applies("ArchivingOptions", desired, dropped)
+        if (written.contains("ArchivingOptions")
                 && !sameTree(current.getArchivingOptions(), desired.archiving())) {
             priorOptions.set("ArchivingOptions", MAPPER.valueToTree(current.getArchivingOptions()));
             optionWrites.add(() -> configurationSets.setArchivingOptions(name, desired.archiving(), region));
@@ -281,14 +286,14 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode priorTags = MAPPER.createObjectNode();
         List<Tag> changedTags = new ArrayList<>();
         desired.tags().forEach((key, value) -> {
-            if (!value.equals(currentTags.get(key))) {
+            if (retags && !value.equals(currentTags.get(key))) {
                 changedTags.add(new Tag(key, value));
                 priorTags.put(key, currentTags.get(key));
             }
         });
         List<String> staleTagKeys = new ArrayList<>();
         for (String key : Ec2Tags.ownedKeys(resource, CONFIGURATION_SET_TAG_KEYS_ATTR, ctx)) {
-            if (!desired.tags().containsKey(key) && currentTags.containsKey(key)) {
+            if (retags && !desired.tags().containsKey(key) && currentTags.containsKey(key)) {
                 staleTagKeys.add(key);
                 priorTags.put(key, currentTags.get(key));
             }
@@ -318,10 +323,6 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
 
     private String configurationSetArn(String name, String region, String accountId) {
         return AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.CONFIGURATION_SET.resource(name)).toString();
-    }
-
-    private boolean applies(String property, ConfigurationSetProperties desired, Set<String> dropped) {
-        return desired.declared().contains(property) || dropped.contains(property);
     }
 
     private boolean sameTree(Object left, Object right) {
@@ -699,14 +700,21 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcile(StackResource resource, Identity current, Properties desired, ProvisionContext ctx) {
+    /** Which properties the provision leaves as they are: those an update of what the stack has does not change. */
+    private static Predicate<String> left(String type, JsonNode props, boolean updating, ProvisionContext ctx) {
+        return property -> updating && ctx.leaves(type, props, property);
+    }
+
+    private void reconcile(StackResource resource, Identity current, Properties desired, Predicate<String> left,
+                           ProvisionContext ctx) {
         String identityName = desired.identity();
         String region = ctx.region();
-        if (!same(current.getConfigurationSetName(), desired.configurationSet())) {
+        if (!left.test("ConfigurationSetAttributes")
+                && !same(current.getConfigurationSetName(), desired.configurationSet())) {
             sesService.setEmailIdentityConfigurationSet(identityName, desired.configurationSet(), region);
         }
 
-        if ("Domain".equals(current.getIdentityType())) {
+        if ("Domain".equals(current.getIdentityType()) && !left.test("DkimSigningAttributes")) {
             String keyLength = desired.nextSigningKeyLength() == null
                     ? DEFAULT_KEY_LENGTH : desired.nextSigningKeyLength();
             if (!keyLength.equals(current.getDkimNextSigningKeyLength())) {
@@ -716,7 +724,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
 
         boolean signingEnabled = desired.signingEnabled() != null
                 ? desired.signingEnabled() : "Domain".equals(current.getIdentityType());
-        if (current.isDkimEnabled() != signingEnabled) {
+        if (current.isDkimEnabled() != signingEnabled && !left.test("DkimAttributes")) {
             identityService.setDkimAttributes(identityName, signingEnabled, region);
         }
 
@@ -724,18 +732,20 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         String currentMailFromDomain = current.getMailFromDomain();
         String behavior = desired.behaviorOnMxFailure() == null
                 ? "UseDefaultValue" : desired.behaviorOnMxFailure();
-        if (!same(currentMailFromDomain, mailFromDomain)
-                || (mailFromDomain != null && !behavior.equals(current.getBehaviorOnMxFailure()))) {
+        if (!left.test("MailFromAttributes") && (!same(currentMailFromDomain, mailFromDomain)
+                || (mailFromDomain != null && !behavior.equals(current.getBehaviorOnMxFailure())))) {
             identityService.setMailFromDomain(identityName,
                     mailFromDomain == null ? "" : mailFromDomain, behavior, region);
         }
 
         boolean forwarding = desired.emailForwardingEnabled() == null || desired.emailForwardingEnabled();
-        if (current.isFeedbackForwardingEnabled() != forwarding) {
+        if (current.isFeedbackForwardingEnabled() != forwarding && !left.test("FeedbackAttributes")) {
             identityService.setFeedbackForwardingEnabled(identityName, forwarding, region);
         }
 
-        reconcileTags(resource, identityName, desired.tags(), ctx);
+        if (!left.test("Tags")) {
+            reconcileTags(resource, identityName, desired.tags(), ctx);
+        }
     }
 
     private void reconcileTags(StackResource resource, String identityName, List<Tag> desired, ProvisionContext ctx) {
