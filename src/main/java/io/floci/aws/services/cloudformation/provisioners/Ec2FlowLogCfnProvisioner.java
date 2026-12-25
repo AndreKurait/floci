@@ -241,15 +241,18 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                             ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
                             ctx.resolveOptionalBoolean(options, "PerHourPartition")));
         }
-        if (maxAggregationInterval(props, ctx) != existing.getMaxAggregationInterval()) {
+        int requestedInterval = maxAggregationInterval(props, ctx);
+        // A log stored with 0, never a valid interval, was created before an intrinsic was resolved here,
+        // so there is no interval to compare.
+        if (existing.getMaxAggregationInterval() != 0 && requestedInterval != existing.getMaxAggregationInterval()) {
             throw new AwsException("ValidationError",
                     "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
         }
     }
 
     private static int maxAggregationInterval(JsonNode props, ProvisionContext ctx) {
-        Integer requested = ctx.resolveOptionalInt(props, "MaxAggregationInterval");
-        return requested == null ? DEFAULT_MAX_AGGREGATION_INTERVAL : requested;
+        Integer interval = ctx.resolveOptionalInt(props, "MaxAggregationInterval");
+        return interval != null ? interval : DEFAULT_MAX_AGGREGATION_INTERVAL;
     }
 
     /** The DestinationOptions block, resolved whole first because an intrinsic such as Fn::If can supply it. */
