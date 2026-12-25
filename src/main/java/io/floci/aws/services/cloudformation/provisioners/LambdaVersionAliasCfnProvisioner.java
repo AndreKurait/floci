@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.ResourceCreation;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -683,7 +684,15 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
     /** Waits for the allocation on {@code qualifier}, an alias or a version as {@code kind} says. */
     private void awaitProvisionedConcurrency(String kind, String functionName, String qualifier, int requested,
-                                            ProvisionedConcurrencyPool.Status status, String region, String account) {
+                                            ProvisionedConcurrencyPool.Status first, String region, String account) {
+        // The environments start by themselves, those of the stack's other aliases and versions beside them, as on AWS.
+        ResourceCreation.whileOnlyWaiting(() ->
+                awaitReady(kind, functionName, qualifier, requested, first, region, account));
+    }
+
+    private void awaitReady(String kind, String functionName, String qualifier, int requested,
+                            ProvisionedConcurrencyPool.Status first, String region, String account) {
+        ProvisionedConcurrencyPool.Status status = first;
         long started = nanoTime.getAsLong();
         while (true) {
             if ("READY".equals(status.status()) && status.requested() == requested

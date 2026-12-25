@@ -18,11 +18,12 @@ import java.util.function.Supplier;
  * or {@code stop} says so, no other starts, and the run ends when those already started have.
  *
  * <p>A resource that only waits for a signal, a wait condition or one with a {@code CreationPolicy}, does not count
- * against the limit while it waits: what sends its signal may be a resource that has yet to start. Custom resources
- * count on their own, as the function of one may wait for a resource beside it. Two of one function never run at once,
- * whatever the limit: a function that makes what it does not find fails by chance when it runs twice.
+ * against the limit while it waits: what sends its signal may be a resource that has yet to start. Nor does one that
+ * waits for what starts by itself ({@link #whileOnlyWaiting}). Custom resources count on their own, as the function of
+ * one may wait for a resource beside it. Two of one function never run at once, whatever the limit: a function that
+ * makes what it does not find fails by chance when it runs twice.
  */
-final class ResourceCreation<R> {
+public final class ResourceCreation<R> {
 
     /** What the resource that the current thread creates counts as. */
     private static final ThreadLocal<ResourceCreation<?>.Kind> CURRENT = new ThreadLocal<>();
@@ -151,6 +152,16 @@ final class ResourceCreation<R> {
         ResourceCreation<?>.Kind current = CURRENT.get();
         if (current != null) {
             current.count(1);
+        }
+    }
+
+    /** Runs the {@code wait} of a resource for something that starts by itself, and lets others start meanwhile. */
+    public static void whileOnlyWaiting(Runnable wait) {
+        waitStarted();
+        try {
+            wait.run();
+        } finally {
+            waitEnded();
         }
     }
 
