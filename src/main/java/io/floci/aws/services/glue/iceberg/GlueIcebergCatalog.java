@@ -164,6 +164,10 @@ public class GlueIcebergCatalog {
         if (!levels.isArray() || levels.size() != 1) {
             throw IcebergRestException.badRequest(singleLevelOnly);
         }
+        if (levels.get(0).isNull()) {
+            // Iceberg's Namespace takes no null level.
+            throw IcebergRestException.badRequest("Cannot create a namespace with a null level");
+        }
         String namespace = namespace(JsonNodes.asText(levels.get(0)), singleLevelOnly);
         store.createNamespace(namespace, strings(request.path("properties")));
         ObjectNode result = mapper.createObjectNode();
