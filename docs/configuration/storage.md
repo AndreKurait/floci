@@ -79,6 +79,8 @@ When the JSON file of a store cannot be read, or its `.wal` journal holds a reco
 
 A flush of a `hybrid` store, and the compaction of a journal, put the new file on the disk before it replaces the old one, so a power failure leaves one of the two. The few changes a `hybrid` store saves at once are covered from its next flush on. A `persistent` store does not wait for the disk on each change, so a change survives a stop or crash of Floci, but not always a power failure of the host: on some file systems that can leave an empty file, which is then not loaded either.
 
+Waiting for the disk takes time for each store that changed, about 3 ms on the network SSD volume it was measured on. A reset or a shutdown with 20 changed stores takes about 0.1 seconds, one with 500 changed stores 1.3 seconds in `hybrid` and 1.9 seconds in `wal` mode. A slower disk multiplies this, and Docker by default kills a container that takes more than 10 seconds to stop. At a shutdown in `hybrid` mode only the stores changed since their last flush count.
+
 ## Versioned regional datasets
 
 Services using the shared regional storage view keep new data in a versioned dataset under
