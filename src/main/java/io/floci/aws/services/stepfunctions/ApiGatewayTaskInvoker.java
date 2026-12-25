@@ -30,7 +30,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -118,9 +117,6 @@ public class ApiGatewayTaskInvoker {
         }
         String roleArn = credentialsRoleArn == null ? machine.getRoleArn() : credentialsRoleArn;
         authorize(machine, owner, credentialsRoleArn);
-        AwsArnUtils.Arn roleId = AwsArnUtils.parse(roleArn);
-        String roleName = roleId.resource().substring(roleId.resource().lastIndexOf('/') + 1);
-        String principalId = iam.findRole(roleId.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
         Map<String, List<String>> headers = requestHeaders(input.path("Headers"));
         headers.putIfAbsent("content-type", List.of("application/json"));
         JsonNode body = input.path("RequestBody");
@@ -138,19 +134,11 @@ public class ApiGatewayTaskInvoker {
         }
         String encodedPath = List.of(path.split("/", -1)).stream()
                 .map(SigV4Canonicalization::uriEncode).collect(Collectors.joining("/"));
-        URI uri = listener.resolve(ApiGatewayResourceType.REST_API.prefix() + apiId + "/" + stage + "/_user_request_/" + encodedPath);
-        String sessionName = "StepFunctions-" + UUID.randomUUID();
-        try (LocalAwsSigningSession session = LocalAwsSigningSession.assumedRole(iam, roleId.accountId(), roleArn,
-                sessionName, principalId + ":" + sessionName)) {
-            Map<String, List<String>> signed = session.sign("POST", uri, payload, owner.region(), "execute-api", headers);
-            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-            signed.forEach((name, value) -> {
-                if (!"host".equals(name)) {
-                    value.forEach(item -> request.header(name, item));
-                }
-            });
-            HttpResponse<byte[]> response = http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        URI uri = listener.resolve(ApiGatewayResourceType.REST_API.prefix() + apiId + "/" + stage
+                + "/_user_request_/" + encodedPath);
+        try {
+            HttpResponse<byte[]> response = LocalAwsSigningSession.postAsRole(http, iam, roleArn,
+                    "StepFunctions-" + UUID.randomUUID(), uri, payload, owner.region(), "execute-api", headers);
             String text = new String(response.body(), StandardCharsets.UTF_8);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw failure(response.statusCode(), text);

@@ -108,6 +108,7 @@ quarkus:
         - bedrock/*.yaml
         - eks/*.json
         - aws/*.json
+        - aws/sdk-models.zip
         - ssm/*.json
         - proto/**/*.proto
         - iam/service-linked-roles.tsv
