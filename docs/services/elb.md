@@ -275,6 +275,8 @@ no blank lines, and its comments start with `#` and hold no `-`.
   or attributes. Omitted defaults and reordered subnet, security-group and tag collections
   describe the same configuration. A name used with different settings returns
   `DuplicateLoadBalancerName`.
+- A stack resource whose `Name` a load balancer or target group outside of it has fails with
+  `DuplicateLoadBalancerName` or `DuplicateTargetGroupName`, whatever the settings, and leaves that one as it is.
 - `DescribeLoadBalancers`, `DescribeTargetGroups`, `DescribeListeners` and `DescribeRules` split
   results by `PageSize` (1 to 400) and resume from `Marker`, answering a `NextMarker` while more
   remain. Without `PageSize` they return every match. `DescribeAccountLimits` and

@@ -514,8 +514,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     /**
      * The physical id is the ARN, so the name an unnamed load balancer got at create time is read
      * back from the {@code LoadBalancerName} attribute before a new one is generated; the switch
-     * generated afresh on every pass and left the previous balancer behind. A name that already
-     * exists is reused, which is what makes an unchanged update a no-op. A changed name (create-only)
+     * generated afresh on every pass and left the previous balancer behind. The balancer the resource
+     * already has under the name is kept, which is what makes an unchanged update a no-op; anybody else's is
+     * left alone and the name refused, or the stack would delete it with its own. A changed name (create-only)
      * creates the replacement and hands the displaced balancer to the replacement cleanup.
      */
     private void provisionLoadBalancer(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -544,10 +545,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             if (!"DuplicateLoadBalancerName".equals(e.getErrorCode())) {
                 throw e;
             }
-            lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).get(0);
-            if (ctx.reusesPriorEntity(lb.getLoadBalancerArn())) {
-                moveToTemplateNetwork(r, lb, ipAddressType, network, securityGroups, ctx);
-            }
+            lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).stream()
+                    .filter(found -> ctx.reusesPriorEntity(found.getLoadBalancerArn())).findFirst()
+                    .orElseThrow(() -> e);
+            moveToTemplateNetwork(r, lb, ipAddressType, network, securityGroups, ctx);
             created = false;
         }
 
@@ -755,6 +756,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * is undone before the failure propagates ({@link CfnRollback#guarded}): a target group this
      * provision created, on a create or a replacement, is deleted again, and a kept one gets back the
      * registrations and health settings it had.
+     *
+     * <p>The name of a group that is not the resource's is refused, or the stack would delete that group with its own.
      */
     private void provisionTargetGroup(StackResource r, JsonNode props, ProvisionContext ctx,
                                       Map<String, String> attributesBefore) {
@@ -792,7 +795,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             if (!"DuplicateTargetGroupName".equals(e.getErrorCode())) {
                 throw e;
             }
-            tg = elbV2Service.describeTargetGroups(ctx.region(), null, null, List.of(name)).get(0);
+            tg = elbV2Service.describeTargetGroups(ctx.region(), null, null, List.of(name)).stream()
+                    .filter(found -> ctx.reusesPriorEntity(found.getTargetGroupArn())).findFirst()
+                    .orElseThrow(() -> e);
             created = false;
         }
 

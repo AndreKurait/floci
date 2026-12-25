@@ -303,7 +303,7 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
-    void aDuplicateLoadBalancerNameIsReusedNotFailed() {
+    void theLoadBalancerTheResourceHasUnderTheNameIsKept() {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
                 any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
@@ -1255,17 +1255,22 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
-    void aCreateThatFindsTheNameTakenLeavesThatLoadBalancerOnItsSubnets() {
+    void aLoadBalancerOfSomebodyElseIsNotTakenOver() {
+        AwsException taken = new AwsException("DuplicateLoadBalancerName", "exists", 400);
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
-                any(), anyMap()))
-                .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
+                any(), anyMap())).thenThrow(taken);
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null))
                 .thenReturn(List.of(loadBalancerOn("web", "subnet-1", "subnet-2")));
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         props.putArray("Subnets").add("subnet-3").add("subnet-4");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
 
-        provisioner.provision(resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb"), props, ctx());
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx())));
 
+        assertNull(r.getPhysicalId(), "the stack would delete what it has no part in");
+        // An update whose own load balancer is gone meets another one under the name as well.
+        assertSame(taken, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, ctx(LB_ARN.replace("/web/", "/gone/")))));
         verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
@@ -1861,16 +1866,24 @@ class ElbV2CfnProvisionerTest {
                 argThat(saved -> "0".equals(saved.getGrpcMatcher()) && "200".equals(saved.getMatcher())));
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void createOrDuplicateWithoutPriorOwnershipDoesNotModifyHealth(boolean duplicate) {
+    @Test
+    void aTargetGroupOfSomebodyElseIsNotTakenOver() {
+        AwsException taken = new AwsException("DuplicateTargetGroupName", "exists", 400);
+        when(anyCreateTargetGroup(elb)).thenThrow(taken);
+        when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
+        ObjectNode props = changedHealth(target("10.0.0.5", 80, null)).put("Name", "web-tg");
+
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.provision(tgResource, props, ctx())));
+
+        assertNull(tgResource.getPhysicalId(), "the stack would delete what it has no part in");
+        verify(elb, never()).registerTargets(any(), any(), anyList());
+        verify(elb, never()).deleteTargetGroup(any(), any());
+    }
+
+    @Test
+    void aCreateDoesNotModifyHealth() {
         priorHealth();
-        if (duplicate) {
-            when(anyCreateTargetGroup(elb)).thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
-            when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
-        } else {
-            when(anyCreateTargetGroup(elb)).thenReturn(group);
-        }
+        when(anyCreateTargetGroup(elb)).thenReturn(group);
         provisioner.provision(tgResource, changedHealth().put("Name", "web-tg"), ctx());
 
         verify(elb, never()).modifyTargetGroup(any(), any(), any(), any(), any(),
