@@ -2142,13 +2142,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * by asking AWS KMS for a data key as the put does. Nothing is written.
      */
     public void requireDataKey(String bucketName, String key, PutObjectOptions options) {
-        dataKey(requireBucket(bucketName), bucketName, key, options,
+        dataKey(resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket), bucketName, key, options,
                 new S3ObjectEncryption(options.getServerSideEncryption(), options.getSseKmsKeyId())).close();
     }
 
     /** Whether an object put with {@code options}, which name an AWS KMS key, is encrypted with an S3 Bucket Key. */
     public boolean usesBucketKey(String bucketName, PutObjectOptions options) {
-        return usesBucketKey(requireBucket(bucketName),
+        return usesBucketKey(resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket),
                 new S3ObjectEncryption(options.getServerSideEncryption(), options.getSseKmsKeyId()),
                 options.getBucketKeyEnabled());
     }
