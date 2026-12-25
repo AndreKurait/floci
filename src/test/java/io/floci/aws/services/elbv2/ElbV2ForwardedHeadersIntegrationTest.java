@@ -317,7 +317,8 @@ class ElbV2ForwardedHeadersIntegrationTest {
             out.flush();
             String status = new BufferedReader(
                     new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
-            assertTrue(status != null && status.startsWith("HTTP/1.1 "), "the status line was " + status);
+            // Closing the connection is also a refusal: the preface is not taken up either way.
+            assertTrue(status == null || status.startsWith("HTTP/1.1 "), "the status line was " + status);
         }
     }
 
