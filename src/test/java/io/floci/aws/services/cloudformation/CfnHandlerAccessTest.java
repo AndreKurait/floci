@@ -775,6 +775,10 @@ class CfnHandlerAccessTest {
             AWS::EKS::Cluster | eks:CreateCluster | eks:authenticationMode | {"Name": "c", "AccessConfig": {"AuthenticationMode": "%s"}}
             AWS::EKS::Cluster | eks:CreateCluster | eks:supportType | {"Name": "c", "UpgradePolicy": {"SupportType": "%s"}}
             AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
+            AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:KMSKeyArn | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}
+            AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "%s"}}
+            AWS::S3Vectors::Index | s3vectors:CreateIndex | s3vectors:kmsKeyArn | {"VectorBucketName": "b", "IndexName": "i", "EncryptionConfiguration": {"SseType": "aws:kms", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}
+            AWS::S3Vectors::VectorBucket | s3vectors:CreateVectorBucket | s3vectors:sseType | {"VectorBucketName": "b", "EncryptionConfiguration": {"SseType": "%s"}}
             """)
     void aKeyOfAMemberInsideAStructureIsCheckedWithIt(String type, String action, String key, String properties) {
         String deny = statement("Allow", "*") + """

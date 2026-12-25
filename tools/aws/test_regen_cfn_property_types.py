@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 import regen_cfn_property_types as r
 
 SCHEMA = {
@@ -108,27 +110,45 @@ def test_validate_names_a_missing_shape_and_a_broken_anchor():
                for problem in problems)
 
 
-def test_verify_reports_a_schema_aws_has_changed(tmp_path, monkeypatch):
-    monkeypatch.setattr(r, "RESOURCE_TYPES", ["AWS::Test::Thing"])
+def test_the_shapes_only_the_request_generator_reads_are_well_formed_and_none_the_emulator_has():
+    document = json.loads(r.REQUEST_OUTPUT.read_text(encoding="utf-8"))
+    assert r.well_formed(document, r.REQUEST_TYPES) == []
+    assert set(document["operations"]) == set(r.REQUEST_TYPES)
+    assert not set(r.REQUEST_TYPES) & set(r.RESOURCE_TYPES)
+
+
+@pytest.mark.parametrize("types", ["RESOURCE_TYPES", "REQUEST_TYPES"])
+def test_verify_reports_a_schema_aws_has_changed(tmp_path, monkeypatch, types):
+    monkeypatch.setattr(r, "RESOURCE_TYPES", [])
+    monkeypatch.setattr(r, "REQUEST_TYPES", [])
+    monkeypatch.setattr(r, types, ["AWS::Test::Thing"])
     monkeypatch.setattr(r, "ANCHORS", {})
     source = tmp_path / "schemas"
     source.mkdir()
     (source / "aws-test-thing.json").write_text(json.dumps(SCHEMA), encoding="utf-8")
-    output = tmp_path / "types.json"
-    output.write_text(r.render(r.build({"AWS::Test::Thing": SCHEMA}, "earlier")), encoding="utf-8")
+    outputs = written(tmp_path)
 
-    assert r.main(["--verify", "--source-dir", str(source), "--output", str(output)]) == 0
+    assert r.main(["--verify", "--source-dir", str(source), *outputs]) == 0
 
     changed = json.loads(json.dumps(SCHEMA))
     changed["definitions"]["Retry"]["properties"]["Attempts"]["type"] = "string"
     (source / "aws-test-thing.json").write_text(json.dumps(changed), encoding="utf-8")
 
-    assert r.main(["--verify", "--source-dir", str(source), "--output", str(output)]) == 1
+    assert r.main(["--verify", "--source-dir", str(source), *outputs]) == 1
 
 
 def test_verify_exits_2_when_the_schemas_cannot_be_read(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "RESOURCE_TYPES", ["AWS::Test::Thing"])
-    output = tmp_path / "types.json"
-    output.write_text(r.render(r.build({"AWS::Test::Thing": SCHEMA}, "earlier")), encoding="utf-8")
+    monkeypatch.setattr(r, "REQUEST_TYPES", [])
 
-    assert r.main(["--verify", "--source-dir", str(tmp_path / "absent"), "--output", str(output)]) == 2
+    assert r.main(["--verify", "--source-dir", str(tmp_path / "absent"), *written(tmp_path)]) == 2
+
+
+def written(tmp_path):
+    """The options naming both files as an earlier run wrote them."""
+    options = []
+    for option, types in (("--output", r.RESOURCE_TYPES), ("--request-output", r.REQUEST_TYPES)):
+        path = tmp_path / f"types{option}.json"
+        path.write_text(r.render(r.build(dict.fromkeys(types, SCHEMA), "earlier")), encoding="utf-8")
+        options += [option, str(path)]
+    return options

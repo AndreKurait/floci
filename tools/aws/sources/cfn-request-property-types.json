@@ -1,0 +1,426 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cfn_property_types.py",
+    "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
+    "retrieved": "2026-12-24",
+    "note": "make cfn-property-types-verify checks the file against AWS."
+  },
+  "operations": {
+    "AWS::S3Tables::TableBucket": "AWS::S3Tables::TableBucket",
+    "AWS::S3Vectors::Index": "AWS::S3Vectors::Index",
+    "AWS::S3Vectors::VectorBucket": "AWS::S3Vectors::VectorBucket"
+  },
+  "shapes": {
+    "AWS::S3Tables::TableBucket": {
+      "type": "structure",
+      "members": {
+        "TableBucketARN": "AWS::S3Tables::TableBucket/TableBucketARN",
+        "TableBucketName": "AWS::S3Tables::TableBucket/TableBucketName",
+        "UnreferencedFileRemoval": "AWS::S3Tables::TableBucket/UnreferencedFileRemoval",
+        "EncryptionConfiguration": "AWS::S3Tables::TableBucket/EncryptionConfiguration",
+        "MetricsConfiguration": "AWS::S3Tables::TableBucket/MetricsConfiguration",
+        "StorageClassConfiguration": "AWS::S3Tables::TableBucket/StorageClassConfiguration",
+        "ReplicationConfiguration": "AWS::S3Tables::TableBucket/ReplicationConfiguration",
+        "LoggingConfiguration": "AWS::S3Tables::TableBucket/LoggingConfiguration",
+        "Tags": "AWS::S3Tables::TableBucket.Tags"
+      },
+      "required": [
+        "TableBucketName"
+      ]
+    },
+    "AWS::S3Tables::TableBucket.Tags": {
+      "type": "list",
+      "member": "AWS::S3Tables::TableBucket/Tag",
+      "uniqueItems": true
+    },
+    "AWS::S3Tables::TableBucket/EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "SSEAlgorithm": "String",
+        "KMSKeyArn": "String"
+      }
+    },
+    "AWS::S3Tables::TableBucket/LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "TargetBucket": "AWS::S3Tables::TableBucket/LoggingConfiguration.TargetBucket",
+        "TargetPrefix": "AWS::S3Tables::TableBucket/LoggingConfiguration.TargetPrefix",
+        "TargetObjectKeyFormat": "AWS::S3Tables::TableBucket/TargetObjectKeyFormat"
+      },
+      "required": [
+        "TargetBucket",
+        "TargetPrefix",
+        "TargetObjectKeyFormat"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/LoggingConfiguration.TargetBucket": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::S3Tables::TableBucket/LoggingConfiguration.TargetPrefix": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::S3Tables::TableBucket/MetricsConfiguration": {
+      "type": "structure",
+      "members": {
+        "Status": "String"
+      }
+    },
+    "AWS::S3Tables::TableBucket/PartitionedPrefix": {
+      "type": "structure",
+      "members": {
+        "PartitionDateSource": "String"
+      },
+      "required": [
+        "PartitionDateSource"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/ReplicationConfiguration": {
+      "type": "structure",
+      "members": {
+        "Role": "String",
+        "Rules": "AWS::S3Tables::TableBucket/ReplicationConfiguration.Rules"
+      },
+      "required": [
+        "Role",
+        "Rules"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/ReplicationConfiguration.Rules": {
+      "type": "list",
+      "member": "AWS::S3Tables::TableBucket/ReplicationRule",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::S3Tables::TableBucket/ReplicationDestination": {
+      "type": "structure",
+      "members": {
+        "DestinationTableBucketARN": "String",
+        "Metrics": "AWS::S3Tables::TableBucket/ReplicationMetrics"
+      },
+      "required": [
+        "DestinationTableBucketARN"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/ReplicationMetrics": {
+      "type": "structure",
+      "members": {
+        "Status": "String"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/ReplicationRule": {
+      "type": "structure",
+      "members": {
+        "Destinations": "AWS::S3Tables::TableBucket/ReplicationRule.Destinations"
+      },
+      "required": [
+        "Destinations"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/ReplicationRule.Destinations": {
+      "type": "list",
+      "member": "AWS::S3Tables::TableBucket/ReplicationDestination",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::S3Tables::TableBucket/StorageClassConfiguration": {
+      "type": "structure",
+      "members": {
+        "StorageClass": "String"
+      }
+    },
+    "AWS::S3Tables::TableBucket/TableBucketARN": {
+      "type": "string"
+    },
+    "AWS::S3Tables::TableBucket/TableBucketName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::S3Tables::TableBucket/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::S3Tables::TableBucket/Tag.Key",
+        "Value": "AWS::S3Tables::TableBucket/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::S3Tables::TableBucket/Tag.Value": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::S3Tables::TableBucket/TargetObjectKeyFormat": {
+      "type": "structure",
+      "members": {
+        "PartitionedPrefix": "AWS::S3Tables::TableBucket/PartitionedPrefix"
+      },
+      "required": [
+        "PartitionedPrefix"
+      ]
+    },
+    "AWS::S3Tables::TableBucket/UnreferencedFileRemoval": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "UnreferencedDays": "Integer",
+        "NoncurrentDays": "Integer"
+      }
+    },
+    "AWS::S3Vectors::Index": {
+      "type": "structure",
+      "members": {
+        "CreationTime": "AWS::S3Vectors::Index/CreationTime",
+        "DataType": "AWS::S3Vectors::Index/DataType",
+        "Dimension": "AWS::S3Vectors::Index/Dimension",
+        "DistanceMetric": "AWS::S3Vectors::Index/DistanceMetric",
+        "EncryptionConfiguration": "AWS::S3Vectors::Index/EncryptionConfiguration",
+        "IndexArn": "AWS::S3Vectors::Index/IndexArn",
+        "IndexName": "AWS::S3Vectors::Index/IndexName",
+        "MetadataConfiguration": "AWS::S3Vectors::Index/MetadataConfiguration",
+        "VectorBucketArn": "AWS::S3Vectors::Index/VectorBucketArn",
+        "VectorBucketName": "AWS::S3Vectors::Index/VectorBucketName",
+        "Tags": "AWS::S3Vectors::Index.Tags"
+      },
+      "required": [
+        "DataType",
+        "Dimension",
+        "DistanceMetric"
+      ]
+    },
+    "AWS::S3Vectors::Index.Tags": {
+      "type": "list",
+      "member": "AWS::S3Vectors::Index/Tag",
+      "uniqueItems": true
+    },
+    "AWS::S3Vectors::Index/CreationTime": {
+      "type": "string"
+    },
+    "AWS::S3Vectors::Index/DataType": {
+      "type": "string"
+    },
+    "AWS::S3Vectors::Index/Dimension": {
+      "type": "integer"
+    },
+    "AWS::S3Vectors::Index/DistanceMetric": {
+      "type": "string"
+    },
+    "AWS::S3Vectors::Index/EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "SseType": "String",
+        "KmsKeyArn": "AWS::S3Vectors::Index/EncryptionConfiguration.KmsKeyArn"
+      }
+    },
+    "AWS::S3Vectors::Index/EncryptionConfiguration.KmsKeyArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^(arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+)$"
+    },
+    "AWS::S3Vectors::Index/IndexArn": {
+      "type": "string"
+    },
+    "AWS::S3Vectors::Index/IndexName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::S3Vectors::Index/MetadataConfiguration": {
+      "type": "structure",
+      "members": {
+        "NonFilterableMetadataKeys": "AWS::S3Vectors::Index/MetadataConfiguration.NonFilterableMetadataKeys",
+        "TextSearchConfigurations": "AWS::S3Vectors::Index/MetadataConfiguration.TextSearchConfigurations"
+      }
+    },
+    "AWS::S3Vectors::Index/MetadataConfiguration.NonFilterableMetadataKeys": {
+      "type": "list",
+      "member": "AWS::S3Vectors::Index/MetadataConfiguration.NonFilterableMetadataKeys[]",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::S3Vectors::Index/MetadataConfiguration.NonFilterableMetadataKeys[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::S3Vectors::Index/MetadataConfiguration.TextSearchConfigurations": {
+      "type": "list",
+      "member": "AWS::S3Vectors::Index/TextSearchConfiguration",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::S3Vectors::Index/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::S3Vectors::Index/Tag.Key",
+        "Value": "AWS::S3Vectors::Index/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::S3Vectors::Index/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::S3Vectors::Index/Tag.Value": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::S3Vectors::Index/TextSearchConfiguration": {
+      "type": "structure",
+      "members": {
+        "MetadataKey": "AWS::S3Vectors::Index/TextSearchConfiguration.MetadataKey",
+        "Language": "String"
+      },
+      "required": [
+        "MetadataKey"
+      ]
+    },
+    "AWS::S3Vectors::Index/TextSearchConfiguration.MetadataKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::S3Vectors::Index/VectorBucketArn": {
+      "type": "string"
+    },
+    "AWS::S3Vectors::Index/VectorBucketName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::S3Vectors::VectorBucket": {
+      "type": "structure",
+      "members": {
+        "VectorBucketName": "AWS::S3Vectors::VectorBucket/VectorBucketName",
+        "VectorBucketArn": "AWS::S3Vectors::VectorBucket/VectorBucketArn",
+        "CreationTime": "AWS::S3Vectors::VectorBucket/CreationTime",
+        "EncryptionConfiguration": "AWS::S3Vectors::VectorBucket/EncryptionConfiguration",
+        "LoggingConfiguration": "AWS::S3Vectors::VectorBucket/LoggingConfiguration",
+        "Tags": "AWS::S3Vectors::VectorBucket.Tags"
+      }
+    },
+    "AWS::S3Vectors::VectorBucket.Tags": {
+      "type": "list",
+      "member": "AWS::S3Vectors::VectorBucket/Tag",
+      "uniqueItems": true
+    },
+    "AWS::S3Vectors::VectorBucket/CreationTime": {
+      "type": "string"
+    },
+    "AWS::S3Vectors::VectorBucket/EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "SseType": "String",
+        "KmsKeyArn": "AWS::S3Vectors::VectorBucket/EncryptionConfiguration.KmsKeyArn"
+      }
+    },
+    "AWS::S3Vectors::VectorBucket/EncryptionConfiguration.KmsKeyArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^(arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+)$"
+    },
+    "AWS::S3Vectors::VectorBucket/LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "TargetBucket": "AWS::S3Vectors::VectorBucket/LoggingConfiguration.TargetBucket",
+        "TargetPrefix": "AWS::S3Vectors::VectorBucket/LoggingConfiguration.TargetPrefix",
+        "TargetObjectKeyFormat": "AWS::S3Vectors::VectorBucket/TargetObjectKeyFormat"
+      },
+      "required": [
+        "TargetBucket",
+        "TargetPrefix",
+        "TargetObjectKeyFormat"
+      ]
+    },
+    "AWS::S3Vectors::VectorBucket/LoggingConfiguration.TargetBucket": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::S3Vectors::VectorBucket/LoggingConfiguration.TargetPrefix": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::S3Vectors::VectorBucket/PartitionedPrefix": {
+      "type": "structure",
+      "members": {
+        "PartitionDateSource": "String"
+      },
+      "required": [
+        "PartitionDateSource"
+      ]
+    },
+    "AWS::S3Vectors::VectorBucket/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::S3Vectors::VectorBucket/Tag.Key",
+        "Value": "AWS::S3Vectors::VectorBucket/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::S3Vectors::VectorBucket/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::S3Vectors::VectorBucket/Tag.Value": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::S3Vectors::VectorBucket/TargetObjectKeyFormat": {
+      "type": "structure",
+      "members": {
+        "PartitionedPrefix": "AWS::S3Vectors::VectorBucket/PartitionedPrefix"
+      },
+      "required": [
+        "PartitionedPrefix"
+      ]
+    },
+    "AWS::S3Vectors::VectorBucket/VectorBucketArn": {
+      "type": "string"
+    },
+    "AWS::S3Vectors::VectorBucket/VectorBucketName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "Double": {
+      "type": "double"
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "Json": {
+      "type": "json"
+    },
+    "String": {
+      "type": "string"
+    }
+  }
+}

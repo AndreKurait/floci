@@ -435,8 +435,10 @@ class CloudFormationHandlerAccessIntegrationTest {
     /** A policy on what a request has inside its structures holds for what a stack creates. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
+            AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
+            AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | aws:kms | AES256 | "TableBucketName": "%s", "EncryptionConfiguration": {"SSEAlgorithm": "VALUE"}
+            AWS::S3Vectors::VectorBucket | s3vectors:CreateVectorBucket | s3vectors:sseType | aws:kms | AES256 | "VectorBucketName": "%s", "EncryptionConfiguration": {"SseType": "VALUE"}
             """)
     void aResourceIsMadeOnlyWithTheSettingsItsCallerMayGiveIt(String type, String action, String key, String denied,
                                                               String allowed, String properties) {

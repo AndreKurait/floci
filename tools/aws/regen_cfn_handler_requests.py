@@ -15,7 +15,8 @@ the services behind their resources, from vendored sources. Cloud Control API ru
 - the request of each call in the pinned botocore (tools/aws/requirements.txt), whose members say what the call writes;
 - src/test/resources/cloudformation/schema-surface.tsv, the properties of each provisioned type;
 - src/test/resources/cloudformation/supported-resource-types.tsv, the types Floci provisions;
-- src/main/resources/aws/cfn-property-types.json, what each structure a property holds has.
+- src/main/resources/aws/cfn-property-types.json and tools/aws/sources/cfn-request-property-types.json, what each
+  structure a property holds has.
 
 The table answers two questions, each from what its sources can say:
 
@@ -166,7 +167,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from pathlib import Path
 
-from regen_cfn_property_types import OUTPUT as PROPERTY_TYPES
+from regen_cfn_property_types import OUTPUT as PROPERTY_TYPES, REQUEST_OUTPUT as REQUEST_PROPERTY_TYPES
 from regen_cfn_schema_surface import INVENTORY, OUTPUT as SURFACE, inventory_types
 from regen_partitions import resolve_botocore_data, service_model
 from regen_query_services import latest_version, load_model
@@ -1792,7 +1793,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
     return {
         "_source": {
             "generator": "tools/aws/regen_cfn_handler_requests.py",
-            "sources": [str(path.relative_to(REPO_ROOT)) for path in (*SOURCES, SURFACE, INVENTORY, PROPERTY_TYPES)]
+            "sources": [str(path.relative_to(REPO_ROOT)) for path in (*SOURCES, SURFACE, INVENTORY, PROPERTY_TYPES,
+                                                                      REQUEST_PROPERTY_TYPES)]
             + ["botocore's service models, at the version of tools/aws/requirements.txt"],
             "note": "make cfn-handler-requests-check checks the file against its sources, and "
                     "cfn-handler-requests-verify the calls and action levels against AWS.",
@@ -1813,6 +1815,12 @@ def provisioned_properties() -> dict[str, list[str]]:
     return {resource_type: surface.get(resource_type, []) for resource_type in inventory_types(INVENTORY)}
 
 
+def property_shapes() -> dict[str, dict]:
+    """What each structure a property of a type holds has, of every type there are shapes for."""
+    return {name: shape for path in (PROPERTY_TYPES, REQUEST_PROPERTY_TYPES)
+            for name, shape in json.loads(path.read_text(encoding="utf-8"))["shapes"].items()}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="offline: the table is what the vendored sources give")
@@ -1821,7 +1829,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     models = Models(resolve_botocore_data(args.botocore_data)[0])
     built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties(),
-                  models.members, json.loads(PROPERTY_TYPES.read_text(encoding="utf-8"))["shapes"], models.secret)
+                  models.members, property_shapes(), models.secret)
     text = json.dumps(built, indent=2) + "\n"
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:

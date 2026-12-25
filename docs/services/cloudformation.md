@@ -761,7 +761,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   `SubnetId` of each of its `SubnetMappings` and its `SecurityGroups`, a Lambda function with its `Layers` and with the
   `SubnetIds` and `SecurityGroupIds` of its `VpcConfig`, an OpenSearch domain with those of its `VPCOptions`, an EKS
   cluster with the endpoint access of its `ResourcesVpcConfig` and with its `AccessConfig`, an ECS task definition with
-  the `Privileged` of each container, and an AgentCore browser or code interpreter with its subnets and security groups.
+  the `Privileged` of each container, an AgentCore browser or code interpreter with its subnets and security groups, and
+  an S3 table bucket, vector bucket or vector index with its encryption.
   A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function
   URL with its `AuthType`, an ECS service with its `EnableExecuteCommand` and `TaskDefinition`, a load balancer with its
