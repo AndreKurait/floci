@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -305,21 +306,22 @@ public class RamService implements StoredResourceArns {
 
     /**
      * An organization/OU principal (not a bare account id) never gets one: real AWS only
-     * invites account principals, and auto-accepts those too once organization sharing is
-     * enabled (matching {@link #enableSharingWithAwsOrganization()}). A principal already
-     * PENDING or ACCEPTED on this share is skipped so re-associating it is a no-op; one that
-     * was REJECTED gets invited again, same as real AWS re-sharing after a rejection.
+     * invites account principals, and auto-accepts those in the owner's organization once its
+     * management account has enabled organization sharing (matching
+     * {@link #enableSharingWithAwsOrganization()}); an account outside it is invited as ever. A
+     * principal already PENDING or ACCEPTED on this share is skipped so re-associating it is a
+     * no-op; one that was REJECTED gets invited again, same as real AWS re-sharing after a
+     * rejection.
      */
     private void inviteAccountPrincipals(ResourceShare share, List<String> principals) {
-        if (isSharingWithOrganizationEnabled(share.getOwningAccountId())) {
-            return;
-        }
+        boolean organizationShares = isSharingEnabledForOrganizationOf(share.getOwningAccountId());
         // Serializes the live-invitation check against the insert: two concurrent
         // AssociateResourceShare calls for the same principal must not both observe "no
         // live invitation" and both create one.
         synchronized (this) {
             for (String principal : principals) {
-                if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
+                if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()
+                        || organizationShares && isMemberOfSameOrganization(share.getOwningAccountId(), principal)) {
                     continue;
                 }
                 boolean live = allInvitations().stream()
@@ -457,10 +459,11 @@ public class RamService implements StoredResourceArns {
     }
 
     /**
-     * Whether an accepted share makes {@code resourceArn} usable by {@code accountId}. ListResources
-     * intentionally reports a pending share as AVAILABLE so the receiver can discover what it was
-     * offered; a consuming service must not treat that as authorization. Organization/OU shares
-     * auto-accept without an invitation, so they are accepted as soon as they are visible.
+     * Whether an accepted share makes {@code resourceArn} usable by {@code accountId}, its owner being the account the
+     * ARN names, which a share can only grant for a resource its owner owns. The check is {@link #canUseResource}, the
+     * one body for every lookup of a share, so a pending or removed share, or one an organization no longer shares
+     * through, is no authorization anywhere. ListResources intentionally reports a pending share as AVAILABLE so the
+     * receiver can discover what it was offered; a consuming service must not treat that as authorization.
      */
     public boolean isResourceSharedWithAccount(String resourceArn, String accountId, String region) {
         String resourceOwnerAccount;
@@ -469,44 +472,8 @@ public class RamService implements StoredResourceArns {
         } catch (IllegalArgumentException e) {
             return false;
         }
-        if (resourceOwnerAccount.isBlank()) {
-            return false;
-        }
-        for (ResourceShare share : sharesIn(region)) {
-            if ("DELETED".equals(share.getStatus())
-                    || !share.getResourceArns().contains(resourceArn)
-                    // A share can only grant access to a resource its owner actually owns. RAM
-                    // accepts caller-supplied ARNs without resolving them, so this is the check
-                    // that stops a forged share from authorizing another account's resource.
-                    || !share.getOwningAccountId().equals(resourceOwnerAccount)
-                    || share.getOwningAccountId().equals(accountId)
-                    || !isVisible(share, accountId, "OTHER-ACCOUNTS")) {
-                continue;
-            }
-            for (String principal : share.getPrincipals()) {
-                if (isAcceptedPrincipal(share, principal, accountId)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private boolean isAcceptedPrincipal(ResourceShare share, String principal, String accountId) {
-        if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
-            // An organization/OU principal was auto-accepted; isVisible already proved the caller
-            // belongs to it.
-            return isOrganizationPrincipalVisible(principal, accountId);
-        }
-        if (!principal.equals(accountId)) {
-            return false;
-        }
-        boolean accepted = allInvitations().stream()
-                .anyMatch(invitation -> invitation.resourceShareArn().equals(share.getResourceShareArn())
-                        && invitation.receiverAccountId().equals(accountId)
-                        && "ACCEPTED".equals(invitation.status()));
-        return accepted || isSharingWithOrganizationEnabled(share.getOwningAccountId())
-                && isMemberOfSameOrganization(share.getOwningAccountId(), accountId);
+        return !resourceOwnerAccount.isBlank() && !resourceOwnerAccount.equals(accountId)
+                && canUseResource(resourceArn, resourceOwnerAccount, accountId, region);
     }
 
     public synchronized ResourceShare deleteResourceShare(String resourceShareArn, String callerAccountId,
@@ -897,7 +864,7 @@ public class RamService implements StoredResourceArns {
                 .filter(share -> isOpenTo(share, callerAccountId))
                 .anyMatch(share -> share.getPrincipals().stream().anyMatch(principal -> {
                     if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
-                        return isSharingWithOrganizationEnabled(ownerAccountId)
+                        return isSharingEnabledForOrganizationOf(ownerAccountId)
                                 && isMemberOfSameOrganization(ownerAccountId, callerAccountId)
                                 && isOrganizationPrincipalVisible(principal, callerAccountId);
                     }
@@ -908,7 +875,7 @@ public class RamService implements StoredResourceArns {
                             invitation.resourceShareArn().equals(share.getResourceShareArn())
                                     && callerAccountId.equals(invitation.receiverAccountId())
                                     && "ACCEPTED".equals(invitation.status()))
-                            || isSharingWithOrganizationEnabled(ownerAccountId)
+                            || isSharingEnabledForOrganizationOf(ownerAccountId)
                                     && isMemberOfSameOrganization(ownerAccountId, callerAccountId);
                 }));
     }
@@ -960,7 +927,7 @@ public class RamService implements StoredResourceArns {
             }
             // Organization sharing auto-accepts account principals without persisting an
             // invitation. Restrict that path to the owner's organization, never any organization.
-            return isSharingWithOrganizationEnabled(share.getOwningAccountId())
+            return isSharingEnabledForOrganizationOf(share.getOwningAccountId())
                     && isMemberOfSameOrganization(share.getOwningAccountId(), callerAccountId);
         }
 
@@ -1003,6 +970,18 @@ public class RamService implements StoredResourceArns {
         boolean known = OrganizationsResourceType.ORGANIZATION.stem().equals(resource[0]) && resource.length == 2
                 || OrganizationsResourceType.ORGANIZATIONAL_UNIT.stem().equals(resource[0]) && resource.length == 3;
         return known ? resource : null;
+    }
+
+    /**
+     * Whether the organization of {@code accountId} shares through RAM with its accounts without an invitation: its
+     * management account, the only one that can, has enabled sharing with the organization, and RAM's trusted access
+     * is still on, as turning that off leaves the setting as it was. An account in no organization has none.
+     */
+    private boolean isSharingEnabledForOrganizationOf(String accountId) {
+        Organization organization = findOrganizationForCaller(accountId);
+        return organization != null && organization.getMasterAccountId() != null
+                && organization.getEnabledServicePrincipals().containsKey(ServicePrincipals.of("ram"))
+                && isSharingWithOrganizationEnabled(organization.getMasterAccountId());
     }
 
     private boolean isMemberOfSameOrganization(String ownerAccountId, String callerAccountId) {
