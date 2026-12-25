@@ -418,7 +418,7 @@ AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a n
 AWS::Lambda::NetworkConnector	own:A reused connector can change its physical id from an id to an ARN.
 AWS::Lambda::Permission	inline:Provision removes the previous statement before adding its replacement.
 AWS::Lambda::ResourcePolicy	engine
-AWS::Lambda::Url	inline:Moving the URL deletes the configuration on the previous function during provision.
+AWS::Lambda::Url	engine
 AWS::Lambda::Version	own:Publishing can give a version that was there before, which a rollback leaves.
 AWS::Lambda::WebFunction	engine
 AWS::Lambda::WebFunctionEndpoint	engine

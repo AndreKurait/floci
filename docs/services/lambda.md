@@ -147,10 +147,9 @@ If the prior template never declared the setting, an unrelated update preserves 
 value written through the Lambda API. This removal policy is Floci reconciliation
 behavior; the AWS property reference does not specify removal semantics.
 
-Full Lambda function update rollback is not implemented. If a later stack resource
-fails after the function was updated, the stack reports `UPDATE_ROLLBACK_FAILED` and
-the applied recursion setting can remain. Invalid `RecursiveLoop` values are rejected
-before code, configuration, tags, or the setting are changed.
+When a later stack resource fails the update, the rollback gives the function its earlier
+code, configuration, tags and recursion setting back. Invalid `RecursiveLoop` values are
+rejected before code, configuration, tags, or the setting are changed.
 
 These APIs configure and report settings. Floci does not detect or terminate recursive
 invocations, emit recursion notifications or metrics, or propagate X-Ray lineage.

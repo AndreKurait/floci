@@ -536,6 +536,29 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         verify(lambdaService, never()).tagResource(anyString(), any());
     }
 
+    @Test
+    void aRollbackGivesTheMappingBackAsItWas() {
+        EventSourceMapping before = storedMapping("existing-esm-uuid", "us-east-1");
+        before.setBatchSize(7);
+        before.setTags(new HashMap<>(Map.of("team", "data")));
+        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(before);
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        r.setPhysicalId("existing-esm-uuid");
+        provisioner.provision(r, mapper.createObjectNode().put("FunctionName", "my-function").put("BatchSize", "20"),
+                ctx(true, "existing-esm-uuid"));
+        // What the update makes of the stored mapping does not reach what the rollback has.
+        before.setBatchSize(20);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<EventSourceMapping> restored = ArgumentCaptor.captor();
+        verify(lambdaService).restoreEventSourceMapping(restored.capture(), eq(CALLER));
+        assertEquals(7, restored.getValue().getBatchSize());
+        assertEquals(Map.of("team", "data"), restored.getValue().getTags());
+    }
+
     private static void withTags(ObjectNode props, String... keysAndValues) {
         ArrayNode tags = props.putArray("Tags");
         for (int i = 0; i < keysAndValues.length; i += 2) {

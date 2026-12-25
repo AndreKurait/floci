@@ -24,7 +24,7 @@ import java.util.Set;
  * CloudFormation provisioning for {@code AWS::Lambda::EventSourceMapping}.
  */
 @ApplicationScoped
-public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvisioner {
+public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -60,6 +60,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             throw new IllegalStateException(
                     "LambdaEventSourceMappingCfnProvisioner cannot handle " + r.getResourceType());
         }
+        begin(r, ctx);
 
         Map<String, Object> req = new HashMap<>();
         String functionName = ctx.resolveOptional(props, "FunctionName");
@@ -221,15 +222,17 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                             "Updating SelfManagedEventSource requires resource replacement, which is not supported.", 400);
                 }
             }
-            EventSourceMapping updated = existing != null && ctx.changesTagsAlone(r) ? existing
-                    : lambdaService.updateEventSourceMapping(uuid, req, operationCaller.caller(ctx.region()));
-            String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(esmArn, tags);
-            }
             r.setPhysicalId(uuid);
-            r.getAttributes().put("Id", uuid);
-            r.getAttributes().put("EventSourceMappingArn", esmArn);
+            change(r, ctx, () -> {
+                EventSourceMapping updated = existing != null && ctx.changesTagsAlone(r) ? existing
+                        : lambdaService.updateEventSourceMapping(uuid, req, operationCaller.caller(ctx.region()));
+                String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
+                if (!ctx.leavesTags(r)) {
+                    reconcileTags(esmArn, tags);
+                }
+                r.getAttributes().put("Id", uuid);
+                r.getAttributes().put("EventSourceMappingArn", esmArn);
+            });
         } else {
             if (!tags.isEmpty()) {
                 req.put("Tags", tags);
@@ -279,6 +282,22 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             source.put("Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", endpoints.get("KafkaBootstrapServers")));
         }
         return source;
+    }
+
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        return lambdaService.getEventSourceMapping(physicalId);
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        lambdaService.restoreEventSourceMapping(MAPPER.convertValue(held, EventSourceMapping.class),
+                operationCaller.caller(region));
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return undoUpdate(resource);
     }
 
     private static void putInteger(Map<String, Object> req, JsonNode props, ProvisionContext ctx, String name) {

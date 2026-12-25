@@ -38,6 +38,11 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     /** The definition {@code physicalId} names, in the form {@link #restore} takes. */
     abstract Object held(String resourceType, String physicalId, String region);
 
+    /** As {@link #held}, for a type whose physical ID alone does not tell which one {@code owner} is. */
+    Object heldOf(StackResource owner, String region) {
+        return held(owner.getResourceType(), owner.getPhysicalId(), region);
+    }
+
     /** Puts back {@code held}, a definition {@link #held} gave before an update. */
     abstract void restore(String resourceType, String physicalId, JsonNode held, String region);
 
@@ -180,7 +185,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     private ObjectNode snapshot(StackResource r, String arn, Map<String, String> tags, Set<String> owned,
                                 String region) {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
-        snapshot.set("held", MAPPER.valueToTree(held(r.getResourceType(), r.getPhysicalId(), region)));
+        snapshot.set("held", MAPPER.valueToTree(heldOf(r, region)));
         if (arn != null) {
             snapshot.put("arn", arn);
             CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), heldTags(arn, region));

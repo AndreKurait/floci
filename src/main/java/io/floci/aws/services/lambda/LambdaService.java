@@ -3423,6 +3423,57 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
+     * Gives a mapping the settings and the tags it had {@code before} a change, which leaves where it is in its source.
+     * {@code caller} has to be allowed what {@link #updateEventSourceMapping} asks for the key of the filter criteria
+     * where they, their key or the function are others now.
+     */
+    public void restoreEventSourceMapping(EventSourceMapping before, Caller caller) {
+        EventSourceMapping esm = getEventSourceMapping(before.getUuid());
+        synchronized (esm) {
+            if (!Encryption.of(esm).equals(Encryption.of(before)) || !objectMapper.valueToTree(esm.getFilterCriteria())
+                    .equals(objectMapper.valueToTree(before.getFilterCriteria()))) {
+                Map<String, Object> request = new HashMap<>();
+                request.put("KMSKeyArn", before.getKmsKeyArn() == null ? "" : before.getKmsKeyArn());
+                request.put("FilterCriteria", before.getFilterCriteria());
+                authorizedFilterKey(esm, request, before.getFilterCriteria(), before.getFunctionArn(), caller);
+            }
+            boolean wasEnabled = esm.isEnabled();
+            esm.setEnabled(before.isEnabled());
+            esm.setState(before.getState());
+            esm.setBatchSize(before.getBatchSize());
+            esm.setMaximumBatchingWindowInSeconds(before.getMaximumBatchingWindowInSeconds());
+            esm.setFunctionArn(before.getFunctionArn());
+            esm.setFunctionName(before.getFunctionName());
+            esm.setFunctionResponseTypes(before.getFunctionResponseTypes());
+            esm.setScalingConfig(before.getScalingConfig());
+            esm.setMetricsConfig(before.getMetricsConfig());
+            esm.setProvisionedPollerConfig(before.getProvisionedPollerConfig());
+            esm.setSystemLogLevel(before.getSystemLogLevel());
+            esm.setKafkaConfig(before.getKafkaConfig());
+            esm.setDocumentDbConfig(before.getDocumentDbConfig());
+            esm.setQueues(before.getQueues());
+            esm.setKmsKeyArn(before.getKmsKeyArn());
+            esm.setBisectBatchOnFunctionError(before.getBisectBatchOnFunctionError());
+            esm.setMaximumRetryAttempts(before.getMaximumRetryAttempts());
+            esm.setMaximumRecordAgeInSeconds(before.getMaximumRecordAgeInSeconds());
+            esm.setParallelizationFactor(before.getParallelizationFactor());
+            esm.setTumblingWindowInSeconds(before.getTumblingWindowInSeconds());
+            esm.setDestinationConfig(before.getDestinationConfig());
+            esm.setFilterCriteria(before.getFilterCriteria());
+            esm.setTopics(before.getTopics());
+            esm.setSourceAccessConfigurations(before.getSourceAccessConfigurations());
+            esm.setTags(before.getTags());
+            esm.setLastModified(System.currentTimeMillis());
+            esmStore.save(esm);
+            if (esm.isEnabled() && !wasEnabled) {
+                startPollingHelper(esm);
+            } else if (wasEnabled && !esm.isEnabled()) {
+                stopPollingHelper(esm);
+            }
+        }
+    }
+
+    /**
      * The key the request names for the filter criteria, as the mapping to {@code functionArn} records it, null where
      * it names none.
      */
@@ -5123,6 +5174,24 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         return urlConfig;
+    }
+
+    /** Gives the URL of the function or alias of ARN {@code arn} the settings it had {@code before} an update. */
+    public void restoreFunctionUrlConfig(String region, String arn, LambdaUrlConfig before) {
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, arn, null);
+        withFunctionWriteLock(region, ref.name(), () -> {
+            LambdaUrlConfig url = lookupFunctionUrlConfig(region, ref.name(), ref.qualifier());
+            url.setAuthType(before.getAuthType());
+            url.setInvokeMode(before.getInvokeMode());
+            url.setCors(before.getCors());
+            url.setLastModifiedTime(DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
+            if (ref.qualifier() != null && !"$LATEST".equals(ref.qualifier())) {
+                aliasStore.save(region, getAlias(region, ref.name(), ref.qualifier()));
+            } else {
+                functionStore.save(region, getFunction(region, ref.name()));
+            }
+            return null;
+        });
     }
 
     public void deleteFunctionUrlConfig(String region, String functionName, String qualifier) {

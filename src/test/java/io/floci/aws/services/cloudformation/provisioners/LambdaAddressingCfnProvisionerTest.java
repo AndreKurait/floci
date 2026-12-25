@@ -569,7 +569,56 @@ class LambdaAddressingCfnProvisionerTest {
     }
 
     @Test
-    void urlMovedToAnotherFunctionDeletesTheDisplacedOne() {
+    void aUrlOfAnotherResourceIsNotTakenOver() {
+        when(lambda.getFunctionUrlConfig(REGION, FN_ARN, null)).thenReturn(urlConfig(FN_ARN));
+        when(lambda.createFunctionUrlConfig(eq(REGION), eq(FN_ARN), isNull(), anyMap()))
+                .thenThrow(new AwsException("ResourceConflictException", "exists", 409));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(urlResource(), mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE"), ctx()));
+
+        // Updated in place of that, the function would lose a URL the stack did not make once the stack goes.
+        verify(lambda, never()).updateFunctionUrlConfig(anyString(), anyString(), any(), anyMap());
+    }
+
+    @Test
+    void aRollbackGivesTheUrlTheConfigurationItHad() {
+        LambdaUrlConfig before = urlConfig(FN_ARN);
+        before.setAuthType("AWS_IAM");
+        when(lambda.getFunctionUrlConfig(REGION, FN_ARN, null)).thenReturn(before);
+        when(lambda.updateFunctionUrlConfig(eq(REGION), eq(FN_ARN), isNull(), anyMap()))
+                .thenReturn(urlConfig(FN_ARN));
+        StackResource r = urlResource();
+        r.setPhysicalId(FN_ARN);
+        provisioner.provision(r, mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE"), ctx());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<LambdaUrlConfig> restored = ArgumentCaptor.captor();
+        verify(lambda).restoreFunctionUrlConfig(eq(REGION), eq(FN_ARN), restored.capture());
+        assertEquals("AWS_IAM", restored.getValue().getAuthType());
+    }
+
+    @Test
+    void aUrlIsNotGivenBackWhatACommittedUpdateChanged() {
+        when(lambda.getFunctionUrlConfig(REGION, FN_ARN, null)).thenReturn(urlConfig(FN_ARN));
+        when(lambda.updateFunctionUrlConfig(eq(REGION), eq(FN_ARN), isNull(), anyMap()))
+                .thenReturn(urlConfig(FN_ARN));
+        StackResource r = urlResource();
+        r.setPhysicalId(FN_ARN);
+        provisioner.provision(r, mapper.createObjectNode()
+                .put("TargetFunctionArn", FN_ARN).put("AuthType", "NONE"), ctx());
+
+        provisioner.completeUpdate(r);
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(lambda, never()).restoreFunctionUrlConfig(anyString(), anyString(), any());
+    }
+
+    @Test
+    void urlMovedToAnotherFunctionLeavesTheDisplacedOneUntilTheUpdateCommits() {
         String newArn = "arn:aws:lambda:us-east-1:000000000000:function:other-fn";
         noExistingUrlConfig();
         when(lambda.createFunctionUrlConfig(eq(REGION), eq(newArn), isNull(), anyMap()))
@@ -583,9 +632,9 @@ class LambdaAddressingCfnProvisionerTest {
                 .put("TargetFunctionArn", newArn)
                 .put("AuthType", "NONE"), update);
 
-        // TargetFunctionArn is create-only. The URL on the previous function is not addressable
-        // from any resource any more, so leaving it would keep it invokable forever.
-        verify(lambda).deleteFunctionUrlConfig(REGION, FN_ARN, null);
+        // TargetFunctionArn is create-only. The engine records the replaced URL and deletes it with the
+        // commit: a rollback finds it with the address it had.
+        verify(lambda, never()).deleteFunctionUrlConfig(anyString(), anyString(), any());
         assertEquals(newArn, r.getPhysicalId());
     }
 

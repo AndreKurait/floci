@@ -410,7 +410,7 @@ AWS::LakeFormation::TagAssociation	own
 AWS::Lambda::Alias	own
 AWS::Lambda::CodeSigningConfig	own
 AWS::Lambda::EventInvokeConfig	own
-AWS::Lambda::EventSourceMapping	none:the update cannot clear every property
+AWS::Lambda::EventSourceMapping	own
 AWS::Lambda::Function	replay
 AWS::Lambda::LayerVersion	none:no property is updated in place
 AWS::Lambda::LayerVersionPermission	none:no property is updated in place
@@ -418,7 +418,7 @@ AWS::Lambda::MicrovmImage	replay
 AWS::Lambda::NetworkConnector	own
 AWS::Lambda::Permission	own
 AWS::Lambda::ResourcePolicy	own
-AWS::Lambda::Url	none:the update cannot clear every property
+AWS::Lambda::Url	own
 AWS::Lambda::Version	own
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own

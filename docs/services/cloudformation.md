@@ -3553,6 +3553,12 @@ stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with
   rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and
   outputs from before the failed update, and takes updates again.
 
+The rollback of a resource changed in place gives it back what it held before the update. That includes what was
+changed outside the stack before, and for some types more than the template says:
+
+- An `AWS::Lambda::EventSourceMapping` and an `AWS::Lambda::Url` get all their settings back, and a URL that moved to
+  another function or alias is there again under its earlier address.
+
 `src/main/resources/cloudformation/rollback-policy.tsv` records for each type with a provisioner whether Floci
 may restore an update made in place by provisioning the previous template's properties again. `replay`: it does
 when the type's own rollback did not restore the resource, unless those properties read a value that can have

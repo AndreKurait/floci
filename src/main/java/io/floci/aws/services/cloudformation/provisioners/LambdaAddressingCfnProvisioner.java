@@ -55,6 +55,8 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
     private static final String PERMISSION = "AWS::Lambda::Permission";
     private static final String URL = "AWS::Lambda::Url";
     private static final String SNAPSHOT = CfnRollback.LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR;
+    /** The configuration of a URL before an update in place. */
+    private static final String URL_SNAPSHOT = "__FlociLambdaUrlUpdateSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> STATEMENT = new TypeReference<>() { };
     // The optional AWS::Lambda::Permission string properties, which share their names with the
@@ -137,12 +139,14 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(URL_SNAPSHOT);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(URL_SNAPSHOT);
         ReplacementCleanup.clear(resource);
     }
 
@@ -150,10 +154,14 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
      * Takes the statement a failed update's permission added off its function, puts the statement the
      * update had removed back on its own function, which can be another one when {@code FunctionName}
      * changed, and names the physical id the permission had before the update. A restore that fails keeps
-     * the snapshot, so the rollback can be run again.
+     * the snapshot, so the rollback can be run again. A function URL gets the configuration it had, or, where the
+     * update made one on another function, the one that is still on the former.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (URL.equals(resource.getResourceType())) {
+            return rollbackUrlUpdate(resource);
+        }
         JsonNode snapshot = PERMISSION.equals(resource.getResourceType())
                 ? CfnRollback.updateSnapshot(resource, SNAPSHOT) : null;
         if (snapshot == null) {
@@ -183,6 +191,19 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         }
         resource.setPhysicalId(CfnRollback.snapshotText(snapshot, "priorId"));
         resource.getAttributes().remove(SNAPSHOT);
+        return true;
+    }
+
+    private boolean rollbackUrlUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, URL_SNAPSHOT);
+        if (snapshot != null) {
+            lambdaService.restoreFunctionUrlConfig(CfnRollback.snapshotText(snapshot, "region"),
+                    resource.getPhysicalId(), MAPPER.convertValue(snapshot.path("url"), LambdaUrlConfig.class));
+            resource.getAttributes().remove(URL_SNAPSHOT);
+        }
         return true;
     }
 
@@ -293,7 +314,8 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
             request.put("InvokeMode", "BUFFERED");
         }
         Map<String, Object> cors = corsRequest(props, ctx);
-        boolean updating = hasUrlConfig(ctx.region(), targetFunctionArn, qualifier);
+        LambdaUrlConfig existing = urlConfig(ctx.region(), targetFunctionArn, qualifier);
+        boolean updating = existing != null && existing.getFunctionArn().equals(r.getPhysicalId());
         if (cors != null) {
             request.put("Cors", cors);
         } else if (updating) {
@@ -303,39 +325,36 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         }
 
         // provision is the update path too, and CreateFunctionUrlConfig answers 409 on a function
-        // that already has one. Which call to make follows from whether the *intended* target
-        // already has a config, not from isUpdate(): TargetFunctionArn and Qualifier are
-        // create-only, so an update that changed either has to create against the new function.
-        if (!updating) {
+        // that already has one, as it does where that one is not this resource's. Which call to make
+        // follows from whether the *intended* target has the resource's config, not from isUpdate():
+        // TargetFunctionArn and Qualifier are create-only, so an update that changed either has to
+        // create against the new function. The URL on the former one goes once the update committed.
+        r.getAttributes().remove(URL_SNAPSHOT);
+        if (updating) {
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+            snapshot.set("url", MAPPER.valueToTree(existing));
+            r.getAttributes().put(URL_SNAPSHOT, snapshot.toString());
+        } else {
             ctx.requireCreate(r, props);
         }
         LambdaUrlConfig urlConfig = updating
                 ? lambdaService.updateFunctionUrlConfig(ctx.region(), targetFunctionArn, qualifier, request)
                 : lambdaService.createFunctionUrlConfig(ctx.region(), targetFunctionArn, qualifier, request);
 
-        String priorPhysicalId = ctx.priorPhysicalId();
-        if (ctx.isUpdate() && !urlConfig.getFunctionArn().equals(priorPhysicalId)) {
-            // The URL moved to a different function. CloudFormation deletes the entity a replacing
-            // update displaced; a function URL is addressed only through its function, so the one
-            // left on the previous function would otherwise stay reachable forever.
-            CfnDeletes.safeDelete("displaced function URL", priorPhysicalId,
-                    () -> lambdaService.deleteFunctionUrlConfig(ctx.region(), priorPhysicalId, null),
-                    "ResourceNotFoundException");
-        }
-
         r.setPhysicalId(urlConfig.getFunctionArn());
         r.getAttributes().put("FunctionArn", urlConfig.getFunctionArn());
         r.getAttributes().put("FunctionUrl", urlConfig.getFunctionUrl());
     }
 
-    private boolean hasUrlConfig(String region, String functionName, String qualifier) {
+    /** The URL the function or its alias has, or null. */
+    private LambdaUrlConfig urlConfig(String region, String functionName, String qualifier) {
         try {
-            return lambdaService.getFunctionUrlConfig(region, functionName, qualifier) != null;
+            return lambdaService.getFunctionUrlConfig(region, functionName, qualifier);
         } catch (AwsException e) {
             // Only "there is no config" means create. A missing function, or a qualifier that does
             // not match the ARN, has to fail the resource rather than be retried as a create.
             if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return false;
+                return null;
             }
             throw e;
         }
