@@ -36,7 +36,7 @@ final class GroupAggregator {
      */
     ObjectNode buildResultByTime(Instant bucketStart, Instant bucketEnd,
                                   List<UsageLine> lines, List<GroupBy> groupBys, Set<String> metrics,
-                                  CostSynthesizer synthesizer) {
+                                  CostSynthesizer synthesizer, CostCategoryValues categories) {
         ObjectNode result = objectMapper.createObjectNode();
         ObjectNode timePeriod = result.putObject("TimePeriod");
         timePeriod.put("Start", bucketStart.toString());
@@ -58,7 +58,7 @@ final class GroupAggregator {
                 totalAmounts.merge(metric, mv.amount(), Double::sum);
                 totalUnits.putIfAbsent(metric, mv.unit() == null ? "" : mv.unit());
                 if (!groupBys.isEmpty()) {
-                    List<String> key = groupKey(groupBys, line);
+                    List<String> key = groupKey(groupBys, line, categories);
                     groupAmounts.computeIfAbsent(key, k -> new HashMap<>())
                             .merge(metric, mv.amount(), Double::sum);
                     groupUnits.computeIfAbsent(key, k -> new HashMap<>())
@@ -92,7 +92,7 @@ final class GroupAggregator {
         return result;
     }
 
-    private static List<String> groupKey(List<GroupBy> groupBys, UsageLine line) {
+    private static List<String> groupKey(List<GroupBy> groupBys, UsageLine line, CostCategoryValues categories) {
         List<String> out = new ArrayList<>(groupBys.size());
         for (GroupBy gb : groupBys) {
             out.add(switch (gb.type()) {
@@ -101,7 +101,7 @@ final class GroupAggregator {
                     yield v == null ? "" : v;
                 }
                 case "TAG" -> named(gb, line.tags() == null ? null : line.tags().get(gb.key()));
-                case "COST_CATEGORY" -> "";
+                case "COST_CATEGORY" -> named(gb, categories.value(gb.key(), line));
                 default -> throw new AwsException("ValidationException",
                         "Unsupported GroupBy.Type: " + gb.type(), 400);
             });
@@ -109,7 +109,7 @@ final class GroupAggregator {
         return out;
     }
 
-    /** A tag's group as AWS names it, {@code Environment$Prod}, or {@code Environment$} for no value. */
+    /** A tag's or category's group as AWS names it, {@code Environment$Prod}, or {@code Environment$} for no value. */
     private static String named(GroupBy groupBy, String value) {
         return groupBy.key() + "$" + (value == null ? "" : value);
     }
@@ -127,6 +127,19 @@ final class GroupAggregator {
                         "GroupBy entries must include a Key.", 400);
             }
             out.add(new GroupBy(type, key));
+        }
+        return out;
+    }
+
+    /** The metrics a request sorts by, the largest first unless it says otherwise. */
+    static List<Sort> parseSortBy(JsonNode node) {
+        List<Sort> out = new ArrayList<>();
+        for (JsonNode entry : node) {
+            String metric = JsonNodes.asText(entry.path("Key"), "");
+            if (!CostSynthesizer.METRICS.contains(metric)) {
+                throw new AwsException("ValidationException", "Unsupported SortBy.Key: " + metric, 400);
+            }
+            out.add(new Sort(metric, !"ASCENDING".equals(JsonNodes.asText(entry.path("SortOrder"), ""))));
         }
         return out;
     }
@@ -149,4 +162,6 @@ final class GroupAggregator {
     }
 
     record GroupBy(String type, String key) {}
+
+    record Sort(String metric, boolean descending) {}
 }

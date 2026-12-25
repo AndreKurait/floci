@@ -37,7 +37,6 @@ import java.util.regex.Pattern;
 public class CostAnomalyService implements Resettable, StoredResourceArns {
 
     private static final BigDecimal MAX_THRESHOLD = new BigDecimal("10000000000");
-    private static final Pattern TAG_TEXT = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
     private static final Pattern EMAIL = Pattern.compile(
             "^[a-zA-Z0-9.!#$%&'*+=?^_`{|}~-]+@[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$");
     private static final Pattern SNS = Pattern.compile(
@@ -193,7 +192,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         ObjectNode resource = existing(storage, account, arn, "ResourceNotFoundException").deepCopy();
         ObjectNode updatedTags = (ObjectNode) resource.get("tags");
         updatedTags.setAll(tags(request, true));
-        checkTagCount(updatedTags);
+        CostResourceTags.requireFits(updatedTags.size());
         storage.putForAccount(account, arn, resource);
     }
 
@@ -203,9 +202,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         String account = monitors.accountId();
         ObjectNode resource = existing(storage, account, arn, "ResourceNotFoundException").deepCopy();
         ObjectNode updatedTags = (ObjectNode) resource.get("tags");
-        for (String key : strings(request, "ResourceTagKeys", 200, 128)) {
-            updatedTags.remove(tagText(key, true));
-        }
+        CostResourceTags.keys(request).forEach(updatedTags::remove);
         storage.putForAccount(account, arn, resource);
     }
 
@@ -437,38 +434,8 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
 
     private ObjectNode tags(JsonNode request, boolean required) {
         ObjectNode tags = mapper.createObjectNode();
-        if (!required && !present(request, "ResourceTags")) {
-            return tags;
-        }
-        JsonNode input = request.path("ResourceTags");
-        if (!input.isArray() || input.size() > 200) {
-            throw invalid("ResourceTags must be an array of at most 200 tags.");
-        }
-        for (JsonNode tag : input) {
-            String key = tagText(text(tag, "Key", 128), true);
-            String value = tagText(text(tag, "Value", 256), false);
-            if (tags.has(key)) {
-                throw invalid("Each resource tag key must be unique.");
-            }
-            tags.put(key, value);
-        }
-        checkTagCount(tags);
+        CostResourceTags.of(request, required).forEach(tags::put);
         return tags;
-    }
-
-    private String tagText(String value, boolean key) {
-        String trimmed = value.strip();
-        if (!TAG_TEXT.matcher(trimmed).matches()
-                || (key && (trimmed.isEmpty() || trimmed.regionMatches(true, 0, "aws:", 0, 4)))) {
-            throw invalid("Resource tags must use valid characters and must not use reserved AWS keys.");
-        }
-        return trimmed;
-    }
-
-    private void checkTagCount(ObjectNode tags) {
-        if (tags.size() > 50) {
-            throw new AwsException("TooManyTagsException", "A resource may have at most 50 user tags.", 400);
-        }
     }
 
     private AccountAwareStorageBackend<ObjectNode> taggedStorage(String arn) {

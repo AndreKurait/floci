@@ -4,6 +4,7 @@ import io.floci.aws.core.common.UsageLine;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Multiplies a {@link UsageLine} by the matching unit price from
@@ -15,6 +16,10 @@ import java.util.Map;
  * commitment math, so all five cost metrics return the same value.
  */
 class CostSynthesizer {
+
+    /** The metrics a line is given an amount of. */
+    static final Set<String> METRICS = Set.of("UnblendedCost", "BlendedCost", "AmortizedCost", "NetUnblendedCost",
+            "NetAmortizedCost", "UsageQuantity", "NormalizedUsageAmount");
 
     private final PricingRateLookup rates;
     private final Map<String, Map<String, Double>> rateCache = new HashMap<>();

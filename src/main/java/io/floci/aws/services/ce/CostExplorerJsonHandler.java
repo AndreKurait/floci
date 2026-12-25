@@ -1,5 +1,6 @@
 package io.floci.aws.services.ce;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -29,14 +30,16 @@ public class CostExplorerJsonHandler {
 
     private final CostExplorerService service;
     private final CostAnomalyService anomalies;
+    private final CostCategoryService categories;
 
     private final RegionResolver regionResolver;
 
     @Inject
     public CostExplorerJsonHandler(CostExplorerService service, CostAnomalyService anomalies,
-                                   RegionResolver regionResolver) {
+                                   CostCategoryService categories, RegionResolver regionResolver) {
         this.service = service;
         this.anomalies = anomalies;
+        this.categories = categories;
         this.regionResolver = regionResolver;
     }
 
@@ -54,7 +57,14 @@ public class CostExplorerJsonHandler {
             case "GetReservationUtilization" -> Response.ok(service.getReservationUtilization()).build();
             case "GetSavingsPlansCoverage" -> Response.ok(service.getSavingsPlansCoverage()).build();
             case "GetSavingsPlansUtilization" -> Response.ok(service.getSavingsPlansUtilization()).build();
-            case "GetCostCategories" -> Response.ok(service.getCostCategories(request)).build();
+            case "GetCostCategories" -> Response.ok(service.getCostCategories(request, region)).build();
+            case "CreateCostCategoryDefinition" -> Response.ok(categories.create(request)).build();
+            case "DescribeCostCategoryDefinition" -> Response.ok(categories.describe(request)).build();
+            case "UpdateCostCategoryDefinition" -> Response.ok(categories.update(request)).build();
+            case "DeleteCostCategoryDefinition" -> Response.ok(categories.delete(request)).build();
+            case "ListCostCategoryDefinitions" -> Response.ok(categories.list(request)).build();
+            case "ListCostCategoryResourceAssociations" ->
+                    Response.ok(categories.listResourceAssociations(request)).build();
             case "CreateAnomalyMonitor" -> Response.ok(anomalies.createMonitor(request)).build();
             case "GetAnomalyMonitors" -> Response.ok(anomalies.getMonitors(request)).build();
             case "UpdateAnomalyMonitor" -> Response.ok(anomalies.updateMonitor(request)).build();
@@ -69,13 +79,22 @@ public class CostExplorerJsonHandler {
                 anomalies.deleteSubscription(request);
                 yield Response.ok("{}").build();
             }
-            case "ListTagsForResource" -> Response.ok(anomalies.listTags(request)).build();
+            case "ListTagsForResource" -> Response.ok(isCostCategory(request)
+                    ? categories.listTags(request) : anomalies.listTags(request)).build();
             case "TagResource" -> {
-                anomalies.tagResource(request);
+                if (isCostCategory(request)) {
+                    categories.tagResource(request);
+                } else {
+                    anomalies.tagResource(request);
+                }
                 yield Response.ok("{}").build();
             }
             case "UntagResource" -> {
-                anomalies.untagResource(request);
+                if (isCostCategory(request)) {
+                    categories.untagResource(request);
+                } else {
+                    anomalies.untagResource(request);
+                }
                 yield Response.ok("{}").build();
             }
             default -> Response.status(400)
@@ -83,6 +102,12 @@ public class CostExplorerJsonHandler {
                             "Unknown operation: AWSInsightsIndexService." + action))
                     .build();
         };
+    }
+
+    private static boolean isCostCategory(JsonNode request) {
+        String arn = JsonNodes.asText(request.path("ResourceArn"), "");
+        return AwsArnUtils.isArnFor(arn, "ce") && AwsArnUtils.parse(arn).resource()
+                .startsWith(CostCategoryResourceType.COST_CATEGORY.prefix());
     }
 
     /**

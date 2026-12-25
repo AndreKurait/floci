@@ -234,6 +234,8 @@ io.floci.aws.services.ce.CostAnomalyResourceType	MONITOR	prefix	anomalymonitor/
 io.floci.aws.services.ce.CostAnomalyResourceType	MONITOR	stem	anomalymonitor
 io.floci.aws.services.ce.CostAnomalyResourceType	SUBSCRIPTION	prefix	anomalysubscription/
 io.floci.aws.services.ce.CostAnomalyResourceType	SUBSCRIPTION	stem	anomalysubscription
+io.floci.aws.services.ce.CostCategoryResourceType	COST_CATEGORY	prefix	costcategory/
+io.floci.aws.services.ce.CostCategoryResourceType	COST_CATEGORY	stem	costcategory
 io.floci.aws.services.cloudformation.CloudFormationResourceType	STACK	prefix	stack/
 io.floci.aws.services.cloudformation.CloudFormationResourceType	STACK	stem	stack
 io.floci.aws.services.cloudformation.CloudFormationResourceType	CHANGE_SET	prefix	changeSet/

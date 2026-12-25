@@ -240,6 +240,12 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                         null, ACCOUNT_STATE_ACTIVE));
     }
 
+    /** The name of an account: the one its organization has, or the one that was put. */
+    public Optional<String> nameOf(String accountId) {
+        return organizationsService.findAccount(accountId).map(OrganizationAccount::getName)
+                .or(() -> accountNames.getForAccount(accountId, ACCOUNT_NAME_KEY));
+    }
+
     public void putAccountName(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("PutAccountName", request);
         String targetAccountId = resolveTargetAccount(callerAccountId, request);

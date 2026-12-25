@@ -57,6 +57,8 @@
 # every operation, is generated from botocore's amp model by tools/aws/regen_amp_shapes.py.
 # src/main/resources/aws/cur-request-shapes.json, the Cost and Usage Reports request constraints
 # for every operation, is generated from botocore's CUR model by tools/aws/regen_cur_shapes.py.
+# src/main/resources/aws/ce-request-shapes.json, the request constraints of Cost Explorer's cost categories, is
+# generated from botocore's Cost Explorer model by tools/aws/regen_ce_shapes.py.
 # src/main/resources/aws/stepfunctions-request-shapes.json, the Step Functions request constraints for every
 # operation, is generated from botocore's Step Functions model by tools/aws/regen_stepfunctions_shapes.py.
 # src/main/resources/aws/sagemaker-request-shapes.json, the SageMaker request constraints of the notebook instance,
@@ -585,6 +587,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_athena_shapes.py
 	$(PYTHON) tools/aws/regen_amp_shapes.py
 	$(PYTHON) tools/aws/regen_cur_shapes.py
+	$(PYTHON) tools/aws/regen_ce_shapes.py
 	$(PYTHON) tools/aws/regen_stepfunctions_shapes.py
 	$(PYTHON) tools/aws/regen_firehose_shapes.py
 	$(PYTHON) tools/aws/regen_pricing_shapes.py
@@ -841,6 +844,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo ""; \
 		echo "error: src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_ce_shapes.py --check || { \
+		echo "error: Cost Explorer request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_securityhub_shapes.py --check || { \
