@@ -121,6 +121,11 @@ public final class AccessDeniedMessages {
                 + (reason == null ? "" : " " + reason);
     }
 
+    /** As {@link #notAuthorized}, for a service whose message names no resource, as an OpenSearch domain's. */
+    public static String notAuthorizedUnnamed(String callerArn, String action, String reason) {
+        return USER + callerArn + NOT_AUTHORIZED + action + (reason == null ? "" : " " + reason);
+    }
+
     /**
      * Whether {@code message}, a {@link #notAuthorized} message, gives an explicit deny as its reason. The reason is
      * the end of the message, so nothing the caller named, such as a resource, is read as one.

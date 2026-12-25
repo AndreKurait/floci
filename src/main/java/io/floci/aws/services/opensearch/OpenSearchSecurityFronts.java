@@ -1,7 +1,6 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.iam.IamService;
@@ -18,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * The SigV4 fronts of the domains that have one, by domain ARN, and the ports they listen on, in
@@ -33,6 +33,8 @@ public class OpenSearchSecurityFronts {
 
     private final Vertx vertx;
     private final IamService iamService;
+    /** Reads the domains' access policies, looked up as fronts start: it is built on what uses this. */
+    private final Supplier<OpenSearchDomainAccess> access;
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
     private final HostListenerAddresses listenerAddresses;
@@ -44,16 +46,25 @@ public class OpenSearchSecurityFronts {
     Instance<OpenSearchVpcEndpointService> vpcEndpoints;
 
     /** Fronts outside CDI, as in tests, listening on loopback. */
-    public OpenSearchSecurityFronts(Vertx vertx, IamService iamService, PortAllocator portAllocator,
-                                    EmulatorConfig config) {
-        this(vertx, iamService, portAllocator, config, HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    public OpenSearchSecurityFronts(Vertx vertx, IamService iamService, OpenSearchDomainAccess access,
+                                    PortAllocator portAllocator, EmulatorConfig config) {
+        this(vertx, iamService, () -> access, portAllocator, config,
+                HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
     }
 
     @Inject
-    public OpenSearchSecurityFronts(Vertx vertx, IamService iamService, PortAllocator portAllocator,
-                                    EmulatorConfig config, HostListenerAddresses listenerAddresses) {
+    public OpenSearchSecurityFronts(Vertx vertx, IamService iamService, Instance<OpenSearchDomainAccess> access,
+                                    PortAllocator portAllocator, EmulatorConfig config,
+                                    HostListenerAddresses listenerAddresses) {
+        this(vertx, iamService, access::get, portAllocator, config, listenerAddresses);
+    }
+
+    private OpenSearchSecurityFronts(Vertx vertx, IamService iamService, Supplier<OpenSearchDomainAccess> access,
+                                     PortAllocator portAllocator, EmulatorConfig config,
+                                     HostListenerAddresses listenerAddresses) {
         this.vertx = vertx;
         this.iamService = iamService;
+        this.access = access;
         this.portAllocator = portAllocator;
         this.config = config;
         this.listenerAddresses = listenerAddresses;
@@ -71,9 +82,9 @@ public class OpenSearchSecurityFronts {
             running.stop();
         }
         int port = running != null ? running.port() : reservePort(domain);
-        OpenSearchSecurityFront front = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(),
-                domain.getDomainName(), AwsArnUtils.parse(domain.getArn()).region(),
-                domain.getSecurityPluginSigningKey(), domain.getEndpoint(), OpenSearchRequestBody.MAX_BYTES);
+        OpenSearchSecurityFront front = new OpenSearchSecurityFront(vertx, iamService, access.get(), Clock.systemUTC(),
+                domain.getArn(), domain.getSecurityPluginSigningKey(), domain.getEndpoint(),
+                OpenSearchRequestBody.MAX_BYTES);
         try {
             String arn = domain.getArn();
             front.start(port, listenerAddresses.resolve(LISTENER),

@@ -1,9 +1,8 @@
 package io.floci.aws.services.opensearch;
 
-import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.HttpServerListener;
-import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.iam.IamService;
@@ -33,18 +32,21 @@ import java.util.concurrent.ExecutionException;
  * as the IAM identity that signed it, by a token in place of its signature. Any other request reaches the plugin as
  * sent, for the plugin's own authentication to answer: HTTP basic for an internal user, and 401 for a signature that
  * doesn't hold. A bearer token a client sends doesn't reach the plugin, which takes only the front's.
+ *
+ * <p>With IAM enforcement on, the domain's access policy decides first which requests the plugin sees at all
+ * ({@link OpenSearchDomainAccess}).
  */
 final class OpenSearchSecurityFront {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchSecurityFront.class);
 
-    private static final String SERVICE = "es";
     private static final Duration BIND_TIMEOUT = Duration.ofSeconds(10);
 
     private final Vertx vertx;
-    private final SigV4HttpRequestAuthenticator authenticator;
+    private final OpenSearchDomainAccess access;
     private final IamService iamService;
     private final Clock clock;
+    private final String domainArn;
     private final String domainName;
     private final String region;
     private final String signingKey;
@@ -57,18 +59,20 @@ final class OpenSearchSecurityFront {
     private int port;
 
     /**
-     * @param region          the Region the domain is in, which a signature's scope names
+     * @param domainArn       the domain, whose Region a signature's scope names
      * @param signingKey      the key, base64, the domain's plugin verifies the front's tokens with
      * @param backendEndpoint the domain's node, as {@code http://host:port}
      */
-    OpenSearchSecurityFront(Vertx vertx, IamService iamService, Clock clock, String domainName, String region,
-                            String signingKey, String backendEndpoint, int maxBodyBytes) {
+    OpenSearchSecurityFront(Vertx vertx, IamService iamService, OpenSearchDomainAccess access, Clock clock,
+                            String domainArn, String signingKey, String backendEndpoint, int maxBodyBytes) {
         this.vertx = vertx;
-        this.authenticator = new SigV4HttpRequestAuthenticator(iamService);
+        this.access = access;
         this.iamService = iamService;
         this.clock = clock;
-        this.domainName = domainName;
-        this.region = region;
+        AwsArnUtils.Arn domain = AwsArnUtils.parse(domainArn);
+        this.domainArn = domainArn;
+        this.domainName = domain.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
+        this.region = domain.region();
         this.signingKey = signingKey;
         URI backend = URI.create(backendEndpoint);
         this.backendHost = backend.getHost();
@@ -162,32 +166,35 @@ final class OpenSearchSecurityFront {
     }
 
     void handle(HttpServerRequest request) {
-        OpenSearchRequestBody.read(request, maxBodyBytes, body ->
-                vertx.executeBlocking(() -> identityToken(request, body), false)
-                        .onSuccess(token -> relay(request, body, token))
-                        .onFailure(e -> {
-                            LOG.warnv(e, "SigV4 front of OpenSearch domain {0} could not check a request''s signature",
-                                    domainName);
-                            request.response().setStatusCode(500).end();
-                        }));
+        OpenSearchRequestBody.read(request, maxBodyBytes, body -> {
+            OpenSearchDomainAccess.Call call = access.call(request, body);
+            vertx.executeBlocking(() -> admit(call), false)
+                    .onSuccess(admitted -> admitted.refusal().ifPresentOrElse(
+                            refusal -> OpenSearchDomainAccess.refuse(request, refusal),
+                            () -> relay(request, body, admitted.token())))
+                    .onFailure(e -> {
+                        LOG.warnv(e, "SigV4 front of OpenSearch domain {0} could not check a request", domainName);
+                        request.response().setStatusCode(500).end();
+                    });
+        });
     }
 
     /**
-     * The token naming the IAM identity whose key signed {@code request}, or null when its SigV4 signature doesn't
-     * hold for {@code es} in the domain's Region.
+     * What the front makes of a request: why it is refused, or, let in, the token naming the IAM identity whose key
+     * signed it, null when no SigV4 signature holds for {@code es} in the domain's Region.
      */
-    private String identityToken(HttpServerRequest request, Buffer body) {
-        // HTTP/2 names the host the client signed in :authority, and no Host header.
-        MultiMap headers = MultiMap.caseInsensitiveMultiMap().addAll(request.headers())
-                .set(HttpHeaders.HOST, RequestHost.of(request));
-        String accessKeyId = authenticator.authenticate(new SigV4HttpRequestAuthenticator.Request(
-                request.method().name(), request.path(), request.query(), headers, request.params(),
-                Digests.sha256Hex(body.getBytes())), SERVICE, region);
-        if (accessKeyId == null) {
-            return null;
+    private record Admitted(Optional<String> refusal, String token) {
+    }
+
+    private Admitted admit(OpenSearchDomainAccess.Call call) {
+        String signer = access.signer(call, region);
+        Optional<String> refusal = access.refusal(domainArn, call, signer);
+        if (refusal.isPresent() || signer == null) {
+            return new Admitted(refusal, null);
         }
-        Optional<CallerArns> caller = iamService.resolveCallerArns(accessKeyId);
-        return caller.map(found -> OpenSearchSecurityPlugin.token(signingKey, found, clock.instant())).orElse(null);
+        Optional<CallerArns> caller = iamService.resolveCallerArns(signer);
+        return new Admitted(refusal, caller.map(found ->
+                OpenSearchSecurityPlugin.token(signingKey, found, clock.instant())).orElse(null));
     }
 
     private void relay(HttpServerRequest request, Buffer body, String token) {
@@ -204,7 +211,7 @@ final class OpenSearchSecurityFront {
             // The only bearer tokens the node takes are the front's: one a client presents was never its to send.
             headers.remove(HttpHeaders.AUTHORIZATION);
         }
-        HttpRelay.forward(client, request, uri, body, backendHost, backendPort, headers);
+        HttpRelay.forward(client, request, access.nodeUri(uri), body, backendHost, backendPort, headers);
     }
 
     private static boolean isBearer(String authorization) {

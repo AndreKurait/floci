@@ -2663,8 +2663,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
                                                        Map<String, List<String>> requestConditions) {
-        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions, null, null,
-                requestConnection());
+        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions, requestConnection());
+    }
+
+    /**
+     * As {@link #signedCallerRefusal(String, String, String, Map)}, for a call made on {@code connection} rather than
+     * on the request being handled: one checked on a thread of its own, off any request, as an OpenSearch domain's is.
+     */
+    public Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
+                                                       Map<String, List<String>> requestConditions,
+                                                       RequestConnection connection) {
+        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions, null, null, connection);
     }
 
     /**
@@ -2787,6 +2796,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public ResourcePolicyDecision anonymousCallerDecision(String action, String resource,
                                                           Map<String, List<String>> requestConditions) {
+        return anonymousCallerDecision(action, resource, requestConditions, requestConnection());
+    }
+
+    /**
+     * As {@link #anonymousCallerDecision(String, String, Map)}, for a call made on {@code madeOn} rather than on the
+     * request being handled.
+     */
+    public ResourcePolicyDecision anonymousCallerDecision(String action, String resource,
+                                                          Map<String, List<String>> requestConditions,
+                                                          RequestConnection madeOn) {
         if (!enforces()) {
             return ResourcePolicyDecision.ALLOW;
         }
@@ -2804,7 +2823,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         requestConditions == null ? Map.of() : requestConditions, action, resource),
                 resource, calledIn, null, ResourcePolicyProviders.ownerAccount(resourcePolicies, resource), action);
         context.keySet().removeIf(key -> "aws:PrincipalIsAWSService".equalsIgnoreCase(key));
-        RequestConnection connection = routed(requestConnection(), action, calledIn);
+        RequestConnection connection = routed(madeOn, action, calledIn);
         IamConditionContextResolver.putConnectionKeys(context, connection, action);
         ResourcePolicyDecision decided = policyDocs.isEmpty() ? ResourcePolicyDecision.NEUTRAL
                 : evaluator.evaluateResourcePolicyFor(policyDocs, RequestPrincipal.anonymous(), action, resource,

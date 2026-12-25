@@ -3,6 +3,9 @@ package io.floci.aws.services.opensearch;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.PortAllocator;
@@ -63,6 +66,9 @@ class OpenSearchDataPlaneTest {
 
     private final OpenSearchService service = mock(OpenSearchService.class);
     private final IamService iamService = mock(IamService.class);
+    private final IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+    private final OpenSearchDomainAccess access = new OpenSearchDomainAccess(iamService, enforcement,
+            mock(CallerCallAuthorizer.class), mock(IamConditionContextResolver.class));
     private final ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final OpenSearchVpcEndpointService vpcEndpoints = mock(OpenSearchVpcEndpointService.class);
@@ -97,14 +103,14 @@ class OpenSearchDataPlaneTest {
         when(service.findDomainByHost(OpenSearchDomainHost.parse(host).orElseThrow())).thenReturn(Optional.of(domain));
         when(serviceConfigAccess.isEnabled("es")).thenReturn(true);
         when(config.hostname()).thenReturn(Optional.empty());
-        fronts = new OpenSearchSecurityFronts(vertx, iamService, new PortAllocator(), config);
+        fronts = new OpenSearchSecurityFronts(vertx, iamService, access, new PortAllocator(), config);
         // The TLS proxy accepted the connection from the relay, and the relay made it for a container.
         SocketAddress accepted = SocketAddress.inetSocketAddress(4000, "172.17.0.1");
         ProxyPeerAddresses peerAddresses = mock(ProxyPeerAddresses.class);
         when(peerAddresses.resolve(any(), any())).thenReturn(accepted);
         BridgeGatewayRelay relay = mock(BridgeGatewayRelay.class);
         when(relay.clientOf(accepted)).thenReturn(SocketAddress.inetSocketAddress(5000, CONTAINER));
-        dataPlane = new OpenSearchDataPlane(service, fronts, serviceConfigAccess, vpcEndpoints, admission,
+        dataPlane = new OpenSearchDataPlane(service, fronts, access, serviceConfigAccess, vpcEndpoints, admission,
                 peerAddresses, relay, vertx);
         Router router = Router.router(vertx);
         dataPlane.register(router);

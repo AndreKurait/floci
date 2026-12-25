@@ -43,7 +43,8 @@ class OpenSearchSecurityFrontsTest {
         when(config.services().opensearch().fineGrainedAccessControl().proxyMaxPort()).thenReturn(ports[0]);
         when(config.hostname()).thenReturn(Optional.empty());
         vertx = Vertx.vertx();
-        fronts = new OpenSearchSecurityFronts(vertx, mock(IamService.class), portAllocator, config);
+        fronts = new OpenSearchSecurityFronts(vertx, mock(IamService.class), mock(OpenSearchDomainAccess.class),
+                portAllocator, config);
     }
 
     @AfterEach

@@ -1,7 +1,12 @@
 package io.floci.aws.services.opensearch;
 
+import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.IamService.OwnedSecretKey;
@@ -49,6 +54,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -71,6 +78,9 @@ class OpenSearchSecurityFrontTest {
     private static final int MAX_BODY = 64;
 
     private final IamService iamService = mock(IamService.class);
+    private final IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+    private final OpenSearchDomainAccess access = new OpenSearchDomainAccess(iamService, enforcement,
+            mock(CallerCallAuthorizer.class), mock(IamConditionContextResolver.class));
     private final AtomicReference<String> nodeSaw = new AtomicReference<>();
     private final AtomicReference<MultiMap> nodeHeaders = new AtomicReference<>();
     private Vertx vertx;
@@ -98,8 +108,7 @@ class OpenSearchSecurityFrontTest {
             nodeHeaders.set(MultiMap.caseInsensitiveMultiMap().addAll(request.headers()));
             request.response().setStatusCode(201).end("indexed");
         })).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
-        front = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "secured", REGION, KEY,
-                "http://127.0.0.1:" + nodePort, MAX_BODY);
+        front = frontOf(vertx, "secured", "http://127.0.0.1:" + nodePort);
         front.start(0);
         client = vertx.createHttpClient();
     }
@@ -121,8 +130,7 @@ class OpenSearchSecurityFrontTest {
             }
             return invocation.callRealMethod();
         }).when(failing).createHttpServer(any(HttpServerOptions.class));
-        OpenSearchSecurityFront throwing = new OpenSearchSecurityFront(failing, iamService, Clock.systemUTC(),
-                "secured", REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        OpenSearchSecurityFront throwing = frontOf(failing, "secured", "http://127.0.0.1:1");
         int port = FreePorts.anyInterfacePort();
 
         assertThrows(RuntimeException.class, () -> throwing.start(port, List.of("127.0.0.1", "127.0.0.2")));
@@ -139,8 +147,7 @@ class OpenSearchSecurityFrontTest {
 
     @Test
     void aFrontListensOnEveryAddressItIsGivenOnOnePort() throws Exception {
-        OpenSearchSecurityFront both = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "both",
-                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        OpenSearchSecurityFront both = frontOf(vertx, "both", "http://127.0.0.1:1");
         both.start(0, List.of("127.0.0.1", "127.0.0.2"));
         try {
             assertTrue(accepts("127.0.0.1", both.port()));
@@ -162,8 +169,7 @@ class OpenSearchSecurityFrontTest {
     @Test
     void aFrontServesOnlyTheConnectionsItsAdmissionAdmits() throws Exception {
         AtomicReference<String> arrivedAt = new AtomicReference<>();
-        OpenSearchSecurityFront guarded = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "guarded",
-                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        OpenSearchSecurityFront guarded = frontOf(vertx, "guarded", "http://127.0.0.1:1");
         guarded.start(0, List.of("127.0.0.1"), refusing(arrivedAt));
         try {
             assertEquals(-1, firstByteAnswered(guarded.port()), "a refused connection gets no answer");
@@ -177,8 +183,7 @@ class OpenSearchSecurityFrontTest {
     @Test
     void aFrontThatListenedOnALaterTryServesOnlyTheConnectionsItsAdmissionAdmits() throws Exception {
         AtomicReference<String> arrivedAt = new AtomicReference<>();
-        OpenSearchSecurityFront guarded = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "guarded",
-                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        OpenSearchSecurityFront guarded = frontOf(vertx, "guarded", "http://127.0.0.1:1");
         ServerSocket held = new ServerSocket();
         held.bind(new InetSocketAddress("127.0.0.1", 0));
         int port = held.getLocalPort();
@@ -212,8 +217,7 @@ class OpenSearchSecurityFrontTest {
      */
     @Test
     void aFrontListensOnAPortStillHeldAMomentByTheOneBeforeIt() throws Exception {
-        OpenSearchSecurityFront next = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "next",
-                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        OpenSearchSecurityFront next = frontOf(vertx, "next", "http://127.0.0.1:1");
         ServerSocket held = new ServerSocket();
         held.bind(new InetSocketAddress("127.0.0.1", 0));
         int port = held.getLocalPort();
@@ -248,8 +252,7 @@ class OpenSearchSecurityFrontTest {
     void aFrontOnAPortHeldForGoodStillFailsToStart() throws Exception {
         try (ServerSocket held = new ServerSocket()) {
             held.bind(new InetSocketAddress("127.0.0.1", 0));
-            OpenSearchSecurityFront next = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "next",
-                    REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+            OpenSearchSecurityFront next = frontOf(vertx, "next", "http://127.0.0.1:1");
 
             assertThrows(IllegalStateException.class, () -> next.start(held.getLocalPort(), List.of("127.0.0.1")));
         }
@@ -388,6 +391,81 @@ class OpenSearchSecurityFrontTest {
         assertEquals(413, answer.status());
         assertNull(nodeSaw.get());
         assertFalse(answer.body().contains("indexed"));
+    }
+
+    /** The access policy decides first, and fine-grained access control decides on what it lets in. */
+    @Test
+    void underEnforcementTheNodeSeesOnlyWhatTheDomainsAccessPolicyLetsIn() throws Exception {
+        String arn = domainArn("secured");
+        String basic = "Basic " + Base64.getEncoder().encodeToString("master:pass".getBytes(StandardCharsets.UTF_8));
+        AwsRequestSigner alice = AwsRequestSigner.signedAs(USER_KEY, USER_SECRET, "es").inRegion(REGION);
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.anonymousCallerDecision(eq("es:ESHttpGet"), eq(arn + "/_search"), any(), any()))
+                .thenReturn(ResourcePolicyDecision.NEUTRAL, ResourcePolicyDecision.EXPLICIT_DENY,
+                        ResourcePolicyDecision.ALLOW);
+        when(enforcement.signedCallerRefusal(startsWith("AWS4-HMAC-SHA256 Credential=" + USER_KEY + "/"),
+                eq("es:ESHttpGet"), eq(arn + "/_search"), any(), any()))
+                .thenReturn(Optional.of(new CallerRefusal(USER_ARN, "for a reason", "unused")))
+                .thenReturn(Optional.empty());
+
+        for (String reason : List.of("because no resource-based policy allows the es:ESHttpGet action",
+                "with an explicit deny in a resource-based policy")) {
+            assertEquals(new Answered(403, "{\"Message\":\"User: anonymous is not authorized to perform: es:ESHttpGet "
+                    + reason + "\"}"), send(HttpMethod.GET, "/_search", "", Map.of("Authorization", basic)));
+        }
+        assertEquals(new Answered(403, "{\"Message\":\"User: " + USER_ARN + " is not authorized to perform:"
+                + " es:ESHttpGet for a reason\"}"),
+                send(HttpMethod.GET, "/_search", "", signed(alice, "GET", "/_search", "")));
+        assertEquals(403, send(HttpMethod.GET, "/_search", "", signed(alice.withSecret("wrong"), "GET", "/_search", ""))
+                .status(), "a signature that doesn't hold is nobody's");
+        assertNull(nodeSaw.get());
+
+        assertEquals(201, send(HttpMethod.GET, "/_search", "", Map.of("Authorization", basic)).status());
+        assertEquals(basic, nodeHeaders.get().get("Authorization"));
+        assertEquals(201, send(HttpMethod.GET, "/_search", "", signed(alice, "GET", "/_search", "")).status());
+        assertEquals(USER_ARN, claims(nodeHeaders.get().get("Authorization")).path("sub").asString());
+    }
+
+    /** The policy decides on the path without empty segments, and the node is asked for that very path. */
+    @Test
+    void underEnforcementTheNodeIsAskedForThePathThatWasDecidedAndOtherwiseForTheOneSent() throws Exception {
+        String sent = "//books//_search/?q=a//b";
+        AwsRequestSigner alice = AwsRequestSigner.signedAs(USER_KEY, USER_SECRET, "es").inRegion(REGION);
+        List<Map<String, String>> callers = List.of(Map.of(), signed(alice, "GET", sent, ""));
+        for (Map<String, String> headers : callers) {
+            assertEquals(201, send(HttpMethod.GET, sent, "", headers).status());
+            assertEquals("GET " + sent + " ", nodeSaw.getAndSet(null));
+        }
+
+        String decided = domainArn("secured") + "/books/_search";
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.anonymousCallerDecision(eq("es:ESHttpGet"), eq(decided), any(), any()))
+                .thenReturn(ResourcePolicyDecision.ALLOW);
+        when(enforcement.signedCallerRefusal(any(), eq("es:ESHttpGet"), eq(decided), any(), any()))
+                .thenReturn(Optional.empty());
+        for (Map<String, String> headers : callers) {
+            assertEquals(201, send(HttpMethod.GET, sent, "", headers).status());
+            assertEquals("GET /books/_search?q=a//b ", nodeSaw.getAndSet(null));
+        }
+    }
+
+    @Test
+    void aRequestWhoseAccessCannotBeDecidedDoesNotReachTheNode() throws Exception {
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.anonymousCallerDecision(any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("unreadable policy"));
+
+        assertEquals(500, send(HttpMethod.GET, "/_search", "", Map.of()).status());
+        assertNull(nodeSaw.get());
+    }
+
+    private OpenSearchSecurityFront frontOf(Vertx on, String domainName, String node) {
+        return new OpenSearchSecurityFront(on, iamService, access, Clock.systemUTC(), domainArn(domainName), KEY, node,
+                MAX_BODY);
+    }
+
+    private static String domainArn(String domainName) {
+        return "arn:aws:es:" + REGION + ":" + ACCOUNT + ":domain/" + domainName;
     }
 
     private Map<String, String> signed(AwsRequestSigner signer, String method, String pathAndQuery, String body)

@@ -1,6 +1,7 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.ProxyPeerAddresses;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -9,6 +10,7 @@ import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpConnection;
@@ -23,6 +25,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
+import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.util.Optional;
@@ -30,16 +33,19 @@ import java.util.Optional;
 /**
  * Serves each domain at its host in AWS's form ({@link OpenSearchDomainHost}) on Floci's own ports: a request for one
  * goes to the domain's SigV4 front, or to its node when it has none. A domain in a VPC answers the VPCs it is reached
- * in, as at its front. Any other request goes on to the next route.
+ * in, as at its front. With IAM enforcement on, the domain's access policy decides which requests get that far, at the
+ * front as here ({@link OpenSearchDomainAccess}). Any other request goes on to the next route.
  */
 @ApplicationScoped
 public class OpenSearchDataPlane {
 
+    private static final Logger LOG = Logger.getLogger(OpenSearchDataPlane.class);
     private static final String SERVICE = "es";
     private static final String NODE_SCHEME = "http://";
 
     private final OpenSearchService service;
     private final OpenSearchSecurityFronts fronts;
+    private final OpenSearchDomainAccess access;
     private final ServiceConfigAccess serviceConfigAccess;
     private final OpenSearchVpcEndpointService vpcEndpoints;
     private final HostListenerAddresses listenerAddresses;
@@ -50,11 +56,13 @@ public class OpenSearchDataPlane {
 
     @Inject
     public OpenSearchDataPlane(OpenSearchService service, OpenSearchSecurityFronts fronts,
-                               ServiceConfigAccess serviceConfigAccess, OpenSearchVpcEndpointService vpcEndpoints,
+                               OpenSearchDomainAccess access, ServiceConfigAccess serviceConfigAccess,
+                               OpenSearchVpcEndpointService vpcEndpoints,
                                HostListenerAddresses listenerAddresses, ProxyPeerAddresses peerAddresses,
                                BridgeGatewayRelay bridgeGatewayRelay, Vertx vertx) {
         this.service = service;
         this.fronts = fronts;
+        this.access = access;
         this.serviceConfigAccess = serviceConfigAccess;
         this.vpcEndpoints = vpcEndpoints;
         this.listenerAddresses = listenerAddresses;
@@ -111,14 +119,45 @@ public class OpenSearchDataPlane {
             }
             return;
         }
-        String node = domain.getEndpoint();
-        if (node == null || !node.startsWith(NODE_SCHEME)) {
-            unavailable(request);
+        if (!access.decides()) {
+            if (hasNode(domain, request)) {
+                OpenSearchRequestBody.read(request, OpenSearchRequestBody.MAX_BYTES,
+                        body -> relay(domain, request, body));
+            }
             return;
         }
-        URI backend = URI.create(node);
-        OpenSearchRequestBody.read(request, OpenSearchRequestBody.MAX_BYTES, body -> HttpRelay.forward(client, request,
-                body, backend.getHost(), backend.getPort(), HttpRelay.endToEnd(request.headers())));
+        OpenSearchRequestBody.read(request, OpenSearchRequestBody.MAX_BYTES, body -> {
+            OpenSearchDomainAccess.Call call = access.call(request, body);
+            vertx.executeBlocking(() -> access.refusal(domain.getArn(), call,
+                            access.signer(call, AwsArnUtils.parse(domain.getArn()).region())), false)
+                    .onSuccess(refusal -> {
+                        if (refusal.isPresent()) {
+                            OpenSearchDomainAccess.refuse(request, refusal.get());
+                        } else if (hasNode(domain, request)) {
+                            relay(domain, request, body);
+                        }
+                    })
+                    .onFailure(e -> {
+                        LOG.warnv(e, "Whether OpenSearch domain {0} takes a request could not be decided",
+                                domain.getDomainName());
+                        request.response().setStatusCode(500).end();
+                    });
+        });
+    }
+
+    private void relay(Domain domain, HttpServerRequest request, Buffer body) {
+        URI backend = URI.create(domain.getEndpoint());
+        HttpRelay.forward(client, request, access.nodeUri(request.uri()), body, backend.getHost(), backend.getPort(),
+                HttpRelay.endToEnd(request.headers()));
+    }
+
+    /** Whether the domain has a node that could answer; {@code request} is answered when it has none. */
+    private static boolean hasNode(Domain domain, HttpServerRequest request) {
+        if (domain.getEndpoint() != null && domain.getEndpoint().startsWith(NODE_SCHEME)) {
+            return true;
+        }
+        unavailable(request);
+        return false;
     }
 
     /** A domain that is still starting, or is only simulated, has no node that could answer. */

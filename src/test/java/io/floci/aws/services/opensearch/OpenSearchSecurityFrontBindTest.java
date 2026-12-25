@@ -40,7 +40,8 @@ class OpenSearchSecurityFrontBindTest {
     private final Vertx vertx = mock(Vertx.class);
     private final HttpClientAgent client = mock(HttpClientAgent.class);
     private final OpenSearchSecurityFront front = new OpenSearchSecurityFront(vertx, mock(IamService.class),
-            Clock.systemUTC(), "domain", "us-east-1", "key", "http://127.0.0.1:1", 64);
+            mock(OpenSearchDomainAccess.class), Clock.systemUTC(),
+            "arn:aws:es:us-east-1:000000000000:domain/bound", "key", "http://127.0.0.1:1", 64);
 
     @BeforeEach
     void setUp() {
