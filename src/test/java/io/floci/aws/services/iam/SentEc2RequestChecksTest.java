@@ -105,6 +105,26 @@ class SentEc2RequestChecksTest {
                 Optional.of(check.action() + " " + check.resource()).filter(taken::equals)));
     }
 
+    /** The volumes and the network interface of a fleet's launch have the tags of its request and of its template. */
+    @Test
+    void aFleetsLaunchIsCheckedWithTheTagsItGivesWhatItMakes() {
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template).launchTemplateData(data -> data
+                .imageId("ami-12345678").instanceType("t3.small").tagSpecifications(tags -> tags
+                        .resourceType("network-interface").tags(tag -> tag.key("team").value("red")))));
+        String config = "LaunchTemplateConfigs.1.LaunchTemplateSpecification.";
+        Map<String, String> fleet = Map.of("Type", "instant", "TargetCapacitySpecification.TotalTargetCapacity", "1",
+                config + "LaunchTemplateId", template, config + "Version", "2",
+                "TagSpecification.1.ResourceType", "volume", "TagSpecification.1.Tag.1.Key", "team",
+                "TagSpecification.1.Tag.1.Value", "blue");
+
+        assertEquals(List.of("[blue]", "[red]"),
+                launchTags("ec2:CreateFleet", fleet, "volume/*", "network-interface/*"));
+        assertEquals(List.of("[blue]", "null"), launchTags("ec2:CreateFleet", with(fleet, config + "Version", "1"),
+                "volume/*", "network-interface/*"));
+        assertEquals(List.of("null", "[red]"), launchTags("ec2:CreateFleet",
+                with(fleet, "TagSpecification.1.ResourceType", "fleet"), "volume/*", "network-interface/*"));
+    }
+
     @Test
     void theRoleOfALaunchTemplatesInstanceProfileIsPassed() {
         String role = "sent-" + UUID.randomUUID();
@@ -135,16 +155,20 @@ class SentEc2RequestChecksTest {
 
     /** The tag team that a launch's instance, volume and network interface have in every check of it on them. */
     private List<String> launchTags(Map<String, String> launch) {
+        return launchTags("ec2:RunInstances", launch, "instance/*", "volume/*", "network-interface/*");
+    }
+
+    /** The tag team that every check of a launch {@code request} makes on each of {@code resources} has. */
+    private List<String> launchTags(String operation, Map<String, String> request, String... resources) {
         Map<String, Set<String>> tags = new LinkedHashMap<>();
-        refusal("ec2:RunInstances", launch, (check, context) -> {
+        refusal(operation, request, (check, context) -> {
             if ("ec2:RunInstances".equals(check.action())) {
                 tags.computeIfAbsent(check.resource(), resource -> new TreeSet<>())
                         .add(String.valueOf(context.get("aws:RequestTag/team")));
             }
             return Optional.empty();
         });
-        return Stream.of("instance/*", "volume/*", "network-interface/*")
-                .map(resource -> String.join(" ", tags.get(ARNS + resource))).toList();
+        return Stream.of(resources).map(resource -> String.join(" ", tags.get(ARNS + resource))).toList();
     }
 
     private static Map<String, String> with(Map<String, String> request, String name, String value) {

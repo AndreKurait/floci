@@ -120,6 +120,19 @@ final class TagOnCreate {
                     tagKeys, List.of());
         }
 
+        /** The same request with {@code sets} and {@code otherSpellings} in place of its own. */
+        private Tagging with(List<TagSet> sets, List<TagSet> otherSpellings) {
+            return new Tagging(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, ownTagKeys,
+                    anyResource, anyTagging, tagKeys, scoped, names, onOperation, through, checkedAs, madeTagKeys);
+        }
+
+        /** The same request with its sets of {@code types} of resource alone, empty where it has none of them. */
+        private Optional<Tagging> only(Collection<String> types) {
+            Predicate<TagSet> kept = set -> types.contains(set.resourceType());
+            Tagging only = with(sets.stream().filter(kept).toList(), otherSpellings.stream().filter(kept).toList());
+            return only.checked().isEmpty() ? Optional.empty() : Optional.of(only);
+        }
+
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
             List<TagSet> checked = new ArrayList<>(sets);
@@ -214,6 +227,59 @@ final class TagOnCreate {
     static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         return entry == null ? Optional.empty() : of(operation, entry, form, null, null, null, null, needed -> true);
+    }
+
+    /**
+     * The tags a request gives what it creates with those it takes from a thing it names beside its own ({@code sent},
+     * empty for none): a launch's with those of its launch template. {@code taken} is what it takes, as
+     * {@link StoredResourceArns#parameters} gives it, null for nothing. The tags of a resource type are the request's
+     * over the thing's, key by key, as the launch applies them, and the thing's alone where the request sends that
+     * type none.
+     */
+    static Optional<Tagging> withTaken(String operation, Optional<Tagging> sent, JsonNode taken) {
+        // A launch applies each set its template holds, however the parameters spell it.
+        Optional<Tagging> given = taken == null ? Optional.empty() : ofBody(operation, taken, header -> null)
+                .map(tagging -> tagging.with(tagging.checked(), List.of()));
+        if (given.isEmpty() || sent.isEmpty()) {
+            return given.isEmpty() ? sent : given;
+        }
+        Tagging own = sent.get();
+        List<TagSet> held = given.get().checked();
+        List<TagSet> sets = new ArrayList<>(over(held, own.sets()));
+        held.stream().filter(set -> own.sets().stream().noneMatch(each -> sameType(each, set))).forEach(sets::add);
+        return Optional.of(own.with(List.copyOf(sets), over(held, own.otherSpellings())));
+    }
+
+    /** Each of {@code sets} over each of {@code held} of its resource type, its own tag winning where both have one. */
+    private static List<TagSet> over(List<TagSet> held, List<TagSet> sets) {
+        List<TagSet> found = new ArrayList<>();
+        for (TagSet set : sets) {
+            List<TagSet> under = held.stream().filter(each -> sameType(each, set)).toList();
+            for (TagSet each : under.isEmpty() ? List.of(new TagSet(set.resourceType(), Map.of())) : under) {
+                Map<String, String> tags = new LinkedHashMap<>(each.tags());
+                tags.putAll(set.tags());
+                found.add(new TagSet(set.resourceType(), Collections.unmodifiableMap(tags), set.entry()));
+            }
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * The tags {@code launch} gives what it makes: those of the request making it, read as one of the launch's own
+     * action, over those of the thing it launches from ({@link #withTaken}); a fleet's of its volumes over its launch
+     * template's. The launch is checked with them as with a request's own, as AWS's policy for launching the nodes of
+     * a cluster takes it, allowing {@code ec2:RunInstances} on what a launch makes only with their tags
+     * (https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEKSComputePolicy.html). A set of a type
+     * that action has none of, the fleet's own, is not the launch's.
+     */
+    static Optional<Tagging> ofLaunch(RequestResources.Launch launch) {
+        Optional<Tagging> sent = ofForm(launch.action(), launch.request()).flatMap(tagging -> tagging.only(
+                RequestResourceMembers.table().types().getOrDefault(launch.action(), List.of())));
+        return withTaken(launch.action(), sent, launch.inheritance().parameters());
+    }
+
+    private static boolean sameType(TagSet one, TagSet other) {
+        return Objects.equals(one.resourceType(), other.resourceType());
     }
 
     /**

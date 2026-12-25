@@ -459,24 +459,20 @@ public class RoleResourceAccessAuthorizer {
     /**
      * Why {@code decision} refuses a launch the request makes from a thing it names, as the filter decides the same
      * request made directly: a fleet's launches, each as {@code ec2:RunInstances} on what its launch template gives it
-     * and on what it uses beside that ({@link ResourceArnBuilder#launches}).
+     * and on what it uses beside that ({@link ResourceArnBuilder#launches}, {@link RequestChecks#ofLaunch}).
      */
     private Optional<String> launchRefusal(String operation, SentRequest request, String partition, String region,
                                            String accountId, CheckDecision decision) {
         return RequestScopes.callInAccount(accountId, region, () -> {
             for (RequestResources.Launch launch : resourceArns.launches(operation, request, partition, region,
                     accountId)) {
-                List<String> resources = new ArrayList<>(launch.inheritance().taken());
-                resources.addAll(launch.used());
-                for (String resource : resources) {
-                    RequestChecks.Check check = new RequestChecks.Check(launch.action(), resource,
-                            RequestResources.inheritedKeys(launch.action(), resource, launch.inheritance()));
-                    for (Map<String, List<String>> keys : conditionContext.withMade("ec2", launch.action(), resource,
-                            region, accountId, type -> launch.made().getOrDefault(type, List.of()),
+                for (RequestChecks.Check check : RequestChecks.ofLaunch(launch, partition, region, accountId)) {
+                    for (Map<String, List<String>> keys : conditionContext.withMade("ec2", check.action(),
+                            check.resource(), region, accountId, type -> launch.made().getOrDefault(type, List.of()),
                             List.of(check.context()))) {
                         Optional<String> refused = decision.refusal(check, conditionContext.withResourceContext(
-                                conditionContext.withEc2EntryContext(launch.action(), resource, region, accountId,
-                                        keys), launch.action(), resource));
+                                conditionContext.withEc2EntryContext(check.action(), check.resource(), region,
+                                        accountId, keys), check.action(), check.resource()));
                         if (refused.isPresent()) {
                             return refused;
                         }

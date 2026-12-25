@@ -655,13 +655,43 @@ public final class RequestChecks {
                 : RequestResources.createdOfForm(operation, null, form, partition, region, accountId, stored);
         List<Set<String>> entries = tagging.madeTagKeys().isEmpty() || form != null ? List.of()
                 : RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null);
+        return byResource(TagOnCreate.ownChecks(tagging, operation, partition, region, accountId, resources, created,
+                entries));
+    }
+
+    private static Map<String, List<Map<String, List<String>>>> byResource(List<TagOnCreate.OwnCheck> checks) {
         Map<String, List<Map<String, List<String>>>> tags = new LinkedHashMap<>();
-        for (TagOnCreate.OwnCheck check : TagOnCreate.ownChecks(tagging, operation, partition, region, accountId,
-                resources, created, entries)) {
+        for (TagOnCreate.OwnCheck check : checks) {
             check.resources().forEach(resource -> tags.computeIfAbsent(resource, each -> new ArrayList<>())
                     .addAll(check.requestTags().isEmpty() ? List.of(Map.of()) : check.requestTags()));
         }
         return tags;
+    }
+
+    /**
+     * The checks of a launch a request makes from a thing it names ({@link RequestResources#launches}), as its own
+     * action: on each resource it takes from the thing and each it uses beside those, with the keys the thing gives it
+     * ({@link RequestResources#inheritedKeys}) and the tags the launch gives it, once for each set of them
+     * ({@link TagOnCreate#ofLaunch}), as a request of that action is checked with its own.
+     */
+    public static List<Check> ofLaunch(RequestResources.Launch launch, String partition, String region,
+                                       String accountId) {
+        List<String> resources = new ArrayList<>(launch.inheritance().taken());
+        resources.addAll(launch.used());
+        Map<String, List<Map<String, List<String>>>> tags = TagOnCreate.ofLaunch(launch)
+                .filter(TagOnCreate.Tagging::requestTags).map(tagging -> byResource(TagOnCreate.ownChecks(tagging,
+                        launch.action(), partition, region, accountId, resources, List.of(), List.of())))
+                .orElse(Map.of());
+        List<Check> checks = new ArrayList<>();
+        for (String resource : resources) {
+            for (Map<String, List<String>> given : tags.getOrDefault(resource, List.of(Map.of()))) {
+                Map<String, List<String>> context = new LinkedHashMap<>(
+                        RequestResources.inheritedKeys(launch.action(), resource, launch.inheritance()));
+                context.putAll(given);
+                checks.add(new Check(launch.action(), resource, Map.copyOf(context)));
+            }
+        }
+        return checks;
     }
 
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */

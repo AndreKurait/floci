@@ -2705,12 +2705,12 @@ class IamEnforcementFilterTest {
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         RequestResources.Inheritance template = new RequestResources.Inheritance(
-                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of());
+                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of(), null);
         when(arnBuilder.launches(any(), any(), any(), any(), any(), any())).thenReturn(List.of(
                 new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
-                        Map.of("volume", List.of(new Object()))),
+                        Map.of("volume", List.of(new Object())), Map.of()),
                 new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
-                        Map.of("volume", List.of(new Object())))));
+                        Map.of("volume", List.of(new Object())), Map.of())));
 
         newFilter().filter(containerRequest);
 
@@ -2738,11 +2738,11 @@ class IamEnforcementFilterTest {
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         RequestResources.Inheritance template = new RequestResources.Inheritance(
-                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of());
+                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of(), null);
         Object made = new Object();
         when(arnBuilder.launches(any(), any(), any(), any(), any(), any())).thenReturn(List.of(
                 new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
-                        Map.of("volume", List.of(made)))));
+                        Map.of("volume", List.of(made)), Map.of())));
 
         newFilter().filter(containerRequest);
 
@@ -2776,10 +2776,10 @@ class IamEnforcementFilterTest {
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         RequestResources.Inheritance template = new RequestResources.Inheritance(
-                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of());
+                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of(), null);
         when(arnBuilder.launches(any(), any(), any(), any(), any(), any())).thenReturn(List.of(
                 new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
-                        Map.of("volume", List.of(new Object())))));
+                        Map.of("volume", List.of(new Object())), Map.of())));
 
         newFilter().filter(containerRequest);
 

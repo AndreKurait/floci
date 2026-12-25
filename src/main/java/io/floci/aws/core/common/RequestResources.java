@@ -565,9 +565,10 @@ public final class RequestResources {
      * RunInstances' {@code LaunchTemplate}): the thing's ARN as the request names it, null where no resource reads it;
      * the resources the request names itself, the thing and those it makes aside; and those it takes from the thing,
      * read from the parameters {@code stored} gives for the thing where the request gives none of its own (a launch
-     * template's subnet, for a launch naming no network interface).
+     * template's subnet, for a launch naming no network interface); and those {@code parameters} themselves, null where
+     * it gives none, whose tags {@link TagOnCreate#withTaken} reads.
      */
-    public record Inheritance(String thing, Set<String> given, Set<String> taken) {
+    public record Inheritance(String thing, Set<String> given, Set<String> taken, JsonNode parameters) {
     }
 
     /**
@@ -649,12 +650,10 @@ public final class RequestResources {
                 partition, region, accountId, stored));
         List<RequestResourceMembers.Resource> inheritable = resources.stream()
                 .filter(resource -> inheritable(resource, inherits)).toList();
-        Set<String> taken = new LinkedHashSet<>();
-        if (!inheritable.isEmpty()) {
-            stored.parameters(inherits.type(), names, sent, region).ifPresent(parameters -> taken.addAll(
-                    taken(operation, inheritable, formats, parameters, partition, region, accountId, stored)));
-        }
-        return Optional.of(new Inheritance(thing, Set.copyOf(given), Set.copyOf(taken)));
+        JsonNode parameters = stored.parameters(inherits.type(), names, sent, region).orElse(null);
+        List<String> taken = parameters == null || inheritable.isEmpty() ? List.of()
+                : taken(operation, inheritable, formats, parameters, partition, region, accountId, stored);
+        return Optional.of(new Inheritance(thing, Set.copyOf(given), Set.copyOf(taken), parameters));
     }
 
     /**
@@ -682,10 +681,12 @@ public final class RequestResources {
      * it would: the thing's ARN, no resource of its own, and those it takes from the thing; the ARNs of the resources
      * it uses beside those, of each type of that action's rows read as used the table's entry gives ({@code used}: the
      * network interface a fleet's launch makes, the {@code default} security group it takes, the volumes its image and
-     * its template give it); and
-     * the resources of each type it makes, as EC2 will hold them, by type ({@link StoredResourceArns.Launch#made}).
+     * its template give it); the resources of each type it makes, as EC2 will hold them, by type
+     * ({@link StoredResourceArns.Launch#made}); and the Query form of the request making it, whose tags it gives what
+     * it makes too ({@link TagOnCreate#ofLaunch}).
      */
-    public record Launch(String action, Inheritance inheritance, List<String> used, Map<String, List<Object>> made) {
+    public record Launch(String action, Inheritance inheritance, List<String> used, Map<String, List<Object>> made,
+                         Map<String, String> request) {
     }
 
     /**
@@ -737,15 +738,16 @@ public final class RequestResources {
         List<RequestResourceMembers.Resource> uses = resources.stream()
                 .filter(resource -> resource.used() && as.uses().contains(resource.types().getFirst())).toList();
         List<Launch> launches = new ArrayList<>();
-        for (StoredResourceArns.Launch launch : stored.launches(operation, as.type(), sent.get(), region)) {
+        Map<String, String> request = sent.get();
+        for (StoredResourceArns.Launch launch : stored.launches(operation, as.type(), request, region)) {
             String thing = named(as.action(), things, formats, Map.of(), naming(inherits, launch.names()), partition,
                     region, accountId, stored).stream().findFirst().orElse(null);
             Set<String> taken = new LinkedHashSet<>(taken(as.action(), inheritable, formats, launch.parameters(),
                     partition, region, accountId, stored));
             List<String> used = used(uses, formats, Map.of(), naming(inherits, launch.names()), partition, region,
                     accountId, type -> launch.used().getOrDefault(type, List.of()));
-            launches.add(new Launch(as.action(), new Inheritance(thing, Set.of(), Collections.unmodifiableSet(taken)),
-                    used, launch.made()));
+            launches.add(new Launch(as.action(), new Inheritance(thing, Set.of(), Collections.unmodifiableSet(taken),
+                    launch.parameters()), used, launch.made(), request));
         }
         return List.copyOf(launches);
     }

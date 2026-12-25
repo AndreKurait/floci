@@ -423,7 +423,8 @@ public final class Ec2LaunchTemplateInputs {
      * ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary interface's; its
      * capacity reservation; and its block device mappings, as the launch merges its override's over them, for each
      * device its override gives no snapshot of its own ({@link #takenMappings}), the snapshots of which the launch
-     * makes volumes from. A fleet places no launch on an interface its template names.
+     * makes volumes from; and its tags, which the launch gives what it makes. A fleet places no launch on an
+     * interface its template names.
      */
     static LaunchTemplateData fleetTaken(LaunchTemplateData template, FleetOverride override) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -441,6 +442,7 @@ public final class Ec2LaunchTemplateInputs {
         }
         taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
         taken.setBlockDeviceMappings(takenMappings(template, override.blockDeviceMappings()));
+        taken.setTagSpecifications(template.getTagSpecifications());
         return taken;
     }
 

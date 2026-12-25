@@ -610,7 +610,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 taken.getKeyName(), template.getUserData(), template.getEncodedUserData(),
                 ec2.iamInstanceProfileArn(template), template.effectiveAssociatePublicIpAddress(),
                 template.getMetadataOptions(), taken.getSecurityGroupIds(),
-                new ArrayList<>(Ec2QueryHandler.withTemplateTags(template.getInstanceTags(), instanceTags)),
+                new ArrayList<>(Ec2QueryHandler.withTemplateTags(taken.getInstanceTags(), instanceTags)),
                 override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
                         : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
                 taken.getCapacityReservationSpecification());

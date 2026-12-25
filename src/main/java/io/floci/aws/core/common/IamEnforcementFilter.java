@@ -1595,8 +1595,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * makes will hold ({@link RequestResources.Launch#made}): a fleet's launch's network interface, the {@code default}
      * security group it takes, and the volumes its image and its template give it. A resource launches of the same
      * thing take alike, under the same keys, is checked once: a fleet config's overrides share its template's key pair,
-     * groups and capacity reservation; so is one they use where what each makes holds the same keys. Returns true when
-     * the request was aborted.
+     * groups and capacity reservation; so is one they use where what each makes holds the same keys. A launch is
+     * checked with the tags it gives what it makes, the request's over its thing's ({@link RequestChecks#ofLaunch}).
+     * Returns true when the request was aborted.
      */
     private boolean abortIfLaunchDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                         CallerArns callerArns, String action, String operation,
@@ -1604,11 +1605,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Set<List<Object>> checked = new HashSet<>();
         for (RequestResources.Launch launch : arnBuilder.launches(credentialScope, operation, ctx, region, accountId,
                 requestPartition())) {
-            List<String> resources = new ArrayList<>(launch.inheritance().taken());
-            resources.addAll(launch.used());
-            for (String resource : resources) {
-                Map<String, List<String>> context = new HashMap<>(
-                        RequestResources.inheritedKeys(launch.action(), resource, launch.inheritance()));
+            for (RequestChecks.Check check : RequestChecks.ofLaunch(launch, requestPartition(), region, accountId)) {
+                String resource = check.resource();
+                Map<String, List<String>> context = new HashMap<>(check.context());
                 if (callerArns != null) {
                     callerArns.putPrincipalKeys(context);
                 }
