@@ -20,7 +20,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.glue.model.PhysicalConnectionRequirements;
 import io.floci.aws.services.iam.IamService;
@@ -30,6 +30,7 @@ import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -514,7 +515,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         }
         try {
             // Extracted at the root, the entry is the file's path without its leading slash.
-            RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", scriptPath, out -> {
+            StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", scriptPath, out -> {
                 try (S3Service.ObjectRead read = s3Access.open(session, run.accountId(), run.region(),
                         script.bucket(), script.key());
                      TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {

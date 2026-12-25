@@ -16,7 +16,7 @@ import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
@@ -24,6 +24,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -385,7 +386,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             }
         }
         byte[] tarData = out.toByteArray();
-        RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
+        StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                 "sagemaker-training-input", stream -> stream.write(tarData),
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, backoffMillis);
     }

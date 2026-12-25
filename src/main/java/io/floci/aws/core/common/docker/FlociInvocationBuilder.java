@@ -1,6 +1,7 @@
 /*
  * Adapted from docker-java com.github.dockerjava.core.DefaultInvocationBuilder (version 3.7.1, Apache License 2.0,
- * https://github.com/docker-java/docker-java). Package-private there; the copy runs each stream callback on a virtual thread (see executeAndStream).
+ * https://github.com/docker-java/docker-java). Package-private there; the copy runs each stream callback on a virtual thread (see executeAndStream)
+ * and wakes the writer of a piped upload (see put).
  */
 package io.floci.aws.core.common.docker;
 
@@ -276,7 +277,7 @@ final class FlociInvocationBuilder implements InvocationBuilder {
         DockerHttpClient.Request request = requestBuilder
             .method(DockerHttpClient.Request.Method.PUT)
             .putHeader("content-type", mediaType.toString())
-            .body(body)
+            .body(StreamedCopies.waking(body))
             .build();
 
         execute(request).close();

@@ -2,7 +2,6 @@ package io.floci.aws.services.ecs;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.ContainerNetwork;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -22,6 +21,7 @@ import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testing.ValidateSignaturesProfile;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;

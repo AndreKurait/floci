@@ -17,7 +17,6 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLaunches;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -27,7 +26,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
@@ -37,8 +36,10 @@ import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.LabelAliases;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -1383,7 +1384,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             try {
                 // Extracted at the root, the entry is the file's path without its leading slash.
-                RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", archive.path(),
+                StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", archive.path(),
                         out -> {
                             try (S3Service.ObjectRead read = s3Access.open(session, job.accountId(), job.region(),
                                     location.bucket(), location.key());

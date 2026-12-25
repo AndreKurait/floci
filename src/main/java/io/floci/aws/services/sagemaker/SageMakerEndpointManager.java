@@ -13,7 +13,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
@@ -22,6 +22,7 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -349,7 +350,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         S3Uri uri = S3Uri.parse(s3Uri);
         S3Object object = s3Access.read(role, region, uri.bucket(), uri.key(), null);
         byte[] tarData = tarModelData(object.getData(), uri.key());
-        RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
+        StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                 "sagemaker-model-data", out -> out.write(tarData),
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, backoffMillis);
     }

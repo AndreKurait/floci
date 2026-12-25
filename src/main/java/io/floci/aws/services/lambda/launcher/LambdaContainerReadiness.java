@@ -1,8 +1,9 @@
 package io.floci.aws.services.lambda.launcher;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.DockerFlags;
+import io.floci.aws.core.common.docker.TimedExec;
+import io.floci.core.docker.ContainerExec;
 
 import java.io.OutputStream;
 import java.time.Duration;
@@ -29,7 +30,7 @@ final class LambdaContainerReadiness {
 
     static void await(DockerClient docker, String container, Optional<String> configured, int timeoutSeconds) {
         await(configured, timeoutSeconds,
-                (arguments, remaining) -> ContainerExec.run(docker, container, arguments, Duration.ofNanos(remaining),
+                (arguments, remaining) -> TimedExec.run(docker, container, arguments, Duration.ofNanos(remaining),
                         OutputStream.nullOutputStream(), OutputStream.nullOutputStream()),
                 System::nanoTime, TimeUnit.NANOSECONDS::sleep);
     }

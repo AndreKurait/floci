@@ -1,8 +1,8 @@
 package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.elb.ElbClassicDnsRecordSource;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;

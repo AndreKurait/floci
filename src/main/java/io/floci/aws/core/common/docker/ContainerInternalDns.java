@@ -9,6 +9,7 @@ import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.core.docker.RetryingTarCopier;
 import org.jboss.logging.Logger;
 
 import java.net.InetAddress;

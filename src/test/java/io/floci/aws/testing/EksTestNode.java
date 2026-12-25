@@ -5,11 +5,11 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.eks.EksClusterManager;
 import io.floci.aws.services.eks.EksNodeLogTail;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
+import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
