@@ -233,7 +233,7 @@ class HttpApiAuthorizerPolicyTest {
         when(gateway.getIntegration("us-east-1", "api", "backend")).thenReturn(integration);
 
         ApiGatewayExecuteRouteContext routeContext = new ApiGatewayExecuteRouteContext(currentVertxRequest,
-                new ProxyPeerAddresses());
+                new ProxyPeerAddresses(), null, null);
         routeContext.routeToHttpApi("us-east-1");
         return new ApiGatewayExecuteController(null, null, gateway, lambda,
                 new RegionResolver("us-east-1", "000000000000"), mapper, null, null, null, null, null,

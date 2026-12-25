@@ -2,8 +2,10 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTransport;
+import io.floci.aws.services.iam.IamService;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.RequestScoped;
@@ -24,19 +26,35 @@ public class ApiGatewayExecuteRouteContext {
 
     private final CurrentVertxRequest currentVertxRequest;
     private final ProxyPeerAddresses proxyPeers;
+    private final IamService iam;
+    private final RequestContext requestContext;
+    private boolean servicesOwn;
 
     public ApiGatewayExecuteRouteContext() {
-        this(null, null);
+        this(null, null, null, null);
     }
 
     public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest) {
-        this(currentVertxRequest, null);
+        this(currentVertxRequest, null, null, null);
     }
 
     @Inject
-    public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest, ProxyPeerAddresses proxyPeers) {
+    public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest, ProxyPeerAddresses proxyPeers,
+                                         IamService iam, RequestContext requestContext) {
         this.currentVertxRequest = currentVertxRequest;
         this.proxyPeers = proxyPeers;
+        this.iam = iam;
+        this.requestContext = requestContext;
+    }
+
+    /**
+     * Notes whether a service makes the request itself, as Step Functions' API Gateway task does
+     * ({@link IamService#takeServiceRequest}). To be called before the API hands the request's headers to anyone:
+     * another request with them is not the service's.
+     */
+    void receive() {
+        servicesOwn |= iam != null
+                && iam.takeServiceRequest(requestContext.getAccessKeyId(), requestContext.getSessionToken());
     }
 
     /**
@@ -50,8 +68,14 @@ public class ApiGatewayExecuteRouteContext {
         return context != null ? RequestSourceAddress.of(context.request(), proxyPeers) : "127.0.0.1";
     }
 
-    /** Whether the request was sent using TLS ({@link RequestTransport}); as {@code uriInfo} names it off a request. */
+    /**
+     * Whether the request was sent using TLS ({@link RequestTransport}), as AWS sends one a service makes itself
+     * ({@link #receive}); as {@code uriInfo} names it off a request.
+     */
     boolean isSecure(UriInfo uriInfo) {
+        if (servicesOwn) {
+            return true;
+        }
         RoutingContext context = currentVertxRequest != null ? currentVertxRequest.getCurrent() : null;
         return context != null ? RequestTransport.isSecure(context.request())
                 : "https".equals(uriInfo.getRequestUri().getScheme());

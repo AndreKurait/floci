@@ -625,6 +625,7 @@ public class ApiGatewayExecuteController {
 
     Response dispatch(String httpMethod, String apiId, String stageName,
                               String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+        routeContext.receive();
         if (xray == null && metrics == null) {
             return dispatchRequest(httpMethod, apiId, stageName, proxy, headers, uriInfo, body);
         }

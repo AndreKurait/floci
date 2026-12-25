@@ -19,6 +19,8 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A request counts as a service's own call, sent over TLS, only with the token of a session Floci marked as opened
@@ -73,6 +75,22 @@ class ServiceCallSessionIntegrationTest {
         iam.unregisterSession(ACCOUNT, marked.accessKeyId());
 
         assertEquals(false, iam.isServiceCallSession(marked.accessKeyId(), marked.sessionToken()));
+    }
+
+    /** The mark of a request whose headers are handed on is for that request alone, and for no other service. */
+    @Test
+    void aServicesOneRequestUsesItsMarkUp() {
+        EnforcementFixtures.Session marked = session();
+        EnforcementFixtures.Session other = session();
+        iam.registerServiceRequestSession(marked.accessKeyId());
+
+        assertEquals(400, listTables(marked.accessKeyId(), marked.sessionToken()));
+        assertFalse(iam.takeServiceRequest(marked.accessKeyId(), null));
+        assertFalse(iam.takeServiceRequest(marked.accessKeyId(), other.sessionToken()));
+        assertFalse(iam.takeServiceRequest(other.accessKeyId(), other.sessionToken()));
+
+        assertTrue(iam.takeServiceRequest(marked.accessKeyId(), marked.sessionToken()));
+        assertFalse(iam.takeServiceRequest(marked.accessKeyId(), marked.sessionToken()));
     }
 
     private EnforcementFixtures.Session session() {

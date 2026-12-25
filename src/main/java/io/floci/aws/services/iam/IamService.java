@@ -503,6 +503,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * this process alone.
      */
     private final Map<String, String> serviceCallSessions = new ConcurrentHashMap<>();
+    /** The sessions {@link #registerServiceRequestSession} marked and no request used yet, in this process alone. */
+    private final Set<String> serviceRequestSessions = ConcurrentHashMap.newKeySet();
     /** The service-call keys Floci minted ({@link #registerServiceCallKey}); never stored. */
     private final ServiceCallKeys serviceCallKeys = new ServiceCallKeys();
     /**
@@ -7930,7 +7932,31 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     public boolean isServiceCallSession(String accessKeyId, String sessionToken) {
         return accessKeyId != null && serviceCallSessions.containsKey(accessKeyId)
-                && currentSession(accessKeyId).filter(session -> hasMatchingSessionToken(session, sessionToken))
+                && isSessionWithToken(accessKeyId, sessionToken);
+    }
+
+    /**
+     * Marks the session {@code accessKeyId} names as one Floci opened for a single request of a service's own whose
+     * receiver hands its headers on, as an API does to its integration. Whoever gets them has the token too, so the
+     * mark is for the first request alone ({@link #takeServiceRequest}), and {@link #isServiceCallSession} does not
+     * read it.
+     */
+    public void registerServiceRequestSession(String accessKeyId) {
+        serviceRequestSessions.add(accessKeyId);
+    }
+
+    /**
+     * Whether a request with {@code accessKeyId} and {@code sessionToken} is the one a session
+     * {@link #registerServiceRequestSession} marked was opened for. It is true once: this uses the mark up, so it has
+     * to be asked before the request's headers go to anyone.
+     */
+    public boolean takeServiceRequest(String accessKeyId, String sessionToken) {
+        return accessKeyId != null && serviceRequestSessions.contains(accessKeyId)
+                && isSessionWithToken(accessKeyId, sessionToken) && serviceRequestSessions.remove(accessKeyId);
+    }
+
+    private boolean isSessionWithToken(String accessKeyId, String sessionToken) {
+        return currentSession(accessKeyId).filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .isPresent();
     }
 
@@ -8317,6 +8343,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         preAuthorizedSessions.remove(sessionAccessKeyId);
         serviceCallSessions.remove(sessionAccessKeyId);
+        serviceRequestSessions.remove(sessionAccessKeyId);
         if (accountId != null && !accountId.isBlank()
                 && sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
             aware.deleteForAccount(accountId, sessionAccessKeyId);

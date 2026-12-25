@@ -27,7 +27,7 @@ class ApiGatewayExecuteRouteContextTest {
     void aRequestThroughTheTlsProxyHasTheAddressOfTheClientTheProxyAccepted() {
         ProxyPeerAddresses peers = new ProxyPeerAddresses();
         ApiGatewayExecuteRouteContext context =
-                new ApiGatewayExecuteRouteContext(requestOnConnection(PROXY_END, PROXY_END), peers);
+                new ApiGatewayExecuteRouteContext(requestOnConnection(PROXY_END, PROXY_END), peers, null, null);
 
         Runnable unregister = ProxyPeerRegistrations.register(peers, PROXY_END, BACKEND, CLIENT);
         try {
@@ -43,15 +43,15 @@ class ApiGatewayExecuteRouteContextTest {
     void aRequestTheProxyDidNotCarryHasItsOwnRemoteAddress() {
         ApiGatewayExecuteRouteContext context = new ApiGatewayExecuteRouteContext(
                 requestOnConnection(PROXY_END, SocketAddress.inetSocketAddress(443, "203.0.113.7")),
-                new ProxyPeerAddresses());
+                new ProxyPeerAddresses(), null, null);
 
         assertEquals("203.0.113.7", context.sourceIp());
     }
 
     @Test
     void aRequestWhoseConnectionNamesNoAddressHasNone() {
-        ApiGatewayExecuteRouteContext context =
-                new ApiGatewayExecuteRouteContext(requestOnConnection(null, null), new ProxyPeerAddresses());
+        ApiGatewayExecuteRouteContext context = new ApiGatewayExecuteRouteContext(
+                requestOnConnection(null, null), new ProxyPeerAddresses(), null, null);
 
         assertNull(context.sourceIp());
     }
