@@ -915,7 +915,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
         String bucketName = "nested-stack-templates-" + suffix;
         String templateUrl = bucketName + "/child-loggroup-" + suffix + ".json";
 
-        // Pre-create log group to induce ResourceAlreadyExists failure
+        // A name that is taken fails the nested stack before it makes anything
         given()
                 .header("X-Amz-Target", "Logs_20140328.CreateLogGroup")
                 .contentType("application/x-amz-json-1.1")
@@ -973,8 +973,9 @@ class CloudFormationDeletionPolicyIntegrationTest {
             assertThat(events, containsString("<LogicalResourceId>ChildStack</LogicalResourceId>"));
             assertThat(events, containsString("<ResourceStatus>CREATE_FAILED</ResourceStatus>"));
             assertThat(events, containsString("<ResourceStatusReason>Nested stack " + stackName
-                    + "-ChildStack failed: The following resource(s) failed to create: [MyLogGroup]."
-                    + "</ResourceStatusReason>"));
+                    + "-ChildStack failed: Validation failed with 1 error(s). Call DescribeEvents to retrieve the"
+                    + " full list of issues with resource and property details, resolve each error, then retry the"
+                    + " operation.</ResourceStatusReason>"));
         } finally {
             deleteStack(stackName);
         }

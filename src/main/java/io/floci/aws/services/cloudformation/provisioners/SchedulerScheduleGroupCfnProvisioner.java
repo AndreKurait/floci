@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.scheduler.SchedulerService;
@@ -17,6 +18,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -42,6 +44,11 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TYPE);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> schedulerService.getScheduleGroup(id.getFirst(), region) != null);
     }
 
     @Override

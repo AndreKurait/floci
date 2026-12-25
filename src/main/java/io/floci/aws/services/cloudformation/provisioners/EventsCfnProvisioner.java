@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -47,6 +48,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.UnaryOperator;
@@ -126,6 +128,19 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     public Set<String> resourceTypes() {
         return Set.of("AWS::Events::Rule", "AWS::Events::EventBus", "AWS::Events::EventBusPolicy",
                 "AWS::Events::ApiDestination", "AWS::Events::Connection");
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return switch (resourceType) {
+            case "AWS::Events::EventBus" -> properties.identifying(id ->
+                    eventBridgeService.describeEventBus(id.getFirst(), region) != null);
+            case "AWS::Events::ApiDestination" -> properties.identifying(id ->
+                    eventBridgeService.describeApiDestination(id.getFirst(), region) != null);
+            case CONNECTION -> properties.identifying(id ->
+                    eventBridgeService.describeConnection(id.getFirst(), region) != null);
+            default -> Optional.empty();
+        };
     }
 
     @Override

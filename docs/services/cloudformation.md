@@ -243,6 +243,8 @@ where it ends:
 - `Filters.FailedEvents` keeps the failures alone, so the resource that failed is found without reading the
   rest.
 
+What the [validation before the operation](#pre-deployment-validation) found is a `VALIDATION_ERROR` each.
+
 Differences from AWS:
 
 - `ResourceProperties` is left out.
@@ -2663,13 +2665,47 @@ own ahead of its items'. `AWS::ECS::TaskDefinition` checks no list constraint, a
 
 ## Pre-deployment validation
 
-Floci runs none of the pre-deployment validation AWS CloudFormation runs before it provisions
-anything, such as the resource existence check (`AWS::EarlyValidation::ResourceExistenceCheck`,
-reported as `NAME_CONFLICT_VALIDATION`). Floci behaves as AWS does with `DisableValidation` set:
-each resource handler meets the conflict itself. Most handlers then refuse, as an
-`AWS::SSM::Parameter` whose name exists does, but after the resources before it were created. A
-bucket, table, queue, topic, load balancer or other named resource that exists outside the stack is
-left as it is, by a create and by an update that gives a resource its name, since a create handler
+`CreateStack`, `UpdateStack` and `CreateChangeSet` look for name conflicts
+[before anything is provisioned](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/validate-stack-deployments.html).
+A stack operation that adds a resource under a name the account already uses is rolled back without touching a
+resource, its `CREATE_FAILED` or `UPDATE_FAILED` event has the `DetailedStatus` `VALIDATION_FAILED`, and a change set
+is `FAILED` and cannot be executed. `DescribeEvents` gives all conflicts at once, each as a `VALIDATION_ERROR` with the
+resource, its type and the name. `DisableValidation` leaves the check out, but not for the nested stacks of the stack.
+
+A name is compared when a literal, parameters, mappings and pseudo parameters give it. These types are looked up:
+
+| Service | Types |
+|---------|-------|
+| Auto Scaling | `AutoScalingGroup`, `LaunchConfiguration` |
+| CloudWatch | `Alarm`, `CompositeAlarm`, `Dashboard`, `MetricStream` |
+| CloudWatch Logs | `LogGroup` |
+| CodeBuild, CodePipeline | `Project`, `Pipeline` |
+| CodeDeploy | `Application`, `DeploymentConfig`, `DeploymentGroup` |
+| Cognito | `UserPoolGroup` |
+| Config | `ConfigRule` |
+| DynamoDB | `Table`, `GlobalTable` |
+| EC2 | `KeyPair` |
+| ECR | `Repository`, `RepositoryCreationTemplate`, `PullThroughCacheRule`, `PullTimeUpdateExclusion` |
+| ECS, EKS | `Cluster`, and `CapacityProvider` of ECS |
+| ElastiCache | `CacheCluster`, `ReplicationGroup`, `SubnetGroup`, `User`, `UserGroup` |
+| EventBridge | `EventBus`, `ApiDestination`, `Connection`, `Archive` |
+| EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
+| Firehose, Kinesis | `DeliveryStream`, `Stream` |
+| IAM | `Role`, `User`, `Group`, `InstanceProfile`, `ServerCertificate` |
+| IoT | `JobTemplate` |
+| KMS | `Alias` |
+| Lake Formation | `Tag` |
+| Lambda | `Function`, `ResourcePolicy` |
+| Rekognition | `Collection` |
+| Resource Groups | `Group` |
+| S3 | `Bucket` |
+| SNS | `Topic` |
+| Systems Manager | `Parameter`, `Document` |
+
+A resource of another type, a name that only another resource, an export, another stack's output or a dynamic
+reference gives, and an existing resource that is renamed are left to the resource's own create. It refuses a taken
+name too, but after the resources before it were created. Either way the bucket, table, queue, topic, load balancer or
+other resource that exists outside the stack is left as it is, since a create handler
 [must not adopt the existing resource](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/contract-tests.html).
 To bring it into a stack, use a resource import.
 
@@ -2677,11 +2713,15 @@ What an earlier update of the same resource made, and its rollback could not del
 else's: an `AWS::Events::Rule`, `AWS::Config::ConfigRule` or `AWS::CodePipeline::Webhook` that asks for its name
 again takes it back. For any other type the name stays refused until the next successful update has deleted it.
 
-An
-`AWS::Lambda::ResourcePolicy` that an operation adds over a target that already has a policy
-overwrites it. AWS's default validation refuses that operation, and fails a change set at creation,
-when it can resolve `ResourceArn` before provisioning: a literal, a parameter or `Fn::Sub`. With
-`Fn::GetAtt`, an update of a policy already in the stack, or a replacement, AWS overwrites too.
+An `AWS::Lambda::ResourcePolicy` over a target that has a policy is such a conflict. Where the check does not see it,
+with `DisableValidation` or a `ResourceArn` from `Fn::GetAtt`, the new policy overwrites the one there, as on AWS.
+
+Differences from AWS:
+
+- With [IAM enforcement](iam.md) on, a conflict is reported only when the stack operation may create the resource.
+  Otherwise the resource fails for the missing permission.
+- Of the property validation, only the length of an `AWS::StepFunctions::Activity` name is checked. Any other wrong
+  property fails its resource. The checks that only warn about a change set are left out.
 
 ## Lambda resource policies
 
@@ -2698,9 +2738,7 @@ condition the template asks for. `AWS::NoValue` leaves the property out.
 
 Deviations from AWS:
 
-- Floci runs no [pre-deployment validation](#pre-deployment-validation), so a create or update over
-  an existing policy overwrites it, as AWS does with `DisableValidation`. For the same reason an
-  unsupported property such as `Tags` is ignored, and a `ResourceArn` outside the registry schema's
+- An unsupported property such as `Tags` is ignored, and a `ResourceArn` outside the registry schema's
   pattern, such as an S3 ARN or a dotted name, fails when the resource is provisioned. AWS refuses
   it in property validation, even with `DisableValidation`.
 - `DeleteStack` on a stack whose failed create was kept (`DisableRollback`, or `OnFailure` set to
@@ -2723,9 +2761,6 @@ Deviations from AWS:
 - A principal that names an account that does not exist is accepted. AWS refuses it.
 - The rollback of an in-place update puts back the policy as it was, a grant added outside the stack
   since included. AWS writes back the previous template's document, which drops that grant.
-- A nested stack may take over a grant through a literal ARN. When its parent's create, or the parent's
-  update that adds the nested stack, fails later, the grant is put back. AWS's validation refuses such a
-  nested stack even when the parent sets `DisableValidation`, so the grant stays.
 - `GetPolicy` reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says.
   AWS returns the document's own `Version` and `Id`, and no `Id` when the document has none (see
   [Lambda](lambda.md)).

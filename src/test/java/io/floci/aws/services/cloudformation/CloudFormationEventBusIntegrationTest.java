@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -412,8 +413,8 @@ class CloudFormationEventBusIntegrationTest {
         assertStackStatus(stackA, "CREATE_COMPLETE");
 
         // A second stack must not adopt a bus owned by the first stack.
-        createStack(stackB, eventBusAndRuleTemplate(busName));
-        assertStackStatus(stackB, "ROLLBACK_COMPLETE");
+        CfnRequests.deployUnvalidated("CreateStack", stackB, eventBusAndRuleTemplate(busName), CFN_AUTH,
+                "ROLLBACK_COMPLETE");
         String resources = describeStackResources(stackB);
         if (!resources.contains("<ResourceStatus>CREATE_FAILED</ResourceStatus>")) {
             throw new AssertionError("collision failure was not preserved: " + resources);

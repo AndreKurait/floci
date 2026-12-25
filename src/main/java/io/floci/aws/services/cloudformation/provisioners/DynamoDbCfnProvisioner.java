@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -140,6 +141,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TABLE, GLOBAL_TABLE, REPLICA);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return REPLICA.equals(resourceType) ? Optional.empty()
+                : properties.identifying(id -> describeOrNull(dynamoDb.scope(region), id.getFirst()) != null);
     }
 
     @Override

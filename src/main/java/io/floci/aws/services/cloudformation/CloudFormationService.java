@@ -28,6 +28,7 @@ import io.floci.aws.services.cloudformation.model.StackOperation;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
+import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnReplacement;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -843,7 +844,7 @@ public class CloudFormationService implements ResourceProvider {
                                                Map<String, String> tags, String region, String roleArn,
                                                List<ResourceToImport> resourcesToImport) {
         return createChangeSetForRequest(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, List.of(), tags, region, roleArn, resourcesToImport);
+                parameters, capabilities, List.of(), tags, region, roleArn, resourcesToImport, false);
     }
 
     /**
@@ -997,7 +998,7 @@ public class CloudFormationService implements ResourceProvider {
                         stackName, changeSetName, parameters,
                         capabilities, resourceTypes, tags,
                         region, roleArn, "UPDATE",
-                        List.of(), false, stackPolicy);
+                        List.of(), false, false, stackPolicy);
     }
 
      ChangeSet createChangeSetForRequestUsingPreviousTemplate(
@@ -1012,7 +1013,7 @@ public class CloudFormationService implements ResourceProvider {
                         stackName, changeSetName, parameters,
                         capabilities, resourceTypes, tags,
                         region, null, "UPDATE",
-                        List.of());
+                        List.of(), false);
     }
 
      ChangeSet createChangeSetForRequestUsingPreviousTemplate(
@@ -1025,12 +1026,13 @@ public class CloudFormationService implements ResourceProvider {
             String region,
             String roleArn,
             String changeSetType,
-            List<ResourceToImport> resourcesToImport) {
+            List<ResourceToImport> resourcesToImport,
+            boolean disableValidation) {
         return createChangeSetFromPreviousTemplate(
                         stackName, changeSetName, parameters,
                         capabilities, resourceTypes, tags,
                         region, roleArn, changeSetType,
-                        resourcesToImport, true, null);
+                        resourcesToImport, true, disableValidation, null);
     }
 
     private ChangeSet createChangeSetFromPreviousTemplate(
@@ -1045,13 +1047,14 @@ public class CloudFormationService implements ResourceProvider {
             String changeSetType,
             List<ResourceToImport> resourcesToImport,
             boolean explicitChangeSet,
+            boolean disableValidation,
             String stackPolicy) {
         String accountId = currentAccount();
         return createChangeSetAgainstCurrentStack(stackName, () -> {
             String previousTemplate = previousTemplateOf(getStackOrThrow(stackName, region, accountId));
             return createChangeSet(stackName, changeSetName, changeSetType, previousTemplate, null,
                     parameters, capabilities, resourceTypes, tags, region, accountId, explicitChangeSet, true,
-                    roleArn, resourcesToImport, false, stackPolicy);
+                    roleArn, resourcesToImport, false, disableValidation, stackPolicy);
         });
     }
 
@@ -1093,7 +1096,7 @@ public class CloudFormationService implements ResourceProvider {
                         capabilities, resourceTypes, tags,
                         region, currentAccount(), false,
                         false, roleArn, List.of(),
-                        enableTerminationProtection, stackPolicy);
+                        enableTerminationProtection, false, stackPolicy);
     }
 
     public ChangeSet createChangeSetForUpdateStack(
@@ -1132,7 +1135,7 @@ public class CloudFormationService implements ResourceProvider {
                         capabilities, resourceTypes, tags,
                         region, currentAccount(), false,
                         false, roleArn, List.of(),
-                        false, stackPolicy);
+                        false, false, stackPolicy);
     }
 
     public ChangeSet createChangeSetForRequest(
@@ -1150,7 +1153,7 @@ public class CloudFormationService implements ResourceProvider {
                         stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters,
                         capabilities, resourceTypes, tags,
-                        region, null, List.of());
+                        region, null, List.of(), false);
     }
 
     public ChangeSet createChangeSetForRequest(
@@ -1165,11 +1168,12 @@ public class CloudFormationService implements ResourceProvider {
             Map<String, String> tags,
             String region,
             String roleArn,
-            List<ResourceToImport> resourcesToImport) {
+            List<ResourceToImport> resourcesToImport,
+            boolean disableValidation) {
         String accountId = currentAccount();
         return createChangeSetAgainstCurrentStack(stackName, () -> createChangeSet(stackName, changeSetName,
                 changeSetType, templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                accountId, true, false, roleArn, resourcesToImport, false, null));
+                accountId, true, false, roleArn, resourcesToImport, false, disableValidation, null));
     }
 
     static ChangeSet createChangeSetAgainstCurrentStack(String stackName, Supplier<ChangeSet> attempt) {
@@ -1192,7 +1196,7 @@ public class CloudFormationService implements ResourceProvider {
                                       boolean enableTerminationProtection, String stackPolicy) {
         return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
                 parameters, capabilities, List.of(), tags, region, accountId, attachToReviewInProgressStack,
-                fromPreviousTemplate, roleArn, resourcesToImport, enableTerminationProtection, stackPolicy);
+                fromPreviousTemplate, roleArn, resourcesToImport, enableTerminationProtection, false, stackPolicy);
     }
 
     private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
@@ -1201,11 +1205,14 @@ public class CloudFormationService implements ResourceProvider {
                                       Map<String, String> tags, String region, String accountId,
                                       boolean explicitChangeSet, boolean fromPreviousTemplate,
                                       String roleArn, List<ResourceToImport> resourcesToImport,
-                                      boolean enableTerminationProtection, String stackPolicy) {
+                                      boolean enableTerminationProtection, boolean disableValidation,
+                                      String stackPolicy) {
         String resolvedTemplate = resolveTemplate(templateBody, templateUrl, region);
         JsonNode submitted = requireValidTemplate(resolvedTemplate);
         boolean isCreateType = "CREATE".equalsIgnoreCase(changeSetType);
         boolean isImportType = "IMPORT".equalsIgnoreCase(changeSetType);
+        // The change sets of CreateStack and UpdateStack are validated as they run.
+        boolean validates = explicitChangeSet && !isImportType && !disableValidation;
         if (isImportType && resourcesToImport.isEmpty()) {
             throw importValidation("ResourcesToImport is required for an IMPORT change set");
         }
@@ -1385,7 +1392,7 @@ public class CloudFormationService implements ResourceProvider {
                 cs.setStatus("FAILED");
                 cs.setExecutionStatus("UNAVAILABLE");
                 cs.setStatusReason(NO_CHANGES_REASON);
-            } else if (isImportType) {
+            } else if (isImportType || validates) {
                 cs.setStatus("CREATE_IN_PROGRESS");
                 cs.setExecutionStatus("UNAVAILABLE");
             } else {
@@ -1404,7 +1411,7 @@ public class CloudFormationService implements ResourceProvider {
             if (isImportType && !"FAILED".equals(created[0].getStatus())) {
                 try {
                     PreparedImport prepared = prepareImport(stack, created[0], region, accountId,
-                            importExecutionIdentity(stack, created[0], region, accountId));
+                            changeSetIdentity(stack, created[0], region, accountId));
                     created[0].setImportPhysicalIds(prepared.physicalIds());
                     created[0].setStatus("CREATE_COMPLETE");
                     created[0].setExecutionStatus("AVAILABLE");
@@ -1413,6 +1420,8 @@ public class CloudFormationService implements ResourceProvider {
                     created[0].setExecutionStatus("UNAVAILABLE");
                     created[0].setStatusReason(failure.getMessage());
                 }
+            } else if (validates && !"FAILED".equals(created[0].getStatus())) {
+                validateChangeSet(stack, created[0], region, accountId);
             }
             if (explicitChangeSet) {
                 created[0].getCreation().end(!"FAILED".equals(created[0].getStatus()), now());
@@ -1420,6 +1429,98 @@ public class CloudFormationService implements ResourceProvider {
             persistStack(stack);
         }
         return created[0];
+    }
+
+    /** Settles a change set of the operation itself, whose execution does not validate again. */
+    private void validateChangeSet(Stack stack, ChangeSet cs, String region, String accountId) {
+        List<ValidationFinding> findings = List.of();
+        try {
+            Map<String, String> given = cs.getParameters() == null ? Map.of() : cs.getParameters();
+            JsonNode template = mergeAwsIncludes(parseTemplate(changeSetExecutionTemplate(cs)), given, region,
+                    accountId, stack.getStackName(), stack.getStackId());
+            if (samTransformProcessor.hasSamTransform(template)) {
+                template = samTransformProcessor.expandSamTemplate(template,
+                        samTransformParameters(template, given, region), aliasIds(stack));
+            }
+            Map<String, String> parameters = resolveSsmParameters(template, resolveDefaultParameters(template, given),
+                    region);
+            findings = earlyFindings(stack, template, parameters,
+                    resolveConditions(template, parameters, stack, region, accountId),
+                    cs.getTags() == null ? stack.tagsSnapshot().keySet() : cs.getTags().keySet(), region, accountId,
+                    changeSetIdentity(stack, cs, region, accountId));
+        } catch (AwsException unreadable) {
+            // What keeps the template from being read fails its execution, as with the validation off.
+            LOG.debugv("Change set {0} is not validated: {1}", cs.getChangeSetId(), unreadable.getMessage());
+        }
+        if (findings.isEmpty()) {
+            cs.setStatus("CREATE_COMPLETE");
+            cs.setExecutionStatus("AVAILABLE");
+            return;
+        }
+        LOG.infov("Change set {0} failed validation: {1}", cs.getChangeSetId(), findings);
+        cs.getCreation().setFindings(findings);
+        cs.setStatusReason(CfnEarlyValidation.changeSetReason(findings));
+        cs.setStatus("FAILED");
+    }
+
+    /** What the validation before an operation finds wrong with the resources of {@code template}. */
+    private List<ValidationFinding> earlyFindings(Stack stack, JsonNode template, Map<String, String> parameters,
+                                                  Map<String, Boolean> conditions, Set<String> tagKeys, String region,
+                                                  String accountId, ExecutionIdentity identity) {
+        JsonNode resources = template.path("Resources");
+        Map<String, StackResource> held = stack.resourcesSnapshot();
+        Map<String, String> physicalIds = new LinkedHashMap<>();
+        Map<String, Map<String, String>> attributes = new LinkedHashMap<>();
+        collectResourceReferences(held, physicalIds, attributes);
+        CloudFormationTemplateEngine engine = deploymentEngine(stack, region, accountId, parameters, physicalIds,
+                attributes, conditions, templateMappings(template), parameterTypes(template), resources, identity,
+                false).withStackTagKeys(tagKeys);
+        UnaryOperator<JsonNode> known = value -> isKnownBeforeProvisioning(value, resources, conditions, parameters)
+                ? engine.resolveNode(value) : null;
+        CfnEarlyValidation.TakenNames taken = (logicalId, resourceType, definition) -> {
+            JsonNode properties = engine.omitNoValue(definition.path("Properties"));
+            if (held.containsKey(logicalId) || !properties.isObject()) {
+                return Optional.empty();
+            }
+            return dispatcher.existing(resourceType, new CfnKnownProperties(resourceType, properties, known),
+                    properties, engine, region);
+        };
+        return CloudFormationExecutionScope.call(identity, () ->
+                CfnEarlyValidation.findings(resources, conditions, parameters, taken, this::now));
+    }
+
+    /** The functions whose value neither the template nor its parameters say. */
+    private static final Set<String> VALUES_FROM_OUTSIDE =
+            Set.of("Fn::ImportValue", "Fn::GetStackOutput", "Fn::Transform");
+
+    /**
+     * Whether {@code value} is a literal, or put together from parameters and mappings only: not from a resource, an
+     * export, another stack's output or a dynamic reference.
+     */
+    private boolean isKnownBeforeProvisioning(JsonNode value, JsonNode resources, Map<String, Boolean> conditions,
+                                              Map<String, String> parameters) {
+        if (readsFromOutside(value)) {
+            return false;
+        }
+        boolean[] known = {true};
+        visitResourceReads(value, conditions, false, (name, getAtt, subAttribute) -> {
+            if (resources.has(name) || parameters.getOrDefault(name, "").contains("{{resolve:")) {
+                known[0] = false;
+            }
+        });
+        return known[0];
+    }
+
+    private static boolean readsFromOutside(JsonNode value) {
+        if (value.isString()) {
+            return JsonNodes.asText(value).contains("{{resolve:");
+        }
+        for (Map.Entry<String, JsonNode> member : value.properties()) {
+            if (VALUES_FROM_OUTSIDE.contains(member.getKey()) || readsFromOutside(member.getValue())) {
+                return true;
+            }
+        }
+        return value.isArray() && value.valueStream().anyMatch(CloudFormationService::readsFromOutside);
     }
 
     /** What {@link #submitsWhatTheStackHas} compares an update against. */
@@ -3085,7 +3186,7 @@ public class CloudFormationService implements ResourceProvider {
                 } else {
                     executeTemplate(stack, cs.getTemplateBody(), changeSetExecutionTemplate(cs), params, cs.getTags(), claimed.isCreate(),
                             region, accountId, claimed.identity(), cs.getStackPolicyBody(), cs.getResourceTypes(),
-                            false, RollbackSkips.NONE);
+                            false, cs.getCreation() == null && !cs.isDisableValidation(), RollbackSkips.NONE);
                 }
                 String status = stack.getStatus();
                 boolean deleted = "DELETE_COMPLETE".equals(status);
@@ -4538,7 +4639,7 @@ public class CloudFormationService implements ResourceProvider {
                         && CloudFormationTemplateEngine.isListParameterType(type);
     }
 
-    private ExecutionIdentity importExecutionIdentity(Stack stack, ChangeSet changeSet, String region, String accountId) {
+    private ExecutionIdentity changeSetIdentity(Stack stack, ChangeSet changeSet, String region, String accountId) {
         String partition = AwsRegions.partitionFor(region);
         return stackOutputRoles.executionIdentity(
                 changeSet.getRoleArn() != null ? changeSet.getRoleArn() : stack.getRoleArn(),
@@ -4775,11 +4876,15 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
-    /** {@code nestedUpdate}: the update belongs to that of the parent, whose root commits or undoes both. */
+    /**
+     * {@code nestedUpdate}: the update belongs to that of the parent, whose root commits or undoes both.
+     * {@code validates}: whether the template is validated first; a change set that was at its creation is not again.
+     */
     private void executeTemplate(Stack stack, String originalTemplateBody, String templateBody, Map<String, String> params,
                                  Map<String, String> tags,
                                  boolean isCreate, String region, String accountId, ExecutionIdentity identity, String stackPolicy,
-                                 List<String> resourceTypes, boolean nestedUpdate, RollbackSkips skips) {
+                                 List<String> resourceTypes, boolean nestedUpdate, boolean validates,
+                                 RollbackSkips skips) {
         Map<String, String> previousTags = stack.tagsSnapshot();
         Map<String, String> operationTags = tags == null ? previousTags : new LinkedHashMap<>(tags);
         boolean stackTagsChanged = !operationTags.equals(previousTags);
@@ -4869,12 +4974,14 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
-            // A property CloudFormation checks before it provisions anything fails the create as a whole: the stack
-            // fails with the count of issues, and its rollback finds nothing to undo.
-            List<String> earlyIssues = isCreate
-                    ? CfnEarlyValidation.issues(template.path("Resources"), conditions, resolvedParams) : List.of();
-            if (!earlyIssues.isEmpty()) {
-                failEarlyValidation(stack, region, earlyIssues, previousState, attemptedResourceIds);
+            // What CloudFormation checks before it provisions anything fails the operation as a whole: the stack
+            // fails with the count of findings, and its rollback finds nothing to undo.
+            List<ValidationFinding> earlyFindings = validates
+                    ? earlyFindings(stack, template, resolvedParams, conditions, operationTags.keySet(), region,
+                            accountId, identity)
+                    : List.of();
+            if (!earlyFindings.isEmpty()) {
+                failEarlyValidation(stack, region, isCreate, earlyFindings, previousState, attemptedResourceIds);
                 return;
             }
 
@@ -5666,21 +5773,24 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Fails a create {@link CfnEarlyValidation} finds issues in, before anything is provisioned: the stack is
-     * CREATE_FAILED with the count of issues, then rolls back with the reason that points at it, as measured on AWS;
-     * the issues are logged. A create that does not roll back, or a nested stack's, ends CREATE_FAILED with the count
-     * as its reason, as a failure that is no one resource's does.
+     * Fails a create or an update {@link CfnEarlyValidation} finds something wrong with, before anything is
+     * provisioned: the stack is CREATE_FAILED with the count of findings, then rolls back with the reason that points
+     * at it, as measured on AWS; an update likewise, UPDATE_FAILED. DescribeEvents gives the findings. An operation
+     * that does not roll back, or a nested stack's, fails with the count as its reason, as a failure that is no one
+     * resource's does.
      */
-    private void failEarlyValidation(Stack stack, String region, List<String> issues, StackUpdateSnapshot previousState,
-                                     Set<String> attemptedResourceIds) {
-        LOG.infov("Stack {0} failed validation before provisioning: {1}", stack.getStackName(), issues);
-        String failed = CfnEarlyValidation.failedReason(issues.size());
+    private void failEarlyValidation(Stack stack, String region, boolean isCreate, List<ValidationFinding> findings,
+                                     StackUpdateSnapshot previousState, Set<String> attemptedResourceIds) {
+        LOG.infov("Stack {0} failed validation before provisioning: {1}", stack.getStackName(), findings);
+        stack.getOperations().getLast().setFindings(findings);
+        String failed = CfnEarlyValidation.failedReason(findings.size());
         if (stack.isDisableRollback() || stack.getParentId() != null) {
-            rollbackFailedExecution(stack, region, true, failed, previousState, attemptedResourceIds, null);
+            rollbackFailedExecution(stack, region, isCreate, failed, previousState, attemptedResourceIds, null);
             return;
         }
-        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, "CREATE_FAILED", failed);
-        rollbackFailedExecution(stack, region, true, CfnEarlyValidation.ROLLBACK_REASON, previousState,
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE,
+                isCreate ? "CREATE_FAILED" : "UPDATE_FAILED", failed);
+        rollbackFailedExecution(stack, region, isCreate, CfnEarlyValidation.ROLLBACK_REASON, previousState,
                 attemptedResourceIds, null);
     }
 
@@ -6193,7 +6303,7 @@ public class CloudFormationService implements ResourceProvider {
     private void rollBackToStableState(Stack stack, RollbackSkips skips, ExecutionIdentity identity, String region) {
         StackUpdateSnapshot stable = stack.getLastStableState();
         executeTemplate(stack, stable.originalTemplateBody(), stable.templateBody(), stable.parameters(), stable.tags(),
-                false, region, ownerAccount(stack), identity, null, List.of(), false, skips);
+                false, region, ownerAccount(stack), identity, null, List.of(), false, false, skips);
     }
 
     /**
@@ -8702,7 +8812,8 @@ public class CloudFormationService implements ResourceProvider {
         waitConditionSignals.nestedStackStarted(childStack.getStackId(), parentStack.getStackId());
         try {
             executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
-                    childCreate, region, accountId, identity, null, List.of(), !childCreate, RollbackSkips.NONE);
+                    childCreate, region, accountId, identity, null, List.of(), !childCreate, true,
+                    RollbackSkips.NONE);
         } finally {
             waitConditionSignals.nestedStackEnded(childStack.getStackId());
         }

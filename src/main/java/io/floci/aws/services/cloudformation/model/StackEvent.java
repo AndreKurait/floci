@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -20,6 +21,9 @@ public class StackEvent {
     private String resourceType;
     private String resourceStatus;
     private String resourceStatusReason;
+    /** {@code VALIDATION_FAILED} where the validation before the operation ended it; null otherwise. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String detailedStatus;
     private Instant timestamp = Instant.now();
 
     public String getEventId() { return eventId; }
@@ -42,6 +46,8 @@ public class StackEvent {
     public void setResourceStatus(String resourceStatus) { this.resourceStatus = resourceStatus; }
     public String getResourceStatusReason() { return resourceStatusReason; }
     public void setResourceStatusReason(String reason) { this.resourceStatusReason = reason; }
+    public String getDetailedStatus() { return detailedStatus; }
+    public void setDetailedStatus(String detailedStatus) { this.detailedStatus = detailedStatus; }
     public Instant getTimestamp() { return timestamp; }
     public void setTimestamp(Instant timestamp) { this.timestamp = timestamp; }
 }

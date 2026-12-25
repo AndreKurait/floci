@@ -2,10 +2,12 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.OperationEvent;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackOperation;
+import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -16,6 +18,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The operations the statuses of a stack make, in the shape recorded on AWS for DescribeEvents and LastOperations. */
 class StackOperationsTest {
@@ -161,12 +164,45 @@ class StackOperationsTest {
     }
 
     @Test
+    void whatTheValidationFoundComesBeforeTheFailure() {
+        of("CREATE_IN_PROGRESS");
+        ValidationFinding taken = ValidationFinding.of(tick(), "One", "AWS::S3::Bucket", "NAME_CONFLICT_VALIDATION",
+                "taken", "");
+        ValidationFinding longName = ValidationFinding.of(tick(), "Two", "AWS::StepFunctions::Activity",
+                "PROPERTY_VALIDATION", "long", "/Properties/Name");
+        stack.getOperations().getLast().setFindings(List.of(taken, longName));
+        of("CREATE_FAILED");
+        of("ROLLBACK_IN_PROGRESS");
+        of("ROLLBACK_COMPLETE");
+
+        List<OperationEvent> events = StackOperations.events(stack, stack.operationsSnapshot());
+        assertEquals(List.of("end SUCCEEDED", "ROLLBACK_COMPLETE", "ROLLBACK_IN_PROGRESS", "start", "end FAILED",
+                "CREATE_FAILED", "/Resources/Two/Properties/Name", "/Resources/One", "CREATE_IN_PROGRESS", "start"),
+                rows(events));
+        assertEquals(List.of("CREATE_FAILED", "/Resources/Two/Properties/Name", "/Resources/One"),
+                rows(events.stream().filter(OperationEvent::failure).toList()));
+        assertEquals(events.size(), events.stream().map(OperationEvent::eventId).distinct().count());
+        assertEquals(List.of("CREATE_FAILED"), stack.getEvents().stream()
+                .filter(event -> "VALIDATION_FAILED".equals(event.getDetailedStatus()))
+                .map(StackEvent::getResourceStatus).toList());
+    }
+
+    @Test
     void aStoredStackKeepsItsOperationsAndAnOlderOneHasNone() throws Exception {
         of("CREATE_IN_PROGRESS");
+        stack.getOperations().getLast().setFindings(List.of(ValidationFinding.of(tick(), "One", "AWS::S3::Bucket",
+                "NAME_CONFLICT_VALIDATION", "taken", "")));
         of("CREATE_COMPLETE");
+        ChangeSet unvalidated = new ChangeSet();
+        unvalidated.setDisableValidation(true);
+        unvalidated.setExecutionOperationId("not stored");
+        stack.getChangeSets().put("unvalidated", unvalidated);
         String json = JacksonConfig.jsonMapper().writeValueAsString(stack);
 
         Stack read = JacksonConfig.jsonMapper().readValue(json, Stack.class);
+        assertEquals(stack.getOperations().getFirst().getFindings(), read.getOperations().getFirst().getFindings());
+        assertTrue(read.getChangeSets().get("unvalidated").isDisableValidation());
+        assertNull(read.getChangeSets().get("unvalidated").getExecutionOperationId());
         StackOperation operation = read.getOperations().getFirst();
         assertEquals("CREATE_STACK SUCCEEDED", operation.getOperationType() + " " + operation.getStatus());
         assertEquals(stack.getOperations().getFirst().getEndTime(), operation.getEndTime());
@@ -215,7 +251,8 @@ class StackOperationsTest {
     }
 
     private static List<String> rows(List<OperationEvent> events) {
-        return events.stream().map(row -> row.progress() != null ? row.progress().getResourceStatus()
+        return events.stream().map(row -> row.finding() != null ? row.finding().path()
+                : row.progress() != null ? row.progress().getResourceStatus()
                 : row.end() ? "end " + row.operation().getStatus() : "start").toList();
     }
 }

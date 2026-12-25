@@ -21,9 +21,19 @@ public final class CfnRequests {
      */
     public static void deploy(String action, String stackName, String template, String authorization,
                               String expectedStatus, String... capabilities) {
-        RequestSpecification request = cfn(action, stackName)
-                .header("Authorization", authorization)
-                .formParam("TemplateBody", template);
+        deploy(cfn(action, stackName), stackName, template, authorization, expectedStatus, capabilities);
+    }
+
+    /** As above with {@code DisableValidation}, so that a taken name reaches the resource it is given to. */
+    public static void deployUnvalidated(String action, String stackName, String template, String authorization,
+                                         String expectedStatus, String... capabilities) {
+        deploy(cfn(action, stackName).formParam("DisableValidation", "true"), stackName, template, authorization,
+                expectedStatus, capabilities);
+    }
+
+    private static void deploy(RequestSpecification request, String stackName, String template, String authorization,
+                               String expectedStatus, String... capabilities) {
+        request.header("Authorization", authorization).formParam("TemplateBody", template);
         for (int i = 0; i < capabilities.length; i++) {
             request.formParam("Capabilities.member." + (i + 1), capabilities[i]);
         }

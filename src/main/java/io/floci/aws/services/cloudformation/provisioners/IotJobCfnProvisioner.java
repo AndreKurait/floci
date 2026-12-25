@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotCommandService;
 import io.floci.aws.services.iot.IotJobTemplateService;
@@ -16,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -52,6 +54,13 @@ public class IotJobCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(JOB_TEMPLATE, COMMAND, LOGGING);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return JOB_TEMPLATE.equals(resourceType)
+                ? properties.identifying(id -> templates.describeJobTemplate(id.getFirst(), region) != null)
+                : Optional.empty();
     }
 
     @Override

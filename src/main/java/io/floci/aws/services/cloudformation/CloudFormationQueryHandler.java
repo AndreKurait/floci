@@ -21,6 +21,7 @@ import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
+import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -199,6 +200,7 @@ public class CloudFormationQueryHandler {
         ChangeSet initial = cfnService.createChangeSetForCreateStack(stackName, "initial-create",
                 templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
                 params.getFirst("RoleARN"), terminationProtection, stackPolicy);
+        initial.setDisableValidation(disablesValidation(params));
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
             cfnService.executeCreateChangeSet(initial.getStackId(), initial.getChangeSetId(), region, onFailure,
@@ -220,6 +222,11 @@ public class CloudFormationQueryHandler {
                 .end("CreateStackResponse")
                 .build();
         return Response.ok(xml).type("text/xml").build();
+    }
+
+    /** Whether the request leaves out what CloudFormation validates before it provisions anything. */
+    private static boolean disablesValidation(MultivaluedMap<String, String> params) {
+        return Boolean.parseBoolean(params.getFirst("DisableValidation"));
     }
 
     private Response signalResource(MultivaluedMap<String, String> params, String region) {
@@ -259,6 +266,7 @@ public class CloudFormationQueryHandler {
             cfnService.deleteChangeSet(stackName, cs.getChangeSetName(), region);
             return xmlError("ValidationError", "No updates are to be performed.", 400);
         }
+        cs.setDisableValidation(disablesValidation(params));
         // An update is managing the stack's roles, which the guide caps the same way as creating
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
@@ -416,10 +424,10 @@ public class CloudFormationQueryHandler {
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetForRequestUsingPreviousTemplate(stackName, changeSetName,
                         parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"),
-                        changeSetType, extractResourcesToImport(params))
+                        changeSetType, extractResourcesToImport(params), disablesValidation(params))
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                        params.getFirst("RoleARN"), extractResourcesToImport(params));
+                        params.getFirst("RoleARN"), extractResourcesToImport(params), disablesValidation(params));
 
         String xml = new XmlBuilder()
                 .start("CreateChangeSetResponse", CF_NS)
@@ -594,6 +602,7 @@ public class CloudFormationQueryHandler {
                    .elem("ResourceType", e.getResourceType())
                    .elem("ResourceStatus", e.getResourceStatus())
                    .elem("ResourceStatusReason", e.getResourceStatusReason())
+                   .elem("DetailedStatus", e.getDetailedStatus())
                    .elem("Timestamp", ISO.format(e.getTimestamp()))
                    .end("member");
             }
@@ -619,11 +628,24 @@ public class CloudFormationQueryHandler {
         for (OperationEvent row : page.events()) {
             StackOperation operation = row.operation();
             StackEvent event = row.progress();
+            ValidationFinding finding = row.finding();
             xml.start("member")
                .elem("EventId", row.eventId())
                .elem("OperationId", operation.getOperationId())
                .elem("Timestamp", ISO.format(row.timestamp()));
-            if (event == null) {
+            if (finding != null) {
+                xml.elem("StackId", page.stackId())
+                   .elem("EventType", "VALIDATION_ERROR")
+                   .elem("OperationType", operation.getOperationType())
+                   .elem("LogicalResourceId", finding.logicalResourceId())
+                   .elem("PhysicalResourceId", "")
+                   .elem("ResourceType", finding.resourceType())
+                   .elem("ValidationName", finding.validationName())
+                   .elem("ValidationStatus", "FAILED")
+                   .elem("ValidationFailureMode", "FAIL")
+                   .elem("ValidationStatusReason", finding.reason())
+                   .elem("ValidationPath", finding.path());
+            } else if (event == null) {
                 xml.elem("StackId", page.stackId())
                    .elem("EventType", "STACK_EVENT")
                    .elem("OperationType", operation.getOperationType())
@@ -641,7 +663,8 @@ public class CloudFormationQueryHandler {
                    .elem("PhysicalResourceId", physicalId == null ? "" : physicalId)
                    .elem("ResourceType", event.getResourceType())
                    .elem("ResourceStatus", event.getResourceStatus())
-                   .elem("ResourceStatusReason", event.getResourceStatusReason());
+                   .elem("ResourceStatusReason", event.getResourceStatusReason())
+                   .elem("DetailedStatus", event.getDetailedStatus());
             }
             xml.end("member");
         }

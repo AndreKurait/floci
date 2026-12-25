@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -103,6 +105,20 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(CACHE_CLUSTER, REPLICATION_GROUP, SUBNET_GROUP, USER, USER_GROUP);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return switch (resourceType) {
+            case CACHE_CLUSTER -> properties.identifying(id -> findCluster(id.getFirst()) != null);
+            case REPLICATION_GROUP -> properties.identifying(id ->
+                    elastiCacheService.getReplicationGroup(id.getFirst()) != null);
+            case SUBNET_GROUP -> properties.identifying(id ->
+                    !elastiCacheService.describeCacheSubnetGroups(id.getFirst()).isEmpty());
+            case USER -> properties.identifying(id -> elastiCacheService.getUser(id.getFirst()) != null);
+            case USER_GROUP -> properties.identifying(id -> elastiCacheService.getUserGroup(id.getFirst()) != null);
+            default -> Optional.empty();
+        };
     }
 
     @Override

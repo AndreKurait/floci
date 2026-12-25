@@ -21,6 +21,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -39,6 +40,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -88,6 +90,17 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(GROUP, LAUNCH_CONFIGURATION);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return switch (resourceType) {
+            case GROUP -> properties.identifying(id ->
+                    !autoScalingService.describeAutoScalingGroups(region, id).isEmpty());
+            case LAUNCH_CONFIGURATION -> properties.identifying(id ->
+                    !autoScalingService.describeLaunchConfigurations(region, id).isEmpty());
+            default -> Optional.empty();
+        };
     }
 
     @Override

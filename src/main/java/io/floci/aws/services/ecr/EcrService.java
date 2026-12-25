@@ -1910,6 +1910,13 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         });
     }
 
+    public boolean pullTimeUpdateExclusionExists(String principalArn, String region) {
+        synchronized (registryLock(region)) {
+            return pullTimeExclusions(registrySettings(region)).stream()
+                    .anyMatch(exclusion -> exclusion.principalArn().equals(principalArn));
+        }
+    }
+
     public PaginatedResult<String> listPullTimeUpdateExclusions(Integer maxResults, String nextToken, String region) {
         synchronized (registryLock(region)) {
             List<String> principals = pullTimeExclusions(registrySettings(region)).stream()

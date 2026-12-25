@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.model.OperationEvent;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackOperation;
+import io.floci.aws.services.cloudformation.model.ValidationFinding;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -65,6 +66,9 @@ final class StackOperations {
         }
         if (current != null) {
             event.setOperationId(current.getOperationId());
+            if (ofTheStack && status.endsWith("_FAILED") && !current.getFindings().isEmpty()) {
+                event.setDetailedStatus("VALIDATION_FAILED");
+            }
         }
         stack.getEvents().add(event);
         if (ofTheStack && current != null && current.running() && !status.endsWith("_IN_PROGRESS")) {
@@ -158,6 +162,9 @@ final class StackOperations {
         List<OperationEvent> events = new ArrayList<>();
         for (StackOperation operation : operations) {
             events.add(OperationEvent.started(operation));
+            for (ValidationFinding finding : operation.getFindings()) {
+                events.add(OperationEvent.of(operation, finding));
+            }
             for (StackEvent event : progress.getOrDefault(operation.getOperationId(), List.of())) {
                 events.add(OperationEvent.of(operation, event));
             }

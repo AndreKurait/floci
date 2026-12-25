@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrJsonHandler;
 import io.floci.aws.services.ecr.EcrService;
@@ -16,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -65,6 +67,19 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(REPLICATION, SCANNING, TEMPLATE, CACHE_RULE, EXCLUSION);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return switch (resourceType) {
+            case TEMPLATE -> properties.identifying(id ->
+                    !service.describeRepositoryCreationTemplates(id, null, null, region).items().isEmpty());
+            case CACHE_RULE -> properties.identifying(id ->
+                    !service.describePullThroughCacheRules(null, id, null, null, region).items().isEmpty());
+            case EXCLUSION -> properties.identifying(id ->
+                    service.pullTimeUpdateExclusionExists(id.getFirst(), region));
+            default -> Optional.empty();
+        };
     }
 
     @Override

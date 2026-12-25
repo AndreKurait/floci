@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -114,6 +115,16 @@ public interface CfnResourceProvisioner {
     }
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
+
+    /**
+     * The identifier of the resource the account already has in the Region where a create is to make one with
+     * {@code properties}, for a type whose create refuses it then; empty when there is none or the name is not known
+     * yet. It is asked before a stack operation provisions anything, for the resources the operation adds. The default
+     * looks nothing up, which leaves the refusal to the create.
+     */
+    default Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return Optional.empty();
+    }
 
     /**
      * Whether the provisioner requires the right to every write for {@code resourceType} on its own, those of a delete

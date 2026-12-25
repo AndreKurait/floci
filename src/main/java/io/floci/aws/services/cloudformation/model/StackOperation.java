@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -24,6 +25,7 @@ public class StackOperation {
     private String operationType;
     private String startEventId;
     private Instant startTime;
+    private volatile List<ValidationFinding> findings = List.of();
     private String status = IN_PROGRESS;
     private String endEventId;
     private volatile Instant endTime;
@@ -53,6 +55,12 @@ public class StackOperation {
     public void setStartEventId(String startEventId) { this.startEventId = startEventId; }
     public Instant getStartTime() { return startTime; }
     public void setStartTime(Instant startTime) { this.startTime = startTime; }
+    /** What the validation before the operation found, which failed it. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<ValidationFinding> getFindings() { return findings; }
+    public void setFindings(List<ValidationFinding> findings) {
+        this.findings = findings == null ? List.of() : List.copyOf(findings);
+    }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
     public String getEndEventId() { return endEventId; }

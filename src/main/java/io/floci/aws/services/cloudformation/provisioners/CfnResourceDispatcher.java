@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -115,6 +116,34 @@ public class CfnResourceDispatcher {
         return registry.forType(resourceType)
                 .map(owner -> owner.attributeValue(resourceType, attributeName, value))
                 .orElseGet(() -> objectMapper.getNodeFactory().textNode(value));
+    }
+
+    /**
+     * {@link CfnResourceProvisioner#existing}, as far as the stack operation may create the resource: one that may not
+     * is not told that the name is taken, and fails for the missing right when the resource is provisioned.
+     */
+    public Optional<String> existing(String resourceType, CfnKnownProperties known, JsonNode properties,
+                                     CloudFormationTemplateEngine engine, String region) {
+        return registry.forType(resourceType).flatMap(owner -> owner.existing(resourceType, known, region))
+                .filter(taken -> mayCreate(resourceType, properties, engine, region));
+    }
+
+    private boolean mayCreate(String resourceType, JsonNode properties, CloudFormationTemplateEngine engine,
+                              String region) {
+        // Also for a type whose provisioner requires its requests itself, which it does only as it makes them.
+        CfnHandlerAccess creates = new CfnHandlerAccess(access);
+        if (!creates.enforces()) {
+            return true;
+        }
+        if (!creates.asks(resourceType)) {
+            return false;
+        }
+        try {
+            creates.requireCreate(resourceType, properties, engine::resolveNode, engine.stackTagKeys(), region);
+            return true;
+        } catch (AwsException refused) {
+            return false;
+        }
     }
 
     public Set<String> importIdentifiers(String resourceType) {

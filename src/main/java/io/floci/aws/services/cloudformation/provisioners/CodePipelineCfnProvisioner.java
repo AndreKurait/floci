@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codepipeline.CodePipelineResourceType;
 import io.floci.aws.services.codepipeline.CodePipelineService;
@@ -21,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -59,6 +61,14 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         return Set.of(PIPELINE,
                 "AWS::CodePipeline::CustomActionType",
                 WEBHOOK);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return PIPELINE.equals(resourceType)
+                ? properties.identifying(id -> codePipelineService.handle("GetPipeline", mapper.createObjectNode()
+                        .put("name", id.getFirst()), region, regionResolver.getAccountId()) != null)
+                : Optional.empty();
     }
 
     /** A custom action type's id is its own {@code category|Custom|provider|version}, which names no parent. */

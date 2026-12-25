@@ -419,8 +419,8 @@ class CloudFormationTakenNameIntegrationTest {
         String renamed = taken + "-rename";
         Object before = outside.get();
         try {
-            CfnStackWaits.createStack(cloudFormation, created, template(type, nameProperty, taken, properties),
-                    "ROLLBACK_COMPLETE");
+            CfnStackWaits.createStackUnvalidated(cloudFormation, created,
+                    template(type, nameProperty, taken, properties), "ROLLBACK_COMPLETE");
             assertReason(created, reason);
             CfnStackWaits.deleteStack(created);
             assertEquals(before, outside.get(), "after the create");
