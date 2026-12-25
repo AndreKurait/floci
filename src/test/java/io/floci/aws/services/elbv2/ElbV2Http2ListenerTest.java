@@ -27,6 +27,8 @@ import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
@@ -45,6 +47,7 @@ import javax.net.ssl.SSLSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -76,6 +79,7 @@ class ElbV2Http2ListenerTest {
     private static final String BALANCER = ELB + "loadbalancer/app/web/1";
     private static final String HOST = "web-1.elb.localhost.floci.io";
     private static final long INTERNAL_ERROR = 0x2;
+    private static final int MAX_REQUEST_HEADER_SIZE = ElbV2DataPlane.MAX_REQUEST_HEADER_SIZE;
 
     private final AtomicReference<Backend> frontend = new AtomicReference<>();
     private final LoadBalancer balancer = new LoadBalancer();
@@ -122,7 +126,8 @@ class ElbV2Http2ListenerTest {
                 new CertificateMaterial(listener.getDefaultCertificate(), certificate.certificatePem(),
                         certificate.privateKeyPem(), null));
         client = vertx.createHttpClient(new HttpClientOptions().setProtocolVersion(HttpVersion.HTTP_2)
-                .setSsl(true).setUseAlpn(true).setTrustAll(true).setVerifyHost(false),
+                .setSsl(true).setUseAlpn(true).setTrustAll(true).setVerifyHost(false)
+                .setInitialSettings(new Http2Settings().setMaxHeaderListSize(MAX_REQUEST_HEADER_SIZE)),
                 new PoolOptions().setHttp2MaxSize(1));
     }
 
@@ -179,6 +184,101 @@ class ElbV2Http2ListenerTest {
         assertEquals(INTERNAL_ERROR, assertInstanceOf(StreamResetException.class, failure.getCause()).getCode());
         broken.complete();
         assertEquals("whole", get(answer));
+    }
+
+    /** A target group of protocol version HTTP2 gets its requests in HTTP/2 over cleartext, by prior knowledge. */
+    @Test
+    void aTargetGroupOfProtocolVersionHttp2IsAskedInHttp2() throws Exception {
+        HttpServer target = vertx.createHttpServer().requestHandler(request ->
+                request.response().end("version=" + request.version())).listen(0, "127.0.0.1").toCompletionStage()
+                .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
+        plane.awaitPort(listener.getPort());
+
+        assertEquals("version=HTTP_2", get(request("/").send().compose(response -> response.body()))
+                .toString());
+        get(target.close());
+    }
+
+    /** The target gets the Host of the request as its authority: a Host field beside one that differs is malformed. */
+    @Test
+    void aHostReachesAnHttp2TargetAsItsAuthority() throws Exception {
+        HttpServer target = vertx.createHttpServer().requestHandler(request ->
+                request.response().end("authority=" + request.authority())).listen(0, "127.0.0.1").toCompletionStage()
+                .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
+        plane.awaitPort(listener.getPort());
+
+        String answer = get(request("/").send().compose(response -> response.body())).toString();
+        assertTrue(answer.startsWith("authority=" + HOST), answer);
+        get(target.close());
+    }
+
+    /** One HTTP/2 target that breaks off its answer resets that request's stream, and no other on the connection. */
+    @Test
+    void aBrokenAnswerOfAnHttp2TargetEndsOnlyItsOwnRequest() throws Exception {
+        HttpServer target = vertx.createHttpServer().requestHandler(request -> {
+            if (request.path().equals("/cut")) {
+                request.response().setChunked(true).write("part").onSuccess(ignored ->
+                        request.response().reset(INTERNAL_ERROR));
+            } else {
+                request.response().end("whole");
+            }
+        }).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
+        plane.awaitPort(listener.getPort());
+
+        HttpClientRequest cut = request("/cut");
+        HttpClientRequest whole = request("/whole");
+        assertSame(cut.connection(), whole.connection());
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> get(cut.send().compose(response -> response.body())));
+        assertEquals(INTERNAL_ERROR, assertInstanceOf(StreamResetException.class, failure.getCause()).getCode());
+        assertEquals("whole", get(whole.send().compose(response -> response.body())).toString());
+        get(target.close());
+    }
+
+    /** The 64 KB of headers of an HTTP/2 request reach an HTTP/2 target, and its answer's 40 KB header comes back. */
+    @Test
+    void aLargeHeaderPassesBothWaysThroughAnHttp2Target() throws Exception {
+        HttpServer target = vertx.createHttpServer(new HttpServerOptions().setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
+                .setInitialSettings(new Http2Settings().setMaxHeaderListSize(MAX_REQUEST_HEADER_SIZE)))
+                .requestHandler(request -> request.response()
+                        .putHeader("x-echo", request.getHeader("x-big"))
+                        .end(String.valueOf(request.getHeader("x-big").length())))
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
+        plane.awaitPort(listener.getPort());
+
+        String big = "b".repeat(40_000);
+        AtomicReference<String> echoed = new AtomicReference<>();
+        // The body is read in the step that receives the answer: a body read later finds nothing left to give.
+        String body = get(request("/").putHeader("x-big", big).send().compose(response -> {
+            echoed.set(response.getHeader("x-echo"));
+            return response.body();
+        })).toString();
+        assertEquals("40000", body);
+        assertEquals(big, echoed.get());
+        get(target.close());
+    }
+
+    /** A target that answers in HTTP/2 takes the 128 requests in parallel that an ALB takes on one connection. */
+    @Test
+    void aTargetTakesTheRequestsInParallelOfOneConnection() throws Exception {
+        HttpServer target = vertx.createHttpServer().requestHandler(request ->
+                request.response().end("ok")).listen(0, "127.0.0.1").toCompletionStage()
+                .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
+        plane.awaitPort(listener.getPort());
+
+        List<Future<String>> answers = new ArrayList<>();
+        for (int i = 0; i < 128; i++) {
+            answers.add(request("/" + i).send().compose(response -> response.body()).map(Object::toString));
+        }
+        for (Future<String> answer : answers) {
+            assertEquals("ok", get(answer));
+        }
+        get(target.close());
     }
 
     /** The clients in the VPC reach the listener on a server of its own, those of Floci's address on a shared one. */
@@ -266,6 +366,10 @@ class ElbV2Http2ListenerTest {
     }
 
     private Action forward(int targetPort) {
+        return forward(targetPort, null);
+    }
+
+    private Action forward(int targetPort, String protocolVersion) {
         TargetDescription target = new TargetDescription();
         target.setId("127.0.0.1");
         target.setPort(targetPort);
@@ -273,6 +377,7 @@ class ElbV2Http2ListenerTest {
         group.setTargetGroupArn(ELB + "targetgroup/web/1");
         group.setTargetType("ip");
         group.setProtocol("HTTP");
+        group.setProtocolVersion(protocolVersion);
         group.setPort(targetPort);
         group.setTargets(List.of(target));
         when(plane.elbV2Service.getTargetGroup(REGION, group.getTargetGroupArn())).thenReturn(group);

@@ -65,6 +65,7 @@ import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
@@ -75,6 +76,7 @@ import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.ClientSSLOptions;
 import io.vertx.core.net.ConnectOptions;
+import io.vertx.core.net.HostAndPort;
 import io.vertx.core.net.KeyCertOptions;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
@@ -471,6 +473,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     private final ProxyPeerAddresses peerAddresses;
 
     private HttpClient proxyClient;
+    private HttpClient proxyH2Client;
     private NetClient tcpClient;
 
     @Inject
@@ -576,6 +579,19 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setKeepAlive(true)
                 .setKeepAliveTimeout(keepAliveTimeoutSeconds)
                 .setMaxHeaderSize(MAX_RESPONSE_HEADER_SIZE), new PoolOptions().setHttp1MaxSize(100));
+        // A target group whose protocol version is HTTP2 or GRPC is spoken to in HTTP/2: over TLS by ALPN, in cleartext
+        // by prior knowledge (no upgrade). The answers' headers have the 64 KB quota of the listeners' requests.
+        proxyH2Client = vertx.createHttpClient(new HttpClientOptions()
+                .setTrustAll(true)
+                .setVerifyHost(false)
+                .setConnectTimeout(10_000)
+                .setSslHandshakeTimeout(10)
+                .setSslHandshakeTimeoutUnit(TimeUnit.SECONDS)
+                .setProtocolVersion(HttpVersion.HTTP_2)
+                .setHttp2ClearTextUpgrade(false)
+                .setUseAlpn(true)
+                .setAlpnVersions(List.of(HttpVersion.HTTP_2))
+                .setInitialSettings(new Http2Settings().setMaxHeaderListSize(MAX_REQUEST_HEADER_SIZE)));
         tcpClient = vertx.createNetClient(new NetClientOptions().setConnectTimeout(5000)
                 .setTcpKeepAlive(true));
     }
@@ -3239,7 +3255,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     idleTimeoutMillis(listenerArn, region), cookies, backend, accessLog);
             return;
         }
-        proxyRequest(req, host, targetPort, secure, sent, forwarded, cookies, backend, accessLog);
+        proxyRequest(req, host, targetPort, secure, sent, forwarded, cookies, backend, accessLog, http2Target(tg));
     }
 
     /**
@@ -3554,13 +3570,19 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return tuples.get(tuples.size() - 1).getTargetGroupArn();
     }
 
+    /** A target group whose protocol version is HTTP2 or GRPC gets its requests in HTTP/2, as ALB sends them. */
+    private static boolean http2Target(TargetGroup tg) {
+        return "HTTP2".equalsIgnoreCase(tg.getProtocolVersion()) || "GRPC".equalsIgnoreCase(tg.getProtocolVersion());
+    }
+
     private void proxyRequest(HttpServerRequest req, String host, int port, boolean secure, ElbV2TargetRequest sent,
-                              ElbV2ForwardedHeaders forwarded, List<String> cookies, BackendProxy backend, ElbV2AccessLogEntry accessLog) {
+                              ElbV2ForwardedHeaders forwarded, List<String> cookies, BackendProxy backend,
+                              ElbV2AccessLogEntry accessLog, boolean http2) {
         req.pause();
         if (ElbV2TargetResolver.isIpLiteral(host)) {
             try {
                 proxyRequestTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), host, port,
-                        secure, sent, forwarded, cookies, backend, accessLog);
+                        secure, sent, forwarded, cookies, backend, accessLog, http2);
             } catch (IOException e) {
                 rejectTarget(req, host, e);
             }
@@ -3568,7 +3590,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         vertx.<String>executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .onSuccess(address -> proxyRequestTo(req, address, host, port,
-                        secure, sent, forwarded, cookies, backend, accessLog))
+                        secure, sent, forwarded, cookies, backend, accessLog, http2))
                 .onFailure(err -> rejectTarget(req, host, err));
     }
 
@@ -3580,7 +3602,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     private void proxyRequestTo(HttpServerRequest req, String address, String host, int port, boolean secure,
                                 ElbV2TargetRequest sent, ElbV2ForwardedHeaders forwarded, List<String> cookies,
-                                BackendProxy backend, ElbV2AccessLogEntry accessLog) {
+                                BackendProxy backend, ElbV2AccessLogEntry accessLog, boolean http2) {
         RequestOptions opts = new RequestOptions()
                 .setProxyOptions(backend.vertxProxy())
                 .setSsl(secure)
@@ -3588,18 +3610,24 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setPort(port)
                 .setURI(sent.uri(req))
                 .setMethod(req.method());
-        proxyClient.request(opts)
+        (http2 ? proxyH2Client : proxyClient).request(opts)
                 .onSuccess(clientReq -> {
                     req.headers().forEach(entry -> {
-                        if (!HOP_BY_HOP_HEADERS.contains(entry.getKey().toLowerCase())) {
+                        String name = entry.getKey().toLowerCase(Locale.ROOT);
+                        // HTTP/2 carries the Host in the authority. A Host field next to it must agree with it, or the
+                        // target resets the stream as malformed.
+                        if (!HOP_BY_HOP_HEADERS.contains(name) && !(http2 && "host".equals(name))) {
                             clientReq.headers().add(entry.getKey(), entry.getValue());
                         }
                     });
                     forwarded.applyTo(req.headers(), clientReq.headers());
-                    if (sent.hostHeader() != null) {
+                    if (http2) {
+                        useAuthority(clientReq, sent.hostHeader() != null ? sent.hostHeader() : req.headers().get("Host"));
+                    } else if (sent.hostHeader() != null) {
                         clientReq.putHeader("Host", sent.hostHeader());
                     }
-                    if (!config.services().elbv2().backendKeepAlive()) {
+                    // Connection is a connection-specific field, which HTTP/2 does not allow.
+                    if (!http2 && !config.services().elbv2().backendKeepAlive()) {
                         clientReq.putHeader("Connection", "close");
                     }
                     AtomicBoolean responseStarted = new AtomicBoolean();
@@ -3660,6 +3688,17 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      * Cuts an answer whose head the client has, so that it does not take the rest for complete. HTTP/1.1 can only close
      * the connection. An HTTP/2 connection carries the client's other requests too, so only this one's stream is reset.
      */
+    /**
+     * Gives an HTTP/2 request the authority of the Host the load balancer sends, which the target reads as its Host. A
+     * value that does not parse as an authority is not sent, and the connection's own address stands in for it.
+     */
+    private static void useAuthority(HttpClientRequest clientReq, String host) {
+        HostAndPort authority = host == null ? null : HostAndPort.parseAuthority(host, -1);
+        if (authority != null) {
+            clientReq.authority(authority);
+        }
+    }
+
     private static void breakOff(HttpServerRequest req) {
         if (req.version() == HttpVersion.HTTP_2) {
             req.response().reset(HTTP2_INTERNAL_ERROR);

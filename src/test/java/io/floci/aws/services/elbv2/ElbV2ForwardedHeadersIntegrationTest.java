@@ -547,7 +547,8 @@ class ElbV2ForwardedHeadersIntegrationTest {
     void aGrpcTargetGroupAnswersAnHttp2RequestOverAnHttpsListener() throws Exception {
         String httpTargetGroupArn = targetGroupArn;
         HttpClient client = http2Client(List.of(HttpVersion.HTTP_2));
-        HttpServerOptions tlsOptions = new HttpServerOptions();
+        // The load balancer reaches a gRPC target in HTTP/2, so this target offers it by ALPN.
+        HttpServerOptions tlsOptions = new HttpServerOptions().setUseAlpn(true);
         ElbV2TlsTargets.selfSigned(tlsOptions, "backend.example.test");
         HttpServer tlsBackend = vertx.createHttpServer(tlsOptions).requestHandler(request ->
                 request.body().onSuccess(body -> request.response()
