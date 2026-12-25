@@ -8632,6 +8632,74 @@
         "cognito-idp:AddCustomAttributes": [
           "Schema"
         ]
+      },
+      "granting": {
+        "EmailAuthenticationMessage": {
+          "create": [
+            {
+              "action": "cognito-idp:SetUserPoolMfaConfig",
+              "call": "cognito-idp:SetUserPoolMfaConfig",
+              "members": {
+                "UserPoolId": "UserPoolId"
+              }
+            }
+          ]
+        },
+        "EmailAuthenticationSubject": {
+          "create": [
+            {
+              "action": "cognito-idp:SetUserPoolMfaConfig",
+              "call": "cognito-idp:SetUserPoolMfaConfig",
+              "members": {
+                "UserPoolId": "UserPoolId"
+              }
+            }
+          ]
+        },
+        "EnabledMfas": {
+          "create": [
+            {
+              "action": "cognito-idp:SetUserPoolMfaConfig",
+              "call": "cognito-idp:SetUserPoolMfaConfig",
+              "members": {
+                "UserPoolId": "UserPoolId"
+              }
+            }
+          ]
+        },
+        "WebAuthnFactorConfiguration": {
+          "create": [
+            {
+              "action": "cognito-idp:SetUserPoolMfaConfig",
+              "call": "cognito-idp:SetUserPoolMfaConfig",
+              "members": {
+                "UserPoolId": "UserPoolId"
+              }
+            }
+          ]
+        },
+        "WebAuthnRelyingPartyID": {
+          "create": [
+            {
+              "action": "cognito-idp:SetUserPoolMfaConfig",
+              "call": "cognito-idp:SetUserPoolMfaConfig",
+              "members": {
+                "UserPoolId": "UserPoolId"
+              }
+            }
+          ]
+        },
+        "WebAuthnUserVerification": {
+          "create": [
+            {
+              "action": "cognito-idp:SetUserPoolMfaConfig",
+              "call": "cognito-idp:SetUserPoolMfaConfig",
+              "members": {
+                "UserPoolId": "UserPoolId"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Cognito::UserPoolClient": {

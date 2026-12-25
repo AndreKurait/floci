@@ -1117,6 +1117,10 @@ class CfnHandlerAccessTest {
             DynamoDB::GlobalTable | dynamodb:EnableKinesisStreamingDestination \
                 | "Replicas": [{"Region": "us-east-1", "KinesisStreamSpecification": {"StreamArn": "a"}}] \
                 | "Replicas": [{"Region": "us-east-1"}]
+            Cognito::UserPool | cognito-idp:SetUserPoolMfaConfig \
+                | "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "OFF", "EnabledMfas": []
+            Cognito::UserPool | cognito-idp:SetUserPoolMfaConfig \
+                | "WebAuthnRelyingPartyID": "example.com" | "UserPoolName": "a"
             """)
     void aCreateNeedsTheActionThatGivesWhatItsRequestTakesNoMemberFor(String type, String action, String property,
                                                                       String without) {

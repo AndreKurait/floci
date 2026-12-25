@@ -575,10 +575,11 @@ TOPIC = reference("sns", by(
     | {"Subscription": ("sns:Subscribe", "sns:Unsubscribe")})
 # "set user pool MFA configuration", "updates the configuration of user pools", "add user attributes to the user pool
 # schema".
-USER_POOL = reference("cognito-idp", by(
+POOL_FACTORS = by(
     "cognito-idp:SetUserPoolMfaConfig", "EnabledMfas", "EmailAuthenticationMessage", "EmailAuthenticationSubject",
     "WebAuthnFactorConfiguration", "WebAuthnRelyingPartyID", "WebAuthnUserVerification")
-    | by("cognito-idp:UpdateUserPool", "UserPoolName") | by("cognito-idp:AddCustomAttributes", "Schema"))
+USER_POOL = reference("cognito-idp", POOL_FACTORS | by("cognito-idp:UpdateUserPool", "UserPoolName")
+                      | by("cognito-idp:AddCustomAttributes", "Schema"))
 # "update a secret with new metadata or with a new version of the encrypted data", "begin replicating the secret to a
 # list of new regions", "remove regions from replication".
 SECRET = reference("secretsmanager", by("secretsmanager:UpdateSecret", "GenerateSecretString") | {
@@ -1044,6 +1045,8 @@ PAGES = {
     ("AWS::EKS::Nodegroup", UPDATE): {
         "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
                 "aws-resource-eks-nodegroup.html", "writes": {"ForceUpdateEnabled": ()}},
+    # CreateUserPool takes whether a second factor is needed, and not which there are.
+    ("AWS::Cognito::UserPool", CREATE): reference("cognito-idp", **POOL_FACTORS),
     ("AWS::Cognito::UserPool", UPDATE): USER_POOL,
     ("AWS::SecretsManager::Secret", UPDATE): SECRET | {"reads": {"AddReplicaRegions": "ReplicaRegions"}},
     ("AWS::ApplicationAutoScaling::ScalableTarget", UPDATE): SCALABLE_TARGET,

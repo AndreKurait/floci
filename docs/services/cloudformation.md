@@ -731,8 +731,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   property, as for `Targets`.
 - A setting of the template that the service's create request has no member for needs the action that sets it, unless it
   is the default: the attributes, the capacity and the PrivateLink rule of a load balancer, the retention of a log
-  group, the flow logs of a Global Accelerator accelerator, the `AggregationConfigurations` of a trail, or the
-  point-in-time recovery, the Kinesis stream and the contributor insights of a DynamoDB table or replica.
+  group, the flow logs of a Global Accelerator accelerator, the `AggregationConfigurations` of a trail, the
+  point-in-time recovery, the Kinesis stream and the contributor insights of a DynamoDB table or replica, or the
+  second factors and passkeys of a user pool.
 - The rules of an `AWS::EC2::SecurityGroup` need `ec2:AuthorizeSecurityGroupIngress` besides, since
   [`CreateSecurityGroup`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html) takes
   none. Egress rules other than the one every new group has need `ec2:AuthorizeSecurityGroupEgress`, and
