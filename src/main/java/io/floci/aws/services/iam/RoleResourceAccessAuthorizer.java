@@ -115,9 +115,18 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
         RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
-        RequestChecks.ContextReader parts =
-                (action, part) -> conditionContext.jsonPartConditions(action, operation, part, request.body(), region,
+        RequestChecks.ContextReader parts = new RequestChecks.ContextReader() {
+            @Override
+            public Map<String, List<String>> read(String action, JsonNode part) {
+                return conditionContext.jsonPartConditions(action, operation, part, request.body(), region,
                         accountId);
+            }
+
+            @Override
+            public Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources) {
+                return conditionContext.vpcOfRequest(action, body, resources, region);
+            }
+        };
         return checksRefusal(operation, request, region, accountId,
                 resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling,
                         passedRoles), decision)

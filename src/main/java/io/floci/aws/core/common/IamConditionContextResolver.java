@@ -4088,6 +4088,19 @@ public class IamConditionContextResolver {
         return conditions;
     }
 
+    /**
+     * The VPC keys of a JSON request whose function, where it names one, is one of {@code resources}: the same keys the
+     * direct request reads, with the stored function found by its ARN among them (the function a request names is
+     * the one its resource is, as the request checks find it).
+     */
+    public Map<String, List<String>> vpcOfRequest(String action, JsonNode body, List<String> resources, String region) {
+        return vpcConditions(action, body, region, () -> resources.stream()
+                .filter(arn -> arn.contains(LambdaResourceType.FUNCTION.prefix()))
+                .findFirst()
+                .map(arn -> lambdaService.isResolvable() ? lambdaService.get().storedVpcId(region, arn) : null)
+                .orElse(null));
+    }
+
     private static List<String> subnetIdsIn(JsonNode config, String subnets) {
         String member = subnets.substring(subnets.lastIndexOf('.') + 1);
         List<String> ids = new ArrayList<>();
