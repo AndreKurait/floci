@@ -4070,10 +4070,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<ManagedPrefixList> describeManagedPrefixLists(String region, List<String> prefixListIds,
                                                        List<Map.Entry<String, List<String>>> filters) {
         requireSupportedFilters(filterNames(filters), DESCRIBE_MANAGED_PREFIX_LISTS_FILTER_NAMES);
-        List<ManagedPrefixList> all = new ArrayList<>(awsManagedPrefixLists(region));
-        managedPrefixLists.scan(k -> true).stream()
-                .filter(list -> region.equals(list.getRegion()))
-                .forEach(all::add);
+        List<ManagedPrefixList> all = ownManagedPrefixLists(region);
+        all.addAll(sharedManagedPrefixLists(callerAccountId(), region));
 
         if (!prefixListIds.isEmpty()) {
             for (String prefixListId : prefixListIds) {
@@ -4110,7 +4108,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      List<PrefixListEntry> addEntries, List<String> removeCidrs) {
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, prefixListId))) {
-                ManagedPrefixList list = getRequiredManagedPrefixList(region, prefixListId);
+                ManagedPrefixList list = getRequiredOwnManagedPrefixList(region, prefixListId);
                 requireCustomerManaged(list, "modified");
                 if (currentVersion != null && currentVersion != list.getVersion()) {
                     throw new AwsException("PrefixListVersionMismatch",
@@ -4168,7 +4166,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public ManagedPrefixList deleteManagedPrefixList(String region, String prefixListId) {
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, prefixListId))) {
-                ManagedPrefixList list = getRequiredManagedPrefixList(region, prefixListId);
+                ManagedPrefixList list = getRequiredOwnManagedPrefixList(region, prefixListId);
                 requireCustomerManaged(list, "deleted");
                 if (securityGroups.scan(k -> k.startsWith(region + "::")).stream()
                         .anyMatch(group -> countPrefixListReferences(group.getIpPermissions(), prefixListId) > 0
@@ -4187,14 +4185,45 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private ManagedPrefixList getRequiredManagedPrefixList(String region, String prefixListId) {
+        requirePrefixListId(prefixListId);
+        return describeManagedPrefixLists(region, List.of(prefixListId), Map.of()).stream()
+                .findFirst()
+                .orElseThrow(() -> prefixListNotFound(prefixListId));
+    }
+
+    /**
+     * The prefix list {@code prefixListId} names that the caller may change: one it owns, or an AWS-managed one, which
+     * {@link #requireCustomerManaged} then refuses. A list another account shares with it through AWS RAM is read
+     * ({@link #getRequiredManagedPrefixList}) and never changed: it is not found here, as is any list of another
+     * account.
+     */
+    private ManagedPrefixList getRequiredOwnManagedPrefixList(String region, String prefixListId) {
+        requirePrefixListId(prefixListId);
+        return ownManagedPrefixLists(region).stream()
+                .filter(list -> prefixListId.equals(list.getPrefixListId()))
+                .findFirst()
+                .orElseThrow(() -> prefixListNotFound(prefixListId));
+    }
+
+    /** The AWS-managed prefix lists of the Region and the customer-managed ones the caller owns in it. */
+    private List<ManagedPrefixList> ownManagedPrefixLists(String region) {
+        List<ManagedPrefixList> own = new ArrayList<>(awsManagedPrefixLists(region));
+        managedPrefixLists.scan(k -> true).stream()
+                .filter(list -> region.equals(list.getRegion()))
+                .forEach(own::add);
+        return own;
+    }
+
+    private static void requirePrefixListId(String prefixListId) {
         if (prefixListId == null || prefixListId.isBlank()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter PrefixListId.", 400);
         }
-        return describeManagedPrefixLists(region, List.of(prefixListId), Map.of()).stream()
-                .findFirst()
-                .orElseThrow(() -> new AwsException("InvalidPrefixListID.NotFound",
-                        "The prefix list ID '" + prefixListId + "' does not exist.", 400));
+    }
+
+    private static AwsException prefixListNotFound(String prefixListId) {
+        return new AwsException("InvalidPrefixListID.NotFound",
+                "The prefix list ID '" + prefixListId + "' does not exist.", 400);
     }
 
     private void requireCustomerManaged(ManagedPrefixList list, String verb) {
@@ -16528,7 +16557,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ipv4 += groupReferences;
         ipv6 += groupReferences;
         for (PrefixListId reference : nullToEmpty(permission.getPrefixListIds())) {
-            ManagedPrefixList list = getRequiredManagedPrefixList(region, reference.getPrefixListId());
+            ManagedPrefixList list = getRequiredOwnManagedPrefixList(region, reference.getPrefixListId());
             int weight = list.isAwsManaged() ? list.getQuotaWeight() : list.getMaxEntries();
             ipv4 += weight;
             ipv6 += weight;
@@ -16608,7 +16637,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 continue;
             }
             for (PrefixListId prefixList : perm.getPrefixListIds()) {
-                getRequiredManagedPrefixList(region, prefixList.getPrefixListId());
+                getRequiredOwnManagedPrefixList(region, prefixList.getPrefixListId());
             }
         }
     }
@@ -21592,7 +21621,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "eipalloc" -> getRequiredAddress(region, resourceId);
             case "vpce" -> getRequiredVpcEndpoint(region, resourceId);
             case "eice" -> requireInstanceConnectEndpoint(region, resourceId);
-            case "pl" -> getRequiredManagedPrefixList(region, resourceId);
+            case "pl" -> getRequiredOwnManagedPrefixList(region, resourceId);
             case "tgw" -> getRequiredTransitGateway(region, resourceId);
             case "tgw-rtb" -> getRequiredTransitGatewayRouteTable(region, resourceId);
             case "tgw-attach" -> {
@@ -30144,6 +30173,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "internet-gateway" -> internetGateways;
             case "launch-template" -> launchTemplates;
             case "network-acl" -> networkAcls;
+            case "prefix-list" -> managedPrefixLists;
             case "route-table" -> routeTables;
             case "security-group" -> securityGroups;
             case "snapshot" -> snapshots;
@@ -30276,6 +30306,48 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .ifPresent(vpc -> byOwnerAndId.put(owner + "/" + vpcId, participantView(vpc, owner)));
         }
         return new ArrayList<>(byOwnerAndId.values());
+    }
+
+    /**
+     * The customer-managed prefix lists other accounts share with the caller through AWS RAM, as a participant sees
+     * them: the owner's account and ARN on each and no tags, which the owner does not share. Unlike a subnet, a list is
+     * shared with any account, of the owner's organization or not, so any share that names the caller is enough. The
+     * owner is the account storing the list, never one only a share names ({@link #sharedArn}); a list whose id the
+     * caller stores itself is its own. Reads only.
+     */
+    private List<ManagedPrefixList> sharedManagedPrefixLists(String caller, String region) {
+        if (ramService == null) {
+            return List.of();
+        }
+        Set<String> sharedArns = ramService.resourceArnsSharedWith(caller, region);
+        if (sharedArns.isEmpty()) {
+            return List.of();
+        }
+        List<ManagedPrefixList> shared = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<ManagedPrefixList> entry
+                : inRegionInEveryAccount(managedPrefixLists, region, ManagedPrefixList::getRegion)) {
+            ManagedPrefixList list = entry.value();
+            String owner = entry.accountId();
+            if (owner == null || owner.equals(caller)
+                    || AccountAwareStorageBackend.readInAccount(managedPrefixLists, caller, entry.key()).isPresent()) {
+                continue;
+            }
+            String arn = AwsArnUtils.Arn.of("ec2", region, owner,
+                    Ec2ResourceType.PREFIX_LIST.prefix() + list.getPrefixListId()).toString();
+            if (sharedArns.contains(arn)) {
+                shared.add(participantView(list, owner, arn));
+            }
+        }
+        return shared;
+    }
+
+    /** What a participant sees of another account's prefix list: the owner's account and ARN on it, and no tags. */
+    private static ManagedPrefixList participantView(ManagedPrefixList list, String ownerAccountId, String arn) {
+        ManagedPrefixList view = REPLAY_MAPPER.convertValue(list, ManagedPrefixList.class);
+        view.setOwnerId(ownerAccountId);
+        view.setPrefixListArn(arn);
+        view.setTags(new ArrayList<>());
+        return view;
     }
 
     /** What a participant sees of another account's subnet: the owner's account and ARN on it, and no tags. */

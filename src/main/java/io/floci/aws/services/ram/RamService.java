@@ -506,6 +506,26 @@ public class RamService implements StoredResourceArns {
         return arns;
     }
 
+    /**
+     * The ARNs of the Region's resources that {@link #isResourceSharedWithAccount} answers for, which only an ACTIVE
+     * share can hold: what its owners share with {@code accountId}, in the organization or out of it. A caller that has
+     * to test many resources asks the shares once, as {@link #resourceArnsSharedWithinOrganization} lets it.
+     */
+    public Set<String> resourceArnsSharedWith(String accountId, String region) {
+        Set<String> arns = new LinkedHashSet<>();
+        for (ResourceShare share : sharesIn(region)) {
+            if (!"ACTIVE".equals(share.getStatus())) {
+                continue;
+            }
+            for (String resourceArn : share.getResourceArns()) {
+                if (!arns.contains(resourceArn) && isResourceSharedWithAccount(resourceArn, accountId, region)) {
+                    arns.add(resourceArn);
+                }
+            }
+        }
+        return arns;
+    }
+
     public synchronized ResourceShare deleteResourceShare(String resourceShareArn, String callerAccountId,
                                                           String region) {
         return putForOwner(

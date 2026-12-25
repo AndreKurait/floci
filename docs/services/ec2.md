@@ -2025,6 +2025,30 @@ additions, so one call can replace an entry's description by removing and re-add
 Creation is synchronous: a new list is returned as `create-complete` rather than passing
 through `create-in-progress`, since nothing about it is slow locally.
 
+#### Prefix lists shared through RAM
+
+A customer-managed prefix list that its owner shares through [RAM](ram.md) with an account, inside its organization or
+outside it, [can be viewed by that account](https://docs.aws.amazon.com/vpc/latest/userguide/sharing-managed-prefix-lists.html)
+once the share is active (accepted, or made with sharing within the organization enabled). Unlike a subnet, a list
+is not limited to the accounts of the owner's organization.
+
+- **Describe:** `DescribeManagedPrefixLists` lists the shared list next to the account's own, with the owner's account
+  as `OwnerId` and the owner's ARN; `GetManagedPrefixListEntries` returns its entries, at any of its versions. A change
+  of the owner shows at once. Tags are not shown (the share documentation does not say the owner's tags are shared)
+  and read empty, so a `tag:<key>` filter does not match the list for the account it is shared with. A list
+  that is shared with no one, whose share is not accepted yet or whose share has ended is not found for the other
+  account, with `InvalidPrefixListID.NotFound`.
+- **Owner only:** `ModifyManagedPrefixList`, `DeleteManagedPrefixList` and tagging name the owner's list only. The
+  account a list is shared with is [refused](https://docs.aws.amazon.com/vpc/latest/userguide/work-with-shared-prefixes.html)
+  and gets `InvalidPrefixListID.NotFound`, an error code not checked against AWS, and nothing is changed or copied into
+  that account. A security group rule of that account cannot name the list yet either.
+- **IAM:** with enforcement on, the shared list is named by the owner's ARN in `Resource`, and the tags that
+  `ec2:ResourceTag/<key>` and `aws:ResourceTag/<key>` read are the owner's: a Deny written with the owner's ARN is
+  met, and an Allow needs it.
+- **Not done yet:** a security group rule or a route of the account that names a shared list (a rule answers
+  `InvalidPrefixListID.NotFound`), and with it the owner's `DependencyViolation` for a list another account uses;
+  `GetManagedPrefixListAssociations` is not implemented.
+
 A security group rule can take a prefix list as its source instead of a CIDR. Pass it as
 `IpPermissions.N.PrefixListIds.M.PrefixListId`, optionally with a `Description`; AWS emits one rule
 per source, so a permission naming both CIDRs and prefix lists expands to a rule for each. The
