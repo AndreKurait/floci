@@ -19,6 +19,8 @@ import software.amazon.awssdk.services.ec2.model.Tag;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.awaitility.Awaitility.await;
@@ -129,6 +131,46 @@ class CloudFormationEc2FleetIntegrationTest extends CloudFormationEnforcementFix
         assertThat(stackEvents(), containsString("is not authorized to perform: ec2:TerminateInstances"));
         deleteStack(root);
         assertEnded(fleet, instances);
+    }
+
+    /** The volumes and network interfaces an instant fleet launches have the stack's tags and are checked with them. */
+    @Test
+    void anInstantFleetTagsWhatItLaunches() {
+        String instant = template("""
+                "Type":"instant","TargetCapacitySpecification":{"TotalTargetCapacity":1}""", "t3.small", "");
+        Map<String, String> caller = caller(STACKS_ONLY, """
+                {"Effect":"Allow","Action":"ec2:*","NotResource":"arn:aws:ec2:*:*:volume/*"}""", """
+                {"Effect":"Allow","Action":"ec2:*","Resource":"arn:aws:ec2:*:*:volume/*",
+                "Condition":{"StringEquals":{"aws:RequestTag/team":"volume"}}}""");
+        assertCreateRefused(caller, instant, "ec2:RunInstances", "volume/");
+        deleteStack(root);
+
+        deploy("CreateStack", caller, tagging(instant, "fleet", "volume", "network-interface"), "CREATE_COMPLETE");
+        String fleet = output("Ref");
+        String instance = ec2.describeFleets(r -> r.fleetIds(fleet)).fleets().getFirst().instances().getFirst()
+                .instanceIds().getFirst();
+        assertEquals(List.of(tag("volume")), ec2.describeVolumes(r -> r.filters(f -> f
+                .name("attachment.instance-id").values(instance))).volumes().getFirst().tags());
+        assertEquals(List.of(tag("network-interface")), ec2.describeNetworkInterfaces(r -> r.filters(f -> f
+                .name("attachment.instance-id").values(instance))).networkInterfaces().getFirst().tagSet());
+        deleteStack(root);
+
+        // As CreateFleet refuses them for a fleet of another type.
+        deploy("CreateStack", root, tagging(template(SMALL, "t3.small", ""), "volume"), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("Tag specification resource type 'volume' is not valid"));
+    }
+
+    /** {@code template} with a tag for each of {@code types} of resource, its value the type, for the fleet's own. */
+    private static String tagging(String template, String... types) {
+        return template.replace("""
+                {"ResourceType":"fleet","Tags":[{"Key":"team","Value":"blue"}]}""", Stream.of(types).map(type -> """
+                {"ResourceType":"%s","Tags":[{"Key":"team","Value":"%s"}]}""".formatted(type, type))
+                .collect(Collectors.joining(",")));
+    }
+
+    private static Tag tag(String value) {
+        return Tag.builder().key("team").value(value).build();
     }
 
     @Test

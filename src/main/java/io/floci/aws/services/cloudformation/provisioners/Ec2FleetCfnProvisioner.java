@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -8,6 +9,7 @@ import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2Fleet;
 import io.floci.aws.services.ec2.Ec2FleetRequest;
 import io.floci.aws.services.ec2.Ec2FleetService;
+import io.floci.aws.services.ec2.Ec2FleetTags;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -18,6 +20,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -67,8 +70,7 @@ public class Ec2FleetCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         String region = ctx.region();
         if (creates) {
-            r.setPhysicalId(create(values, Ec2Tags.specified(props.get("TagSpecifications"), "fleet", ctx),
-                    Ec2Tags.specified(props.get("TagSpecifications"), "instance", ctx), region));
+            r.setPhysicalId(create(values, props.get("TagSpecifications"), ctx));
         } else {
             MultivaluedMap<String, String> request = Ec2QueryForm.of(take(values, "TargetCapacitySpecification",
                     "ExcessCapacityTerminationPolicy", "Context"));
@@ -82,33 +84,29 @@ public class Ec2FleetCfnProvisioner extends InPlaceCfnLifecycle {
         settle(r, Map.of(), digest);
     }
 
-    private String create(JsonNode values, Map<String, String> fleetTags, Map<String, String> instanceTags,
-                          String region) {
+    private String create(JsonNode values, JsonNode tagSpecifications, ProvisionContext ctx) {
+        String region = ctx.region();
         MultivaluedMap<String, String> request = Ec2QueryForm.of(take(values, "Type", "TargetCapacitySpecification",
                 "LaunchTemplateConfigs", "SpotOptions", "OnDemandOptions", "ExcessCapacityTerminationPolicy",
                 "TerminateInstancesWithExpiration", "ReplaceUnhealthyInstances", "ValidFrom", "ValidUntil",
                 "Context"));
         Ec2FleetRequest fleet = Ec2FleetRequest.of(request);
-        if (!"instant".equals(fleet.type()) && !instanceTags.isEmpty()) {
-            // AWS: "If the fleet type is maintain or request, specify a resource type of fleet to tag the fleet".
-            throw new AwsException("InvalidParameterValue", "The TagSpecifications of a fleet of type " + fleet.type()
-                    + " may tag only the fleet.", 400);
+        Set<String> tagged = new LinkedHashSet<>();
+        values.path("TagSpecifications").forEach(specification ->
+                tagged.add(JsonNodes.asText(specification.path("ResourceType"))));
+        int position = 0;
+        for (String type : tagged) {
+            List<Tag> tags = Ec2Tags.validatedTags(Ec2Tags.specified(tagSpecifications, type, ctx));
+            if (!tags.isEmpty()) {
+                Ec2QueryForm.tag(request, ++position, type, tags);
+            }
         }
-        List<Tag> newFleetTags = newTags(fleetTags);
-        List<Tag> newInstanceTags = newTags(instanceTags);
-        Ec2QueryForm.tag(request, 1, "fleet", newFleetTags);
-        Ec2QueryForm.tag(request, newFleetTags.isEmpty() ? 1 : 2, "instance", newInstanceTags);
+        // Read as CreateFleet reads them, which refuses those the fleet's type cannot have.
+        Ec2FleetTags tags = Ec2FleetTags.of(request);
         access.requireForm("ec2:CreateFleet", SentRequest.form(request).form(), region);
         try (EbsKeyUser.Scope keys = Ec2VolumeCfnProvisioner.keyUser(access, region).enter()) {
-            return fleets.create(region, fleet, newFleetTags, newInstanceTags, false).fleetId();
+            return fleets.create(region, fleet, tags, false).fleetId();
         }
-    }
-
-    /** {@code tags} checked as a new resource's. */
-    private static List<Tag> newTags(Map<String, String> tags) {
-        List<Tag> valid = Ec2Tags.validatedTags(tags);
-        Ec2Service.validateNewResourceTags(valid);
-        return valid;
     }
 
     private void requireModify(String fleetId, MultivaluedMap<String, String> request, String region) {

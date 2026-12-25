@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -25,17 +26,21 @@ import software.amazon.awssdk.services.ec2.model.FleetStateCode;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceLifecycleType;
 import software.amazon.awssdk.services.ec2.model.InstanceStateName;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.Tag;
+import software.amazon.awssdk.services.ec2.model.TagSpecification;
 
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -271,11 +276,57 @@ class Ec2FleetIntegrationTest {
         await().atMost(SWEPT).until(() -> describe(fleet).fleetState() == FleetStateCode.DELETED);
     }
 
+    /** The request's tags go over the launch template's, each on what the launch makes of its type. */
+    @Test
+    void anInstantFleetTagsWhatItLaunches() {
+        templateTagsEverything();
+        String fleet = create("instant", r -> r.targetCapacitySpecification(t -> t.totalTargetCapacity(2)
+                .onDemandTargetCapacity(1).defaultTargetCapacityType("spot")).tagSpecifications(
+                        Stream.of("fleet", "instance", "volume", "network-interface").map(type ->
+                                TagSpecification.builder().resourceType(type).tags(tag("from", type)).build())
+                                .toList()));
+
+        assertEquals(Map.of("from", "fleet"), tags(describe(fleet).tags()));
+        List<Instance> launched = byId(describe(fleet).instances().stream()
+                .flatMap(set -> set.instanceIds().stream()).toList());
+        assertEquals(2, launched.size());
+        for (Instance instance : launched) {
+            assertEquals(Map.of("from", "instance", "kept", "yes"), tags(instance.tags()));
+            assertEquals(List.of(Map.of("from", "volume", "kept", "yes")), volumeTags(instance));
+            assertEquals(List.of(Map.of("from", "network-interface", "kept", "yes")), interfaceTags(instance));
+        }
+    }
+
+    /** AWS: "For request or maintain fleet types, you can only tag volumes ... attached to On-Demand Instances." */
+    @Test
+    void aLastingFleetTagsTheVolumesOfItsOnDemandInstances() {
+        templateTagsEverything();
+        String fleet = create("maintain", r -> r.targetCapacitySpecification(t -> t.totalTargetCapacity(2)
+                .onDemandTargetCapacity(1).defaultTargetCapacityType("spot")));
+        awaitFulfilled(fleet, 2);
+
+        Map<String, String> given = Map.of("from", "template", "kept", "yes");
+        List<Instance> launched = instances(fleet);
+        assertEquals(Set.of(true, false), launched.stream().map(Ec2FleetIntegrationTest::spot)
+                .collect(Collectors.toSet()));
+        for (Instance instance : launched) {
+            assertEquals(given, tags(instance.tags()));
+            assertEquals(List.of(spot(instance) ? Map.of() : given), volumeTags(instance));
+            assertEquals(List.of(Map.of()), interfaceTags(instance));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"instant, snapshot", "request, instance", "maintain, volume", "maintain, network-interface"})
+    void aFleetIsRefusedTagsOfATypeItDoesNotTag(String type, String resourceType) {
+        assertEquals("InvalidParameterValue", code(() -> create(type, r -> r.targetCapacitySpecification(t ->
+                t.totalTargetCapacity(1)).tagSpecifications(tags -> tags.resourceType(resourceType)
+                        .tags(tag("a", "b"))))));
+    }
+
     @Test
     void whatALastingFleetCannotDoIsRefused() {
         Consumer<CreateFleetRequest.Builder> one = r -> r.targetCapacitySpecification(t -> t.totalTargetCapacity(1));
-        assertEquals("InvalidParameterValue", code(() -> create("maintain", one.andThen(r -> r.tagSpecifications(tags ->
-                tags.resourceType("instance").tags(tag("a", "b")))))));
         assertEquals("UnsupportedOperation", code(() -> create("maintain", one, override("t3.micro")
                 .imageId(IMAGE).build())));
         assertEquals("InvalidParameterValue", code(() -> create("request", one.andThen(r ->
@@ -306,6 +357,28 @@ class Ec2FleetIntegrationTest {
                 .overrides(overrides)))).fleetId();
     }
 
+    /** Gives the launch template a version that tags the instance, its volumes and its network interface alike. */
+    private void templateTagsEverything() {
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template).launchTemplateData(d -> d.imageId(IMAGE)
+                .instanceType("t3.micro").tagSpecifications(Stream.of("instance", "volume", "network-interface")
+                        .map(type -> LaunchTemplateTagSpecificationRequest.builder().resourceType(type)
+                                .tags(tag("from", "template"), tag("kept", "yes")).build()).toList())));
+    }
+
+    private List<Map<String, String>> volumeTags(Instance instance) {
+        return ec2.describeVolumes(r -> r.filters(f -> f.name("attachment.instance-id")
+                .values(instance.instanceId()))).volumes().stream().map(volume -> tags(volume.tags())).toList();
+    }
+
+    private List<Map<String, String>> interfaceTags(Instance instance) {
+        return ec2.describeNetworkInterfaces(r -> r.filters(f -> f.name("attachment.instance-id")
+                .values(instance.instanceId()))).networkInterfaces().stream().map(made -> tags(made.tagSet())).toList();
+    }
+
+    private static Map<String, String> tags(List<Tag> tags) {
+        return tags.stream().collect(Collectors.toMap(Tag::key, Tag::value));
+    }
+
     private static FleetLaunchTemplateOverridesRequest.Builder override(String type) {
         return FleetLaunchTemplateOverridesRequest.builder().instanceType(type);
     }
@@ -331,7 +404,11 @@ class Ec2FleetIntegrationTest {
     private List<Instance> instances(String fleet) {
         List<String> ids = ec2.describeFleetInstances(r -> r.fleetId(fleet)).activeInstances().stream()
                 .map(ActiveInstance::instanceId).toList();
-        return ids.isEmpty() ? List.of() : ec2.describeInstances(r -> r.instanceIds(ids)).reservations().stream()
+        return ids.isEmpty() ? List.of() : byId(ids);
+    }
+
+    private List<Instance> byId(List<String> ids) {
+        return ec2.describeInstances(r -> r.instanceIds(ids)).reservations().stream()
                 .flatMap(reservation -> reservation.instances().stream()).toList();
     }
 

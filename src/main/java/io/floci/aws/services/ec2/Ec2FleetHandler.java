@@ -11,7 +11,6 @@ import io.floci.aws.services.ec2.Ec2Fleet.LaunchedFrom;
 import io.floci.aws.services.ec2.Ec2Fleet.Member;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs.FleetConfig;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs.FleetOverride;
-import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -64,9 +63,8 @@ class Ec2FleetHandler {
         this.time = time;
     }
 
-    Response create(MultivaluedMap<String, String> p, String region, List<Tag> fleetTags, List<Tag> instanceTags) {
-        Ec2Fleet fleet = fleets.create(region, Ec2FleetRequest.of(p), fleetTags, instanceTags,
-                Ec2QueryHandler.dryRun(p));
+    Response create(MultivaluedMap<String, String> p, String region, Ec2FleetTags tags) {
+        Ec2Fleet fleet = fleets.create(region, Ec2FleetRequest.of(p), tags, Ec2QueryHandler.dryRun(p));
         XmlBuilder xml = startResponse("CreateFleet").elem("fleetId", fleet.fleetId());
         if (fleet.instant()) {
             fleetInstances(xml, fleet);

@@ -3034,8 +3034,11 @@ no override can serve is tried again later: the fleet's activity status is `erro
   `WeightedCapacity`, `Priority` and `MaxPrice`. An `instant` fleet also takes `ImageId` and `BlockDeviceMappings`, and
   `Placement`, which has no effect. Other override parameters, such as `InstanceRequirements`, are refused with
   `UnsupportedOperation`.
-- **Tags.** `TagSpecification` may tag the `fleet`, and with type `instant` also each `instance`. The instances of the
-  other types get their tags from the launch template.
+- **Tags.** `TagSpecification` may tag the `fleet`, and with type `instant` also each `instance`, `volume` and
+  `network-interface` it launches, over the tags the launch template gives them. A fleet of another type tags what it
+  launches by its launch template alone: the instances, and
+  [the volumes of its On-Demand Instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/tag-ec2-fleet.html), not
+  those of its Spot Instances and no network interface. Another resource type is refused with `InvalidParameterValue`.
 
 Who may launch is checked when the fleet is created. For a `request` or `maintain` fleet that is every launch it can
 make, as nobody is asked later, with `iam:PassRole` on the role its launch template gives the instances. Its On-Demand

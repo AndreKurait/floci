@@ -31850,6 +31850,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Gives the volumes {@code launch} made {@code volumeTags}, and the network interfaces of its instances
+     * {@code interfaceTags}, both valid for a new resource ({@link #validateNewResourceTags}). One that is gone
+     * already, with an instance that ended at once, gets none.
+     */
+    public void tagLaunch(String region, Reservation launch, List<Tag> volumeTags, List<Tag> interfaceTags) {
+        tagLaunched(region, launch.getLaunchVolumeIds(), volumeTags);
+        tagLaunched(region, launch.getInstances().stream()
+                .flatMap(instance -> instance.getNetworkInterfaces().stream())
+                .map(InstanceNetworkInterface::getNetworkInterfaceId).toList(), interfaceTags);
+    }
+
+    private void tagLaunched(String region, List<String> resourceIds, List<Tag> given) {
+        if (given.isEmpty()) {
+            return;
+        }
+        for (String resourceId : resourceIds) {
+            try {
+                createTags(region, List.of(resourceId), given);
+            } catch (AwsException gone) {
+                if (!gone.getErrorCode().endsWith(".NotFound")) {
+                    throw gone;
+                }
+            }
+        }
+    }
+
+    /**
      * Undoes a launch refused after its instances were stored: terminates them and deletes every
      * volume the launch created, those it would keep on termination included, so nothing of the
      * refused launch is left. The volumes are the ones the launch recorded as it created them, so

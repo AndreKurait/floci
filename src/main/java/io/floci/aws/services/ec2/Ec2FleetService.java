@@ -112,13 +112,12 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
     /**
      * Creates the fleet the request asks for, or answers the one it made before under the same client token.
      *
-     * @param fleetTags the tags of the fleet itself
-     * @param instanceTags those an instant fleet gives its instances beside their launch template's
+     * @param tags those of the fleet itself, and those an instant fleet gives what it launches beside its launch
+     *             template's
      */
-    public Ec2Fleet create(String region, Ec2FleetRequest request, List<Tag> fleetTags, List<Tag> instanceTags,
-                    boolean dryRun) {
+    public Ec2Fleet create(String region, Ec2FleetRequest request, Ec2FleetTags tags, boolean dryRun) {
         if (request.clientToken() == null || dryRun) {
-            return createNew(region, request, fleetTags, instanceTags, dryRun);
+            return createNew(region, request, tags, dryRun);
         }
         Key token = new Key(regionResolver.getAccountId(), region, request.clientToken());
         try {
@@ -129,14 +128,13 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
         }
         try {
             return earlier(region, request)
-                    .orElseGet(() -> createNew(region, request, fleetTags, instanceTags, false));
+                    .orElseGet(() -> createNew(region, request, tags, false));
         } finally {
             clientTokens.release(token);
         }
     }
 
-    private Ec2Fleet createNew(String region, Ec2FleetRequest request, List<Tag> fleetTags, List<Tag> instanceTags,
-                               boolean dryRun) {
+    private Ec2Fleet createNew(String region, Ec2FleetRequest request, Ec2FleetTags tags, boolean dryRun) {
         // Every launch is resolved before a dry run is answered, which says that the request could succeed.
         List<FleetLaunch> launches = new ArrayList<>();
         List<String> templateIds = new ArrayList<>();
@@ -144,7 +142,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
             LaunchTemplateData template = ec2.resolveLaunchTemplateData(region, config.launchTemplateId(),
                     config.launchTemplateName(), config.version());
             for (FleetOverride override : config.launches()) {
-                launches.add(requireLaunchable(fleetLaunch(region, template, config, override, instanceTags)));
+                launches.add(requireLaunchable(fleetLaunch(region, template, config, override, tags)));
             }
             templateIds.add(Objects.requireNonNullElse(config.launchTemplateId(), ""));
         }
@@ -164,8 +162,8 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                             config.launchTemplateName(), config.version()).getLaunchTemplateId()).toList(),
                     withEvent(fleet.state(), FLEET_CHANGE, Ec2Fleet.SUBMITTED, null, null));
         }
-        if (!fleetTags.isEmpty()) {
-            ec2.putTags(region, fleet.fleetId(), new ArrayList<>(fleetTags));
+        if (!tags.fleet().isEmpty()) {
+            ec2.putTags(region, fleet.fleetId(), new ArrayList<>(tags.fleet()));
         }
         synchronized (registry) {
             fleets.put(key(region, fleet.fleetId()), fleet);
@@ -387,8 +385,8 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 LaunchTemplateData template = ec2.resolveLaunchTemplateData(fleet.region(),
                         fleet.launchTemplateIds().get(positions.get(next)[0]), null, config.version());
                 FleetLaunch launch = requireLaunchable(fleetLaunch(fleet.region(), template, config, override,
-                        List.of()));
-                Instance launched = launch(fleet.region(), launch, spot).getInstances().getFirst();
+                        Ec2FleetTags.NONE));
+                Instance launched = launch(fleet, launch, spot).getInstances().getFirst();
                 Ec2Fleet after = change(fleet.region(), fleet.fleetId(), now -> now.with(launched(now.state(),
                         member(launched, launch, override, spot))));
                 return after != null && after.live().stream()
@@ -513,7 +511,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 int units = spot ? fleet.request().capacity().spot() : fleet.request().capacity().onDemand();
                 for (int next : Ec2LaunchTemplateInputs.fleetLaunches(overrides, units,
                         fleet.request().byPriority(spot), Integer.MAX_VALUE)) {
-                    Reservation reservation = launch(fleet.region(), launches.get(next), spot);
+                    Reservation reservation = launch(fleet, launches.get(next), spot);
                     launched.add(reservation);
                     members.add(member(reservation.getInstances().getFirst(), launches.get(next), overrides.get(next),
                             spot));
@@ -561,14 +559,24 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
         return enriched;
     }
 
-    private Reservation launch(String region, FleetLaunch launch, boolean spot) {
+    private Reservation launch(Ec2Fleet fleet, FleetLaunch launch, boolean spot) {
         LaunchedFrom from = launch.from();
         // A fleet's client token names the fleet's request, not each of its launches.
-        return ec2.runInstances(region, from.imageId(), from.instanceType(), 1, 1, launch.keyName(),
-                launch.securityGroupIds(), from.subnetId(), null, launch.instanceTags(), launch.userData(),
-                launch.iamInstanceProfileArn(), launch.associatePublicIpAddress(), null, 0, from.availabilityZone(),
-                launch.metadataOptions(), null, launch.encodedUserData(), false, null, null,
+        Reservation made = ec2.runInstances(fleet.region(), from.imageId(), from.instanceType(), 1, 1,
+                launch.keyName(), launch.securityGroupIds(), from.subnetId(), null, launch.tags().instances(),
+                launch.userData(), launch.iamInstanceProfileArn(), launch.associatePublicIpAddress(), null, 0,
+                from.availabilityZone(), launch.metadataOptions(), null, launch.encodedUserData(), false, null, null,
                 launch.blockDeviceMappings(), spot, null, launch.capacityReservationSpecification());
+        try {
+            // AWS: "For instant fleet types, you can tag volumes that are attached to On-Demand Instances and Spot
+            // Instances. You can also tag network interfaces for instant fleet types. For request or maintain fleet
+            // types, you can only tag volumes that are attached to On-Demand Instances."
+            ec2.tagLaunch(fleet.region(), made, spot && !fleet.instant() ? List.of() : launch.tags().volumes(),
+                    fleet.instant() ? launch.tags().networkInterfaces() : List.of());
+        } catch (RuntimeException failure) {
+            throw rolledBack(fleet.region(), List.of(made), failure);
+        }
+        return made;
     }
 
     private static Member member(Instance instance, FleetLaunch launch, FleetOverride override, boolean spot) {
@@ -595,10 +603,11 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
     /**
      * A launch of a fleet's config with one of its overrides: the override's parameters, its block device mappings
      * merged over its template's, and of its template's, those the launch takes
-     * ({@link Ec2LaunchTemplateInputs#fleetTaken}), which its authorization reads too.
+     * ({@link Ec2LaunchTemplateInputs#fleetTaken}), which its authorization reads too. The tags {@code given} by the
+     * fleet's request go over the template's.
      */
     private FleetLaunch fleetLaunch(String region, LaunchTemplateData template, FleetConfig config,
-                                    FleetOverride override, List<Tag> instanceTags) {
+                                    FleetOverride override, Ec2FleetTags given) {
         LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(template, override);
         String takenSubnetId = taken.getNetworkInterfaces().isEmpty() ? null
                 : taken.getNetworkInterfaces().getFirst().getSubnetId();
@@ -610,10 +619,19 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 taken.getKeyName(), template.getUserData(), template.getEncodedUserData(),
                 ec2.iamInstanceProfileArn(template), template.effectiveAssociatePublicIpAddress(),
                 template.getMetadataOptions(), taken.getSecurityGroupIds(),
-                new ArrayList<>(Ec2QueryHandler.withTemplateTags(taken.getInstanceTags(), instanceTags)),
+                launchTags(taken, given),
                 override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
                         : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
                 taken.getCapacityReservationSpecification());
+    }
+
+    private static Ec2FleetTags launchTags(LaunchTemplateData taken, Ec2FleetTags given) {
+        return new Ec2FleetTags(given.fleet(),
+                new ArrayList<>(Ec2QueryHandler.withTemplateTags(taken.getInstanceTags(), given.instances())),
+                Ec2QueryHandler.withTemplateTags(taken.tagsForResource(Ec2ResourceType.VOLUME.typeName()),
+                        given.volumes()),
+                Ec2QueryHandler.withTemplateTags(taken.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()),
+                        given.networkInterfaces()));
     }
 
     /**
@@ -636,7 +654,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
     private record FleetLaunch(LaunchedFrom from, String keyName, String userData, String encodedUserData,
                                String iamInstanceProfileArn, Boolean associatePublicIpAddress,
                                LaunchTemplateData.MetadataOptions metadataOptions,
-                               List<String> securityGroupIds, List<Tag> instanceTags,
+                               List<String> securityGroupIds, Ec2FleetTags tags,
                                List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings,
                                LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification) {
     }

@@ -1007,8 +1007,8 @@ public class Ec2QueryHandler {
         return effective;
     }
 
-    private List<Tag> parseTagsForResource(MultivaluedMap<String, String> p, String resourceType,
-                                         Set<String> allowedResourceTypes) {
+    static List<Tag> parseTagsForResource(MultivaluedMap<String, String> p, String resourceType,
+                                          Set<String> allowedResourceTypes) {
         List<Tag> tags = new ArrayList<>();
         for (String prefix : new String[] {"TagSpecification", "TagSpecifications"}) {
             for (int i = 1; ; i++) {
@@ -1613,10 +1613,7 @@ public class Ec2QueryHandler {
      * its authorization has not read.
      */
     private Response handleCreateFleet(MultivaluedMap<String, String> p, String region) {
-        // AWS: "If the fleet type is maintain or request, specify a resource type of fleet to tag the fleet".
-        Set<String> taggable = Ec2FleetRequest.INSTANT.equals(Ec2FleetRequest.type(p)) ? Set.of() : Set.of("fleet");
-        return fleetHandler.create(p, region, parseTagsForResource(p, "fleet", taggable),
-                parseTagsForResource(p, "instance", taggable));
+        return fleetHandler.create(p, region, Ec2FleetTags.of(p));
     }
 
     private static String firstNonBlank(String first, String fallback) {
