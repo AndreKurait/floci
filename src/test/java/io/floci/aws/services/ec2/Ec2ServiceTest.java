@@ -10552,7 +10552,7 @@ class Ec2ServiceTest {
     void aVolumeAtTheImagesSwapDeviceBecomesItsSwapSpace(String swapDevice, int gib) {
         AmiImageResolver resolver = mock(AmiImageResolver.class);
         ResolvedAmiImage image = new ResolvedAmiImage("guest:latest", ResolvedAmiImage.DEFAULT_RUNTIME, false, null,
-                List.of(), 0, swapDevice, 0);
+                List.of(), 0, swapDevice, 0, List.of());
         when(resolver.resolveImage("ami-managed")).thenReturn(image);
         Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
         Ec2Service service = liveService(manager, resolver);
