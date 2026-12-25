@@ -1230,10 +1230,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      *
      * <p>Both reach the built-in through a {@code floci_call_} PL/pgSQL function with the built-in's {@code EXECUTE}
      * grants and the caller's privileges, which calls it in a block with an exception handler that raises the error
-     * again. Logical decoding, while a slot is created, copied, advanced or read, can apply the invalidations of a
-     * transaction it skips in an internal subtransaction, which leaves the transaction's resource owner current. A
-     * SQL function's query then releases its snapshot under the wrong owner and fails with "snapshot reference is
-     * not owned by resource owner TopTransaction"; PL/pgSQL puts the owner back as it leaves such a block.
+     * again. The one that creates a logical slot needs it: while PostgreSQL looks for the new slot's start point, it
+     * applies the invalidations of a catalog change that commits meanwhile in an internal subtransaction, and before
+     * version 19 it then leaves the resource owner of the surrounding transaction current. A SQL function's query that
+     * began under another owner fails as it ends, with "snapshot reference is not owned by resource owner
+     * TopTransaction". The block is a subtransaction itself, so the query in it begins and ends under the block's
+     * owner, and PL/pgSQL puts the one from before the block back. The functions that read or advance a slot restore
+     * the owner themselves.
      *
      * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped this way,
      * moves wrappers made before the {@code floci_call_} functions onto them, keeping their grants, and two runs
