@@ -679,6 +679,12 @@ public final class CfnRollback {
     public static final String CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociConnectionGroupUpdateSnapshot";
 
     /**
+     * Holds what else an ECS cluster carried before an in-place update, or the UpdateService request
+     * that puts an ECS service back with what no request can, so a failed stack update can undo it.
+     */
+    public static final String ECS_UPDATE_SNAPSHOT_ATTR = "__FlociEcsUpdateSnapshot";
+
+    /**
      * Holds the version a launch template created during an in-place update and the prior version,
      * so a failed stack update can roll it back.
      */

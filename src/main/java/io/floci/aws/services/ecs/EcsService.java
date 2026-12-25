@@ -1281,6 +1281,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return cluster;
     }
 
+    /**
+     * Puts back the configuration, Service Connect defaults, capacity providers and default strategy the
+     * cluster had, none included, which UpdateCluster cannot.
+     */
+    public void restoreCluster(EcsCluster before, String region) {
+        EcsCluster cluster = resolveClusterOrThrow(before.getClusterName(), region);
+        cluster.setConfiguration(before.getConfiguration());
+        cluster.setServiceConnectDefaults(before.getServiceConnectDefaults());
+        cluster.setCapacityProviders(before.getCapacityProviders());
+        cluster.setDefaultCapacityProviderStrategy(before.getDefaultCapacityProviderStrategy());
+        persistCluster(region, cluster);
+    }
+
     public EcsCluster putClusterCapacityProviders(String clusterRef, List<String> providers,
                                                    List<Map<String, Object>> defaultStrategy, String region) {
         EcsCluster cluster = resolveClusterOrThrow(clusterRef, region);

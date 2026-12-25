@@ -20,6 +20,7 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -52,6 +53,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static final String CLUSTER = "AWS::ECS::Cluster";
     private static final String TASK_DEFINITION = "AWS::ECS::TaskDefinition";
     private static final String SERVICE = "AWS::ECS::Service";
+    private static final List<String> SNAPSHOTS =
+            List.of(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
     private static final TypeReference<Map<String, Object>> MEMBERS = new TypeReference<>() { };
@@ -126,49 +129,90 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
+        SNAPSHOTS.forEach(resource.getAttributes()::remove);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        SNAPSHOTS.forEach(resource.getAttributes()::remove);
         ReplacementCleanup.clear(resource);
     }
 
     /**
-     * When a settings update and its own restore both failed, the snapshot is left on the attempted
+     * When an update and its own restore both failed, the snapshot is left on the attempted
      * resource only, and the engine puts back the resource it held before. Carried over, it lets
      * ContinueUpdateRollback retry the restore through {@link #rollbackUpdate} instead of finding
      * nothing to put back. A restore that succeeded removed it, so it is here only after a failed one.
      */
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        String snapshot = attempted.getAttributes().get(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
-        if (snapshot != null) {
-            previous.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, snapshot);
+        for (String attribute : SNAPSHOTS) {
+            String snapshot = attempted.getAttributes().get(attribute);
+            if (snapshot != null) {
+                previous.getAttributes().put(attribute, snapshot);
+            }
         }
     }
 
     /**
-     * A replacement is undone through the cleanup record. Without one, a cluster puts back the
-     * settings and the tags its update took a snapshot of; with no snapshot the update changed none of
-     * them, and the name is create-only, so the idempotent create changed nothing. A service without a record was
-     * updated in place, and putting that back needs a snapshot this provisioner does not keep, so the
-     * engine reports it as not rolled back, as it did for the switch.
+     * A replacement is undone through the cleanup record. Without one, the resource was updated in
+     * place and is put back from the snapshots its update took. A cluster without them had nothing
+     * changed, as its name is create-only and the create is idempotent; a service without one is
+     * reported as not rolled back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        restoreSettingsSnapshot(resource);
         boolean retagged = MovedTags.restore(resource, this::tagCalls);
-        return retagged || CLUSTER.equals(resource.getResourceType());
+        if (CLUSTER.equals(resource.getResourceType())) {
+            restoreCluster(resource);
+            return true;
+        }
+        return SERVICE.equals(resource.getResourceType()) ? restoreService(resource) : retagged;
     }
 
     private MovedTags.Calls tagCalls(String arn, String region) {
         return new MovedTags.Calls(() -> ecsService.storedTags(arn), keys -> ecsService.untagResource(arn, keys),
                 tags -> ecsService.tagResource(arn, tags));
+    }
+
+    private void restoreCluster(StackResource resource) {
+        restoreSettingsSnapshot(resource);
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return;
+        }
+        String region = JsonNodes.asText(snapshot.get("region"));
+        EcsCluster before = MAPPER.convertValue(snapshot.get("cluster"), EcsCluster.class);
+        ecsService.restoreCluster(before, region);
+        resource.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    /** Puts a service updated in place back; false when its update took no snapshot. */
+    private boolean restoreService(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        restoreService(MAPPER.convertValue(snapshot.get("service"), PriorService.class));
+        resource.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+        return true;
+    }
+
+    private void restoreService(PriorService prior) {
+        UpdateServiceRequest update = prior.update();
+        EcsServiceModel restored = ecsService.updateService(update, prior.region());
+        // After updateService, so the exact prior value, none included, is what stays.
+        if (prior.restoresDeploymentConfiguration()) {
+            ecsService.replaceServiceDeploymentConfiguration(update.getCluster(), update.getService(),
+                    prior.deploymentConfiguration(), prior.region());
+        }
+        ecsService.awaitServiceStable(restored);
+        applyTags(prior.arn(), ecsService.listTagsForResource(prior.arn()),
+                prior.tags() == null ? Map.of() : prior.tags(), true);
     }
 
     private void restoreSettingsSnapshot(StackResource resource) {
@@ -198,7 +242,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * cluster created without them holds none; settings nobody declared stay.
      */
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
-        r.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
+        SNAPSHOTS.forEach(r.getAttributes()::remove);
         NamedChange change = ctx.changes(CLUSTER, props, ctx.resolveOptional(props, "ClusterName"),
                 r.getLogicalId(), 255, false, UnaryOperator.identity());
         String clusterName = change.name();
@@ -223,6 +267,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         EcsCluster cluster = ecsService.createCluster(clusterName, tags.isEmpty() ? null : tags, settings,
                 ctx.region());
+        if (inPlace) {
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+            snapshot.set("cluster", MAPPER.valueToTree(cluster));
+            r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        }
         // Settings the previous template declared and this one drops go back to none, which is what a cluster
         // created without ClusterSettings holds; settings nobody declared, put on the cluster outside the
         // stack, stay.
@@ -246,11 +295,18 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         }
-        applyClusterMembers(cluster, inPlace, props, ctx);
-        if (inPlace) {
-            MovedTags.moveAll(r, props, ctx, cluster.getClusterArn(), this::tagCalls);
-        } else {
-            applyTags(cluster.getClusterArn(), cluster.getTags(), tags, false);
+        try {
+            applyClusterMembers(cluster, inPlace, props, ctx);
+            if (inPlace) {
+                MovedTags.moveAll(r, props, ctx, cluster.getClusterArn(), this::tagCalls);
+            } else {
+                applyTags(cluster.getClusterArn(), cluster.getTags(), tags, false);
+            }
+        } catch (RuntimeException failure) {
+            if (inPlace) {
+                restoreInPlace(r, ctx, failure, () -> restoreCluster(r));
+            }
+            throw failure;
         }
         r.setPhysicalId(cluster.getClusterName());
         r.getAttributes().put("Arn", cluster.getClusterArn());
@@ -458,10 +514,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             serviceName = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
             inPlace = false;
         }
-        UpdateServiceRequest restore;
+        r.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+        PriorService restore = null;
         boolean clearDeploymentConfiguration = false;
-        boolean restoreDeploymentConfiguration = false;
-        Map<String, Object> priorDeploymentConfiguration = null;
         if (inPlace) {
             UpdateServiceRequest update = new UpdateServiceRequest();
             update.setCluster(clusterRef);
@@ -503,10 +558,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     && dropped.contains("DeploymentConfiguration");
             // Built before updateService, which changes this same model in place.
             EcsServiceModel prior = ecsService.serviceByArn(ctx.priorPhysicalId());
-            restore = restoreRequest(update, prior);
-            priorDeploymentConfiguration = prior == null ? null : prior.getDeploymentConfiguration();
-            restoreDeploymentConfiguration = prior != null
-                    && (deploymentConfiguration != null || clearDeploymentConfiguration);
+            restore = priorService(update, prior, ctx,
+                    deploymentConfiguration != null || clearDeploymentConfiguration);
+            if (prior != null) {
+                ObjectNode snapshot = MAPPER.createObjectNode();
+                snapshot.set("service", MAPPER.valueToTree(restore));
+                r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+            }
             svc = ecsService.updateService(update, ctx.region());
         } else {
             CreateServiceRequest create = new CreateServiceRequest();
@@ -533,7 +591,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setServiceConnectConfiguration(serviceConnect);
             create.setUnparsed(storedMembers);
             create.setTags(tags.isEmpty() ? null : tags);
-            restore = null;
             ctx.requireCreate(r, props);
             svc = ecsService.createService(create, ctx.region());
         }
@@ -542,36 +599,47 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Name", svc.getServiceName());
         r.getAttributes().put("ServiceArn", svc.getServiceArn());
         if (inPlace) {
-            String service = serviceName;
-            boolean clearedDeploymentConfiguration = clearDeploymentConfiguration;
-            boolean restoredDeploymentConfiguration = restoreDeploymentConfiguration;
-            Map<String, Object> priorConfiguration = priorDeploymentConfiguration;
+            PriorService before = restore;
             try {
                 if (deploymentConfiguration != null) {
                     ecsService.replaceServiceDeploymentConfiguration(
-                            clusterRef, service, deploymentConfiguration, ctx.region());
+                            clusterRef, serviceName, deploymentConfiguration, ctx.region());
                 }
-                if (clearedDeploymentConfiguration) {
-                    ecsService.replaceServiceDeploymentConfiguration(clusterRef, service, null, ctx.region());
+                if (clearDeploymentConfiguration) {
+                    ecsService.replaceServiceDeploymentConfiguration(clusterRef, serviceName, null, ctx.region());
                 }
                 ecsService.awaitServiceStable(svc);
                 // After the wait, so a service put back by a failed update keeps its tags.
                 applyTags(svc.getServiceArn(), svc.getTags(), tags, true);
             } catch (RuntimeException failure) {
-                restoreInPlace(r, failure, () -> {
-                    EcsServiceModel restored = ecsService.updateService(restore, ctx.region());
-                    // After updateService, so the exact prior value, none included, is what stays.
-                    if (restoredDeploymentConfiguration) {
-                        ecsService.replaceServiceDeploymentConfiguration(
-                                clusterRef, service, priorConfiguration, ctx.region());
-                    }
-                    ecsService.awaitServiceStable(restored);
+                restoreInPlace(r, ctx, failure, () -> {
+                    restoreService(before);
+                    r.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
                 });
                 throw failure;
             }
         } else {
             awaitCreatedServiceStable(r, svc, ctx);
         }
+    }
+
+    /**
+     * What puts a service updated in place back.
+     *
+     * @param restoresDeploymentConfiguration whether the update set or dropped the deployment configuration,
+     *     which UpdateService cannot put back to none
+     */
+    @RegisterForReflection
+    record PriorService(String arn, String region, UpdateServiceRequest update, Map<String, String> tags,
+                        boolean restoresDeploymentConfiguration, Map<String, Object> deploymentConfiguration) {
+    }
+
+    private static PriorService priorService(UpdateServiceRequest update, EcsServiceModel prior, ProvisionContext ctx,
+                                             boolean changesDeploymentConfiguration) {
+        return new PriorService(ctx.priorPhysicalId(), ctx.region(), restoreRequest(update, prior),
+                prior == null || prior.getTags() == null ? Map.of() : new LinkedHashMap<>(prior.getTags()),
+                prior != null && changesDeploymentConfiguration,
+                prior == null ? null : prior.getDeploymentConfiguration());
     }
 
     /**
@@ -639,9 +707,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * as CloudFormation's rollback does. CloudFormationService restores the prior resource record
      * and reports the rollback complete unless told otherwise, so without this the stack would
      * claim a rollback while ECS still runs the failed configuration. A restore that fails or does
-     * not stabilize is attached to the original failure and recorded as a rollback failure.
+     * not stabilize is attached to the original failure and recorded as a rollback failure. It takes what
+     * the stack's rollback does ({@link ProvisionContext#mayUndo}).
      */
-    private void restoreInPlace(StackResource r, RuntimeException failure, Runnable restore) {
+    private void restoreInPlace(StackResource r, ProvisionContext ctx, RuntimeException failure, Runnable restore) {
+        if (!ctx.mayUndo(r)) {
+            return;
+        }
         try {
             restore.run();
         } catch (RuntimeException restoreFailure) {

@@ -275,7 +275,7 @@ AWS::ECS::CapacityProvider	replay
 AWS::ECS::Cluster	own
 AWS::ECS::ClusterCapacityProviderAssociations	replay
 AWS::ECS::PrimaryTaskSet	own
-AWS::ECS::Service	none:the update cannot clear every property
+AWS::ECS::Service	own
 AWS::ECS::TaskDefinition	own
 AWS::ECS::TaskSet	own
 AWS::EFS::AccessPoint	own
