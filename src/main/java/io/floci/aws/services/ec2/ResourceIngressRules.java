@@ -43,8 +43,10 @@ public class ResourceIngressRules implements ResourceSecurityGroups {
     public Optional<String> refusal(VpcResource.Place place, VpcNetworkOwner peerVpc, InetAddress peer,
                                     InetAddress addressInVpc) {
         VpcResource.Ingress ingress = place.ingress();
-        List<SecurityGroupPolicy.Peer> known = workloads.stream()
-                .flatMap(source -> source.peerAt(peer.getHostAddress(), peerVpc).stream()).distinct().toList();
+        List<SecurityGroupPolicy.Peer> known = known(peer, peerVpc);
+        if (known.isEmpty() && addressInVpc != null && !addressInVpc.equals(peer)) {
+            known = known(addressInVpc, peerVpc);
+        }
         if (known.size() > 1) {
             return Optional.of("more than one workload in its VPC is known by its address, so the security groups of "
                     + ingress.resource() + " cannot decide on it");
@@ -61,6 +63,11 @@ public class ResourceIngressRules implements ResourceSecurityGroups {
                 : "in " + String.join(", ", caller.groupIds().stream().sorted().toList());
         return Optional.of(describe(ingress) + " no inbound rule for tcp port " + ingress.port() + " that admits it, "
                 + who);
+    }
+
+    private List<SecurityGroupPolicy.Peer> known(InetAddress address, VpcNetworkOwner vpc) {
+        return workloads.stream().flatMap(source -> source.peerAt(address.getHostAddress(), vpc).stream()).distinct()
+                .toList();
     }
 
     private boolean admits(VpcResource.Ingress ingress, VpcNetworkOwner vpc, SecurityGroupPolicy.Peer caller) {

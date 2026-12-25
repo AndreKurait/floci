@@ -46,6 +46,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImageProvider;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.AmiImageResolver;
@@ -54,6 +55,7 @@ import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -3882,6 +3884,55 @@ class EksClusterManagerTest {
             Instance node = manager.getRegisteredClusterNodeInstance(cluster);
             assertEquals("10.10.0.3", node.getPrivateIpAddress());
             assertEquals("10.10.0.3", node.getContainerBridgeIp());
+        }
+
+        // Catches: a pod refused by a resource whose rule names the cluster security group, or a workload of another VPC
+        // at the same address taken for one of the cluster's.
+        @Test
+        void aNodeAndItsPodsAreInTheClusterSecurityGroup() {
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            when(ec2.securityGroupName("000000000000", "us-east-1", "sg-cluster")).thenReturn(Optional.of("cluster"));
+            manager.setEc2Service(ec2);
+            Cluster cluster = clusterIn("vpc-1", "sg-cluster");
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setNodePodPrefixes(List.of("10.0.1.208/28"));
+            manager.registerClusterNodeInstance(cluster, "container-groups");
+            VpcNetworkOwner vpc = new VpcNetworkOwner("000000000000", "us-east-1", "vpc-1");
+
+            Optional<SecurityGroupPolicy.Peer> node = Optional.of(new SecurityGroupPolicy.Peer("10.0.1.25",
+                    "000000000000", "vpc-1", Set.of("sg-cluster")));
+            assertEquals(node, manager.peerAt("172.17.0.2", vpc), "on the network Floci's containers share");
+            assertEquals(node, manager.peerAt("10.0.1.25", vpc));
+            assertEquals(Optional.of(new SecurityGroupPolicy.Peer("10.0.1.215", "000000000000", "vpc-1",
+                    Set.of("sg-cluster"))), manager.peerAt("10.0.1.215", vpc), "a pod");
+            for (String other : Arrays.asList("10.0.1.224", "10.0.1.26", "172.17.0.3", "fd00::1", null)) {
+                assertEquals(Optional.empty(), manager.peerAt(other, vpc), other);
+            }
+            assertEquals(Optional.empty(), manager.peerAt("172.17.0.2",
+                    new VpcNetworkOwner("000000000000", "us-east-1", "vpc-2")));
+        }
+
+        @Test
+        void aNodeWithoutAnAddressInItsSubnetIsInTheClusterSecurityGroupToo() {
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            when(ec2.securityGroupName("000000000000", "us-east-1", "sg-cluster")).thenReturn(Optional.of("cluster"));
+            manager.setEc2Service(ec2);
+
+            manager.registerClusterNodeInstance(clusterIn("vpc-1", "sg-cluster"), "container-unleased");
+
+            assertEquals(Optional.of(new SecurityGroupPolicy.Peer(null, "000000000000", "vpc-1", Set.of("sg-cluster"))),
+                    manager.peerAt("172.17.0.2", new VpcNetworkOwner("000000000000", "us-east-1", "vpc-1")));
+        }
+
+        private Cluster clusterIn(String vpcId, String securityGroupId) {
+            ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
+            vpcConfig.setVpcId(vpcId);
+            vpcConfig.setSubnetIds(List.of("subnet-1"));
+            vpcConfig.setClusterSecurityGroupId(securityGroupId);
+            Cluster cluster = new Cluster();
+            cluster.setName("groups-cluster");
+            cluster.setResourcesVpcConfig(vpcConfig);
+            return cluster;
         }
 
         @Test

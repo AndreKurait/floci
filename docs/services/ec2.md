@@ -2348,7 +2348,7 @@ An internal load balancer, a database, a cache, a search domain or an MWAA envir
 
 What remains open: a client of a port the Docker host publishes arrives from the gateway of Floci's Docker network, whoever it is. A container that dials the host's address and a published port of Floci's can't be told from a developer on `localhost`, so it is admitted. Publish only the ports you use from the host, and give containers Floci's address on the Docker network instead.
 
-Not checked: security groups and network ACLs. MemoryDB clusters stored before Floci recorded their subnet group admit any VPC of their own account and Region. The Memcached and DocumentDB ports are not covered, nor is Floci running natively on Docker Desktop, where containers arrive from the host's own address.
+Security groups are checked for OpenSearch domains, [while they are enforced](opensearch.md#security-groups-of-a-domain-in-a-vpc), and for no other of these resources; network ACLs for none. MemoryDB clusters stored before Floci recorded their subnet group admit any VPC of their own account and Region. The Memcached and DocumentDB ports are not covered, nor is Floci running natively on Docker Desktop, where containers arrive from the host's own address.
 
 ### NAT Gateways
 

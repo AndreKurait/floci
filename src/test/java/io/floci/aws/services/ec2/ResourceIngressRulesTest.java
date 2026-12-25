@@ -101,6 +101,16 @@ class ResourceIngressRulesTest {
         assertFalse(admits(443, rule -> rule.setIpRanges(List.of(new IpRange("0.0.0.0/0")))), "two claim its address");
     }
 
+    // Catches: a workload known by its address in the VPC alone, refused when it dials from another network.
+    @Test
+    void aWorkloadIsKnownByItsAddressInTheVpcTooWhicheverItDialsFrom() {
+        workloads.add((address, vpc) -> "10.0.1.5".equals(address)
+                ? Optional.of(new SecurityGroupPolicy.Peer("10.0.1.5", OWNER, "vpc-1", Set.of("sg-app")))
+                : Optional.empty());
+
+        assertTrue(admits(443, rule -> rule.setUserIdGroupPairs(List.of(pair("sg-app", null)))));
+    }
+
     @Test
     void aResourceWithoutGroupsHasTheDefaultOneOfItsVpcAndAGroupThatIsGoneAdmitsNobody() {
         assertFalse(refusal(List.of(), IN_VPC).isEmpty(), "the VPC has no default group");

@@ -9,7 +9,7 @@ public interface WorkloadSecurityGroups {
 
     /**
      * The workload whose connections come from {@code address}, an IP literal, when it is one of these and is in
-     * {@code vpc}: its address in the VPC, its account and its security groups.
+     * {@code vpc}: its address in the VPC, null when it has none known, its account and its security groups.
      */
     Optional<SecurityGroupPolicy.Peer> peerAt(String address, VpcNetworkOwner vpc);
 }

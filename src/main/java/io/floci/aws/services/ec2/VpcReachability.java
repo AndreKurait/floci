@@ -30,8 +30,8 @@ import java.util.function.Function;
  * workload, over one connection: an active VPC peering connection between exactly these two VPCs, so none is crossed to
  * a third, or a transit gateway, or two peered ones, whose route tables carry both ways. One of the resource's subnets
  * is enough, by its own route table; the main table counts only for a subnet with no other. A subnet that is not known
- * must not be guessed, so every subnet of its VPC must then route. Security groups are not judged, as they are not for
- * a workload in the resource's own VPC.
+ * must not be guessed, so every subnet of its VPC must then route. Security groups are not judged here: those of a
+ * resource that names them are judged after the routes ({@link ResourceIngressRules}).
  */
 @ApplicationScoped
 public class VpcReachability implements RoutedVpcs {
