@@ -102,6 +102,7 @@ AWS::Budgets::BudgetsAction	own
 AWS::CDK::Metadata	none:an update changes nothing
 AWS::CE::AnomalyMonitor	own
 AWS::CE::AnomalySubscription	own
+AWS::CE::CostCategory	own
 AWS::CUR::ReportDefinition	own
 AWS::CertificateManager::Certificate	replay
 AWS::CloudFormation::CustomResource	own

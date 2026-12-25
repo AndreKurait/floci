@@ -50,6 +50,7 @@
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
     "AWS::CE::AnomalySubscription": "AWS::CE::AnomalySubscription",
+    "AWS::CE::CostCategory": "AWS::CE::CostCategory",
     "AWS::CUR::ReportDefinition": "AWS::CUR::ReportDefinition",
     "AWS::CloudFront::CloudFrontOriginAccessIdentity": "AWS::CloudFront::CloudFrontOriginAccessIdentity",
     "AWS::CloudFront::ContinuousDeploymentPolicy": "AWS::CloudFront::ContinuousDeploymentPolicy",
@@ -6390,6 +6391,72 @@
     "AWS::CE::AnomalySubscription/Subscriber.Address": {
       "type": "string",
       "pattern": "(^[a-zA-Z0-9.!#$%&'*+=?^_\u2018{|}~-]+@[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$)|(^arn:(aws[a-zA-Z-]*):sns:[a-zA-Z0-9-]+:[0-9]{12}:[a-zA-Z0-9_-]+(\\.fifo)?$)"
+    },
+    "AWS::CE::CostCategory": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::CE::CostCategory.Arn",
+        "EffectiveStart": "AWS::CE::CostCategory/ZonedDateTime",
+        "Name": "AWS::CE::CostCategory.Name",
+        "RuleVersion": "String",
+        "Rules": "String",
+        "SplitChargeRules": "String",
+        "DefaultValue": "AWS::CE::CostCategory.DefaultValue",
+        "Tags": "AWS::CE::CostCategory.Tags"
+      },
+      "required": [
+        "Name",
+        "RuleVersion",
+        "Rules"
+      ]
+    },
+    "AWS::CE::CostCategory.Arn": {
+      "type": "string",
+      "pattern": "^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$"
+    },
+    "AWS::CE::CostCategory.DefaultValue": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50
+    },
+    "AWS::CE::CostCategory.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50
+    },
+    "AWS::CE::CostCategory.Tags": {
+      "type": "list",
+      "member": "AWS::CE::CostCategory/ResourceTag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::CE::CostCategory/ResourceTag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CE::CostCategory/ResourceTag.Key",
+        "Value": "AWS::CE::CostCategory/ResourceTag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::CE::CostCategory/ResourceTag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:).*$"
+    },
+    "AWS::CE::CostCategory/ResourceTag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::CE::CostCategory/ZonedDateTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 25,
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(([+-]\\d\\d:\\d\\d)|Z)$"
     },
     "AWS::CUR::ReportDefinition": {
       "type": "structure",

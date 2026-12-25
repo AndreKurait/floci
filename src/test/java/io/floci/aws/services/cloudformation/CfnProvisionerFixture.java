@@ -42,6 +42,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreToolsServic
 import io.floci.aws.services.budgets.BudgetsJsonHandler;
 import io.floci.aws.services.budgets.BudgetsService;
 import io.floci.aws.services.ce.CostAnomalyService;
+import io.floci.aws.services.ce.CostCategoryService;
 import io.floci.aws.services.cloudformation.provisioners.AccessAnalyzerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCertificateCfnProvisioner;
@@ -130,6 +131,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserToGr
 import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CostAnomalyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CostCategoryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CostReportCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DataSyncCfnProvisioner;
@@ -930,6 +932,7 @@ final class CfnProvisionerFixture {
             discovered.add(new RamCfnProvisioner(mock(RamService.class),
                     new RegionResolver("us-east-1", "000000000000"), mock(CfnResourceAccess.class)));
             discovered.add(new CostAnomalyCfnProvisioner(mock(CostAnomalyService.class)));
+            discovered.add(new CostCategoryCfnProvisioner(mock(CostCategoryService.class)));
             discovered.add(new XrayCfnProvisioner(mock(XrayService.class)));
             discovered.add(new AccessAnalyzerCfnProvisioner(mock(AccessAnalyzerService.class)));
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),

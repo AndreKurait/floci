@@ -1190,6 +1190,12 @@
     "a": {"SubscriptionName": "one-{S}", "MonitorArnList": [{"Ref": "M1"}], "Frequency": "DAILY", "Subscribers": [{"Type": "EMAIL", "Address": "one@example.com"}], "Threshold": 100},
     "b": {"SubscriptionName": "two-{S}", "MonitorArnList": [{"Ref": "M2"}], "Frequency": "WEEKLY", "Subscribers": [{"Type": "EMAIL", "Address": "two@example.com"}], "ThresholdExpression": "{\"Dimensions\": {\"Key\": \"ANOMALY_TOTAL_IMPACT_ABSOLUTE\", \"MatchOptions\": [\"GREATER_THAN_OR_EQUAL\"], \"Values\": [\"200\"]}}"}
   },
+  "CostCategory": {
+    "type": "AWS::CE::CostCategory",
+    "fixed": {"Name": "{S}", "RuleVersion": "CostCategoryExpression.v1"},
+    "a": {"DefaultValue": "one", "Rules": "[{\"Value\": \"compute\", \"Rule\": {\"Dimensions\": {\"Key\": \"SERVICE_CODE\", \"Values\": [\"AmazonEC2\"]}}}]", "SplitChargeRules": "[{\"Source\": \"shared\", \"Targets\": [\"compute\"], \"Method\": \"EVEN\"}]", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DefaultValue": "two", "Rules": "[{\"Value\": \"storage\", \"Rule\": {\"Dimensions\": {\"Key\": \"SERVICE_CODE\", \"Values\": [\"AmazonS3\"]}}}]", "SplitChargeRules": "[{\"Source\": \"shared\", \"Targets\": [\"storage\"], \"Method\": \"EVEN\"}]", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "ResourceShare": {
     "type": "AWS::RAM::ResourceShare",
     "a": {"Name": "one-{S}", "AllowExternalPrincipals": true, "Principals": ["111122223333"], "ResourceArns": ["arn:aws:ec2:us-east-1:000000000000:subnet/@{SubnetA}"], "PermissionArns": ["arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},

@@ -327,6 +327,7 @@ notes:
   AWS::XRay::SamplingRule: '`Ref` returns the ARN; `Version` is 1 when the template leaves it out; another `RuleName` replaces the rule; `SamplingRateBoost` is ignored'
   AWS::CE::AnomalyMonitor: '`Ref` returns the ARN; an account has one monitor for its services; no anomalies are found'
   AWS::CE::AnomalySubscription: '`Ref` returns the ARN; `Threshold` or `ThresholdExpression` is needed; no alerts are sent'
+  AWS::CE::CostCategory: '`Ref` returns the ARN; an update is in effect from the start of the month, and deleting it keeps the months before'
   AWS::RAM::PrincipalAssociation: '`Ref` returns `<share ARN>|<principal>`; a principal that the share has already fails, and one outside the organization has to accept the invitation, or fails when the share allows no external principals'
   AWS::RAM::ResourceAssociation: '`Ref` returns `<share ARN>|<resource ARN>`; a resource that the share has already fails'
   AWS::RAM::ResourceShare: '`Ref` returns the ARN; `AllowExternalPrincipals` is true when the template leaves it out; an update takes away the principals and resources that the template no longer lists; a permission of an account fails the share, and managed permissions are not looked at'

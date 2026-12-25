@@ -83,8 +83,8 @@ public class CostAnomalyCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("AccountId", text(held(SUBSCRIPTION, r.getPhysicalId(), ctx.region()), "AccountId"));
     }
 
-    /** Reads the expression {@code name}, which a template has as JSON text. */
-    private static void expression(ObjectNode definition, String name) {
+    /** Reads the expression, or the list of them, {@code name}, which a template has as JSON text. */
+    static void expression(ObjectNode definition, String name) {
         String json = text(definition, name);
         if (json != null) {
             try {
@@ -102,7 +102,7 @@ public class CostAnomalyCfnProvisioner extends InPlaceCfnLifecycle {
         return tags.isEmpty() ? request : withTags(request, tags);
     }
 
-    private static ObjectNode withTags(ObjectNode request, Map<String, String> tags) {
+    static ObjectNode withTags(ObjectNode request, Map<String, String> tags) {
         tags.forEach((key, value) -> request.withArrayProperty("ResourceTags").addObject()
                 .put("Key", key).put("Value", value));
         return request;

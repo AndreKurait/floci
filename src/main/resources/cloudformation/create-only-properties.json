@@ -432,6 +432,9 @@
   "AWS::CE::AnomalySubscription": [
     "ResourceTags"
   ],
+  "AWS::CE::CostCategory": [
+    "Name"
+  ],
   "AWS::CUR::ReportDefinition": [
     "AdditionalSchemaElements",
     "BillingViewArn",

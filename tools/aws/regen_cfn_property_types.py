@@ -104,6 +104,7 @@ RESOURCE_TYPES = [
     'AWS::Budgets::BudgetsAction',
     'AWS::CE::AnomalyMonitor',
     'AWS::CE::AnomalySubscription',
+    'AWS::CE::CostCategory',
     'AWS::CUR::ReportDefinition',
     'AWS::CloudFront::CloudFrontOriginAccessIdentity',
     'AWS::CloudFront::ContinuousDeploymentPolicy',

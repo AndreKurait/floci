@@ -5932,6 +5932,56 @@
         ]
       }
     },
+    "AWS::CE::CostCategory": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ce:CreateCostCategoryDefinition",
+            "call": "ce:CreateCostCategoryDefinition",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ce:UpdateCostCategoryDefinition",
+            "call": "ce:UpdateCostCategoryDefinition",
+            "members": {
+              "CostCategoryArn": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ce:DeleteCostCategoryDefinition",
+            "call": "ce:DeleteCostCategoryDefinition",
+            "members": {
+              "CostCategoryArn": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ce:TagResource",
+            "call": "ce:TagResource",
+            "members": {
+              "ResourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ce:UntagResource",
+            "call": "ce:UntagResource",
+            "members": {
+              "ResourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::CUR::ReportDefinition": {
       "identifier": [
         "ReportName"

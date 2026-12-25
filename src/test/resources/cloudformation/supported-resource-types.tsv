@@ -102,6 +102,7 @@ AWS::Budgets::BudgetsAction	BudgetsCfnProvisioner
 AWS::CDK::Metadata	CdkMetadataCfnProvisioner
 AWS::CE::AnomalyMonitor	CostAnomalyCfnProvisioner
 AWS::CE::AnomalySubscription	CostAnomalyCfnProvisioner
+AWS::CE::CostCategory	CostCategoryCfnProvisioner
 AWS::CUR::ReportDefinition	CostReportCfnProvisioner
 AWS::CertificateManager::Certificate	AcmCfnProvisioner
 AWS::CloudFormation::CustomResource	CustomResourceCfnProvisioner

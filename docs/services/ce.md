@@ -96,7 +96,7 @@ A stack makes [`AWS::CE::AnomalyMonitor`](https://docs.aws.amazon.com/AWSCloudFo
 [`AWS::CE::AnomalySubscription`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ce-anomalysubscription.html). `MonitorSpecification` and
 `ThresholdExpression` are JSON text, as AWS has them. A monitor's name and every setting of a subscription change in
 place, and a failed update puts them back; anything else replaces the monitor. The API's limits count for a stack, too:
-an account has one monitor for its services. `AWS::CE::CostCategory` stays a stub.
+an account has one monitor for its services.
 
 ## Cost categories
 
@@ -130,6 +130,9 @@ AWS doesn't document these points; Floci's reading is:
 
 `ListCostCategoryDefinitions` finds nothing when `SupportedResourceTypes` is given, as Floci has no billing resource that uses
 a category, and cost and usage reports have no columns for categories.
+
+A stack makes [`AWS::CE::CostCategory`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ce-costcategory.html), whose `Rules` and `SplitChargeRules` are JSON text. Another `Name` replaces the
+category. Everything else changes in place from the start of the month, and a failed update puts it back.
 
 ## Cost synthesis model
 

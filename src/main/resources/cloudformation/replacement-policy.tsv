@@ -102,6 +102,7 @@ AWS::Budgets::BudgetsAction	engine
 AWS::CDK::Metadata	unchecked:not read yet
 AWS::CE::AnomalyMonitor	engine
 AWS::CE::AnomalySubscription	engine
+AWS::CE::CostCategory	engine
 AWS::CUR::ReportDefinition	engine
 AWS::CertificateManager::Certificate	engine
 AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.

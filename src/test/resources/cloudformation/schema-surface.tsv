@@ -101,6 +101,7 @@ AWS::Budgets::Budget	Id	Budget,NotificationsWithSubscribers,ResourceTags
 AWS::Budgets::BudgetsAction	ActionId	ActionThreshold,ActionType,ApprovalModel,BudgetName,Definition,ExecutionRoleArn,NotificationType,ResourceTags,Subscribers	iam:PassRole
 AWS::CE::AnomalyMonitor	CreationDate,DimensionalValueCount,LastEvaluatedDate,LastUpdatedDate,MonitorArn	MonitorDimension,MonitorName,MonitorSpecification,MonitorType,ResourceTags
 AWS::CE::AnomalySubscription	AccountId,SubscriptionArn	Frequency,MonitorArnList,ResourceTags,Subscribers,SubscriptionName,Threshold,ThresholdExpression
+AWS::CE::CostCategory	Arn,EffectiveStart	DefaultValue,Name,RuleVersion,Rules,SplitChargeRules,Tags
 AWS::CUR::ReportDefinition		AdditionalArtifacts,AdditionalSchemaElements,BillingViewArn,Compression,Format,RefreshClosedReports,ReportName,ReportVersioning,S3Bucket,S3Prefix,S3Region,Tags,TimeUnit
 AWS::CertificateManager::Certificate	CertificateArn	CertificateAuthorityArn,CertificateExport,CertificateTransparencyLoggingPreference,CertificateUsage,DomainName,DomainValidationOptions,KeyAlgorithm,RootHierarchyType,SubjectAlternativeNames,Tags,ValidationMethod
 AWS::CloudFormation::CustomResource	Id	ServiceTimeout,ServiceToken
