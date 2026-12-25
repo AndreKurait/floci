@@ -110,8 +110,8 @@ public class SageMakerNamedResourceCfnProvisioner extends InPlaceCfnLifecycle {
         ObjectNode notebook = named(NOTEBOOK_NAME, r.getPhysicalId());
         boolean runs = runs(notebook, ctx.region());
         if (runs) {
-            ctx.requireUpdateCall(r, "sagemaker:StopNotebookInstance", notebook);
-            ctx.requireUpdateCall(r, "sagemaker:StartNotebookInstance", notebook);
+            ctx.requireCall(r, "sagemaker:StopNotebookInstance", notebook);
+            ctx.requireCall(r, "sagemaker:StartNotebookInstance", notebook);
             notebooks.stopNotebookInstance(notebook, ctx.region());
         }
         notebooks.updateNotebookInstance(request, ctx.region());

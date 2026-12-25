@@ -134,6 +134,30 @@ class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcemen
         deleteStack(caller(STACKS_ONLY, allow("sagemaker:DeleteNotebookInstance", stop)));
     }
 
+    /** Another caller may continue the rollback, who needs the right to stop and start the instance too. */
+    @Test
+    void aNotebookThatRunsIsPutBackOnlyByWhoMayStopAndStartIt() {
+        String role = role("notebook");
+        String passes = statement("Allow", "iam:PassRole", role);
+        String tag = "sagemaker:AddTags";
+        String update = "sagemaker:UpdateNotebookInstance";
+        String stop = "sagemaker:StopNotebookInstance";
+        String start = "sagemaker:StartNotebookInstance";
+        deploy("CreateStack", root, notebook(role, "ml.t3.medium").replace("\"NotebookInstanceName\"",
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}], \"NotebookInstanceName\""), "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(STACKS_ONLY, passes, allow(update, stop, start, "sagemaker:DeleteTags")),
+                notebook(role, "ml.t3.large"), tag);
+        continueRollback(caller(STACKS_ONLY, passes, allow(tag, update, start)), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + stop));
+        continueRollback(caller(STACKS_ONLY, passes, allow(tag, update, stop)), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + start));
+        assertNotebook("ml.t3.large");
+        continueRollback(caller(STACKS_ONLY, passes, allow(tag, update, stop, start)), "UPDATE_ROLLBACK_COMPLETE");
+        assertNotebook("ml.t3.medium");
+        deleteStack(root);
+    }
+
     @Test
     void aModelPackageGroupsPolicyIsWrittenAndTakenAwayOnlyByWhoMayDoThat() {
         String create = "sagemaker:CreateModelPackageGroup";

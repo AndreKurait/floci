@@ -132,7 +132,7 @@ public class Ec2VpnConnectionCfnProvisioner extends InPlaceCfnLifecycle {
             VpnTunnel tunnel = now.tunnels().get(index);
             if (tunnels.get(index).changes(tunnel)) {
                 changedTunnels.put(tunnel.outsideIpAddress(), tunnels.get(index));
-                ctx.requireUpdateCall(r, "ec2:ModifyVpnTunnelOptions",
+                ctx.requireCall(r, "ec2:ModifyVpnTunnelOptions",
                         named(id).put("VpnTunnelOutsideIpAddress", tunnel.outsideIpAddress()));
             }
         }

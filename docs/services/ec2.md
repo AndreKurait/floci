@@ -3212,7 +3212,7 @@ CloudFormation creates [`AWS::EC2::VPNGateway`](https://docs.aws.amazon.com/AWSC
 
 - A connection's gateways, tunnel options and tags change in place; every other change replaces it. A gateway or tunnel option the template drops stays as it is. A failed update puts all of them back; the pre-shared keys for that are held in memory, not in the stack, so a rollback after a restart fails for a key that changed.
 - A connection like one that exists already, and an attachment that exists already, fail the create instead of being taken over.
-- Turning propagation on or off is checked as `ec2:EnableVgwRoutePropagation` or `ec2:DisableVgwRoutePropagation` on the gateway and each route table, and a change of a connection as `ec2:ModifyVpnConnection` or `ec2:ModifyVpnTunnelOptions`, whichever it is.
+- Turning propagation on or off is checked as `ec2:EnableVgwRoutePropagation` or `ec2:DisableVgwRoutePropagation` on the gateway and each route table, and a change of a connection as `ec2:ModifyVpnConnection` or `ec2:ModifyVpnTunnelOptions`, whichever it is. A rollback is checked the same.
 
 ### Customer Gateways
 

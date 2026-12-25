@@ -59,6 +59,23 @@ class CloudFormationEc2VpnIamIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(caller(STACKS_ONLY, allow("ec2:DeleteVpnConnection")));
     }
 
+    /** Another caller may continue the rollback, for whom the right to move the connection is not enough. */
+    @Test
+    void theOptionsOfATunnelArePutBackOnlyByWhoMay() {
+        String customer = customer("198.51.100.43");
+        String tagged = connection(customer, "first.key_1").replace("\"Type\": \"ipsec.1\"",
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}], \"Type\": \"ipsec.1\"");
+        String tag = "ec2:CreateTags";
+        String tune = "ec2:ModifyVpnTunnelOptions";
+        deploy("CreateStack", root, tagged, "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(STACKS_ONLY, allow(tune, "ec2:DeleteTags")), connection(customer, "second.key_2"), tag);
+        continueRollback(caller(STACKS_ONLY, allow(tag, "ec2:ModifyVpnConnection")), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + tune));
+        continueRollback(caller(STACKS_ONLY, allow(tag, tune)), "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
     @Test
     void propagationIsTurnedOnAndOffOnlyForTablesTheCallerMayChange() {
         String vpc = ec2.createVpc(r -> r.cidrBlock("10.90.0.0/16")).vpc().vpcId();

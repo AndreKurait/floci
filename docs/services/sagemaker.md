@@ -254,7 +254,7 @@ A stack creates, updates and deletes
 - `Ref` returns the ARN of the last four types. An update keeps a setting that the template drops, except for
   `ModelPackageGroupPolicy`, whose policy it deletes, and a failed one puts the former settings back.
 - An update of a notebook instance that runs stops it, changes it and starts it again, and a deletion stops it first.
-  With IAM enforcement on, that takes `sagemaker:StopNotebookInstance` and, for an update,
+  With IAM enforcement on, that takes `sagemaker:StopNotebookInstance` and, for an update or its rollback,
   `sagemaker:StartNotebookInstance`, along with what the direct calls need.
 
 ## Examples
