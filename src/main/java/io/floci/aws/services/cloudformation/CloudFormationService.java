@@ -740,7 +740,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             return createChangeSet(stackName, changeSetName, changeSetType, previousTemplateOf(stack), null,
                     parameters, capabilities, List.of(), tags, region, accountId, false, true,
-                    roleArn, resourcesToImport, false, stackPolicy);
+                    roleArn, resourcesToImport, false, false, stackPolicy);
         });
     }
 
@@ -835,7 +835,7 @@ public class CloudFormationService implements ResourceProvider {
                                                Map<String, String> parameters, List<String> capabilities,
                                                Map<String, String> tags, String region, String roleArn) {
         return createChangeSetForRequest(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, List.of(), tags, region, roleArn, List.of());
+                parameters, capabilities, List.of(), tags, region, roleArn, List.of(), false);
     }
 
     public ChangeSet createChangeSetForRequest(String stackName, String changeSetName, String changeSetType,
