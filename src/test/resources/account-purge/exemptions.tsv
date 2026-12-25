@@ -40,6 +40,7 @@ services.dlm.DlmService	storage only
 services.dynamodb.DynamoDbBulkOperationService	to do: running imports and exports
 services.dynamodb.DynamoDbCapacityMetrics	to do: capacity samples waiting to be published
 services.dynamodb.DynamoDbRuntime	to do: tables held by the DynamoDB backend
+services.ec2.Ec2FleetScheduler	no account state: a sweep over stored records
 services.ec2.Ec2OwnUsage	no account state: one helper container, and an instance's files go with its container
 services.ec2.Ec2TerminatedInstanceScheduler	no account state: a sweep over stored records
 services.ec2.Ec2VolumeBlockDeviceManager	no account state: Ec2Service deletes the files of an account's volumes
