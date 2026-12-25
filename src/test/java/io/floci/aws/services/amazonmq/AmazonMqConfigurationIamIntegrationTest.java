@@ -237,6 +237,26 @@ class AmazonMqConfigurationIamIntegrationTest {
         }
     }
 
+    /** A new configuration has the tags of its create as its own where its tags are checked. */
+    @Test
+    void aTaggedCreateIsCheckedWithItsTagsAsTheConfigurationsOwn() throws Exception {
+        String tag = "\"StringEquals\":{\"aws:ResourceTag/owner\":\"%s\"}";
+        String create = allow("mq:CreateConfiguration", "*") + ",";
+        try (User user = user(create + allowWithCondition("\"mq:CreateTags\"", "*", tag.formatted(marker)));
+                MqClient caller = client(user)) {
+            denied(() -> create(caller, "other-tag", Map.of("owner", "other")));
+            assertNoName(marker + "-other-tag");
+            create(caller, "own-tag", Map.of("owner", marker));
+
+            policy(user, create + allow("mq:CreateTags", "*") + ","
+                    + allowWithCondition("\"mq:CreateTags\"", "*", tag.formatted("other"))
+                            .replace("\"Allow\"", "\"Deny\""));
+            denied(() -> create(caller, "refused-tag", Map.of("owner", "other")));
+            assertNoName(marker + "-refused-tag");
+            create(caller, "another-tag", Map.of("owner", marker));
+        }
+    }
+
     @Test
     void storedCaseVariantTagValuesBothReachSignedIamDenials() throws Exception {
         Owned configuration = create(root, "case-variants", Map.of("Owner", "one", "owner", "two"));

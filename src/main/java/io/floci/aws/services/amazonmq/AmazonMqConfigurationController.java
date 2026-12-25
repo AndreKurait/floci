@@ -1,6 +1,7 @@
 package io.floci.aws.services.amazonmq;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.services.amazonmq.model.ConfigurationState.Configuration;
 import io.floci.aws.services.amazonmq.model.ConfigurationState.Revision;
@@ -44,13 +45,13 @@ public class AmazonMqConfigurationController {
                                                    @Context UriInfo uri) {
         requireObject(request);
         Map<String, String> tags = AmazonMqConfigurationService.requestTags(request.get("tags"));
-        Map<String, List<String>> conditions = AmazonMqConfigurationService.requestTagConditions(tags);
         String credential = IamEnforcementFilter.requestAuthorization(
                 header == null || header.isBlank() ? null : header, uri.getQueryParameters());
         Configuration created = service.create(new AmazonMqConfigurationService.Create(string(request, "name"),
                 string(request, "engineType"), string(request, "engineVersion"),
                 string(request, "authenticationStrategy"), tags), arn ->
-                authorization.authorizeAdditionalResource(credential, "mq:CreateTags", arn, conditions));
+                authorization.authorizeAdditionalResource(credential, "mq:CreateTags", arn,
+                        IamConditionContextResolver.madeTagKeys("mq:CreateConfiguration", "mq:CreateTags", arn, tags)));
         return createResponse(created);
     }
 

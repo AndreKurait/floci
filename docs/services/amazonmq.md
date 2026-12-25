@@ -57,7 +57,8 @@ provide a snapshot across mutations.
 IAM checks the dispatched configuration action. Create and list use `*`; the remaining
 five actions use the exact configuration ARN and its tags, which only a stack changes once it is created. Tagged creates
 also require `mq:CreateTags` on the newly allocated ARN before publishing state. Request tag
-conditions apply to the tags that will be stored. Tag mutation/list endpoints are not provided.
+conditions apply to the tags that will be stored, as does `aws:ResourceTag/<key>` on `mq:CreateTags`: a new
+configuration has them as its own. Tag mutation/list endpoints are not provided.
 
 The revision limit is 300. Additional local limits are 50 active configurations per scope,
 64 KiB decoded per revision, 8 MiB decoded documents per scope, 50 tags (128-byte keys and

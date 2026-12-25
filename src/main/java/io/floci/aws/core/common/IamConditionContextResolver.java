@@ -2053,6 +2053,17 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * {@link #requestTagKeys(Map)} for {@code action}, the create {@code operation} or a tagging action it needs, on
+     * {@code made}, a resource a service is about to make with {@code tags} and checks itself: the tags also as the
+     * resource's own ({@code aws:ResourceTag/<key>}) where AWS decides on the request with them so.
+     */
+    public static Map<String, List<String>> madeTagKeys(String operation, String action, String made,
+                                                        Map<String, String> tags) {
+        Map<String, List<String>> keys = requestTagKeys(tags);
+        return keys.isEmpty() ? keys : TagOnCreate.ofMade(operation, action, made, keys);
+    }
+
+    /**
      * The keys of its namespace {@code action} takes a request's tags as beside {@code aws:RequestTag/<key>}, as
      * prefixes: {@code rds:req-tag/} for {@code rds:AddTagsToResource}. None for most.
      */

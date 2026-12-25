@@ -1289,6 +1289,22 @@ final class TagOnCreate {
         return List.copyOf(own);
     }
 
+    /**
+     * {@code context} for {@code action} of {@code operation}, its own or a tagging action, on {@code made}, which the
+     * request makes: with the request's tags also as those of the resource where its type has them
+     * ({@link TagOnCreateMembers.Made}).
+     */
+    static Map<String, List<String>> ofMade(String operation, String action, String made,
+                                            Map<String, List<String>> context) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        String type = IamConditionContextResolver.resourceType(operation.substring(0, operation.indexOf(':')), made);
+        if (entry == null || type == null) {
+            return context;
+        }
+        Set<String> types = action.equals(operation) ? entry.made().own() : entry.made().tagged();
+        return types.contains(type) ? withTagsAsOwn(context) : context;
+    }
+
     /** {@code context} with each of the request's tags in it also as one of the resource's own. */
     private static Map<String, List<String>> withTagsAsOwn(Map<String, List<String>> context) {
         String tag = TagOnCreateMembers.RequestTagNames.AWS.tag();
