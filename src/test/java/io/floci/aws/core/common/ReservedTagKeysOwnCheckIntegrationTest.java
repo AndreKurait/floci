@@ -72,15 +72,25 @@ class ReservedTagKeysOwnCheckIntegrationTest {
     void aTagSpecificationOfAVpcIsRefusedInTheCodeOfItsType() {
         query("ec2", "Action=CreateVpc&CidrBlock=10.0.0.0/16&TagSpecification.1.ResourceType=vpc"
                 + "&TagSpecification.1.Tag.1.Key=aws:x&TagSpecification.1.Tag.1.Value=v")
-                .then().statusCode(400).body(containsString("<Code>InvalidParameter</Code>"));
+                .then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameter"));
+    }
+
+    @Test
+    void aDryRunThatTheRealCallWouldRefuseKeepsTheRefusal() {
+        query("ec2", "Action=CreateVpc&DryRun=true&CidrBlock=10.0.0.0/16&TagSpecification.1.ResourceType=vpc"
+                + "&TagSpecification.1.Tag.1.Key=aws:x&TagSpecification.1.Tag.1.Value=v")
+                .then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameter"))
+                .body("Response.Errors.Error.Code", not(containsString("DryRunOperation")));
     }
 
     @Test
     void aCreateTagsWithAReservedKeyIsRefusedInTheEc2TagAnswer() {
         query("ec2", "Action=CreateTags&ResourceId.1=i-0123456789abcdef0&Tag.1.Key=AWS:x&Tag.1.Value=v")
                 .then().statusCode(400)
-                .body(containsString("<Code>InvalidParameterValue</Code>"))
-                .body(containsString("Value ( AWS:x ) for parameter key is invalid."));
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+                .body("Response.Errors.Error.Message", containsString("Value ( AWS:x ) for parameter key is invalid."));
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────

@@ -83,7 +83,7 @@ public class ReservedTagKeyFilter implements ContainerRequestFilter {
         }
         refusal.ifPresent(found -> {
             LOG.debugv("Refusing {0}: a tag key the request adds or removes is reserved", operation);
-            ctx.abortWith(response(found, namespace, protocol, descriptor, xml, ctx));
+            ctx.abortWith(response(found, namespace, protocol, descriptor, service, xml, ctx));
         });
     }
 
@@ -108,12 +108,17 @@ public class ReservedTagKeyFilter implements ContainerRequestFilter {
 
     /** The refusal in the shape the request's protocol reads. */
     private static Response response(ReservedTagKeys.Refusal refusal, String namespace, WireProtocol protocol,
-                                     ServiceDescriptor descriptor, boolean xml, ContainerRequestContext ctx) {
+                                     ServiceDescriptor descriptor, String service, boolean xml,
+                                     ContainerRequestContext ctx) {
         if ("s3".equals(namespace)) {
             return ProtocolErrorResponses.s3Xml(refusal.code(), refusal.message(), null, refusal.status());
         }
         if (ProtocolErrorResponses.isCbor(protocol)) {
             return ProtocolErrorResponses.cbor(ctx, refusal.code(), refusal.message(), refusal.status());
+        }
+        if (xml && "ec2".equals(service)) {
+            // EC2 reads its errors in Response/Errors/Error, not the Query services' ErrorResponse.
+            return Ec2ErrorResponses.of(refusal.code(), refusal.message(), refusal.status());
         }
         if (xml) {
             return AwsQueryResponse.error(refusal.code(), refusal.message(),
