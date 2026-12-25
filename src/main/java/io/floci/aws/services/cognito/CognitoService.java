@@ -685,12 +685,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
 
             // Strip prefix to validate name length and pattern
-            String strippedName = name;
-            if (strippedName.startsWith("custom:")) {
-                strippedName = strippedName.substring("custom:".length());
-            } else if (strippedName.startsWith("dev:")) {
-                strippedName = strippedName.substring("dev:".length());
-            }
+            String strippedName = CognitoErrors.bareAttributeName(name);
 
             if (strippedName.isEmpty() || strippedName.length() > 20) {
                 throw new AwsException("InvalidParameterException", "Attribute name length must be between 1 and 20 characters.", 400);
@@ -820,7 +815,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (name.startsWith("custom:") || name.startsWith("dev:")) {
             return name;
         }
-        return (developerOnly ? "dev:" : "custom:") + name;
+        return (developerOnly ? "dev:custom:" : "custom:") + name;
     }
 
     private static List<Map<String, Object>> prefixCustomSchemaAttributes(List<Map<String, Object>> schema) {

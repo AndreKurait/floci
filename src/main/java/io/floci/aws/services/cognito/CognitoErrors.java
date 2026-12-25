@@ -102,14 +102,18 @@ final class CognitoErrors {
     /**
      * A custom attribute the pool's schema already declares. AWS reports it as a record of the
      * entity the schema belongs to, the attribute as the request named it (without the
-     * {@code custom:} or {@code dev:} prefix it is stored under), and its data type in upper case.
+     * {@code custom:} or {@code dev:custom:} prefix it is stored under), and its data type in upper case.
      */
     static AwsException attributeNameNotUnique(String storedName, String dataType) {
-        String bareName = storedName.startsWith("custom:") ? storedName.substring("custom:".length())
-                : storedName.startsWith("dev:") ? storedName.substring("dev:".length()) : storedName;
         return new AwsException("InvalidParameterException",
-                "Entity Type: USER, Message: AttributeName: " + bareName + ", DataType: "
+                "Entity Type: USER, Message: AttributeName: " + bareAttributeName(storedName) + ", DataType: "
                         + dataType.toUpperCase(Locale.ROOT) + ", Error: Attribute name is not unique", 400);
+    }
+
+    /** A schema attribute's name without {@code custom:}, {@code dev:} or {@code dev:custom:} in front. */
+    static String bareAttributeName(String name) {
+        String bare = name.startsWith("dev:") ? name.substring("dev:".length()) : name;
+        return bare.startsWith("custom:") ? bare.substring("custom:".length()) : bare;
     }
 
     /** A token RevokeToken cannot revoke, which is any but a refresh token. */

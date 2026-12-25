@@ -3358,12 +3358,12 @@ class CognitoIntegrationTest {
         JsonNode schema = describeResponse.path("UserPool").path("SchemaAttributes");
         boolean hasDevAttr = false;
         for (JsonNode attr : schema) {
-            if ("dev:devattr".equals(attr.path("Name").asString())) {
+            if ("dev:custom:devattr".equals(attr.path("Name").asString())) {
                 hasDevAttr = true;
                 break;
             }
         }
-        assertTrue(hasDevAttr, "dev:devattr should be in the user pool schema with dev: prefix");
+        assertTrue(hasDevAttr, "dev:custom:devattr should be in the user pool schema");
 
         // 2. Reject duplicate attribute
         cognitoAction("AddCustomAttributes", """

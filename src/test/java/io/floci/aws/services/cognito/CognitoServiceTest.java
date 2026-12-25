@@ -1446,7 +1446,11 @@ class CognitoServiceTest {
 
         UserPool pool = service.createUserPool(request, "us-east-1");
 
-        assertEquals(List.of("custom:tenant_id", "dev:internal"), schemaNames(pool));
+        assertEquals(List.of("custom:tenant_id", "dev:custom:internal"), schemaNames(pool));
+        AwsException again = assertThrows(AwsException.class, () -> service.addCustomAttributes(pool.getId(),
+                List.of(Map.of("Name", "internal", "AttributeDataType", "String", "DeveloperOnlyAttribute", true))));
+        assertEquals("Entity Type: USER, Message: AttributeName: internal, DataType: STRING, Error: Attribute name is "
+                + "not unique", again.getMessage());
     }
 
     @Test
