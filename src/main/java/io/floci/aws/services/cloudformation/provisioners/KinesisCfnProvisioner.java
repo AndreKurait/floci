@@ -22,9 +22,11 @@ import java.util.function.Predicate;
 
 /** Provisions {@code AWS::Kinesis::Stream}. */
 @ApplicationScoped
-public class KinesisCfnProvisioner implements CfnResourceProvisioner {
+public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final Logger LOG = Logger.getLogger(KinesisCfnProvisioner.class);
+    /** On a stream the update made because the stack's own was gone, which no rollback brings back. */
+    private static final String MADE_FOR_GONE = "__FlociKinesisStreamMadeForGone";
 
     private static final int STREAM_NAME_MAX_LENGTH = 128;
     private static final int DEFAULT_SHARD_COUNT = 1;
@@ -51,7 +53,8 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        ReplacementCleanup.endRollbackRetry(r);
+        boolean stub = begin(r, ctx);
+        r.getAttributes().remove(MADE_FOR_GONE);
         Map<String, String> attributesBefore = new LinkedHashMap<>(r.getAttributes());
         String explicitName = ctx.resolveOptional(props, "Name");
         String priorPhysicalId = ctx.priorPhysicalId();
@@ -121,73 +124,9 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         KinesisStream prior = existingStream(priorPhysicalId, ctx.region());
         KinesisStream stream = ctx.reusesPriorEntity(name) ? prior : null;
         if (stream != null) {
-            // Each setting has an action of its own, so one the update does not change stays as it is on the stream.
-            Predicate<String> left = property -> ctx.leaves(RESOURCE_TYPE, props, property);
-            String desiredMode = left.test("StreamModeDetails") ? stream.getStreamMode()
-                    : streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
-            KinesisService.validateStreamMode(desiredMode);
-            onDemand.requireValidFor(desiredMode);
-            Map<String, String> existingTags = kinesisService.listTagsForStream(name, ctx.region());
-            boolean retags = !left.test("Tags");
-            List<String> tagsToRemove = !retags ? List.of() : existingTags.keySet().stream()
-                    .filter(key -> !tags.containsKey(key))
-                    .toList();
-            if (retags) {
-                Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
-                tagsToRemove.forEach(remainingTags::remove);
-                KinesisService.validateTagCapacity(remainingTags, tags);
-            }
-            if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
-                retention = DEFAULT_RETENTION_HOURS;
-            }
-            if (retention != null && !left.test("RetentionPeriodHours")) {
-                if (retention > stream.getRetentionPeriodHours()) {
-                    kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
-                } else if (retention < stream.getRetentionPeriodHours()) {
-                    kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
-                }
-            }
-            if (!tagsToRemove.isEmpty()) {
-                kinesisService.removeTagsFromStream(name, tagsToRemove, ctx.region());
-            }
-            if (retags && !tags.isEmpty() && !existingTags.equals(tags)) {
-                kinesisService.addTagsToStream(name, tags, ctx.region());
-            }
-            // Removing StreamEncryption from the template turns encryption off, as on AWS.
-            boolean encrypts = !left.test("StreamEncryption");
-            if (encryptionType == null) {
-                if (encrypts && !NO_ENCRYPTION.equals(stream.getEncryptionType())) {
-                    kinesisService.stopStreamEncryption(name, ctx.region());
-                }
-            } else if (encrypts && (!encryptionType.equals(stream.getEncryptionType())
-                    || !Objects.equals(encryptionKeyId, stream.getKeyId()))) {
-                kinesisService.startStreamEncryption(name, encryptionType, encryptionKeyId, ctx.region());
-            }
-            if (maxRecordSize == null && ctx.previouslyDeclared("MaxRecordSizeInKiB")) {
-                maxRecordSize = DEFAULT_MAX_RECORD_SIZE_KIB;
-            }
-            // UpdateMaxRecordSize takes a provisioned stream only, so it runs on the side of a mode change that is.
-            boolean resize = maxRecordSize != null && maxRecordSize != stream.getMaxRecordSizeInKiB()
-                    && !left.test("MaxRecordSizeInKiB");
-            if (resize && DEFAULT_STREAM_MODE.equals(stream.getStreamMode())) {
-                kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
-                resize = false;
-            }
-            if (!desiredMode.equals(stream.getStreamMode())) {
-                kinesisService.updateStreamMode(name, desiredMode, ctx.region());
-            }
-            if (resize) {
-                kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
-            }
-            reconcileOnDemandSettings(name, stream, desiredMode, onDemand, left, ctx);
-            if (!left.test("DesiredShardLevelMetrics")) {
-                reconcileShardLevelMetrics(name, stream, metrics, ctx);
-            }
-            // UpdateShardCount's own limits hold: at most twice and at least half the shards the stream has.
-            if (shards != null && !left.test("ShardCount") && DEFAULT_STREAM_MODE.equals(desiredMode)
-                    && shardCount != stream.getShards().stream().filter(shard -> !shard.isClosed()).count()) {
-                kinesisService.updateShardCount(name, shardCount, "UNIFORM_SCALING", ctx.region());
-            }
+            Settings desired = new Settings(streamMode, blankToNull(shards) == null ? null : shardCount, retention,
+                    maxRecordSize, onDemand, metrics, tags, encryptionType, encryptionKeyId);
+            change(r, ctx, () -> update(name, prior, desired, props, ctx));
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
             ctx.requireCreate(r, props);
@@ -212,6 +151,107 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(CURRENT_WARM_THROUGHPUT, String.valueOf(stream.getWarmThroughputMiBps()));
         }
         ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
+        if (ctx.isUpdate() && prior == null && !stub) {
+            r.getAttributes().put(MADE_FOR_GONE, "true");
+        }
+    }
+
+    /** What the template says of a stream apart from its name, null for what it leaves out. */
+    private record Settings(String streamMode, Integer shardCount, Integer retention, Integer maxRecordSize,
+                            OnDemandSettings onDemand, List<String> metrics, Map<String, String> tags,
+                            String encryptionType, String encryptionKeyId) {
+    }
+
+    private void update(String name, KinesisStream stream, Settings desired, JsonNode props,
+                        ProvisionContext ctx) {
+        // Each setting has an action of its own, so one the update does not change stays as it is on the stream.
+        Predicate<String> left = property -> ctx.leaves(RESOURCE_TYPE, props, property);
+        String desiredMode = left.test("StreamModeDetails") ? stream.getStreamMode()
+                : desired.streamMode() != null ? desired.streamMode() : DEFAULT_STREAM_MODE;
+        KinesisService.validateStreamMode(desiredMode);
+        desired.onDemand().requireValidFor(desiredMode);
+        Map<String, String> tags = desired.tags();
+        Map<String, String> existingTags = kinesisService.listTagsForStream(name, ctx.region());
+        boolean retags = !left.test("Tags");
+        List<String> tagsToRemove = !retags ? List.of() : existingTags.keySet().stream()
+                .filter(key -> !tags.containsKey(key))
+                .toList();
+        if (retags) {
+            Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
+            tagsToRemove.forEach(remainingTags::remove);
+            KinesisService.validateTagCapacity(remainingTags, tags);
+        }
+        Integer retention = desired.retention();
+        if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
+            retention = DEFAULT_RETENTION_HOURS;
+        }
+        if (retention != null && !left.test("RetentionPeriodHours")) {
+            if (retention > stream.getRetentionPeriodHours()) {
+                kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
+            } else if (retention < stream.getRetentionPeriodHours()) {
+                kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
+            }
+        }
+        if (!tagsToRemove.isEmpty()) {
+            kinesisService.removeTagsFromStream(name, tagsToRemove, ctx.region());
+        }
+        if (retags && !tags.isEmpty() && !existingTags.equals(tags)) {
+            kinesisService.addTagsToStream(name, tags, ctx.region());
+        }
+        String encryptionType = desired.encryptionType();
+        String encryptionKeyId = desired.encryptionKeyId();
+        // Removing StreamEncryption from the template turns encryption off, as on AWS.
+        boolean encrypts = !left.test("StreamEncryption");
+        if (encryptionType == null) {
+            if (encrypts && !NO_ENCRYPTION.equals(stream.getEncryptionType())) {
+                kinesisService.stopStreamEncryption(name, ctx.region());
+            }
+        } else if (encrypts && (!encryptionType.equals(stream.getEncryptionType())
+                || !Objects.equals(encryptionKeyId, stream.getKeyId()))) {
+            kinesisService.startStreamEncryption(name, encryptionType, encryptionKeyId, ctx.region());
+        }
+        Integer maxRecordSize = desired.maxRecordSize();
+        if (maxRecordSize == null && ctx.previouslyDeclared("MaxRecordSizeInKiB")) {
+            maxRecordSize = DEFAULT_MAX_RECORD_SIZE_KIB;
+        }
+        // UpdateMaxRecordSize takes a provisioned stream only, so it runs on the side of a mode change that is.
+        boolean resize = maxRecordSize != null && maxRecordSize != stream.getMaxRecordSizeInKiB()
+                && !left.test("MaxRecordSizeInKiB");
+        if (resize && DEFAULT_STREAM_MODE.equals(stream.getStreamMode())) {
+            kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
+            resize = false;
+        }
+        if (!desiredMode.equals(stream.getStreamMode())) {
+            kinesisService.updateStreamMode(name, desiredMode, ctx.region());
+        }
+        if (resize) {
+            kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
+        }
+        reconcileOnDemandSettings(name, stream, desiredMode, desired.onDemand(), left, ctx);
+        if (!left.test("DesiredShardLevelMetrics")) {
+            reconcileShardLevelMetrics(name, stream, desired.metrics(), ctx);
+        }
+        // UpdateShardCount's own limits hold: at most twice and at least half the shards the stream has.
+        Integer shardCount = desired.shardCount();
+        if (shardCount != null && !left.test("ShardCount") && DEFAULT_STREAM_MODE.equals(desiredMode)
+                && shardCount != stream.getShards().stream().filter(shard -> !shard.isClosed()).count()) {
+            kinesisService.updateShardCount(name, shardCount, "UNIFORM_SCALING", ctx.region());
+        }
+    }
+
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        return kinesisService.describeStreamSettings(physicalId, region);
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        kinesisService.restoreStreamSettings(MAPPER.convertValue(held, KinesisService.StreamSettings.class), region);
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return !resource.getAttributes().containsKey(MADE_FOR_GONE) && undoUpdate(resource);
     }
 
     private static List<String> shardLevelMetrics(CloudFormationTemplateEngine engine, JsonNode props) {

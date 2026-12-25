@@ -738,6 +738,28 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /**
+     * Gives a stream the destination, the encryption and the tags it had {@code before} an update. A destination that
+     * changes gets the stream a new version, as each change of it does.
+     */
+    public void restoreDeliveryStream(DeliveryStreamDescription before) {
+        String name = before.getDeliveryStreamName();
+        String streamKey = scopedKey(name);
+        synchronized (redshiftUpdateLocks.computeIfAbsent(streamKey, k -> new Object())) {
+            // A copy, so that a flush under way ends with the destination it began with.
+            DeliveryStreamDescription stream = MAPPER.convertValue(describeDeliveryStream(streamKey, name),
+                    DeliveryStreamDescription.class);
+            if (!MAPPER.valueToTree(stream.getDestinations()).equals(MAPPER.valueToTree(before.getDestinations()))) {
+                stream.setDestinations(before.getDestinations());
+                stream.setVersionId(String.valueOf(parseVersionId(stream.getVersionId()) + 1));
+                stream.setLastUpdateTimestamp(clock.instant());
+            }
+            stream.setDeliveryStreamEncryptionConfiguration(before.getDeliveryStreamEncryptionConfiguration());
+            stream.setTags(before.getTags());
+            streamPut(streamKey, stream);
+        }
+    }
+
     /** The logging options of an HTTP endpoint destination in the shape the S3 logging checks read. */
     private static S3Destination loggingView(HttpEndpointDestination destination) {
         S3Destination view = new S3Destination();

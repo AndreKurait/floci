@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -15,7 +14,6 @@ import io.floci.aws.services.firehose.model.RedshiftDestination;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.IntNode;
@@ -33,14 +31,18 @@ import java.util.stream.Stream;
 
 /** Provisions {@code AWS::KinesisFirehose::DeliveryStream}. */
 @ApplicationScoped
-public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
+public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TYPE = "AWS::KinesisFirehose::DeliveryStream";
     private static final String ENCRYPTION = "DeliveryStreamEncryptionConfigurationInput";
     private static final int DELIVERY_STREAM_NAME_MAX_LENGTH = 64;
     private static final int DEFAULT_BUFFER_SIZE_MB = 5;
     private static final int DEFAULT_BUFFER_INTERVAL_SECONDS = 300;
+    private static final String PASSWORDS = "passwords";
+    /** Where a stream has what its destination asks for, by the name of the member. */
+    private static final Map<String, String> SECRETS = Map.of(
+            "Password", "/Destinations/0/RedshiftDestinationDescription",
+            "AccessKey", "/Destinations/0/HttpEndpointDestinationDescription/EndpointConfiguration");
     private static final Set<String> NUMBER_MEMBERS = Set.of("SizeInMBs", "IntervalInSeconds", "DurationInSeconds");
 
     private final FirehoseService firehoseService;
@@ -56,6 +58,7 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "DeliveryStreamName"),
                 r.getLogicalId(), DELIVERY_STREAM_NAME_MAX_LENGTH, false, UnaryOperator.identity());
         String name = change.name();
@@ -135,15 +138,18 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             DeliveryStreamDescription existing = firehoseService.describeDeliveryStream(name);
             arn = existing.getDeliveryStreamARN();
             // The encryption and the tags have actions of their own, so each is written only where it changes.
-            if (!ctx.leavesAllBut(TYPE, props, ENCRYPTION, "Tags")) {
-                updateDestination(name, existing, s3, redshift, http);
-            }
-            if (!ctx.leaves(TYPE, props, ENCRYPTION)) {
-                reconcileEncryption(name, props, ctx);
-            }
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(name, existing, tags);
-            }
+            DeliveryStreamDescription.S3Destination bucket = s3;
+            change(r, ctx, () -> {
+                if (!ctx.leavesAllBut(TYPE, props, ENCRYPTION, "Tags")) {
+                    updateDestination(name, existing, bucket, redshift, http);
+                }
+                if (!ctx.leaves(TYPE, props, ENCRYPTION)) {
+                    reconcileEncryption(name, props, ctx);
+                }
+                if (!ctx.leavesTags(r)) {
+                    reconcileTags(name, existing, tags);
+                }
+            });
         } else {
             ctx.requireCreate(r, props);
             arn = create(name, s3, redshift, http, source, tags, props, ctx);
@@ -156,6 +162,43 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         firehoseService.deleteDeliveryStream(physicalId);
+    }
+
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        ObjectNode stream = MAPPER.valueToTree(firehoseService.describeDeliveryStream(physicalId));
+        Map<String, String> passwords = new LinkedHashMap<>();
+        SECRETS.forEach((name, path) -> {
+            if (stream.at(path) instanceof ObjectNode holder && holder.hasNonNull(name)) {
+                passwords.put(name, JsonNodes.asText(holder.remove(name)));
+            }
+        });
+        ObjectNode held = MAPPER.createObjectNode();
+        held.set("stream", stream);
+        if (!passwords.isEmpty()) {
+            held.set(PASSWORDS, HeldPasswords.hold(passwords));
+        }
+        return held;
+    }
+
+    @Override
+    void release(JsonNode held) {
+        HeldPasswords.release(held.path(PASSWORDS));
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        JsonNode now = MAPPER.valueToTree(firehoseService.describeDeliveryStream(physicalId));
+        Map<String, String> passwords = HeldPasswords.of(held.path(PASSWORDS),
+                name -> text(now.at(SECRETS.get(name)), name), physicalId);
+        ObjectNode stream = structure(held, "stream");
+        passwords.forEach((name, password) -> ((ObjectNode) stream.at(SECRETS.get(name))).put(name, password));
+        firehoseService.restoreDeliveryStream(MAPPER.convertValue(stream, DeliveryStreamDescription.class));
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return undoUpdate(resource);
     }
 
     private String create(String name, DeliveryStreamDescription.S3Destination s3, RedshiftDestination redshift,
@@ -239,17 +282,14 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
     /** A template names the S3 members as {@code CreateDeliveryStream} does, {@code UpdateDestination} has its own names. */
     private static ObjectNode asUpdate(JsonNode configuration) {
         ObjectNode update = (ObjectNode) configuration;
-        rename(update, "S3Configuration", "S3Update");
-        rename(update, "S3BackupConfiguration", "S3BackupUpdate");
+        renameOver(update, "S3Configuration", "S3Update");
+        renameOver(update, "S3BackupConfiguration", "S3BackupUpdate");
         return update;
     }
 
-    private static void rename(ObjectNode node, String from, String to) {
+    private static void renameOver(ObjectNode node, String from, String to) {
         node.remove(to);
-        JsonNode value = node.remove(from);
-        if (value != null) {
-            node.set(to, value);
-        }
+        rename(node, from, to);
     }
 
     /** The object a template declares, with its numbers and booleans typed, or null when it declares none. */

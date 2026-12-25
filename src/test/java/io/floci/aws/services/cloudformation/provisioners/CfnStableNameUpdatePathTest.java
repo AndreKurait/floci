@@ -109,6 +109,7 @@ class CfnStableNameUpdatePathTest {
         updateProps.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
 
         StackResource updated = resource("AWS::KinesisFirehose::DeliveryStream", "Stream");
+        updated.setPhysicalId(generatedName);
         provisioner.provision(updated, updateProps, ctx(generatedName));
 
         assertEquals(generatedName, updated.getPhysicalId(), "the generated name must stay stable");

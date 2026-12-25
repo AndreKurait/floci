@@ -18,6 +18,7 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.services.kinesis.model.OnDemandSettings;
 import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
 import io.floci.core.storage.StorageBackend;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -1009,7 +1010,7 @@ public class KinesisService implements ResourceProvider {
             }
             requireActive(stream);
 
-            currentOpenShardCount = (int) stream.getShards().stream().filter(s -> !s.isClosed()).count();
+            currentOpenShardCount = openShards(stream);
             validateTargetShardCount(streamName, currentOpenShardCount, targetShardCount);
             List<Instant> updateTimestamps = nextShardCountUpdateTimestamps(stream);
             List<KinesisShard> originalShards = stream.getShards();
@@ -1067,6 +1068,49 @@ public class KinesisService implements ResourceProvider {
 
             return new UpdateShardCountResult(streamName, stream.getStreamArn(), currentOpenShardCount, targetShardCount);
         }
+    }
+
+    /** A stream without its shards and what is in them, and how many of them take records. */
+    @RegisterForReflection
+    public record StreamSettings(KinesisStream stream, int openShards) {}
+
+    public StreamSettings describeStreamSettings(String streamName, String region) {
+        synchronized (lockFor(regionKey(region, streamName))) {
+            KinesisStream stream = resolveStream(streamName, region);
+            KinesisStream settings = copyStreamForReshard(stream);
+            settings.setShards(List.of());
+            return new StreamSettings(settings, openShards(stream));
+        }
+    }
+
+    /**
+     * Gives a stream the settings, the tags and the number of open shards it had {@code before} an update. The
+     * records stay in the shards they are in, and what a shorter retention period has deleted is not brought back.
+     */
+    public void restoreStreamSettings(StreamSettings before, String region) {
+        KinesisStream settings = before.stream();
+        String key = regionKey(region, settings.getStreamName());
+        synchronized (lockFor(key)) {
+            KinesisStream stream = resolveStream(settings.getStreamName(), region);
+            // While the stream has the mode of the update: only a provisioned one can be resharded.
+            if (DEFAULT_STREAM_MODE.equals(stream.getStreamMode()) && openShards(stream) != before.openShards()) {
+                updateShardCount(settings.getStreamName(), before.openShards(), UNIFORM_SCALING, region);
+            }
+            stream.setStreamMode(settings.getStreamMode());
+            stream.setRetentionPeriodHours(settings.getRetentionPeriodHours());
+            stream.setTags(settings.getTags());
+            stream.setEncryptionType(settings.getEncryptionType());
+            stream.setKeyId(settings.getKeyId());
+            stream.setEnhancedMonitoringMetrics(settings.getEnhancedMonitoringMetrics());
+            stream.setMaxRecordSizeInKiB(settings.getMaxRecordSizeInKiB());
+            stream.setRecordDistributionStrategy(settings.getRecordDistributionStrategy());
+            stream.setWarmThroughputMiBps(settings.getWarmThroughputMiBps());
+            store.put(key, stream);
+        }
+    }
+
+    private static int openShards(KinesisStream stream) {
+        return (int) stream.getShards().stream().filter(shard -> !shard.isClosed()).count();
     }
 
     private KinesisStream copyStreamForReshard(KinesisStream source) {

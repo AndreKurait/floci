@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,6 +16,7 @@ import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -38,14 +41,15 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
  * A stack whose update rollback failed sits in UPDATE_ROLLBACK_FAILED. AWS refuses to update it;
  * the ways out are ContinueUpdateRollback, optionally skipping the resources that cannot roll
- * back, and DeleteStack. Each test reaches that state as a real deploy does: an update changes an
- * Kinesis stream, which has no update rollback, then adds a log group whose name collides with one made
+ * back, and DeleteStack. Each test reaches that state as a real deploy does: an update changes a
+ * Kinesis stream, whose restore is refused, then adds a log group whose name collides with one made
  * outside the stack.
  *
  * <p>The test module has no AWS SDK CloudFormation client, so the Query protocol is driven with
@@ -71,6 +75,15 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
     @InjectSpy
     CloudWatchMetricsService metricsService;
+
+    @InjectSpy
+    KinesisService kinesisService;
+
+    @BeforeEach
+    void refuseToRestoreAStream() {
+        doThrow(new AwsException("LimitExceededException", "The stream cannot be restored", 400))
+                .when(kinesisService).restoreStreamSettings(any(), anyString());
+    }
 
     @Test
     void updateAndChangeSetAreRefusedWhileDeleteStillWorks() {
@@ -109,7 +122,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         }
     }
 
-    /** A Kinesis stream cannot roll an update back, so retrying the rollback fails the same way again. */
+    /** The stream still cannot be restored, so retrying the rollback fails the same way again. */
     @Test
     void continueUpdateRollbackWithoutSkipsFailsAgain() {
         RollbackFailedStack stack = rollbackFailedStack("cur-retry-");
@@ -506,7 +519,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
     /**
      * Creates a stack, then updates it so the Kinesis stream changes and an added log group collides
-     * with one created outside the stack. The update fails, the stream cannot roll back, and the
+     * with one created outside the stack. The update fails, the stream is not restored, and the
      * stack settles in UPDATE_ROLLBACK_FAILED with the stream UPDATE_FAILED.
      */
     private static RollbackFailedStack rollbackFailedStack(String prefix) {

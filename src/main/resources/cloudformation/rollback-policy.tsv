@@ -397,9 +397,9 @@ AWS::KMS::Alias	own
 AWS::KMS::Key	own
 AWS::KMS::ReplicaKey	own
 AWS::Kinesis::ResourcePolicy	own
-AWS::Kinesis::Stream	none:the update cannot clear every property
+AWS::Kinesis::Stream	own
 AWS::Kinesis::StreamConsumer	none:no property is updated in place
-AWS::KinesisFirehose::DeliveryStream	none:the update cannot clear every property
+AWS::KinesisFirehose::DeliveryStream	own
 AWS::KinesisVideo::Stream	own
 AWS::LakeFormation::DataLakeSettings	own
 AWS::LakeFormation::Permissions	own

@@ -3556,6 +3556,10 @@ stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with
 The rollback of a resource changed in place gives it back what it held before the update. That includes what was
 changed outside the stack before, and for some types more than the template says:
 
+- An `AWS::Kinesis::Stream` gets its shard count, mode, retention, encryption and metrics back. Its shards are split or
+  merged again, so they are not the ones from before.
+- An `AWS::KinesisFirehose::DeliveryStream` gets its destination back. Floci holds a password or an access key of it in
+  memory only, so after a restart the rollback fails and `ContinueUpdateRollback` cannot restore it.
 - An `AWS::Lambda::EventSourceMapping` and an `AWS::Lambda::Url` get all their settings back, and a URL that moved to
   another function or alias is there again under its earlier address.
 

@@ -1,8 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
@@ -17,13 +20,16 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * DeleteStack deletes every resource the stack manages, whatever status the last operation left it
  * in. A failed update whose rollback cannot restore a resource leaves it {@code UPDATE_FAILED} with
  * its physical id, and the stack in {@code UPDATE_ROLLBACK_FAILED}; deleting that stack must still
  * delete the resource rather than report {@code DELETE_COMPLETE} and leave it behind
- * (floci-io/floci#4467). The resources that cannot roll back are two Kinesis streams.
+ * (floci-io/floci#4467). The resources that are not restored are two Kinesis streams.
  */
 @QuarkusTest
 class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
@@ -35,8 +41,13 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
     private static final String KINESIS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260926/us-east-1/kinesis/aws4_request";
 
+    @InjectSpy
+    KinesisService kinesisService;
+
     @Test
     void deleteStackAfterUpdateRollbackFailedDeletesUpdateFailedResources() {
+        doThrow(new AwsException("LimitExceededException", "The stream cannot be restored", 400))
+                .when(kinesisService).restoreStreamSettings(any(), anyString());
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "delete-after-rollback-failed-" + suffix;
         String streamName = "delete-after-rollback-failed-stream-" + suffix;
@@ -52,7 +63,7 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
             // Both streams change, then Dup collides with the group created outside the stack.
-            // A stream does not roll an update back, so both are left UPDATE_FAILED with their physical ids.
+            // Neither stream can be restored, so both are left UPDATE_FAILED with their physical ids.
             cfn("UpdateStack", stackName, template(streamName, otherStreamName, outsideGroup)).then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
             Map<String, String> statuses = resourceStatuses(stackName);
