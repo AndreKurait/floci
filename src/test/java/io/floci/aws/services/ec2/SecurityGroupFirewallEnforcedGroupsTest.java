@@ -11,11 +11,13 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
@@ -155,9 +157,25 @@ class SecurityGroupFirewallEnforcedGroupsTest extends SecurityGroupFirewallPeerF
         assertFalse(installed.get(helper(1)).contains("10.0.1.21"), "Another VPC has no endpoint");
 
         group.setIpPermissions(List.of());
-        manager.refreshPolicies(ACCOUNT, REGION, Map.of(own.getGroupId(), own), Map.of());
+        manager.refreshServiceEndpoints(caller.vpcId());
 
         assertTrue(installed.get(helper(0)).contains(verdict + "drop"), installed.get(helper(0)));
+    }
+
+    /** Catches: an endpoint of a VPC in which nothing runs that waits for the policies of others and fails with them. */
+    @Test
+    void anInterfaceEndpointOfAnEmptyVpcWaitsForNoPass() throws Exception {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint caller = endpoint(0);
+        manager.register(caller, helper(0), Map.of());
+        CompletableFuture<Void> itsVpc;
+        // A pass holds this monitor to its end.
+        synchronized (manager) {
+            CompletableFuture.runAsync(() -> manager.refreshServiceEndpoints("vpc-empty")).get(10, TimeUnit.SECONDS);
+            itsVpc = CompletableFuture.runAsync(() -> manager.refreshServiceEndpoints(caller.vpcId()));
+            assertThrows(TimeoutException.class, () -> itsVpc.get(200, TimeUnit.MILLISECONDS));
+        }
+        itsVpc.get(10, TimeUnit.SECONDS);
     }
 
     @Test

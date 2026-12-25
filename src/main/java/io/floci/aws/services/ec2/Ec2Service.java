@@ -8471,14 +8471,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * AWS service is in the policies of its VPC.
      */
     private void reconcileFirewallPolicies(String region, Set<String> groupIds) {
-        if (securityGroupEnforcementEnabled() && !config.services().ec2().mock()
-                && (containerManager.enforcesSecurityGroups(callerAccountId(), region, groupIds)
-                || vpcEndpoints.scan(key -> key.startsWith(region + "::")).stream()
-                        .filter(endpoint -> endpointPrivateDnsName(endpoint) != null)
-                        .flatMap(endpoint -> interfaceGroups(callerAccountId(), endpoint).stream())
-                        .anyMatch(group -> groupIds.contains(group.getGroupId())))) {
-            reconcileFirewallPolicies(region);
+        if (!securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
+            return;
         }
+        if (containerManager.enforcesSecurityGroups(callerAccountId(), region, groupIds)) {
+            reconcileFirewallPolicies(region);
+            return;
+        }
+        vpcEndpoints.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(endpoint -> endpointPrivateDnsName(endpoint) != null)
+                .filter(endpoint -> interfaceGroups(callerAccountId(), endpoint).stream()
+                        .anyMatch(group -> groupIds.contains(group.getGroupId())))
+                .map(VpcEndpoint::getVpcId).distinct().forEach(containerManager::refreshServiceEndpoints);
     }
 
     private void restoreInstanceFirewall(Instance instance) {
@@ -13598,9 +13602,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * destination to its whole VPC, so their lifecycle changes native packet routes.
      */
     private void notifyGatewayEndpointChanged(VpcEndpoint endpoint) {
-        if (endpointPrivateDnsName(endpoint) != null) {
+        if (endpointPrivateDnsName(endpoint) != null && securityGroupEnforcementEnabled()
+                && !config.services().ec2().mock()) {
             // Before the routes, which open the way to its interfaces.
-            reconcileFirewallPolicies(endpoint.getRegion());
+            containerManager.refreshServiceEndpoints(endpoint.getVpcId());
         }
         if (routesPackets(endpoint)) {
             notifyPacketTopologyChanged(endpoint.getVpcId());

@@ -518,6 +518,19 @@ public class DockerClientProducer {
         return requireAtLeastZero(value, "floci.docker.max-concurrent-launches", "FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES");
     }
 
+    /** How long a launch waits for a slot: its own setting, or as long as a call waits for a connection. */
+    static Duration launchWait(EmulatorConfig.DockerConfig docker) {
+        return Duration.ofSeconds(docker.launchSlotTimeoutSeconds()
+                .map(DockerClientProducer::validateLaunchSlotTimeoutSeconds)
+                .orElseGet(docker::connectionRequestTimeoutSeconds));
+    }
+
+    /** At 0 a launch would fail whenever no slot is free at that moment, so a burst of launches could never start. */
+    static int validateLaunchSlotTimeoutSeconds(int seconds) {
+        return requireAtLeastOne(seconds, "floci.docker.launch-slot-timeout-seconds",
+                "FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS");
+    }
+
     private static int requireAtLeastOne(int value, String setting, String envVar) {
         return requireAtLeast(1, value, setting, envVar);
     }
@@ -686,7 +699,7 @@ public class DockerClientProducer {
         if (launchSlots > 0) {
             LOG.infov("At most {0} container creates and starts run at once", launchSlots);
         }
-        Duration launchWait = Duration.ofSeconds(config.docker().connectionRequestTimeoutSeconds());
+        Duration launchWait = launchWait(config.docker());
         usePingTransport(clientConfig);
         DockerHttpClient wrapped = wrapForRole(transport, role, apiTimeout, breaker, launchSlots, launchWait);
         return newDockerClient(clientConfig, "control-plane".equals(role)
