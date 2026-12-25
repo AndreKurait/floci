@@ -5,22 +5,31 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ComputeConfig;
+import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
+import io.floci.aws.services.eks.model.KubeApiServerConfig;
+import io.floci.aws.services.eks.model.KubeControllerManagerConfig;
+import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
+import io.floci.aws.services.eks.model.RollbackConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -30,6 +39,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -41,6 +51,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for the EKS control-plane types. {@code AWS::EKS::Cluster} and
@@ -64,21 +75,31 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     /** Every attribute {@code publishNodegroup} writes for a nodegroup. */
     private static final List<String> NODEGROUP_ATTRIBUTES = List.of("Id", "ClusterName", "NodegroupName", "Arn");
     private static final String SNAPSHOT_ATTR = CfnRollback.EKS_CLUSTER_UPDATE_SNAPSHOT_ATTR;
-    /** The cluster properties updateInPlace applies through UpdateClusterConfig, besides Tags. */
+    /** The cluster properties updateInPlace applies, besides Tags. */
     private static final Set<String> CLUSTER_APPLIED =
             Set.of("ResourcesVpcConfig", "Logging", "AccessConfig", "UpgradePolicy", "ComputeConfig", "StorageConfig",
-                    "KubernetesNetworkConfig");
+                    "KubernetesNetworkConfig", "DeletionProtection", "ZonalShiftConfig", "RemoteNetworkConfig",
+                    "ControlPlaneScalingConfig", "KubeApiServerConfig", "KubeSchedulerConfig",
+                    "KubeControllerManagerConfig", "Version", "Force", "RollbackConfig");
     private static final String NODEGROUP_SNAPSHOT_ATTR = CfnRollback.EKS_NODEGROUP_UPDATE_SNAPSHOT_ATTR;
+    /** The nodegroup properties updateNodegroupInPlace applies through EksService.updateNodeGroup, besides Tags. */
+    private static final Set<String> NODEGROUP_APPLIED =
+            Set.of("ScalingConfig", "Labels", "Taints", "UpdateConfig", "NodeRepairConfig", "WarmPoolConfig", "Version",
+                    "ReleaseVersion", "LaunchTemplate", "ForceUpdateEnabled");
+    /** UpdateConfig's counts, which the registry types as numbers and EKS as integers. */
+    private static final Set<String> UPDATE_CONFIG_COUNTS = Set.of("MaxUnavailable", "MaxUnavailablePercentage");
     // The tag keys the last deployment resolved, reserved ones included, as Ec2Tags.recordKeys records
     // them, so an update removes only those and keeps a tag added outside the stack.
     private static final String TAG_KEYS_ATTR = "__FlociEksClusterTagKeys";
     private static final String NODEGROUP_TAG_KEYS_ATTR = "__FlociEksNodegroupTagKeys";
 
     private final EksService eksService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public EksCfnProvisioner(EksService eksService) {
+    public EksCfnProvisioner(EksService eksService, CfnOperationCaller operationCaller) {
         this.eksService = eksService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -142,13 +163,29 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setAccessConfig(createSetting(props, "AccessConfig", ctx, new TypeReference<>() { }));
         request.setLogging(logging(props, ctx));
         request.setUpgradePolicy(createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { }));
-        // CloudFormation creates the cluster for the stack operation's caller, its creator.
-        Cluster created = eksService.createClusterFor(request, ctx.callerPrincipalArn());
+        request.setDeletionProtection(createSetting(props, "DeletionProtection", ctx, new TypeReference<>() { }));
+        request.setZonalShiftConfig(createSetting(props, "ZonalShiftConfig", ctx, new TypeReference<>() { }));
+        request.setRemoteNetworkConfig(createSetting(props, "RemoteNetworkConfig", ctx, new TypeReference<>() { }));
+        request.setControlPlaneScalingConfig(
+                createSetting(props, "ControlPlaneScalingConfig", ctx, new TypeReference<>() { }));
+        request.setKubeApiServerConfig(createSetting(props, "KubeApiServerConfig", ctx, new TypeReference<>() { }));
+        request.setKubeSchedulerConfig(createSetting(props, "KubeSchedulerConfig", ctx, new TypeReference<>() { }));
+        request.setKubeControllerManagerConfig(
+                createSetting(props, "KubeControllerManagerConfig", ctx, new TypeReference<>() { }));
+        ctx.requireCreate(r, props);
+        // CloudFormation creates the cluster as the identity the stack operation runs as, its creator.
+        Cluster created = eksService.createClusterFor(request, operationCaller.caller(ctx.region()),
+                operationCaller.principalArn());
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
         CLUSTER_ATTRIBUTES.forEach(r.getAttributes()::remove);
         publish(r, created);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, templateTags);
+        // Its endpoint and certificate authority are there once its control plane answers.
+        CfnRollback.guarded(r, ctx, true, () -> delete(CLUSTER, created.getName(), ctx.region()),
+                EksMemberProvisioner.NOTHING, () -> publish(r, EksMemberProvisioner.active(CLUSTER, created.getName(),
+                        created, () -> eksService.describeCluster(created.getName()), Cluster::getStatus,
+                        Cluster::getHealth)));
         if (updates && !replaces) {
             // The cluster the update started from is gone, so this one is the update's to undo.
             CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
@@ -161,29 +198,38 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * A property in its API request shape, or null when the template leaves it out. The
+     * A cluster property in its API request shape, or null when the template leaves it out. The
      * template value is read against the type the resource schema declares, so a value of another type
      * fails the resource with CloudFormation's wording. The request model has no ServiceIpv6Cidr member
      * of KubernetesNetworkConfig and no ControlPlaneEgressMode member of ResourcesVpcConfig, so those
      * are not read.
      */
     private static <T> T createSetting(JsonNode props, String name, ProvisionContext ctx, TypeReference<T> type) {
-        JsonNode resolved = readSetting(props, name, ctx);
-        if (resolved == null) {
-            return null;
-        }
+        return apiSetting(CLUSTER, name, readSetting(CLUSTER, props, name, ctx), type);
+    }
+
+    /** A nodegroup property in its API request shape, read as {@link #createSetting} reads a cluster's. */
+    private static <T> T nodegroupSetting(JsonNode props, String name, ProvisionContext ctx, TypeReference<T> type) {
+        return apiSetting(NODEGROUP, name, readSetting(NODEGROUP, props, name, ctx), type);
+    }
+
+    private static <T> T apiSetting(String resourceType, String name, JsonNode resolved, TypeReference<T> type) {
+        return resolved == null ? null : bound(resourceType, name,
+                ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES), type);
+    }
+
+    private static <T> T bound(String resourceType, String name, JsonNode value, TypeReference<T> type) {
         try {
-            return MAPPER.convertValue(ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES),
-                    type);
+            return MAPPER.convertValue(value, type);
         } catch (IllegalArgumentException | JacksonException e) {
-            throw new AwsException("ValidationError", "AWS::EKS::Cluster " + name + " is not valid: "
+            throw new AwsException("ValidationError", resourceType + " " + name + " is not valid: "
                     + e.getMessage(), 400);
         }
     }
 
-    private static JsonNode readSetting(JsonNode props, String name, ProvisionContext ctx) {
+    private static JsonNode readSetting(String resourceType, JsonNode props, String name, ProvisionContext ctx) {
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
-        JsonNode resolved = types.readProperty(CLUSTER, props, name);
+        JsonNode resolved = types.readProperty(resourceType, props, name);
         types.finish();
         return resolved;
     }
@@ -193,7 +239,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * {@code ClusterLogging.EnabledTypes[].Type}; the service disables every type not listed.
      */
     private static Logging logging(JsonNode props, ProvisionContext ctx) {
-        JsonNode resolved = readSetting(props, "Logging", ctx);
+        JsonNode resolved = readSetting(CLUSTER, props, "Logging", ctx);
         if (resolved == null) {
             return null;
         }
@@ -249,13 +295,12 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The update AWS makes for the properties it does not replace on: the cluster keeps its name.
-     * Tags, Logging, AccessConfig.AuthenticationMode, UpgradePolicy and the endpoint access members of
-     * ResourcesVpcConfig are applied, and only when the template's value differs from the live cluster's.
-     * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. AWS lets
-     * UpdateClusterConfig choose different subnets and security groups, but floci does not apply that, so a
-     * changed or dropped subnet or security group list fails the resource. The snapshot holds, and the
-     * rollback restores, only the config families the update changes, taken from the same read the request is
-     * computed from.
+     * Tags, the endpoint access members of ResourcesVpcConfig, AccessConfig.AuthenticationMode and the other
+     * properties of {@link #CLUSTER_APPLIED} are applied, and only when the template's value differs from the live
+     * cluster's.
+     * The snapshot holds, and the rollback restores, only the config families the update changes, taken from the same
+     * read the request is computed from. A rollback leaves a changed Version, as EKS's user guide says of a failed
+     * stack update: the cluster is not rolled back to the version before.
      */
     private void updateInPlace(StackResource r, JsonNode props, ProvisionContext ctx, Cluster live,
                                PropertyChanges changes) {
@@ -264,11 +309,18 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         Cluster current = currentOr(live);
         UpdateClusterConfigRequest configRequest = configRequest(props, ctx, changes, current);
         UpgradePolicy unstoredPolicy = unstoredPolicy(props, ctx, changes, current);
+        UpdateClusterVersionRequest versionRequest = versionRequest(props, ctx, changes, current);
+        // A policy of STANDARD can need the newer version first, and the way back to an older version EXTENDED.
+        boolean versionFirst = versionRequest != null && configRequest != null && configRequest.upgradePolicy() != null
+                && UpgradePolicy.STANDARD.equals(configRequest.upgradePolicy().supportType());
         updateTagsInPlace(r, props, ctx, live.getArn(), live.getTags(), live.getName(), TAG_KEYS_ATTR, SNAPSHOT_ATTR,
                 () -> publish(r, live), true, snapshot -> {
                     snapshot.put("name", live.getName());
                     snapshotConfig(snapshot, current, configRequest);
                 }, () -> {
+                    if (versionFirst) {
+                        eksService.updateClusterVersion(live.getName(), versionRequest);
+                    }
                     if (configRequest != null) {
                         applyConfig(live.getName(), configRequest);
                         // The endpoint a stack reads follows the endpoint access the update set.
@@ -277,7 +329,24 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
                     }
+                    if (versionRequest != null && !versionFirst) {
+                        eksService.updateClusterVersion(live.getName(), versionRequest);
+                    }
                 });
+    }
+
+    /**
+     * The UpdateClusterVersion request for a changed Version, with the template's Force and RollbackConfig, or null
+     * when it did not change, the template dropped it or the cluster is on it already. Force and RollbackConfig say
+     * how a version changes, so a change to one of them alone sends nothing.
+     */
+    private static UpdateClusterVersionRequest versionRequest(JsonNode props, ProvisionContext ctx,
+                                                              PropertyChanges changes, Cluster live) {
+        String version = createSetting(props, "Version", ctx, new TypeReference<>() { });
+        Boolean force = createSetting(props, "Force", ctx, new TypeReference<>() { });
+        RollbackConfig rollback = createSetting(props, "RollbackConfig", ctx, new TypeReference<>() { });
+        return version == null || !changed(changes, "Version", ctx) || version.equals(live.getVersion()) ? null
+                : new UpdateClusterVersionRequest(version, null, force, rollback);
     }
 
     /**
@@ -297,9 +366,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         ResourcesVpcConfig endpoint = vpc.copy();
         endpoint.setSubnetIds(null);
         endpoint.setSecurityGroupIds(null);
-        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(endpoint, request.logging(),
-                request.accessConfig(), request.upgradePolicy(), request.clientRequestToken(), request.computeConfig(),
-                request.storageConfig(), request.kubernetesNetworkConfig(), request.deletionProtection()));
+        eksService.updateClusterConfig(name, request.withResourcesVpcConfig(endpoint));
         eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(lists, null, null, null, null));
     }
 
@@ -311,7 +378,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      */
     private static UpgradePolicy unstoredPolicy(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                 Cluster live) {
-        if (live.hasStoredUpgradePolicy() || changed(changes, "UpgradePolicy")) {
+        if (live.hasStoredUpgradePolicy() || changed(changes, "UpgradePolicy", ctx)) {
             return null;
         }
         UpgradePolicy declared = createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { });
@@ -341,18 +408,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The tag half of an in-place update, shared by cluster and nodegroup: drives the tags the stack
      * owns to the template's, snapshots them for the rollback and publishes the live entity.
-     * {@code warnReserved} reports a reserved tag change that is ignored, for a type that reads one at create.
-     */
-    private void updateTagsInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String arn,
-                                   Map<String, String> currentTags, String name, String keysAttr,
-                                   String snapshotAttr, Runnable publish, boolean warnReserved) {
-        updateTagsInPlace(r, props, ctx, arn, currentTags, name, keysAttr, snapshotAttr, publish, warnReserved,
-                snapshot -> { }, () -> { });
-    }
-
-    /**
-     * As above, with {@code snapshotExtra} adding what the rollback restores and {@code applyExtra} running
-     * with the tag convergence when the update is applied.
+     * {@code warnReserved} reports a reserved tag change that is ignored, for a type that reads one at create,
+     * {@code snapshotExtra} adds what else the rollback restores and {@code applyExtra} runs with the tag
+     * convergence when the update is applied.
      */
     private void updateTagsInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String arn,
                                    Map<String, String> currentTags, String name, String keysAttr,
@@ -400,9 +458,12 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * cluster, or null when none does. A member the template dropped is read as its AWS default: public access
      * on, private access off, every address allowed, no log type exported and extended support; floci applies that
      * default itself.
-     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. A subnet or security
-     * group list is named only when it differs from the live cluster's, a dropped list counting as an empty
-     * one, so an unchanged list does not turn an endpoint change into a second type of update.
+     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back, and neither does a dropped
+     * DeletionProtection, ZonalShiftConfig or ControlPlaneScalingConfig: CloudFormation's reference names no value
+     * they return to. Neither does a dropped Kubernetes control plane setting: EKS's user guide says one left out of
+     * an update keeps its value. RemoteNetworkConfig can be removed, says the reference, so a dropped one is.
+     * A subnet or security group list is named only when it differs from the live cluster's, a dropped list counting
+     * as an empty one, so an unchanged list does not turn an endpoint change into a second type of update.
      */
     private UpdateClusterConfigRequest configRequest(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                      Cluster live) {
@@ -411,7 +472,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         AccessConfig access = null;
         UpgradePolicy upgradePolicy = null;
         ResourcesVpcConfig current = live.getResourcesVpcConfig();
-        if (changed(changes, "ResourcesVpcConfig") && current != null) {
+        if (changed(changes, "ResourcesVpcConfig", ctx) && current != null) {
             ResourcesVpcConfig desired = createSetting(props, "ResourcesVpcConfig", ctx, new TypeReference<>() { });
             boolean publicAccess = desired == null || desired.getEndpointPublicAccess() == null
                     || desired.getEndpointPublicAccess();
@@ -440,7 +501,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 vpc.setSecurityGroupIds(differs(securityGroups, current.getSecurityGroupIds()) ? securityGroups : null);
             }
         }
-        if (changed(changes, "Logging")) {
+        if (changed(changes, "Logging", ctx)) {
             Logging enabled = logging(props, ctx);
             List<String> on = enabled == null ? List.of() : enabled.getClusterLogging().get(0).getTypes();
             if (!new HashSet<>(on).equals(EksService.enabledLogTypes(live.getLogging()))) {
@@ -456,7 +517,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 logging = new Logging(entries);
             }
         }
-        if (changed(changes, "AccessConfig")) {
+        if (changed(changes, "AccessConfig", ctx)) {
             AccessConfig desired = createSetting(props, "AccessConfig", ctx, new TypeReference<>() { });
             AccessConfig liveAccess = live.getAccessConfig();
             if (desired != null && desired.authenticationMode() != null && (liveAccess == null
@@ -464,7 +525,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 access = new AccessConfig(desired.authenticationMode(), null);
             }
         }
-        if (changed(changes, "UpgradePolicy")) {
+        if (changed(changes, "UpgradePolicy", ctx)) {
             UpgradePolicy desired = createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { });
             String supportType = desired == null || desired.supportType() == null
                     ? UpgradePolicy.EXTENDED : desired.supportType();
@@ -472,13 +533,57 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 upgradePolicy = new UpgradePolicy(supportType);
             }
         }
-        AutoModeChange autoMode = autoModeChange(props, ctx, changes, live);
-        if (vpc == null && logging == null && access == null && upgradePolicy == null && autoMode == null) {
-            return null;
+        Boolean protection = null;
+        if (changed(changes, "DeletionProtection", ctx)) {
+            Boolean desired = createSetting(props, "DeletionProtection", ctx, new TypeReference<>() { });
+            protection = desired == null || desired == live.isDeletionProtection() ? null : desired;
         }
-        return autoMode == null ? new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null)
-                : new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
-                        autoMode.compute(), autoMode.storage(), autoMode.network());
+        ZonalShiftConfig zonalShift = null;
+        if (changed(changes, "ZonalShiftConfig", ctx)) {
+            ZonalShiftConfig desired = createSetting(props, "ZonalShiftConfig", ctx, new TypeReference<>() { });
+            zonalShift = desired == null || desired.enabled() == null
+                    || desired.enabled() == ZonalShiftConfig.zonalShiftOn(live.getZonalShiftConfig()) ? null : desired;
+        }
+        RemoteNetworkConfig remoteNetworks = null;
+        if (changed(changes, "RemoteNetworkConfig", ctx)) {
+            RemoteNetworkConfig desired = RemoteNetworkConfig.named(
+                    createSetting(props, "RemoteNetworkConfig", ctx, new TypeReference<>() { }));
+            if (!Objects.equals(desired, live.getRemoteNetworkConfig())) {
+                remoteNetworks = desired == null ? RemoteNetworkConfig.REMOVED : desired;
+            }
+        }
+        ControlPlaneScalingConfig scaling = null;
+        if (changed(changes, "ControlPlaneScalingConfig", ctx)) {
+            ControlPlaneScalingConfig desired =
+                    createSetting(props, "ControlPlaneScalingConfig", ctx, new TypeReference<>() { });
+            scaling = desired == null || desired.tier() == null || desired.tier().equals(
+                    ControlPlaneScalingConfig.tierOf(live.getControlPlaneScalingConfig())) ? null : desired;
+        }
+        KubeApiServerConfig apiServer = null;
+        if (changed(changes, "KubeApiServerConfig", ctx)) {
+            KubeApiServerConfig desired = createSetting(props, "KubeApiServerConfig", ctx, new TypeReference<>() { });
+            KubeApiServerConfig now = KubeApiServerConfig.of(live.getKubeApiServerConfig());
+            apiServer = now.with(desired).equals(now) ? null : desired;
+        }
+        KubeSchedulerConfig scheduler = null;
+        if (changed(changes, "KubeSchedulerConfig", ctx)) {
+            KubeSchedulerConfig desired = createSetting(props, "KubeSchedulerConfig", ctx, new TypeReference<>() { });
+            KubeSchedulerConfig now = KubeSchedulerConfig.of(live.getKubeSchedulerConfig());
+            scheduler = now.with(desired).equals(now) ? null : desired;
+        }
+        KubeControllerManagerConfig controllerManager = null;
+        if (changed(changes, "KubeControllerManagerConfig", ctx)) {
+            KubeControllerManagerConfig desired =
+                    createSetting(props, "KubeControllerManagerConfig", ctx, new TypeReference<>() { });
+            KubeControllerManagerConfig now = KubeControllerManagerConfig.of(live.getKubeControllerManagerConfig());
+            controllerManager = now.with(desired).equals(now) ? null : desired;
+        }
+        AutoModeChange autoMode = autoModeChange(props, ctx, changes, live);
+        UpdateClusterConfigRequest request = new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
+                autoMode == null ? null : autoMode.compute(), autoMode == null ? null : autoMode.storage(),
+                autoMode == null ? null : autoMode.network(), protection, zonalShift, remoteNetworks, scaling,
+                apiServer, scheduler, controllerManager);
+        return request.namesNoSetting() ? null : request;
     }
 
     /** The EKS Auto Mode members of an UpdateClusterConfig request. */
@@ -494,7 +599,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      */
     private static AutoModeChange autoModeChange(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                  Cluster live) {
-        if (!changed(changes, "ComputeConfig") && !changed(changes, "StorageConfig")
+        if (!changed(changes, "ComputeConfig", ctx) && !changed(changes, "StorageConfig", ctx)
                 && !loadBalancingChanged(changes)) {
             return null;
         }
@@ -533,6 +638,19 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     private static boolean changed(PropertyChanges changes, String name) {
         return !changes.unchanged().contains(name) && changes.kindOf(name) != null;
+    }
+
+    /**
+     * As above, and also for a property the template says as before but whose value moved with a resource it reads:
+     * the latest version of a launch template, or the ID of a resource this update replaces.
+     */
+    static boolean changed(PropertyChanges changes, String name, ProvisionContext ctx) {
+        PropertyChanges.PropertyChange change = changes.byName().get(name);
+        if (change == null || change.kind() != PropertyChanges.Kind.UNCHANGED) {
+            return changed(changes, name);
+        }
+        return !Objects.equals(ctx.priorEngine().resolveNodeOmittingNoValue(change.prior()),
+                ctx.engine().resolveNodeOmittingNoValue(change.current()));
     }
 
     private static boolean differs(List<String> desired, List<String> live) {
@@ -577,6 +695,26 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (request.upgradePolicy() != null) {
             snapshot.set("upgradePolicy", MAPPER.valueToTree(live.getUpgradePolicy()));
         }
+        if (request.deletionProtection() != null) {
+            snapshot.put("deletionProtection", live.isDeletionProtection());
+        }
+        // Null for a cluster that had none, which the rollback puts back as such.
+        if (request.zonalShiftConfig() != null) {
+            snapshot.set("zonalShiftConfig", MAPPER.valueToTree(live.getZonalShiftConfig()));
+        }
+        if (request.remoteNetworkConfig() != null) {
+            snapshot.set("remoteNetworkConfig", MAPPER.valueToTree(live.getRemoteNetworkConfig()));
+        }
+        if (request.controlPlaneScalingConfig() != null) {
+            snapshot.set("controlPlaneScalingConfig", MAPPER.valueToTree(live.getControlPlaneScalingConfig()));
+        }
+        if (request.kubeApiServerConfig() != null || request.kubeSchedulerConfig() != null
+                || request.kubeControllerManagerConfig() != null) {
+            ObjectNode components = snapshot.putObject("controlPlaneComponents");
+            components.set("apiServer", MAPPER.valueToTree(live.getKubeApiServerConfig()));
+            components.set("scheduler", MAPPER.valueToTree(live.getKubeSchedulerConfig()));
+            components.set("controllerManager", MAPPER.valueToTree(live.getKubeControllerManagerConfig()));
+        }
         if (request.changesAutoMode()) {
             ObjectNode autoMode = snapshot.putObject("autoMode");
             autoMode.set("compute", MAPPER.valueToTree(live.getComputeConfig()));
@@ -614,11 +752,38 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     snapshot.has("upgradePolicy")
                             ? MAPPER.convertValue(snapshot.get("upgradePolicy"), UpgradePolicy.class) : null);
         }
+        if (name != null && snapshot.has("deletionProtection")) {
+            eksService.restoreDeletionProtection(name, JsonNodes.asBoolean(snapshot.get("deletionProtection"), false));
+        }
+        if (name != null && snapshot.has("zonalShiftConfig")) {
+            eksService.restoreZonalShift(name,
+                    MAPPER.convertValue(snapshot.get("zonalShiftConfig"), ZonalShiftConfig.class));
+        }
+        if (name != null && snapshot.has("remoteNetworkConfig")) {
+            eksService.restoreRemoteNetworks(name,
+                    MAPPER.convertValue(snapshot.get("remoteNetworkConfig"), RemoteNetworkConfig.class));
+        }
+        if (name != null && snapshot.has("controlPlaneScalingConfig")) {
+            eksService.restoreControlPlaneScaling(name,
+                    MAPPER.convertValue(snapshot.get("controlPlaneScalingConfig"), ControlPlaneScalingConfig.class));
+        }
+        JsonNode components = snapshot.get("controlPlaneComponents");
+        if (name != null && components != null) {
+            eksService.restoreControlPlaneComponents(name,
+                    MAPPER.convertValue(components.get("apiServer"), KubeApiServerConfig.class),
+                    MAPPER.convertValue(components.get("scheduler"), KubeSchedulerConfig.class),
+                    MAPPER.convertValue(components.get("controllerManager"), KubeControllerManagerConfig.class));
+        }
         JsonNode autoMode = snapshot.get("autoMode");
         if (name != null && autoMode != null) {
             eksService.restoreAutoMode(name, MAPPER.convertValue(autoMode.get("compute"), ComputeConfig.class),
                     MAPPER.convertValue(autoMode.get("storage"), StorageConfig.class),
                     MAPPER.convertValue(autoMode.get("loadBalancing"), ElasticLoadBalancing.class));
+        }
+        JsonNode nodegroup = snapshot.get("nodegroup");
+        if (nodegroup != null) {
+            Nodegroup before = MAPPER.convertValue(nodegroup, Nodegroup.class);
+            eksService.restoreNodeGroup(before.getClusterName(), before.getNodegroupName(), before);
         }
         Ec2Tags.restoreRecord(r, keysAttr, snapshot);
         Cluster restored = name != null && snapshot.has("endpoint") ? liveCluster(name) : null;
@@ -725,14 +890,27 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setNodegroupName(nodegroupName);
         request.setNodeRole(ctx.resolveOptional(props, "NodeRole"));
         request.setSubnets(ctx.resolveStringList(props, "Subnets"));
+        request.setAmiType(nodegroupSetting(props, "AmiType", ctx, new TypeReference<>() { }));
+        request.setCapacityType(nodegroupSetting(props, "CapacityType", ctx, new TypeReference<>() { }));
+        request.setDiskSize(nodegroupSetting(props, "DiskSize", ctx, new TypeReference<>() { }));
+        request.setInstanceTypes(nodegroupSetting(props, "InstanceTypes", ctx, new TypeReference<>() { }));
+        request.setRemoteAccess(nodegroupSetting(props, "RemoteAccess", ctx, new TypeReference<>() { }));
+        readUpdatableSettings(request, props, ctx);
+        readVersion(request, props, ctx);
         Map<String, String> templateTags = ctx.resolveTags(props, "Tags");
         request.setTags(ReservedTags.stripReservedTags(templateTags));
 
+        ctx.requireCreate(r, props);
         Nodegroup nodegroup = eksService.createNodeGroup(clusterName, request);
         // The nodegroup this resource named before is gone or replaced; its attributes must not outlive it.
         NODEGROUP_ATTRIBUTES.forEach(r.getAttributes()::remove);
         publishNodegroup(r, nodegroup);
         Ec2Tags.recordKeys(r, NODEGROUP_TAG_KEYS_ATTR, templateTags);
+        String made = nodegroup.getNodegroupName();
+        CfnRollback.guarded(r, ctx, true, () -> deleteNodegroup(r.getPhysicalId(), r.getAttributes()),
+                EksMemberProvisioner.NOTHING, () -> EksMemberProvisioner.active(NODEGROUP, r.getPhysicalId(), nodegroup,
+                        () -> eksService.describeNodeGroup(clusterName, made), Nodegroup::getStatus,
+                        Nodegroup::getHealth));
         if (updates && !replaces) {
             // The nodegroup the update started from is gone, so this one is the update's to undo.
             CfnRollback.recordCreatedByUpdate(r, ctx, NODEGROUP_SNAPSHOT_ATTR);
@@ -740,6 +918,51 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             ReplacementCleanup.record(r, ctx, attributesBefore, replaces);
         }
+    }
+
+    /** The settings UpdateNodegroupConfig changes, each left null when the template leaves it out. */
+    private static void readUpdatableSettings(Nodegroup request, JsonNode props, ProvisionContext ctx) {
+        request.setScalingConfig(nodegroupSetting(props, "ScalingConfig", ctx, new TypeReference<>() { }));
+        // The label keys are the template's own, so they keep their case.
+        JsonNode labels = readSetting(NODEGROUP, props, "Labels", ctx);
+        request.setLabels(labels == null ? null : bound(NODEGROUP, "Labels", labels, new TypeReference<>() { }));
+        request.setTaints(nodegroupSetting(props, "Taints", ctx, new TypeReference<>() { }));
+        request.setUpdateConfig(updateConfig(props, ctx));
+        request.setNodeRepairConfig(nodegroupSetting(props, "NodeRepairConfig", ctx, new TypeReference<>() { }));
+        request.setWarmPoolConfig(nodegroupSetting(props, "WarmPoolConfig", ctx, new TypeReference<>() { }));
+    }
+
+    /** The settings UpdateNodegroupVersion changes, each left null when the template leaves it out. */
+    private static void readVersion(Nodegroup request, JsonNode props, ProvisionContext ctx) {
+        request.setVersion(nodegroupSetting(props, "Version", ctx, new TypeReference<>() { }));
+        request.setReleaseVersion(nodegroupSetting(props, "ReleaseVersion", ctx, new TypeReference<>() { }));
+        request.setLaunchTemplate(nodegroupSetting(props, "LaunchTemplate", ctx, new TypeReference<>() { }));
+        // Only its type is checked: it lets an update pass over pods that can't be drained, and floci drains none.
+        readSetting(NODEGROUP, props, "ForceUpdateEnabled", ctx);
+    }
+
+    /**
+     * UpdateConfig in the API shape. The registry types its counts as numbers, which are read as they are, so one a
+     * template gives as text, as a parameter's value is, is made the integer EKS takes here.
+     */
+    private static Object updateConfig(JsonNode props, ProvisionContext ctx) {
+        JsonNode resolved = readSetting(NODEGROUP, props, "UpdateConfig", ctx);
+        if (!(resolved instanceof ObjectNode config)) {
+            return null;
+        }
+        for (String count : UPDATE_CONFIG_COUNTS) {
+            JsonNode value = config.get(count);
+            if (value == null) {
+                continue;
+            }
+            try {
+                config.put(count, new BigDecimal(JsonNodes.asText(value)).intValueExact());
+            } catch (ArithmeticException | NumberFormatException e) {
+                throw new AwsException("ValidationError", NODEGROUP + " UpdateConfig." + count
+                        + " is not a whole number: " + JsonNodes.asText(value), 400);
+            }
+        }
+        return apiSetting(NODEGROUP, "UpdateConfig", config, new TypeReference<Map<String, Object>>() { });
     }
 
     private void publishNodegroup(StackResource r, Nodegroup nodegroup) {
@@ -790,15 +1013,63 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The update AWS makes for the properties it does not replace on: the nodegroup keeps its name.
-     * EksService has no UpdateNodegroupConfig or UpdateNodegroupVersion, so the one mutable property
-     * floci honors is Tags; a change to any other updatable property is accepted with a warning.
+     * The update AWS makes for the properties it does not replace on: the nodegroup keeps its name. Tags and the
+     * settings of UpdateNodegroupConfig and UpdateNodegroupVersion are applied, each only when the template's value
+     * changed: CloudFormation's reference names no value a dropped one returns to, so it stays as it is.
+     * ForceUpdateEnabled goes with a version update and has nothing to force, as floci drains no node.
      */
     private void updateNodegroupInPlace(StackResource r, JsonNode props, ProvisionContext ctx, Nodegroup live,
                                         PropertyChanges changes) {
-        warnIgnoredChanges("nodegroup", live.getNodegroupName(), changes, Set.of());
+        warnIgnoredChanges("nodegroup", live.getNodegroupName(), changes, NODEGROUP_APPLIED);
+        Nodegroup request = nodegroupChanges(props, ctx, live, changes);
         updateTagsInPlace(r, props, ctx, live.getNodegroupArn(), live.getTags(), live.getNodegroupName(),
-                NODEGROUP_TAG_KEYS_ATTR, NODEGROUP_SNAPSHOT_ATTR, () -> publishNodegroup(r, live), false);
+                NODEGROUP_TAG_KEYS_ATTR, NODEGROUP_SNAPSHOT_ATTR, () -> publishNodegroup(r, live), false, snapshot -> {
+                    if (request != null) {
+                        snapshot.set("nodegroup", MAPPER.valueToTree(live));
+                    }
+                }, () -> {
+                    if (request != null) {
+                        eksService.updateNodeGroup(live.getClusterName(), live.getNodegroupName(), request);
+                    }
+                });
+    }
+
+    /**
+     * The changed settings of a nodegroup, or null when none changed. A change to any of Version, ReleaseVersion and
+     * LaunchTemplate names all three, as the release a nodegroup gets depends on the others. A launch template the
+     * stack declared before Floci applied the property is not the nodegroup's, so a change to it is not sent: the
+     * nodegroup would refuse it as one it was not created with.
+     */
+    private static Nodegroup nodegroupChanges(JsonNode props, ProvisionContext ctx, Nodegroup live,
+                                              PropertyChanges changes) {
+        Nodegroup declared = new Nodegroup();
+        readUpdatableSettings(declared, props, ctx);
+        readVersion(declared, props, ctx);
+        if (declared.getLaunchTemplate() != null && live.getLaunchTemplate() == null
+                && changes.kindOf("LaunchTemplate") != PropertyChanges.Kind.ADDED) {
+            LOG.warnv("EKS nodegroup {0}: it was created without the LaunchTemplate its stack declares, which is "
+                    + "ignored until the nodegroup is replaced", live.getNodegroupName());
+            declared.setLaunchTemplate(null);
+        }
+        Nodegroup request = new Nodegroup();
+        request.setScalingConfig(changed(changes, "ScalingConfig", ctx) ? declared.getScalingConfig() : null);
+        request.setLabels(changed(changes, "Labels", ctx) ? declared.getLabels() : null);
+        request.setTaints(changed(changes, "Taints", ctx) ? declared.getTaints() : null);
+        request.setUpdateConfig(changed(changes, "UpdateConfig", ctx) ? declared.getUpdateConfig() : null);
+        request.setNodeRepairConfig(changed(changes, "NodeRepairConfig", ctx) ? declared.getNodeRepairConfig() : null);
+        request.setWarmPoolConfig(changed(changes, "WarmPoolConfig", ctx) ? declared.getWarmPoolConfig() : null);
+        boolean versionChanged = (changed(changes, "Version", ctx) && declared.getVersion() != null)
+                || (changed(changes, "ReleaseVersion", ctx) && declared.getReleaseVersion() != null)
+                || (changed(changes, "LaunchTemplate", ctx) && declared.getLaunchTemplate() != null);
+        if (versionChanged) {
+            request.setVersion(declared.getVersion());
+            request.setReleaseVersion(declared.getReleaseVersion());
+            request.setLaunchTemplate(declared.getLaunchTemplate());
+        }
+        boolean any = versionChanged || Stream.of(request.getScalingConfig(), request.getLabels(), request.getTaints(),
+                request.getUpdateConfig(), request.getNodeRepairConfig(), request.getWarmPoolConfig())
+                .anyMatch(Objects::nonNull);
+        return any ? request : null;
     }
 
     @Override

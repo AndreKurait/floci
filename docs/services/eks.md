@@ -39,12 +39,15 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 |---|---|
 | `CreateCluster` | Create a new EKS cluster |
 | `DescribeCluster` | Describe a cluster by name |
-| `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection or EKS Auto Mode |
+| `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection, zonal shift, hybrid node networks, control plane tier, Kubernetes control plane settings or EKS Auto Mode |
+| `AssociateEncryptionConfig` | Give a cluster that has no KMS encryption configuration one |
+| `UpdateClusterVersion` | Change the Kubernetes version a cluster reports, up or back by one minor version |
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
 | `CreateAccessEntry` | Create STANDARD, EC2_LINUX or EC2 (EKS Auto Mode) access-entry metadata |
+| `ListAccessPolicies` | List the bundled access-policy catalog with pagination |
 | `DescribeAccessEntry` | Describe an access entry by IAM principal ARN |
-| `UpdateAccessEntry` | Set a STANDARD access entry's `username` and `kubernetesGroups` |
+| `UpdateAccessEntry` | Set a STANDARD entry's username/groups pair while preserving access-entry identity and policies |
 | `ListAccessEntries` | List principal ARNs with pagination |
 | `DeleteAccessEntry` | Delete access-entry metadata |
 | `ListAccessPolicies` | List the access policies EKS offers, with pagination (`maxResults` 1-100 and `nextToken`) |
@@ -54,30 +57,51 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `CreatePodIdentityAssociation` | Create a pod identity association between a service account and IAM role |
 | `DescribePodIdentityAssociation` | Describe a pod identity association by association ID |
 | `ListPodIdentityAssociations` | List pod identity associations in a cluster with optional filtering and pagination |
-| `UpdatePodIdentityAssociation` | Update the IAM role, target role, or session tags for a pod identity association |
+| `UpdatePodIdentityAssociation` | Update the IAM role, target role, session tags, policy or workload identity of a pod identity association |
 | `DeletePodIdentityAssociation` | Delete a pod identity association |
 | `CreateAddon` | Create an addon for an EKS cluster |
 | `DescribeAddon` | Describe an addon by cluster and addon name |
 | `ListAddons` | List addon names installed in a cluster with pagination |
 | `UpdateAddon` | Update addon configuration, version, or service account role |
-| `ListUpdates` | List the ids of the updates made to a cluster or one add-on, oldest first, with pagination |
-| `DescribeUpdate` | Describe an update for an addon or a cluster's configuration |
+| `ListUpdates` | List the ids of the updates made to a cluster, one add-on or one node group, oldest first, with pagination |
+| `DescribeUpdate` | Describe an update of an addon, a node group or a cluster's configuration or version |
 | `DeleteAddon` | Delete an addon from a cluster |
+| `DescribeClusterVersions` | Describe the Kubernetes versions a cluster can be created with |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
 | `CreateNodegroup` | Create node group metadata for a cluster |
 | `DescribeNodegroup` | Describe a node group by cluster and name |
 | `ListNodegroups` | List node group names for a cluster |
+| `UpdateNodegroupConfig` | Change a node group's sizes, labels, taints, update, node repair and warm pool configuration |
+| `UpdateNodegroupVersion` | Change a node group's Kubernetes version, AMI release or launch template version |
 | `DeleteNodegroup` | Delete a node group |
 | `CreateFargateProfile` | Create Fargate profile metadata for a cluster |
 | `DescribeFargateProfile` | Describe a Fargate profile by cluster and name |
 | `ListFargateProfiles` | List Fargate profile names for a cluster |
 | `DeleteFargateProfile` | Delete a Fargate profile |
-| `ListIdentityProviderConfigs` | List a cluster's identity provider configs, always empty since none can be associated |
+| `AssociateIdentityProviderConfig` | Store an OIDC identity provider for a cluster |
+| `DescribeIdentityProviderConfig` | Describe a cluster's identity provider by name |
+| `ListIdentityProviderConfigs` | List a cluster's identity providers |
+| `DisassociateIdentityProviderConfig` | Remove an identity provider from a cluster |
 | `TagResource` | Add tags to a cluster |
 | `UntagResource` | Remove tags from a cluster |
 | `ListTagsForResource` | List tags on a cluster |
 
+`UpdateAccessEntry` resets an omitted username to the principal's generated username and omitted Kubernetes groups to an empty list. Send both members to retain a previously configured value while changing the other. Entry identity, tags and access policies are retained.
+
 ## Access-entry management
+
+`ListAccessPolicies` serves `GET /access-policies` without requiring a cluster or access entry.
+It returns policy names and global ARNs in the request's partition, under `accessPolicies`.
+`maxResults` defaults to 100 and accepts 1 through 100. Continue with the opaque `nextToken`;
+the final page omits it. IAM enforcement checks `eks:ListAccessPolicies` on `*`.
+
+The bundled catalog contains 39 names from the
+[AWS emulator catalog at f515581](https://github.com/aws/aws-emulator/blob/f515581569b98a9dcbd2e686c12f912fdce51bba/services/service-com-amazonaws-eks-awswesleyfrontend/src/state.rs),
+checked on 2026-11-12 against its SDK responses. The
+[AWS API reference](https://docs.aws.amazon.com/eks/latest/APIReference/API_ListAccessPolicies.html)
+defines the listing and pagination contract. This is a fixed local snapshot, with no automatic
+AWS synchronization or emulation of policy availability by partition. Listing names does not
+expose policy contents or grant Kubernetes permissions.
 
 `CreateCluster` accepts `accessConfig.authenticationMode` (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, or `API`) and `bootstrapClusterCreatorAdminPermissions`. The API default is `CONFIG_MAP`; access-entry operations require an ACTIVE cluster created with `API` or `API_AND_CONFIG_MAP`.
 
@@ -85,13 +109,38 @@ The access-entry management operations support `STANDARD` (the default), `EC2_LI
 
 Access policies are stored with the entries they belong to, and apply in the cluster under IAM enforcement (see [Access entries in the cluster](#access-entries-in-the-cluster)). `policyArn` must be an `arn:<partition>:eks::aws:cluster-access-policy/<name>` ARN in the cluster's partition. The policy name itself is not checked against AWS's list of access policies.
 
-`ListAccessPolicies` returns the 39 access policies a recorded `ListAccessPolicies` answer from us-west-2 lists, in the same code-point order, with each ARN in the request Region's partition (`arn:aws-cn:eks::aws:cluster-access-policy/<name>` in China). The names are vendored in `src/main/resources/eks/access-policies.json`; a policy AWS adds later is listed once that file gains it. The scope `type` is `cluster` (no namespaces) or `namespace` (one or more names; wildcards such as `dev-*` are kept as given, and a repeated name is stored once). Associating a policy that is already associated replaces its scope and keeps its `associatedAt`. Only STANDARD and EC2 entries accept access policies, and deleting an entry removes its policies. Disassociating a policy the entry does not hold succeeds. `ListAccessEntries` accepts `associatedPolicyArn`.
+`ListAccessPolicies` returns the 39 access policies a recorded `ListAccessPolicies` answer from us-west-2 lists, in the same code-point order, with each ARN in the request Region's partition (`arn:aws-cn:eks::aws:cluster-access-policy/<name>` in China). The names are vendored in `src/main/resources/eks/access-policies.json`; a policy AWS adds later is listed once that file gains it. `make eks-access-policies-sync` refreshes the file from EKS `ListAccessPolicies` with any AWS account's credentials, and `make aws-data-check` validates the checked-in file offline. The scope `type` is `cluster` (no namespaces) or `namespace` (one or more names; wildcards such as `dev-*` are kept as given, and a repeated name is stored once). Associating a policy that is already associated replaces its scope and keeps its `associatedAt`. Only STANDARD and EC2 entries accept access policies, and deleting an entry removes its policies. Disassociating a policy the entry does not hold succeeds. `ListAccessEntries` accepts `associatedPolicyArn`.
 
 The principal ARN in an access-entry path should be URL-encoded, as the SDKs and the CLI send it. Sent unencoded, a principal whose ARN ends in `/access-policies` (a role named `access-policies`) is read as the access-policies route of the shorter principal before it. A DELETE is a disassociate only when a cluster access policy ARN follows `access-policies`, so an entry with `access-policies` inside its IAM path can always be deleted.
 
+`UpdateAccessEntry` uses the native POST route and returns the complete access entry. It takes `username` and
+`kubernetesGroups` as the entry's whole identity: one the request leaves out goes back to its default, the username EKS
+generates for the principal and no groups. It retains the entry ARN, principal, type, tags, creation time, stable
+principal ID, creation token and policy associations. Both fields are validated before publishing one detached
+replacement; invalid usernames, malformed field types and node-entry overrides cannot partially apply another field.
+`clientRequestToken` is accepted but does not maintain a historical update-response replay cache.
+
+The update shares the cluster-deletion lock and the access-entry service lock. Entries remain scoped to the caller's
+account, Region and cluster incarnation. The IAM lookup reads scoped rows and default-account legacy rows without
+migrating them, checking the stored ARN's owner and Region. The authorized update may migrate a matching legacy row
+before replacing it; unrelated EKS APIs retain their existing legacy-read behavior. The replacement uses the existing
+storage backend's atomic batch operation. Persistent and WAL backends publish after their synchronous write succeeds; hybrid storage retains its asynchronous durability.
+
+With IAM enforcement enabled, the new action authorizes the actual access-entry ARN, not the cluster ARN or principal
+ARN. It reads live `aws:ResourceTag` values, including empty values. `eks:clusterName` and `eks:principalArn` come from the
+path; `eks:username` and `eks:kubernetesGroups` come only from supplied request members. Omitted fields do not borrow
+stored values to satisfy conditions, and an explicit empty group list supplies an empty value set. This omitted-value
+rule is a local policy: the AWS service reference does not fully specify the fallback behavior. The update does not
+populate `eks:accessEntryType`, whose meaning for an API without a type input is not established here. This change does
+not add Kubernetes authorization, node bootstrap behavior or broader EKS IAM condition support.
+
+In CloudFormation, `AWS::EKS::AccessEntry` creates the entry, associates its `AccessPolicies` and updates both in
+place; whoever runs the stack needs the permission of each of these requests
+([permissions for a stack's resources](cloudformation.md#permissions-for-a-stacks-resources)).
+
 Access entries use EKS storage and retain the IAM principal's stable ID internally. Cluster deletion removes its entries, and a cluster recreated with the same name does not inherit previous entries or pagination tokens.
 
-A cluster created with `API` or `API_AND_CONFIG_MAP` and `bootstrapClusterCreatorAdminPermissions` on (the default) gets the access entry EKS makes for the IAM user or role that created it, as the EKS API reference describes the flag ("Specifies whether or not the cluster creator IAM principal was set as a cluster admin access entry during cluster creation time"): a `STANDARD` entry with the generated username, no Kubernetes groups, and `AmazonEKSClusterAdminPolicy` on the cluster scope. An `UpdateClusterConfig` that moves a `CONFIG_MAP` cluster to `API_AND_CONFIG_MAP` makes it then, as the user guide says ("only the access entry for the original cluster creator is automatically created upon enabling access entries"); the move on to `API` makes none, so an entry deleted in between stays deleted. The policy and its scope come from the vendored access policy permissions (`src/main/resources/aws/eks-access-policy-permissions.json`), which read them from the EKS best practices guide's section on the cluster creator. A cluster a CloudFormation stack creates has for its creator the IAM user or role whose request started the stack operation, a nested stack's being its parent's, as CloudFormation acts for that caller ("By default, CloudFormation uses a temporary session that it generates from your user credentials for stack operations"); Floci assumes no stack service role. A cluster created by a caller that is neither an IAM user nor a role, an account's root user say, gets no creator entry, nor one Cloud Control's `CreateResource` or a stack set's instance creates, and an entry the creator already has is kept as it is. The entry is for the creator as the cluster was created: EKS stores the principal's ID with an entry ("Even though you don't see the IAM principal's roleID or userID for an access entry, Amazon EKS stores it with the access entry"), so a user or role deleted and created again under the same ARN, which has a new ID, gets none.
+A cluster created with `API` or `API_AND_CONFIG_MAP` and `bootstrapClusterCreatorAdminPermissions` on (the default) gets the access entry EKS makes for the IAM user or role that created it, as the EKS API reference describes the flag ("Specifies whether or not the cluster creator IAM principal was set as a cluster admin access entry during cluster creation time"): a `STANDARD` entry with the generated username, no Kubernetes groups, and `AmazonEKSClusterAdminPolicy` on the cluster scope. An `UpdateClusterConfig` that moves a `CONFIG_MAP` cluster to `API_AND_CONFIG_MAP` makes it then, as the user guide says ("only the access entry for the original cluster creator is automatically created upon enabling access entries"); the move on to `API` makes none, so an entry deleted in between stays deleted. The policy and its scope come from the vendored access policy permissions (`src/main/resources/aws/eks-access-policy-permissions.json`), which read them from the EKS best practices guide's section on the cluster creator. A cluster a CloudFormation stack creates has for its creator the principal the stack operation acts as: the stack's service role, or without one the IAM user or role whose request started the operation ("By default, CloudFormation uses a temporary session that it generates from your user credentials for stack operations"). A nested stack's is its parent's, and a stack set instance's the execution role of its account. A cluster created by a caller that is neither an IAM user nor a role, an account's root user say, gets no creator entry, nor does one Cloud Control's `CreateResource` makes without IAM enforcement, and an entry the creator already has is kept as it is. The entry is for the creator as the cluster was created: EKS stores the principal's ID with an entry ("Even though you don't see the IAM principal's roleID or userID for an access entry, Amazon EKS stores it with the access entry"), so a user or role deleted and created again under the same ARN, which has a new ID, gets none.
 
 `CreateAccessEntry` refuses a service-linked role, as the EKS user guide says ("You cannot create access entries where the principal ARN is a service linked role"). A service makes one for its own service-linked role: an Amazon Managed Service for Prometheus scraper of a cluster in `API` or `API_AND_CONFIG_MAP` mode gets a `STANDARD` entry for its role, deleted with the scraper (see [Scrapers](managed-prometheus.md#scrapers)). An entry stored before Floci kept the service's Kubernetes rules with it gets them when the scraper's collector starts again.
 
@@ -103,7 +152,7 @@ The authorization webhook allows a request that an access policy associated with
 
 The entry Amazon Managed Service for Prometheus makes for a scraper's service-linked role has no access policy; it carries the access entry policy the Prometheus user guide prints (see [Managed Prometheus](managed-prometheus.md)), whose rules the webhook reads on the whole cluster in the same way.
 
-A policy the permissions page describes in words only (such as `AmazonEKSAutoNodePolicy` and the compute, networking, block storage and load balancing policies) gives no permissions here, nor does a row the page limits to some named objects (`argocd-notifications-cm only`). Neither does a policy the page has no section for, such as the EMR, AWS Batch and SageMaker HyperPod ones `ListAccessPolicies` lists: those services' guides describe their policies in words, or give RBAC roles for a setup without access entries, rather than the policy's rules. A k3s container Floci started before this keeps its webhook configuration, with the compatibility behavior, until Floci creates it again.
+A policy the permissions page describes in words only (such as `AmazonEKSAutoNodePolicy` and the compute, networking, block storage and load balancing policies) gives no permissions here, nor does a row the page limits to some named objects (`argocd-notifications-cm only`). Neither does a policy the page has no section for, such as the EMR, AWS Batch and SageMaker HyperPod ones `ListAccessPolicies` lists: those services' guides describe their policies in words, or give RBAC roles for a setup without access entries, rather than the policy's rules. A k3s container Floci started before this keeps its webhook configuration, with the compatibility behavior, until Floci creates it again. A cluster stored before Floci recorded who created it has no creator entry, so once its container is created again with IAM enforcement on, only the account's root user gets in until an access entry is made: call `CreateAccessEntry` and `AssociateAccessPolicy` for the principals that use the cluster.
 
 ### EC2 Linux worker authentication
 
@@ -142,11 +191,13 @@ Floci supports the EKS Pod Identity association management plane. You can map a 
 
 ### Management Plane Operations
 
-- **Creation**: `CreatePodIdentityAssociation` associates a Kubernetes service account in a specific namespace with an IAM role ARN. The referenced IAM role must exist in IAM. A cluster cannot have duplicate associations for the same `(namespace, serviceAccount)` pair (rejected with HTTP 409 `ResourceInUseException`). Requests support idempotency via `clientRequestToken`.
+- **Creation**: `CreatePodIdentityAssociation` associates a Kubernetes service account in a specific namespace with an IAM role ARN. The referenced IAM role must exist in IAM. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` it must also be a role of the cluster's account, as EKS Pod Identity first assumes "the role in the association that is in this account" and reaches another account only through `targetRoleArn`: `CreatePodIdentityAssociation`, `UpdatePodIdentityAssociation` and an add-on's `podIdentityAssociations` refuse another account's role with `InvalidParameterException`, and the Pod Identity agent gets no credentials for one an association already names. A cluster cannot have duplicate associations for the same `(namespace, serviceAccount)` pair (rejected with HTTP 409 `ResourceInUseException`). Requests support idempotency via `clientRequestToken`.
 - **Retrieval**: `DescribePodIdentityAssociation` retrieves full association details by cluster name and association ID (`a-` followed by 17 alphanumeric characters).
 - **Listing**: `ListPodIdentityAssociations` returns summaries of associations for a cluster, with optional filtering by `namespace` and `serviceAccount`, plus pagination using `maxResults` (1-100) and cluster-bound `nextToken`.
-- **Updating**: `UpdatePodIdentityAssociation` modifies the associated `roleArn`, `targetRoleArn`, `disableSessionTags`, or `policy`.
+- **Updating**: `UpdatePodIdentityAssociation` modifies the associated `roleArn`, `targetRoleArn`, `disableSessionTags`, `policy`, or `workloadIdentityConfig`. An empty `targetRoleArn` clears it.
+- **Workload identity**: `workloadIdentityConfig` is stored and returned with EKS's rules: `templateArn` and `providerArn` go together, the template is one of the cluster's account, `enabled` needs both and no `targetRoleArn`, and empty ARNs clear them while it is disabled. Floci's IAM has no workload identity templates or providers, so it does not check that they exist or that the caller may pass the template, and pods get no SPIFFE ID.
 - **Deletion**: `DeletePodIdentityAssociation` removes an association and returns its final metadata. Deleting an EKS cluster automatically purges all of its pod identity associations.
+- **CloudFormation**: `AWS::EKS::PodIdentityAssociation` creates, updates and deletes an association as these operations do. Whoever runs the stack needs `iam:PassRole` on its `RoleArn`, as for the operations.
 
 ### Credential injection at admission
 
@@ -187,7 +238,7 @@ The volume is a projected service account token with path `token`, audience `sts
 
 ### Credential endpoint
 
-On EKS the Pod Identity Agent answers on `169.254.170.23:80` on every node while the `eks-pod-identity-agent` add-on is installed. Floci makes that address answer in the cluster container while the add-on is stored, with NAT rules that send requests for it straight to Floci's credentials endpoint (`GET /v1/credentials`), so nothing is installed or run in the node. A `PREROUTING` rule takes the pod network's requests (the cluster's pod CIDR) and an `OUTPUT` rule the node's own, which is where `hostNetwork` pods' come from. The node's masquerade rule (flannel's) carries the answers back. Workloads reach this endpoint using the injected `AWS_CONTAINER_CREDENTIALS_FULL_URI` environment variable, passing their projected token in the `Authorization` header (`Authorization: <token>` or `Authorization: Bearer <token>`).
+On EKS the Pod Identity Agent answers on `169.254.170.23:80` on every node while the `eks-pod-identity-agent` add-on is installed. Floci makes that address answer in the cluster container while the add-on is stored, with NAT rules that send requests for it straight to Floci's EKS Pod Identity server, so nothing is installed or run in the node. That server answers only `GET /v1/credentials`, as the agent does: any other path gets an empty 404 and any other method a 405, so a pod reaching the address does not reach Floci's API through it. A `PREROUTING` rule takes the pod network's requests (the cluster's pod CIDR) and an `OUTPUT` rule the node's own, which is where `hostNetwork` pods' come from. The node's masquerade rule (flannel's) carries the answers back. Workloads reach this endpoint using the injected `AWS_CONTAINER_CREDENTIALS_FULL_URI` environment variable, passing their projected token in the `Authorization` header (`Authorization: <token>` or `Authorization: Bearer <token>`).
 
 The rules follow the add-on, and on [EKS Auto Mode](#eks-auto-mode-configuration)'s nodes, which run the agent built in as AWS pre-installs it on Auto Mode clusters, compute:
 
@@ -197,7 +248,16 @@ The rules follow the add-on, and on [EKS Auto Mode](#eks-auto-mode-configuration
 - A cluster node that carries Auto Mode's `eks.amazonaws.com/compute-type: auto` label has them without the add-on, and `UpdateClusterConfig` turning compute on adds them. Turning compute off leaves them until the node next starts or is adopted, as after a `DeleteAddon` with `preserve=true`, since the add-on store can't tell a preserved agent from none. A cluster that turned compute on later keeps its node as it was, so that node still follows the add-on.
 - The cluster's node has them while [Auto Mode block storage](#storage-classes) is on, whatever the add-on, for the EBS CSI controller Floci runs there, which takes the cluster role's credentials from the address.
 
-The cluster's worker nodes, EC2 instances tagged `kubernetes.io/cluster/<name>=owned` in the cluster's account and Region (as Auto Mode and managed node groups launch them), get the same rules in their own network namespace: whenever an instance's namespace comes up (at launch, when it starts again, after a reboot), and on every `CreateAddon` and `DeleteAddon` above for the ones running. A node Auto Mode launched (tagged `aws:ec2:managed-launch=eks-auto`) has them without the add-on. Their rules send requests to the address the instance reaches Floci at, Floci's address on the instance's VPC network when Floci is on it (as the instance's IMDS relay does), else the Docker host, and take requests from the cluster's pod CIDR. Floci puts them in from its network helper image (`floci.network.security-group-enforcement.helper-image`), in the instance's namespace or its firewall helper's, as it programs the instance's VPC routes, so the instance needn't be privileged; a worker's rules are put in in the background, so neither the cluster's node, an add-on call nor the instance's launch waits for them. As on AWS, security groups don't filter the node's requests to the Pod Identity address.
+The cluster's worker nodes, EC2 instances tagged `kubernetes.io/cluster/<name>=owned` in the cluster's account and Region (as Auto Mode and managed node groups launch them), get the same rules in their own network namespace: whenever an instance's namespace comes up (at launch, when it starts again, after a reboot), and on every `CreateAddon` and `DeleteAddon` above for the ones running. A node Auto Mode launched (tagged `aws:ec2:managed-launch=eks-auto`) has them without the add-on. Their rules send requests to the address the instance reaches Floci at, Floci's address on the instance's VPC network when Floci is on it (as the instance's IMDS relay does), else the Docker host (a name is looked up by Floci, not with the instance's hosts or resolver file), and take requests from the cluster's pod CIDR. Floci puts them in from its network helper image (`floci.network.security-group-enforcement.helper-image`), in the instance's namespace or its firewall helper's, as it programs the instance's VPC routes, so the instance needn't be privileged; a worker's rules are put in in the background, so neither the cluster's node, an add-on call nor the instance's launch waits for them. As on AWS, security groups don't filter the node's requests to the Pod Identity address. That holds only for requests these rules rewrote: an instance without them that sends to `169.254.170.23:80` is held to its security groups' egress rules as for any other destination. A worker's rules leave out requests arriving on the interface that holds the worker's own VPC address: a pod's requests arrive on the node's pod network, and a VPC carries no link-local address from one instance to another. On the [VPC pod network](#vpc-pod-network) they also take requests from the VPC's range, where a worker's pods get their addresses. A worker with more than one network interface, or whose interface isn't found, takes the pod CIDR's requests only, from any interface; attaching or detaching an interface sets the rules up again. The Pod Identity address on worker nodes is not supported with `FLOCI_SERVICES_EC2_VPC_NETWORKS_ISOLATE_ADDRESS_SPACES` yet.
+
+The Pod Identity server listens on `floci.services.eks.pod-identity-port` (default `9170`), which is published nowhere. Its addresses are where the forwards reach Floci, whatever the API's host is (the API's host as such is not added), and never a wildcard:
+
+- loopback, where Docker Desktop delivers `host.docker.internal`;
+- the `docker0` bridge address natively;
+- Floci's own address on each Docker network it is on, in a container, followed as it joins networks;
+- the Docker host override when it is an address of this host.
+
+`floci.services.eks.pod-identity-host` sets one address instead; outside loopback it needs `floci.security.allow-unsafe-network-exposure`. On the bridge side, the server admits only sources on a Docker network or this host, also in the Docker images, where the API listens on a wildcard. In a container, the cluster's node and a worker off its VPC network reach the server at Floci's own address on their network, not at a Docker host override, which names a published port. If the port is taken, the server does not start, with a warning naming the key, and the nodes get no forward rather than one to the API. Floci's API still answers `GET /v1/credentials` too, for nodes an older Floci set up.
 
 Each of these also retires the `socat` relay an older Floci ran for the address in the node, with its loopback address and its rule in the `FLOCI-LINK-LOCAL` chain, so the relay can't answer once the rules are removed.
 
@@ -227,7 +287,7 @@ Floci supports the EKS cluster addon management plane for AWS SDKs and Terraform
 
 ### Supported operations
 
-- **Creation**: `CreateAddon` creates an addon on an ACTIVE cluster. Supported addons are `vpc-cni`, `coredns`, `kube-proxy`, `eks-pod-identity-agent`, `aws-ebs-csi-driver`, and `amazon-cloudwatch-observability`. If `addonVersion` is omitted, the default version compatible with the cluster Kubernetes version is resolved automatically. Referenced `serviceAccountRoleArn` must exist in IAM. Idempotency is supported via `clientRequestToken`.
+- **Creation**: `CreateAddon` creates an addon on an ACTIVE cluster. Supported addons are `vpc-cni`, `coredns`, `kube-proxy`, `eks-pod-identity-agent`, `aws-ebs-csi-driver`, and `amazon-cloudwatch-observability`. If `addonVersion` is omitted, the default version compatible with the cluster Kubernetes version is resolved automatically. Referenced `serviceAccountRoleArn` must exist in IAM. `namespaceConfig` is stored and returned, and its namespace is where the add-on's `podIdentityAssociations` are made, instead of `kube-system`. Idempotency is supported via `clientRequestToken`.
 - **Retrieval**: `DescribeAddon` returns the complete addon resource shape, including ARN, cluster name, version, status (`ACTIVE`; `CREATING` for `vpc-cni` until the node serves the ENIConfig kind), health issues, tags, service account role ARN, configuration values, pod identity associations, owner, and publisher.
 - **Listing**: `ListAddons` lists installed addon names with pagination (`maxResults` and `nextToken`).
 - **Updating**: `UpdateAddon` updates the addon version, configuration values, service account role ARN, or resolve-conflicts strategy. It returns an `Update` tracking object and updates the addon metadata.
@@ -235,6 +295,7 @@ Floci supports the EKS cluster addon management plane for AWS SDKs and Terraform
 - **Deletion**: `DeleteAddon` marks the addon as `DELETING` and removes it from the cluster. Deleting a cluster automatically cleans up all associated addons.
 - **Pod Identity Agent**: while `eks-pod-identity-agent` is installed, `169.254.170.23:80` answers in the cluster container and on its worker nodes, as described under [Credential endpoint](#credential-endpoint). EKS Auto Mode's nodes answer without it.
 - **VPC CNI custom networking**: while `vpc-cni` is installed, the `eniconfigs.crd.k8s.amazonaws.com` kind is installed in the cluster, as the add-on's manifest does on AWS, so a chart that creates `ENIConfig` objects applies. `CreateAddon` answers `CREATING` while the cluster has a node, and `DescribeAddon` moves the add-on to `ACTIVE` once the node serves the kind (a few seconds); `UpdateAddon` keeps it `CREATING` until then. If copying the manifest into the node failed, `DescribeAddon` tries again while the add-on is `CREATING`. `DeleteAddon` without `preserve` removes the kind again. A kind left by `preserve` is not kept when the node starts again.
+- **CloudFormation**: `AWS::EKS::Addon` installs the add-on once its cluster is `ACTIVE`, waits until the add-on is, and changes and deletes it as these operations do ([what an update does](cloudformation.md#supported-resource-types)).
 - **Supported versions**: `DescribeAddonVersions` queries the addon version catalog with optional filtering by `addonName` and `kubernetesVersion`, supporting pagination. As in AWS, a `kubernetesVersion` filter also limits each version's `compatibilities` to that Kubernetes version. The catalog in `src/main/resources/eks/addon-versions.json` holds the parts of AWS's `DescribeAddonVersions` answer that Floci serves, for every Kubernetes version Floci can run; `make eks-addons-sync` regenerates it from `DescribeAddonVersions` with any AWS account's credentials.
 
 ### Metadata recording only
@@ -362,10 +423,12 @@ EKS clusters support configuring KMS envelope encryption for secrets and control
 }
 ```
 
-- **Supported resources**: Only `["secrets"]` is supported by AWS EKS. Specifying any other resource or leaving resources empty causes `InvalidParameterException` (HTTP 400).
+- **Supported resources**: Only `["secrets"]` is supported by AWS EKS, and is what an entry without resources gets. Specifying any other resource causes `InvalidParameterException` (HTTP 400).
 - **Provider**: `provider.keyArn` must be non-empty.
 - **Cardinality**: AWS allows at most one encryption configuration entry. Specifying more than one causes `InvalidParameterException` (HTTP 400).
 - **Omission**: When omitted at creation time, `encryptionConfig` is not populated and is omitted from `DescribeCluster` responses (null or omitted, no synthetic default).
+- **Existing clusters**: `AssociateEncryptionConfig` gives a cluster without an encryption configuration one, with an update of the type `AssociateEncryptionConfig` that is `Successful` at once. As on AWS, a cluster keeps its key: a second association is refused with `InvalidRequestException`.
+- **Permissions**: With IAM enforcement on, whoever creates the cluster or associates the configuration needs `kms:DescribeKey` and `kms:CreateGrant` on the key, a stack's caller or execution role included. Without them, or when the account has no such key in the cluster's Region, the request is refused with `ClientException`. Floci uses keys of the caller's own account only. With enforcement off, the key is not looked up.
 - **Scope**: Floci stores and returns the encryption configuration faithfully. Envelope encryption of Secrets at the Kubernetes storage layer and KMS cryptographic operations are out of scope.
 
 ### Logging configuration
@@ -390,7 +453,10 @@ EKS clusters support configuring KMS envelope encryption for secrets and control
 - **Changing logging later**: A logging change made through `UpdateClusterConfig` is stored and returned by `DescribeCluster`; it is read when a cluster's container is started or adopted, when the control plane log stream and audit follower are attached and the audit flags are given to the API server, so it does not change what a running cluster exports.
 - **Subnets, security groups and egress**: `UpdateClusterConfig` applies a named `resourcesVpcConfig.subnetIds` (at least two distinct subnets, all in the cluster's VPC) or `securityGroupIds` (at most five) as a `VpcConfigUpdate`; naming both in one request is one `VpcConfigUpdate`, not refused. `controlPlaneEgressMode` is applied as a `ControlPlaneEgressUpdate`: Floci stores and returns it, but it does not change the emulated networking. Once `CUSTOMER_ROUTED`, it cannot return to `AWS_MANAGED`. Like EKS, a request making more than one of these (or an endpoint access change) is refused with `Only one type of update can be allowed.` `controlPlaneEgressMode` must be `AWS_MANAGED`, `CUSTOMER_ROUTED` or `CUSTOMER_ISOLATED` on create and update; `CreateCluster` keeps it, and `DescribeCluster` reports `AWS_MANAGED` when none was given. Resubmitting the stored subnets or security groups is recorded as an update, as EKS does.
 - **ListUpdates**: lists a cluster's updates whatever its status. Naming both `nodegroupName` and `addonName` is refused with `Only one of nodegroupName, addonName and capabilityName can be specified.`, and an unknown node group or add-on is `ResourceNotFoundException` (`The requested resource does not exist.`). A cluster not held is `No cluster found for name: <name>.` (with the final period) on every operation.
-- **Deletion protection**: `CreateCluster` and `UpdateClusterConfig` accept `deletionProtection`, which `DescribeCluster` returns; `DeleteCluster` is refused with `InvalidRequestException` while it is on.
+- **Deletion protection**: `CreateCluster` and `UpdateClusterConfig` accept `deletionProtection`, which `DescribeCluster` returns; `DeleteCluster` is refused with `InvalidRequestException` while it is on. CloudFormation's `DeletionProtection` sets it on create and changes it in place; a template that drops the property leaves it as it is, and a stack that holds a protected cluster cannot delete it until an update turns the protection off.
+- **Zonal shift and control plane tier**: `CreateCluster` and `UpdateClusterConfig` accept `zonalShiftConfig` and `controlPlaneScalingConfig` (`standard`, `tier-xl`, `tier-2xl`, `tier-4xl` or `tier-8xl`), which `DescribeCluster` returns once set. Floci stores them alone: no traffic is shifted and the control plane's size stays the same. CloudFormation's `ZonalShiftConfig` and `ControlPlaneScalingConfig` set them on create and change them in place; a template that drops one leaves it as it is.
+- **Kubernetes control plane settings**: `CreateCluster` and `UpdateClusterConfig` accept `kubeApiServerConfig` (`eventTtl`, `serviceNodePortRange`), `kubeSchedulerConfig` (`nodeResourcesFit.scoringStrategy`) and `kubeControllerManagerConfig` (`horizontalPodAutoscalerSyncPeriod`, `terminatedPodGcThreshold`) with the [ranges and defaults of the EKS User Guide](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-configuration.html), and `DescribeCluster` always returns all of them. They need Kubernetes 1.31 or later, or a cluster that names no version; the two of the controller manager need a control plane tier other than `standard`, which the cluster can't go back to until both have their defaults. An update changes only what it names. The cluster's k3s node runs with them: they are server arguments, so an update that changes one replaces the node on the same data volume and its pods restart, unlike on AWS. A cluster argument given in a [reserved tag](#custom-control-plane-and-node-arguments-emulator-affordance) that sets the same flag wins. `DescribeClusterVersions` does not return the ranges. CloudFormation's `KubeApiServerConfig`, `KubeSchedulerConfig` and `KubeControllerManagerConfig` set them on create and change them in place; a setting a template drops keeps its value.
+- **Hybrid node networks**: `CreateCluster` and `UpdateClusterConfig` accept `remoteNetworkConfig`, which `DescribeCluster` returns; an update that gives both lists empty removes it. As the EKS User Guide requires, the cluster must use the `API` or `API_AND_CONFIG_MAP` authentication mode and `ipv4`, each list takes one entry, and each CIDR block must be within RFC 1918's ranges or `100.64.0.0/10` and overlap neither another one, the VPC's primary CIDR nor the service CIDR; anything else is refused with `InvalidParameterException`. A cluster created with these networks and no `serviceIpv4Cidr` gets the first of `10.100.0.0/16`, `172.20.0.0/16` and `172.16.0.0/16` that overlaps with none of them. No hybrid node can join, no route is made to the networks, and the cluster security group gets no rule for them. CloudFormation's `RemoteNetworkConfig` sets them on create and changes them in place, and a template that drops it removes them.
 - **Refused updates**: `UpdateClusterConfig` moves the authentication mode one step forward only (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, `API`), and refuses an endpoint or logging update that changes nothing, as EKS does.
 - **Default logging**: When omitted or empty at creation time, Floci returns all five log types disabled in a single entry (`enabled: false`).
 - **Backfill**: Existing persisted clusters created before this feature was introduced are automatically backfilled on startup with default disabled logging.
@@ -469,8 +535,14 @@ In CloudFormation, `AWS::EKS::Cluster` creates its cluster with `ComputeConfig`,
 a property the template drops is read as disabled, and a stack rollback puts the configuration before back.
 
 With IAM enforcement on, `CreateCluster` checks `iam:PassRole` on the cluster role, passed to
-`eks.amazonaws.com`, and not yet on the node role. AWS's Service Reference lists both `ec2.amazonaws.com` and
-`eks.amazonaws.com` for the roles `CreateCluster` passes, and does not say which one the node role goes to.
+`eks.amazonaws.com`, and on the node role, passed to `ec2.amazonaws.com`, the service its trust policy names. A
+stack that creates or changes an `AWS::EKS::Cluster` or `AWS::EKS::Nodegroup` needs the same for the roles in its
+template. The node role must be the ARN, path included, of a role that exists in the cluster's account:
+`CreateCluster` and `UpdateClusterConfig` refuse any other text, a role's bare name among them, with
+`InvalidParameterException`. The cluster role must also be a role of the cluster's account, as EKS assumes it there
+and a role is passed only to
+a service of its own account: `CreateCluster` refuses another account's role with `InvalidParameterException`, and
+EKS Auto Mode's block storage controller gets no credentials for one a cluster already names.
 
 Floci acts on the configuration as EKS does:
 
@@ -538,6 +610,14 @@ launches nodes on AWS. Floci checks every 10 seconds.
   tags Auto Mode sets (measured): `eks:eks-cluster-name` and `aws:eks:cluster-name`, `eks:kubernetes-node-pool-name`,
   `eks:kubernetes-node-class-name`, `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
   AWS's instance also carries its EC2 Fleet's and launch template's IDs, which Floci doesn't have.
+- **Role.** A NodeClass names its nodes' role in `role`, by its name, as whoever writes it chooses, and Auto Mode makes
+  no role itself: the `default` NodeClass has the node role of `computeConfig`. The cluster role launches the nodes, so
+  with IAM enforcement on it needs `iam:PassRole` on the NodeClass's role, passed to `ec2.amazonaws.com`, which
+  `AmazonEKSComputePolicy` gives it for every role. Without it, or when the account has no role of that name, the pool
+  launches no node, Floci's log says why, and the NodeClass's running nodes keep their role. A node of another role
+  than `computeConfig`'s joins once that role has an `EC2` access entry of its own
+  (see [Access-entry management](#access-entry-management)). Of the launch's own calls, such as `ec2:RunInstances`,
+  the cluster role's permissions aren't checked.
 - **Data volume.** Beside the image's root volume, the instance gets the NodeClass's `ephemeralStorage` as its data
   volume at `/dev/xvdb`, as Auto Mode's launch templates map it (measured): an encrypted gp3 volume of its `size`
   (rounded up to whole GiB), `iops` and `throughput` (80 GiB, 3000 and 125 when unset), with its `kmsKeyID` when
@@ -717,6 +797,15 @@ On a node without ServiceLB, a Service of no class with only UDP ports gets no l
 balancers don't forward UDP. A Service of another class, such as the AWS Load Balancer Controller's
 `service.k8s.aws/nlb`, is left to its controller.
 
+Floci doesn't apply the settings that limit who gets through a Service's load balancer. A Service that has one of them
+gets no load balancer, and loses the one it had, with a warning that names the setting:
+
+- `spec.loadBalancerSourceRanges`, or the annotation `service.beta.kubernetes.io/load-balancer-source-ranges`, unless
+  `0.0.0.0/0` is among its ranges;
+- the AWS Load Balancer Controller's annotations (`service.beta.kubernetes.io/...`)
+  `aws-load-balancer-security-groups`, `aws-load-balancer-security-group-prefix-lists` and
+  `aws-load-balancer-mutual-authentication`.
+
 ### Auto Mode load balancing for Ingresses
 
 While a cluster has the load balancing capability on, Floci installs the `IngressClassParams` kind
@@ -758,7 +847,16 @@ spec:
   the path pattern `/*`, as AWS makes it, another `Prefix` path `/p` is `/p` and `/p/*`, and an `Exact` path is itself;
   a rule's `host` adds a host header condition. The rules are ordered as the AWS Load Balancer Controller orders them:
   the Ingress's rules as listed, and within each, `Exact` paths first, then `Prefix` paths longest first, then
-  `ImplementationSpecific` ones as listed.
+  `ImplementationSpecific` ones as listed. A new listener answers a fixed 503 until its rules are there, so the
+  `defaultBackend` gets no request meant for one of them.
+- **Routes that can't be served.** A route to a Service or Service port that isn't there answers a fixed 503, as the AWS
+  Load Balancer Controller does [by default](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/deploy/configurations/)
+  (`tolerate-non-existent-backend-service`), and so do a `defaultBackend` like it and every other route Floci can't
+  serve, each with a warning, so a wider route doesn't take its requests: a route to a Service without the NodePort it
+  needs, to a custom action (`use-annotation`, also one that forwards or redirects) or to a resource, and one whose
+  host or path has more than the 128 characters a rule takes, which answers 503 for all that begins with its first 127.
+  A host without a dot, such as `localhost`, fits no rule: its route is logged and left out, and its requests go to
+  the routes without a host.
 - **Target groups.** One per backend Service port, of the Ingress's target type: the class's
   `IngressClassParams.targetType`, else the `alb.ingress.kubernetes.io/target-type` annotation, else `ip`, Auto Mode's
   default. An `ip` group registers the Service's ready endpoints, from its EndpointSlices, at their pod addresses and
@@ -773,13 +871,27 @@ spec:
   `status.loadBalancer.ingress[0].hostname`. Floci checks every 10 seconds, sets the rules again when the Ingress
   changes, and deletes the load balancer with the Ingress, with the cluster, and when load balancing is turned off.
 
+Floci doesn't apply the settings that limit who gets through an Ingress's load balancer. An Ingress that has one of
+them gets no load balancer, and loses the one it had, with a warning that names the setting:
+
+- the annotations (`alb.ingress.kubernetes.io/...`) `auth-type`, unless it is `none`, also on a backend's Service,
+  `inbound-cidrs`, unless `0.0.0.0/0` is among its CIDR blocks, `security-group-prefix-lists`, `security-groups`,
+  `wafv2-acl-arn`, `wafv2-acl-name`, `waf-acl-id`, `web-acl-id`, `mutual-authentication`, unless the `mode` of every
+  listener it lists is `off`, `jwt-validation`, any `conditions.*`, and an `actions.*` that neither forwards nor
+  redirects;
+- the class's `IngressClassParams` fields `inboundCIDRs`, unless `0.0.0.0/0` is among them, `prefixListsIDs` and
+  `namespaceSelector`, also the `wafv2AclArn` and `wafv2AclName` of the AWS Load Balancer Controller.
+
+With `group.name` in the `IngressClassParams`, a setting that holds for the whole load balancer, on AWS shared by the
+group, leaves every Ingress of the group without one.
+
 Floci's load balancers reach pods only on the [VPC pod network](#vpc-pod-network)
 (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`), where pods hold addresses of the node's VPC prefixes: only endpoints at
 those addresses, or at the node's own (`hostNetwork` pods), are registered. What counts is the pod network the
 running node was started with, so a node that holds prefixes but fell back to k3s's network, or leaves the pod
 network to an external CNI, is treated as not on it. Elsewhere, an Ingress of target type `ip` is served as
 `instance`, through its Services' NodePorts, which is logged once, and a route whose Service has no NodePort (a
-`ClusterIP` Service) is left out with a warning. When the EndpointSlices can't be read, the `ip` target groups keep
+`ClusterIP` Service) answers a fixed 503, with a warning. When the EndpointSlices can't be read, the `ip` target groups keep
 their targets for that pass and the other Ingresses are served as usual. New pods are registered before gone ones
 are deregistered, so a rollout never empties a group. Only HTTP on port 80 is
 served: HTTPS listeners, certificates and the other `IngressClassParams` fields are kept but not applied.
@@ -823,6 +935,25 @@ ALB is made and its address written, but its listener serves no traffic until th
 - **Omission**: When a structured input is not supplied, it is omitted from `CreateNodegroup` and `DescribeNodegroup` responses rather than serialized as an explicit `null`. The exception is `updateConfig`, which receives the AWS default of `{"maxUnavailable": 1}`.
 - **Validation**: When `launchTemplate` is supplied, Floci validates it against EC2. Requests must specify either `id` or `name`, but not both; supplying neither or both is rejected with `InvalidParameterException` (HTTP 400). The template and requested version (defaulting to the template's default version when omitted) must exist in EC2, otherwise the request is rejected with `InvalidParameterException` (HTTP 400). The other structured inputs (`remoteAccess`, `taints`, `nodeRepairConfig`, `warmPoolConfig`) are not validated against external resources.
 - **No backfill**: Node groups created before this was supported genuinely had no launch template, taints, remote access, node repair config, or warm pool config, so there is nothing to reconstruct. They continue to omit those members, which is the correct answer for them.
+
+### Updating a node group
+
+`UpdateNodegroupConfig` and `UpdateNodegroupVersion` store the new settings and return an update of the type `ConfigUpdate` or `VersionUpdate` that is `Successful` at once. `ListUpdates` and `DescribeUpdate` return it when the request names the node group in `nodegroupName`, which `DescribeUpdate` requires for a node group's update. A repeat of a request with the same `clientRequestToken` returns the first one's update, and that token with other parameters is refused with `InvalidParameterException`.
+
+- `labels` and `taints` add, change and remove the entries they name and keep the others. Two taints are the same when their key and effect are.
+- A size `scalingConfig` leaves out stays, and the node group's Auto Scaling group takes the new sizes. Sizes out of order (minimum, desired, maximum) are refused with `InvalidParameterException`.
+- `version` can be the cluster's version or an earlier one, but no more than one minor version below the node group's own, which is the way back before a cluster's version is rolled back. `launchTemplate` can name another version of the launch template the node group was created with, and no other template. A launch template that names its own AMI takes no `version` or `releaseVersion`.
+- Without a `version` the node group keeps its Kubernetes version, and without a `releaseVersion` it reports the release a node group created with these settings would.
+- The cluster's one node is not replaced: changed labels and taints, a new version or AMI release and a new launch template version's user data do not reach the running node, as for a node group created on a running cluster. `DescribeNodegroup` reports the new settings. `force` changes nothing, as no node is drained.
+
+### CloudFormation nodegroups
+
+`AWS::EKS::Nodegroup` creates its nodegroup with every setting above that its template declares, and is complete once the nodegroup is `ACTIVE`; one that ends `CREATE_FAILED`, as when its launch template's user data fails, fails the resource with its `health.issues` and is deleted. An update makes the changes of `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `NodeRepairConfig` and `WarmPoolConfig` as an `UpdateNodegroupConfig` does, and those of `Version`, `ReleaseVersion` and `LaunchTemplate` as an `UpdateNodegroupVersion` does, with the same rules and the same updates in `ListUpdates`. A stack rollback puts the settings back and records no update.
+
+- A property the template drops stays as it is. A label or taint that `Labels` or `Taints` no longer lists is removed.
+- A version read from the template, as `Fn::GetAtt` `LatestVersionNumber`, is followed when only the launch template changes.
+- `Version` and `ReleaseVersion` can change together with other properties, which AWS's reference says they can't.
+- `ForceUpdateEnabled` changes nothing, as no node is drained.
 
 ### Launch template user data execution
 
@@ -881,8 +1012,17 @@ real nodes run them:
   in the [image catalog](ec2.md) with `kubeletRegistersNode: true`. A pod restricted to workerless architectures
   stays `Pending` when it selects an Auto Mode pool. Floci's bundled catalog has no worker-capable EKS image,
   so Auto Mode launches no workers from it. The cluster node remains available for pods without a pool selector.
-- Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server, and Floci's Auto
-  Mode EBS provisioner.
+- Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server (where the cluster
+  has them; see cluster DNS below), and Floci's Auto Mode EBS provisioner.
+- **Cluster DNS.** As on EKS Auto Mode, where CoreDNS runs as a system service on each node rather than as a
+  Deployment, and with no metrics-server, an Auto Mode cluster runs without k3s's CoreDNS and metrics-server
+  Deployments when every Auto Mode worker image of its Kubernetes version in the [image catalog](ec2.md) is a guest
+  VM image with `nodeLocalClusterDns: true`. Each such worker gets the cluster DNS address (the service CIDR plus 10,
+  which nodeadm gives kubelet as `clusterDNS`) and a kubeconfig whose token, of the ServiceAccount
+  `kube-system/eks-auto-mode-coredns`, may only list and watch Services, Namespaces and EndpointSlices; its CoreDNS
+  serves AWS's default Corefile. Only a worker this cluster's Auto Mode launched gets them. Neither Deployment then
+  keeps a node from being empty, so an empty worker consolidates. A cluster that could launch a container worker, or
+  an image that doesn't declare it, keeps both Deployments, as container workers have no node-local CoreDNS yet.
 - A Fargate profile doesn't count as a node: Floci keeps Fargate profiles as metadata only.
 
 Floci sets the taint when it starts the node, judging Auto Mode by the built-in pools the cluster names, as no
@@ -903,7 +1043,7 @@ Each nodegroup has the Auto Scaling group that `DescribeNodegroup` names in `res
 - Attaching a target group to the group, with `AttachLoadBalancerTargetGroups` or as an `elbv2` traffic source with `AttachTrafficSources`, registers the node with it by instance id at once. Detaching it, or detaching the node with `DetachInstances`, deregisters the node, unless the group of another of the cluster's nodegroups still has that target group attached.
 - Deleting the nodegroup deletes its group and deregisters the node the same way, and so does `DeleteAutoScalingGroup` on the group, which still needs `ForceDelete` while the group holds the node and terminates nothing. Deleting the cluster deletes the groups of its nodegroups. A group that cannot be deleted is logged, and the nodegroup or cluster is deleted all the same.
 - Auto Scaling never launches, terminates, replaces or moves the group's instance. `TerminateInstanceInAutoScalingGroup`, `EnterStandby`, `ExitStandby`, `StartInstanceRefresh`, `AttachInstances`, and `SetInstanceHealth` with `Unhealthy`, are refused on the group with a `ValidationError` saying it is managed by EKS for a nodegroup. Its settings still change: `SetDesiredCapacity` and the sizes of `UpdateAutoScalingGroup` change only the capacity the group reports, and a `Healthy` status and scale-in protection are recorded.
-- `DescribeNodegroup` keeps the `scalingConfig` the nodegroup was created with. AWS copies sizes changed on the group directly back into the nodegroup from time to time; Floci does not, and does not implement `UpdateNodegroupConfig` either.
+- `DescribeNodegroup` keeps the `scalingConfig` the nodegroup was created with, or that a [CloudFormation update](#cloudformation-nodegroups) gave it. AWS copies sizes changed on the group directly back into the nodegroup from time to time; Floci does not, and does not implement the `UpdateNodegroupConfig` API either.
 - A nodegroup stored before Floci kept these groups gets its group when Floci's EKS service starts: at Floci's startup when clusters run in Docker, and in mock mode when Floci first uses EKS, at the latest with the first EKS request. The nodegroup records that its group was created, so this happens once: a group deleted through Auto Scaling is not created again.
 
 Floci runs one node per cluster, so the groups of all of a cluster's nodegroups hold the same instance:
@@ -929,9 +1069,9 @@ Cluster metadata is stored in-process. No Docker containers are started. The clu
 
 ### Real mode (`mock: false`, default)
 
-Floci starts a **k3s** (`rancher/k3s`) container for each cluster. The k3s API server is exposed on a host port from the configured range (`6500-6599`). Once `/readyz` responds, the cluster transitions to `ACTIVE` and the CA certificate is extracted from the kubeconfig.
+Floci starts a **k3s** (`rancher/k3s`) container for each cluster. The k3s API server is exposed on a host port from the configured range (`6500-6599`). Once `/readyz` responds, the cluster transitions to `ACTIVE` and the CA certificate is extracted from the kubeconfig. An `AWS::EKS::Cluster` in a CloudFormation stack is complete at that point, so its `Endpoint` and `CertificateAuthorityData` are set; a cluster that ends `FAILED` fails the resource with its `health.issues` and is deleted, and one that is still `CREATING` after 15 minutes fails it too. In mock mode, and where Floci has no Docker daemon, a cluster is `ACTIVE` as soon as it is created and the stack does not wait.
 
-By default `describe-cluster` returns a **host-reachable** endpoint (`https://localhost:<hostPort>`); the k3s server certificate includes a `localhost` SAN, so it verifies against the CA in `cluster.certificateAuthority.data`. Set `endpoint-mode: network` to return the container DNS name (`https://floci-aws-eks-<name>:6443`) instead: reachable from other containers on the Docker network (the pre-#1118 behaviour). Set `endpoint-host` to advertise a hostname other than `localhost` in `host` mode, for example when `kubectl` runs on another machine; Floci adds it to the k3s certificate too. It takes a DNS name (letters, digits, hyphens and dots), a dotted IPv4 address, or an IPv6 address with or without brackets, without scheme, port or path; anything else stops Floci at startup with an error naming the setting, whenever EKS runs real clusters (even in `network` mode). The certificate is fixed when the k3s container is created, so when `endpoint-host` changes, Floci recreates a surviving container on its next restart (keeping its data volume and port). If that replacement fails, the old container is kept and keeps advertising the host its certificate carries. `network` mode ignores it when Floci runs in a container, and metadata-only clusters (mock mode, or no Docker daemon) do not use it. In `network` mode the endpoint falls back to the host-reachable form when Floci runs natively, since there is no container DNS name a host client could use.
+By default `describe-cluster` returns a **host-reachable** endpoint (`https://localhost:<hostPort>`); the k3s server certificate includes a `localhost` SAN, so it verifies against the CA in `cluster.certificateAuthority.data`. Set `endpoint-mode: network` to return the container DNS name (`https://floci-aws-eks-<name>:6443`) instead: reachable from other containers on the Docker network (the pre-#1118 behaviour). Set `endpoint-host` to advertise a hostname other than `localhost` in `host` mode, for example when `kubectl` runs on another machine; Floci adds it to the k3s certificate too. It takes a DNS name (letters, digits, hyphens and dots), a dotted IPv4 address, or an IPv6 address with or without brackets, without scheme, port or path; anything else stops Floci at startup with an error naming the setting, whenever EKS runs real clusters (even in `network` mode). The certificate is fixed when the k3s container is created, so when `endpoint-host` changes, Floci recreates a surviving container on its next restart (keeping its data volume and port). If that replacement fails, the old container is kept and keeps advertising the host its certificate carries. `network` mode ignores it when Floci runs in a container, and metadata-only clusters (mock mode, or no Docker daemon) do not use it. When network mode applies, the API server exposes container port 6443 without publishing a Docker host port. In `network` mode the endpoint falls back to the host-reachable form when Floci runs natively, since there is no container DNS name a host client could use.
 
 #### Private endpoint
 
@@ -1034,14 +1174,22 @@ where public DNS answers it the public endpoint's addresses: it reaches the API 
   public endpoint answers no client outside them. The address is the one the proxy accepts the connection from. A
   client on another machine reaching Floci through a port Docker publishes keeps its own address (Docker's NAT); a
   client on the Docker host itself connecting to the published port on `localhost`, and every client on Docker
-  Desktop, arrives from Docker's gateway, so a list without that address refuses them. Every list lets a client
+  Desktop, arrives from Docker's gateway, so a list without that address refuses them. A container that
+  reaches a Floci running natively on Linux bound to loopback arrives through its bridge gateway relay, which
+  connects from `127.0.45.66`: it is checked as `127.0.45.66`, whatever its own address, so a list without a block
+  that holds that address refuses every such container, and `127.0.0.0/8` lets them all through. The Docker host
+  itself is checked as `127.0.0.1`. A connection carried by the managed public API bridge or by a load balancer's proxy
+  is never passed to a cluster: it goes where that bridge sends it. Every list lets a client
   through by a block of its own address family. As on EKS, the default is `0.0.0.0/0`, and `0.0.0.0/0` with `::/0`
   for an IPv6 cluster (`kubernetesNetworkConfig.ipFamily`), so `0.0.0.0/0` alone lets no IPv6 client through. An
   IPv6 cluster created before Floci stored this default keeps the `0.0.0.0/0` it stored, so it no longer lets IPv6
   clients through until its `publicAccessCidrs` is updated. With Floci's host name an IPv6 address, the endpoint's
   name answers only that address, so an IPv4 cluster, which on EKS has no IPv6 endpoint, lets no client through.
   Only port 443 checks them: the endpoint published on the Docker host's port (`describe-cluster`'s, above) answers
-  every client, whatever `publicAccessCidrs` says.
+  every client, whatever `publicAccessCidrs` says. Port 443 also carries the endpoint to everyone who reaches
+  Floci's own port 443, which can be wider than who reaches the published API-server port: for example when 443 is
+  published more widely than 4566, or with `endpoint-mode: network` and Floci in a container, where no
+  API-server port is published at all.
 - **Which nodes**: a node with an address in the cluster's VPC, whose certificate names the endpoint, as its label
   records. A node started by an earlier Floci, without the name, is not served here and its name isn't answered with
   Floci's address; it is replaced on Floci's next start while the cluster's public access is on (once the proxy has
@@ -1127,18 +1275,27 @@ exits more than 3 times within 10 minutes is left stopped, with an error in Floc
 
 #### Clusters survive a restart
 
+Removing a retired k3s container also removes its anonymous Docker volumes.
+The named k3s data volume follows the storage policy below, including when a
+capacity replacement retires the old container.
+
 With a [storage mode](../configuration/storage.md) other than the default `memory`, clusters recorded in
 `eks-clusters.json` are **re-latched to their k3s containers when Floci starts**:
 
 - A surviving container (for example after a Docker Desktop / daemon reboot) is adopted and
   started in place, keeping its published API server port and data volume: deployments come
-  back as they were.
+  back as they were. It is adopted only when its labels show this Floci created it: Floci's
+  `io.floci.service=eks` label, no other deployment's `io.floci.owner` (one from before a
+  [change of the API port](../configuration/docker.md#changing-the-api-port) is this one's), and this resource namespace
+  when `floci.docker.resource-namespace` is set. Any other container under the cluster's name, such
+  as a user's, is never adopted, started, replaced or removed: it is kept, and the cluster is
+  marked `FAILED` with the reason in Floci's log and in its `health.issues`.
 - A missing container, or a survivor that cannot be adopted, is recreated on the API server port
   the cluster's endpoint names, so existing kubeconfigs stay valid. Only when that port is in use
   (by another process, another container or another cluster), or it is outside the configured
   range, does the cluster move to the first free port, which changes its endpoint; Floci logs a
   warning when a port in use moves it. A `network` mode endpoint names the container itself, so it
-  stays the same whatever host port the container gets.
+  stays the same without a published host port.
   Its named k3s data volume (`floci-aws-eks-<name>`; for a
   [non-default account](../configuration/multi-account.md), `floci-aws-eks-<account>.<name>`) is
   reused if it survived; volumes follow the global prune policy
@@ -1146,8 +1303,9 @@ With a [storage mode](../configuration/storage.md) other than the default `memor
   container is stopped or the cluster deleted, except in `memory` storage mode.
 - A non-default-account cluster created before account-qualified naming keeps its historical
   `floci-eks-<name>` container and volume: restoration adopts the surviving container when its
-  `io.floci.account` label matches the owning account, so pre-upgrade workloads are not
-  orphaned.
+  `io.floci.account` label matches the owning account and it passes the same label check, so
+  pre-upgrade workloads are not orphaned. A container under a historical name that fails the check
+  is not claimed; the cluster starts under its current name.
 - Cluster names are unique only within a Region of an account, so a cluster outside the default
   Region, or one sharing its name with a cluster in another Region, puts its Region first in its
   container and volume names: `floci-aws-eks-<region>.<name>`, or
@@ -1158,7 +1316,25 @@ With a [storage mode](../configuration/storage.md) other than the default `memor
 A restored cluster reports `CREATING` until its API server answers again, then returns to
 `ACTIVE` with a freshly extracted certificate authority. If the container cannot be brought
 back (for example Docker is unavailable), the cluster is marked `FAILED` instead of appearing
-`ACTIVE` while unreachable.
+`ACTIVE` while unreachable. `DescribeCluster` gives the reason a cluster failed in `health.issues`, with the code
+`InternalFailure`; the list is empty for any other cluster.
+
+#### Names held by containers Floci did not create
+
+Without `floci.docker.resource-namespace`, Floci removes a container under a cluster's fixed name (a
+leftover node before a start, or a capacity backup) only when its labels show that this Floci deployment
+created it: Floci's `io.floci.service` label and an `io.floci.owner` label equal to this deployment's owner
+(its API port), or an `io.floci.state` label naming its
+[state directory](../configuration/docker.md#changing-the-api-port). Floci removes it by its container ID, never by name. Anything else under the name, such as a
+user's container or another Floci's, is kept, and the start fails with "name held by a container Floci did not
+create". With a resource namespace, the container must carry that namespace instead.
+
+Upgrade note: a node created by a Floci version from before owner labels carries the service label but no
+owner, and the error says so. Remove it (`docker rm <name>`) if it is a leftover of this deployment, or set
+`floci.docker.resource-namespace` so this Floci uses names of its own. Every EKS node Floci has created in
+this line carries `io.floci.service=eks`, so restore adopts them all; a node with no Floci labels at all
+comes from an older Floci (or is not Floci's), and its cluster is not restored until the node is removed or
+relabelled, or a resource namespace is set.
 
 #### Cluster node capacity
 
@@ -1265,7 +1441,7 @@ An [EKS Auto Mode](https://docs.aws.amazon.com/eks/latest/userguide/automode.htm
 - Turning block storage off stops the driver and revokes its token. Volumes it made stay: a pod still using one can't unmount it and stays `Terminating`, and deleting a claim leaves its PersistentVolume `Released` and its EC2 volume in place, until block storage is turned on again or the volume is deleted with the EC2 API. What AWS does with such volumes isn't measured. Deleting the cluster ends its node's attachments, as terminating a node does on AWS, so its volumes become `available`.
 - Auto Mode's worker nodes, the EC2 instances Floci launches for its node pools from an image whose own kubelet registers the node, run the node part too, once their node is `Ready`: the driver's image is imported into the instance and the node part started in its containerd, as on the cluster's node. As on AWS it reads the instance from the instance metadata service, so a volume is attached to the worker's own EC2 instance. A worker that stops and starts again, or reboots, gets the node part again; one that is terminated takes it along. Workers Floci registers itself, without a kubelet of their own, run no node part, so a pod with such a claim placed on one stays `ContainerCreating`.
 - Volumes carry the tags AWS's driver gives them: `eks:eks-cluster-name`, `ebs.csi.eks.amazonaws.com/cluster`, `KubernetesCluster`, `kubernetes.io/cluster/<cluster>`, `Name`, `CSIVolumeName` and the claim's `kubernetes.io/created-for/...` names. StorageClass parameters (`type`, `iops`, `throughput`, `encrypted`, `kmsKeyId`) are the upstream driver's.
-- The controller acts as the cluster role, as on AWS, where `AmazonEKSBlockStoragePolicy` is attached to it: it takes that role's credentials from the [Pod Identity address](#credential-endpoint), `169.254.170.23`, which the cluster's node then answers whatever the add-on, with a token Floci gives it each time it starts the driver. Floci itself keeps the token in memory only, never in its stored records or API responses, and revokes it when block storage is turned off or the cluster stops. In the node it is a file only root can read (`/var/lib/floci/ebs-csi/controller-token`), which the controller reads, so root on the node can read it; AWS, whose controller runs off the cluster, doesn't allow that. With IAM enforcement on, the cluster role needs the EC2 permissions that policy grants.
+- The controller acts as the cluster role, as on AWS, where `AmazonEKSBlockStoragePolicy` is attached to it: it takes that role's credentials from the [Pod Identity address](#credential-endpoint), `169.254.170.23`, which the cluster's node then answers whatever the add-on, with a token Floci gives it each time it starts the driver. Floci itself keeps the token in memory only, never in its stored records or API responses, and revokes it when block storage is turned off or the cluster stops. In the node it is a file only root can read (`/var/lib/floci/ebs-csi/controller-token`), which the controller reads, so root on the node can read it; AWS, whose controller runs off the cluster, doesn't allow that. A pod privileged enough to read the node's root files can use the controller's session, which can manage EBS volumes and snapshots only: the session's policy allows the EC2 volume, snapshot and tag calls the driver makes and the reads it needs, and KMS keys only through EC2 (`kms:ViaService`), whatever else the cluster role allows. With IAM enforcement on, the cluster role needs the EC2 permissions that policy grants.
 
 Clusters that had block storage before Floci ran the driver keep the volumes Floci made from the node's disk then: when the driver starts, Floci relabels them for the local-path provisioner that made them (`FLOCI_SERVICES_EKS_BLOCK_STORAGE_PROVISIONER_IMAGE`, now registered as `floci.io/auto-mode-local-path`), which keeps serving them and deletes them with their claims; new claims get EC2 volumes. That provisioner has no counterpart on AWS.
 
@@ -1337,7 +1513,7 @@ since its kubelet needs a privileged instance container (see
 | `FLOCI_SERVICES_EKS_MAX_MEMORY_MIB` | `0` | Optional k3s container memory ceiling in MiB |
 | `FLOCI_SERVICES_EKS_MAX_VCPUS` | `0` | Optional k3s container vCPU ceiling |
 | `FLOCI_SERVICES_EKS_NODE_INSTANCE_TYPE` | *(unset)* | Catalog instance type the k3s node container is sized from; the API keeps the node group's type |
-| `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` | `rancher/k3s:v1.36.0-k3s1` | k3s Docker image fallback |
+| `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` | `rancher/k3s:v1.36.0-k3s1@sha256:38069dc4a22a056f427f4f37c887303697cc817f7735e57dd142e169af7f398f` | k3s Docker image fallback |
 | `FLOCI_SERVICES_EKS_IMAGE_TEMPLATE` | *(unset)* | Format string for custom k3s images (e.g. `myregistry.io/k3s:v%s`), taking cluster version |
 | `FLOCI_SERVICES_EKS_API_SERVER_BASE_PORT` | `6500` | First port in the k3s API server range |
 | `FLOCI_SERVICES_EKS_API_SERVER_MAX_PORT` | `6599` | Last port in the k3s API server range |
@@ -1345,6 +1521,7 @@ since its kubelet needs a privileged instance container (see
 | `FLOCI_SERVICES_EKS_DOCKER_NETWORK` | *(unset)* | Docker network for k3s containers (falls back to the global `FLOCI_DOCKER_NETWORK`, then Floci's own network) |
 | `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave k3s containers running after Floci stops |
 | `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES` | `true` | Run user pods on the k3s node of a cluster with no managed node group and no Auto Mode compute; `false` leaves them `Pending`, as EKS does (see [Control plane](#control-plane)) |
+| `FLOCI_SERVICES_EKS_AGENTLESS_CONTROL_PLANE` | `false` | Run each cluster's k3s container as the control plane only (`k3s server --disable-agent`), unprivileged with every capability dropped and no new privileges. On a Docker network without a default route, such as an internal one, the container's own address is passed as `--node-ip`, which k3s also advertises its API server on, unless `--node-ip` or `K3S_NODE_IP` is already set. On a dual-stack network that address list holds both families (`--node-ip=<IPv4>,<IPv6>`), and k3s then needs dual-stack service and cluster CIDRs: use an IPv4-only network, or set `--node-ip` yourself. It runs without k3s's cloud controller (`--disable-cloud-controller`), which serves only k3s's own nodes, and so without k3s's ServiceLB: Floci initializes each EKS node that joins as EKS's cloud controller does, taking `node.cloudprovider.kubernetes.io/uninitialized` off the node whose provider ID is its instance's, and LoadBalancer Services of no class are served only by Auto Mode load balancing. It has no node of its own, so only nodes whose own kubelet registers them join, and Floci refuses to start unless `CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES` is `false`, `ENDPOINT_MODE` is `network` (with Floci in a container) and `VPC_POD_NETWORK`, `IMDS` and `IMDS_POD_NETWORK` are off |
 | `FLOCI_SERVICES_EKS_ENDPOINT_MODE` | `host` | `describe-cluster` endpoint: `host` (`localhost:<hostPort>`) or `network` (container DNS) |
 | `FLOCI_SERVICES_EKS_ENDPOINT_HOST` | _(unset)_ | Hostname or IP address `host` mode advertises instead of `localhost`, for clients on other machines. Added to the k3s certificate as a SAN when the cluster's container is created |
 | `FLOCI_SERVICES_EKS_IAM_AUTH_WEBHOOK` | `true` | Wire a token-auth webhook into k3s so `aws eks get-token` works |
@@ -1352,8 +1529,8 @@ since its kubelet needs a privileged instance container (see
 | `FLOCI_SERVICES_EKS_DISABLE_CNI` | `false` | Start k3s without bundled flannel, network policy, and kube-proxy so an external CNI can take over |
 | `FLOCI_SERVICES_EKS_DEFAULT_STORAGE_CLASS` | `false` | Retain k3s bundled local-path provisioner and default StorageClass (default false matches EKS with no default class) |
 | `FLOCI_SERVICES_EKS_BLOCK_STORAGE_DRIVER_IMAGE` | `floci/eks-auto-mode-ebs-csi:local` | EKS Auto Mode's EBS CSI driver (`ebs.csi.eks.amazonaws.com`); Floci builds the default from the upstream driver's source, and pulls any other image, which must be named by a tag, not a digest |
-| `FLOCI_SERVICES_EKS_BLOCK_STORAGE_PROVISIONER_IMAGE` | `rancher/local-path-provisioner:v0.0.35` | Provisioner that keeps serving the EKS Auto Mode volumes Floci made from the node's disk before it ran the driver |
-| `FLOCI_SERVICES_EKS_BLOCK_STORAGE_HELPER_IMAGE` | `rancher/mirrored-library-busybox:1.37.0` | Helper pod image of that provisioner |
+| `FLOCI_SERVICES_EKS_BLOCK_STORAGE_PROVISIONER_IMAGE` | `rancher/local-path-provisioner:v0.0.35@sha256:34ff0847cc47ebf69656ba44a3de9324596d0036b66ffd323b21614dd8221530` | Provisioner that keeps serving the EKS Auto Mode volumes Floci made from the node's disk before it ran the driver |
+| `FLOCI_SERVICES_EKS_BLOCK_STORAGE_HELPER_IMAGE` | `rancher/mirrored-library-busybox:1.37.0@sha256:101b4afd76732482eff9b95cae5f94bcf295e521fbec4e01b69c5421f3f3f3e5` | Helper pod image of that provisioner |
 | `FLOCI_SERVICES_EKS_IRSA_SIGNING_KEY` | `true` | Pass the cluster OIDC signing key to k3s so in-cluster projected service account tokens can assume IAM roles via Floci STS |
 | `FLOCI_SERVICES_EKS_POD_IDENTITY_WEBHOOK` | `true` | Register a mutating admission webhook that injects pod identity credentials. Needs `FLOCI_TLS_ENABLED=true` |
 | `FLOCI_SERVICES_EKS_IMDS` | `false` | Enable link-local IMDS (`169.254.169.254`) proxy in cluster containers |
@@ -1421,6 +1598,42 @@ Floci supports standard AWS EKS Kubernetes versions (`1.xx`, 1.28 and above). Kn
 - `1.37` (`rancher/k3s:v1.37.0-k3s1`)
 - `1.38+` (dynamically resolved to `rancher/k3s:v<version>.0-k3s1`)
 
+Each mapped image, `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` and the two storage images above carry the digest of the tag's multi-arch index, so a node runs the same image on amd64 and arm64 until you change the setting. A version that is not mapped resolves to its tag alone.
+
+#### Updating a cluster's version
+
+`UpdateClusterVersion` changes the version the cluster reports. The k3s the cluster runs is not changed: it keeps the
+image the cluster was created with, also when its container is made again after a restart. `kubectl version` and the
+features of the Kubernetes API therefore stay those of the first version, and so do the images of EKS Auto Mode's
+nodes. New node groups and the default add-on versions follow the version the cluster reports.
+
+The update is `Successful` at once, and `ListUpdates` and `DescribeUpdate` return it with the type `VersionUpdate`, or
+`VersionRollback` for a way back. A repeat of the request with the same `clientRequestToken` returns the first one's
+update.
+
+- **Up** goes by one minor version, with every managed node group on the cluster's present version. `force` does not
+  pass over a node group that is behind.
+- **Back** goes by one minor version, within seven days of the upgrade it undoes, so not below the version the cluster
+  was created with. A node group on a newer version than the one asked for is refused with `InvalidStateException`
+  unless `force` is `true`, and a cluster with the upgrade policy `STANDARD` does not go back to a version in extended
+  support.
+- `rollbackConfig.timeoutMinutes` is 120 to 10080. No rollback in Floci takes that long, so it changes nothing else.
+- Floci has no cluster insights, so an upgrade is never refused for one.
+
+`AWS::EKS::Cluster` changes `Version` in the same way, with the template's `Force` and `RollbackConfig`; a change to
+one of these two alone does nothing. A `Version` the template drops stays as it is. A stack update that fails later
+leaves the cluster on the new version, as on AWS: a stack rollback does not roll a cluster's version back. To go back,
+update the stack with the lower version.
+
+`DescribeClusterVersions` lists the versions with a pinned image above, newest first, with the dates of the Amazon EKS
+release calendar and the support status they give today.
+
+- A version past the end of its extended support can still be created in Floci. It is listed as `UNSUPPORTED`, and only
+  when the request asks for it with `includeAll`, `versionStatus`, `clusterVersions` or `defaultOnly`.
+- `defaultVersion` marks the version a cluster created without one reports, 1.29.
+- `kubernetesPatchVersion` is that of the k3s image, and `defaultPlatformVersion` the `eks.1` every cluster reports.
+- `controlPlaneScalingTiers` and `controlPlaneComponentConfig` are left out.
+
 When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:v1.36.0-k3s1` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
 
 You can specify standard EKS `version` and `kubernetesNetworkConfig.serviceIpv4Cidr` when creating a cluster:
@@ -1449,9 +1662,10 @@ When a cluster is created in a VPC (`resourcesVpcConfig.vpcId` is specified) and
   - **Transit gateway targets** (`TransitGatewayId`): Through the gateway's router, over IP-in-IP, while the gateway has one on the cluster's VPC's network ([Traffic through a transit gateway](ec2.md#traffic-through-a-transit-gateway)); left out otherwise.
 - **Ignored and out-of-scope targets**:
   - The default route (`0.0.0.0/0`) is never overridden, preserving the container's external network reachability and Docker bridge routing.
-  - Internet gateways (`igw-*`) and NAT gateways (`nat-*`) are out of scope because Docker networking already handles outbound traffic.
+  - Internet gateways (`igw-*`) and NAT gateways (`nat-*`) are out of scope for a destination outside the VPC's CIDR blocks because Docker networking already handles outbound traffic, and so are Gateway Load Balancer endpoints (`vpce-*`), whose traffic isn't inspected.
+  - Inside the VPC's CIDR blocks, a route to one of those targets, or to any other but the local route that Floci carries no traffic to, is programmed as a blackhole and logged once: without it the traffic would go straight to its destination, past the target ([Routes inside instances](ec2.md#routes-inside-instances)). It drops the cluster container's traffic to nodes and pods of those subnets too.
   - Prefix lists are recorded in route table metadata but not programmed into the container kernel routing table.
-  - A link-local route (`169.254.0.0/16`), or one whose destination covers an address the cluster container reaches Floci at (the Docker host, the service endpoint's host, as the container resolves them, and Floci's embedded DNS server when the container resolves through it) or its default gateway, is never programmed: it would send the container's metadata and AWS requests, credentials among them, through another instance, which a route table can never do on AWS. A name that doesn't resolve in the container fails closed: Floci's routes are deleted and none is set.
+  - A link-local route (`169.254.0.0/16`), or one whose destination covers an address the cluster container reaches Floci at (the Docker host, the service endpoint's host, and Floci's embedded DNS server when the container resolves through it) or its default gateway, is never programmed: it would send the container's metadata and AWS requests, credentials among them, through another instance, which a route table can never do on AWS. Floci looks those names up outside the container, with the host entries Docker gave it: what is written to the container's `/etc/hosts` or `/etc/resolv.conf` changes none of its routes. A name without an address fails closed: Floci's routes through a gateway are deleted and none is set. If the lookup itself fails, Floci logs it and leaves the routes as they are.
 - **Lifecycle and dynamic updates**:
   - Routes are programmed when a cluster starts or is restored after a restart.
   - An event-driven listener updates active clusters dynamically whenever routes or associations change via `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable`, or `DisassociateRouteTable`, and when a peering connection a route goes to is accepted or deleted.
@@ -1614,6 +1828,26 @@ A failure to configure the forward (for example on a custom image without `iptab
 
 EC2 metadata options store `HttpPutResponseHopLimit`, but Floci's metadata service sets no TTL on the packets of its answers, so a hop limit is recorded on the instance metadata options model but not enforced.
 
+## External OIDC identity providers
+
+`AssociateIdentityProviderConfig` stores the OIDC identity provider of a cluster's users, and the describe, list,
+disassociate and tag calls work on it. **The cluster does not accept the provider's tokens**: Floci does not configure
+the Kubernetes API server with it. Users sign in to a cluster with IAM, as described under
+[Connecting with `kubectl`](#connecting-with-kubectl-native-aws-workflow).
+
+- Both changes are `Successful` at once. `ListUpdates` and `DescribeUpdate` return them with the types
+  `AssociateIdentityProviderConfig` and `DisassociateIdentityProviderConfig`, and a provider is `ACTIVE` from the start.
+- `identityProviderConfigName`, `issuerUrl` and `clientId` are required. The issuer begins with `https://` and has no
+  query parameters, and the prefixes can't contain `system:`. The issuer is not contacted.
+- A name or an issuer the cluster already has is refused with `ResourceInUseException`. A cluster takes up to 10
+  providers on Kubernetes 1.32 or later, and one on an earlier version.
+- With IAM enforcement on, the associate call is checked on the cluster, and the describe and disassociate calls on the
+  provider's own ARN. The condition keys `eks:clientId` and `eks:issuerUrl` hold what an associate request names.
+- In CloudFormation, `AWS::EKS::IdentityProviderConfig` associates the provider. A replacement takes the old provider off
+  the cluster first, and a failed update gives it back with its ARN.
+
+This provider has nothing to do with the one below, which every cluster has for its service accounts.
+
 ## IRSA (IAM Roles for Service Accounts)
 
 Every cluster gets an OIDC identity provider, so the full IRSA flow (trust policy, service-account token, `sts:AssumeRoleWithWebIdentity`) works end to end without mocked or hardcoded tokens.
@@ -1773,6 +2007,12 @@ Fargate profiles use:
 arn:aws:eks:<region>:<accountId>:fargateprofile/<clusterName>/<fargateProfileName>/<id>
 ```
 
+Identity providers use:
+
+```
+arn:aws:eks:<region>:<accountId>:identityproviderconfig/<clusterName>/oidc/<configName>/<id>
+```
+
 ## Examples
 
 ```bash
@@ -1900,9 +2140,4 @@ eks.deleteCluster(r -> r.name("my-cluster"));
 
 The following EKS features are not yet supported:
 
-- `UpdateClusterVersion`
-- `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection` and the EKS Auto Mode members
-- `UpdateNodegroupConfig` / `UpdateNodegroupVersion`
-- Add-ons (`CreateAddon`, `DescribeAddon`, `ListAddons`)
-- Identity provider configs
-- Access policies
+- `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection`, `zonalShiftConfig`, `remoteNetworkConfig`, `controlPlaneScalingConfig`, `kubeApiServerConfig`, `kubeSchedulerConfig`, `kubeControllerManagerConfig` and the EKS Auto Mode members

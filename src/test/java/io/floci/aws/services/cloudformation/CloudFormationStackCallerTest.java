@@ -1,8 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
+import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -17,7 +23,6 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -28,13 +33,16 @@ import static org.mockito.Mockito.when;
 
 /**
  * A stack operation acts for the IAM user or role whose request started it, as CloudFormation does ("By default,
- * CloudFormation uses a temporary session that it generates from your user credentials for stack operations"), so an
- * EKS cluster it creates, in the stack or in a nested one, has that caller for its creator.
+ * CloudFormation uses a temporary session that it generates from your user credentials for stack operations"), or as
+ * its execution role, so an EKS cluster it creates, in the stack or in a nested one, has that principal for its
+ * creator.
  */
 class CloudFormationStackCallerTest {
 
     private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
     private static final String DEPLOYER = "arn:aws:iam::000000000000:role/deployer";
+    private static final String EXECUTION_ROLE = "arn:aws:iam::000000000000:role/execution";
     private static final String CLUSTER = """
             Resources:
               Cluster:
@@ -44,15 +52,23 @@ class CloudFormationStackCallerTest {
 
     private final EksService eks = mock(EksService.class);
     private final S3Service s3 = mock(S3Service.class);
+    private final GetStackOutputRoleAuthorizer identities = mock(GetStackOutputRoleAuthorizer.class);
+    private final RegionResolver regions = mock(RegionResolver.class);
     private final CloudFormationService service = CloudFormationServiceFixture.create(
-            CfnProvisionerFixture.builder().eks(eks).s3(s3).waitConditionSignals(new WaitConditionSignals()).build(),
-            s3, Clock.systemUTC(), new InMemoryStorageFactory("000000000000"));
+            CfnProvisionerFixture.builder()
+                    .eks(eks, new CfnOperationCaller(identities, mock(IamEnforcementFilter.class), regions))
+                    .s3(s3).waitConditionSignals(new WaitConditionSignals()).build(),
+            s3, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null, identities);
 
     @BeforeEach
     void createdClusters() {
-        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenAnswer(call -> {
+        when(regions.getAccountId()).thenReturn(ACCOUNT);
+        when(identities.executionIdentity(any(), any(), any(), any(), any())).thenAnswer(call ->
+                call.getArgument(0) == null ? call.getArgument(4) : identity(call.getArgument(0)));
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any(), any())).thenAnswer(call -> {
             CreateClusterRequest request = call.getArgument(0);
             Cluster cluster = new Cluster();
+            cluster.setStatus(ClusterStatus.ACTIVE);
             cluster.setName(request.getName());
             cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/" + request.getName());
             return cluster;
@@ -68,42 +84,70 @@ class CloudFormationStackCallerTest {
     // leaves the caller without the access entry EKS gives a cluster's creator.
     @Test
     void aClusterTheStackCreatesHasTheOperationsCallerForItsCreator() throws Exception {
-        service.createChangeSet("caller", "create", "CREATE", CLUSTER.formatted("prod"), null, Map.of(), List.of(),
-                Map.of(), REGION);
+        startedBy(identity(DEPLOYER));
 
-        service.executeChangeSetWithToken("caller", "create", REGION, null, DEPLOYER).get(10, TimeUnit.SECONDS);
+        create("caller", CLUSTER.formatted("prod"));
 
-        assertEquals("CREATE_COMPLETE", service.describeStacks("caller", REGION).getFirst().getStatus());
-        assertEquals(DEPLOYER, service.describeStacks("caller", REGION).getFirst().getCallerPrincipalArn());
-        verify(eks).createClusterFor(argThat(request -> "prod".equals(request.getName())), eq(DEPLOYER));
+        verify(eks).createClusterFor(argThat(request -> "prod".equals(request.getName())), isNull(), eq(DEPLOYER));
+    }
+
+    // Catches: the caller of the request given the entry of a cluster the stack's execution role creates.
+    @Test
+    void aStackWithAnExecutionRoleCreatesTheClusterAsThatRole() throws Exception {
+        startedBy(identity(DEPLOYER));
+        service.createChangeSetForCreateStack("role", "create", CLUSTER.formatted("prod"), null, Map.of(), List.of(),
+                Map.of(), REGION, EXECUTION_ROLE, false, null);
+
+        execute("role");
+
+        verify(eks).createClusterFor(argThat(request -> "prod".equals(request.getName())), isNull(),
+                eq(EXECUTION_ROLE));
     }
 
     // Catches: a nested stack's cluster created with no creator, the child having no request of its own.
     @Test
     void aNestedStackActsForItsParentsCaller() throws Exception {
+        startedBy(identity(DEPLOYER));
         when(s3.getObject("templates", "child.yaml")).thenReturn(new S3Object("templates", "child.yaml",
                 CLUSTER.formatted("nested").getBytes(StandardCharsets.UTF_8), "application/yaml"));
-        service.createChangeSet("parent", "create", "CREATE", """
+
+        create("parent", """
                 Resources:
                   Child:
                     Type: AWS::CloudFormation::Stack
                     Properties: {TemplateURL: 'http://localhost/templates/child.yaml'}
-                """, null, Map.of(), List.of(), Map.of(), REGION);
+                """);
 
-        service.executeChangeSetWithToken("parent", "create", REGION, null, DEPLOYER).get(10, TimeUnit.SECONDS);
-
-        assertEquals("CREATE_COMPLETE", service.describeStacks("parent", REGION).getFirst().getStatus());
-        verify(eks).createClusterFor(argThat(request -> "nested".equals(request.getName())), eq(DEPLOYER));
+        verify(eks).createClusterFor(argThat(request -> "nested".equals(request.getName())), isNull(), eq(DEPLOYER));
     }
 
     @Test
     void anOperationNoUserOrRoleStartedActsForNoCaller() throws Exception {
-        service.createChangeSet("internal", "create", "CREATE", CLUSTER.formatted("internal"), null, Map.of(),
-                List.of(), Map.of(), REGION);
+        startedBy(new ExecutionIdentity(CallerArns.accountRoot("arn:aws:iam::000000000000:root", ACCOUNT),
+                CallerContext.of(List.of())));
 
-        service.executeChangeSet("internal", "create", REGION).get(10, TimeUnit.SECONDS);
+        create("internal", CLUSTER.formatted("internal"));
 
-        assertNull(service.describeStacks("internal", REGION).getFirst().getCallerPrincipalArn());
-        verify(eks).createClusterFor(argThat(request -> "internal".equals(request.getName())), isNull());
+        verify(eks).createClusterFor(argThat(request -> "internal".equals(request.getName())), isNull(), isNull());
+    }
+
+    private void startedBy(ExecutionIdentity caller) {
+        when(identities.captureCaller(any(), any())).thenReturn(caller);
+    }
+
+    private static ExecutionIdentity identity(String roleArn) {
+        return new ExecutionIdentity(new CallerArns(roleArn, roleArn, CallerArns.TYPE_ASSUMED_ROLE, null, null, false),
+                CallerContext.of(List.of()));
+    }
+
+    private void create(String stack, String template) throws Exception {
+        service.createChangeSet(stack, "create", "CREATE", template, null, Map.of(), List.of(), Map.of(), REGION);
+        execute(stack);
+    }
+
+    private void execute(String stack) throws Exception {
+        service.executeChangeSet(stack, "create", REGION).get(10, TimeUnit.SECONDS);
+
+        assertEquals("CREATE_COMPLETE", service.describeStacks(stack, REGION).getFirst().getStatus());
     }
 }

@@ -61,6 +61,9 @@ public class Cluster {
     @JsonProperty("status")
     private ClusterStatus status;
 
+    @JsonProperty("health")
+    private ClusterHealth health;
+
     @JsonProperty("certificateAuthority")
     private CertificateAuthority certificateAuthority;
 
@@ -106,6 +109,19 @@ public class Cluster {
     @JsonProperty("explicitVersion")
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean explicitVersion;
+
+    /**
+     * The Kubernetes version the cluster was created with, once an update has changed {@code version}: the one its
+     * k3s runs, which no update changes. Persisted for a restart, and left out of every response by EksController.
+     */
+    @JsonProperty("k3sVersion")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String k3sVersion;
+
+    /** The cluster's OIDC identity providers, null for none. Left out of every response by EksController. */
+    @JsonProperty("identityProviderConfigs")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<OidcIdentityProviderConfig> identityProviderConfigs;
 
     /**
      * Resolved Docker container/volume name for this cluster's k3s resources. In-memory only
@@ -216,6 +232,58 @@ public class Cluster {
     @JsonProperty("deletionProtection")
     private boolean deletionProtection;
 
+    @JsonProperty("zonalShiftConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ZonalShiftConfig zonalShiftConfig;
+
+    @JsonProperty("remoteNetworkConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RemoteNetworkConfig remoteNetworkConfig;
+
+    @JsonProperty("controlPlaneScalingConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ControlPlaneScalingConfig controlPlaneScalingConfig;
+
+    @JsonProperty("kubeApiServerConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private KubeApiServerConfig kubeApiServerConfig;
+
+    @JsonProperty("kubeSchedulerConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private KubeSchedulerConfig kubeSchedulerConfig;
+
+    @JsonProperty("kubeControllerManagerConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private KubeControllerManagerConfig kubeControllerManagerConfig;
+
+    public ZonalShiftConfig getZonalShiftConfig() { return zonalShiftConfig; }
+    public void setZonalShiftConfig(ZonalShiftConfig zonalShiftConfig) { this.zonalShiftConfig = zonalShiftConfig; }
+
+    public RemoteNetworkConfig getRemoteNetworkConfig() { return remoteNetworkConfig; }
+    public void setRemoteNetworkConfig(RemoteNetworkConfig remoteNetworkConfig) {
+        this.remoteNetworkConfig = remoteNetworkConfig;
+    }
+
+    public ControlPlaneScalingConfig getControlPlaneScalingConfig() { return controlPlaneScalingConfig; }
+    public void setControlPlaneScalingConfig(ControlPlaneScalingConfig controlPlaneScalingConfig) {
+        this.controlPlaneScalingConfig = controlPlaneScalingConfig;
+    }
+
+    public KubeApiServerConfig getKubeApiServerConfig() { return kubeApiServerConfig; }
+    public void setKubeApiServerConfig(KubeApiServerConfig kubeApiServerConfig) {
+        this.kubeApiServerConfig = kubeApiServerConfig;
+    }
+
+    public KubeSchedulerConfig getKubeSchedulerConfig() { return kubeSchedulerConfig; }
+    public void setKubeSchedulerConfig(KubeSchedulerConfig kubeSchedulerConfig) {
+        this.kubeSchedulerConfig = kubeSchedulerConfig;
+    }
+
+    public KubeControllerManagerConfig getKubeControllerManagerConfig() { return kubeControllerManagerConfig; }
+    public void setKubeControllerManagerConfig(KubeControllerManagerConfig kubeControllerManagerConfig) {
+        this.kubeControllerManagerConfig = kubeControllerManagerConfig;
+    }
+
     public boolean isDeletionProtection() { return deletionProtection; }
     public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
 
@@ -299,6 +367,16 @@ public class Cluster {
     public ClusterStatus getStatus() { return status; }
     public void setStatus(ClusterStatus status) { this.status = status; }
 
+    public ClusterHealth getHealth() { return health == null ? new ClusterHealth(List.of()) : health; }
+    public void setHealth(ClusterHealth health) { this.health = health; }
+
+    /** Marks the cluster FAILED, and reports {@code reason} as the issue of its health. */
+    public void fail(String reason) {
+        status = ClusterStatus.FAILED;
+        health = new ClusterHealth(List.of(new ClusterIssue("InternalFailure", reason,
+                name == null ? List.of() : List.of(name))));
+    }
+
     public CertificateAuthority getCertificateAuthority() { return certificateAuthority; }
     public void setCertificateAuthority(CertificateAuthority certificateAuthority) { this.certificateAuthority = certificateAuthority; }
 
@@ -352,6 +430,17 @@ public class Cluster {
     public String getPodCidr() { return podCidr; }
     public void setPodCidr(String podCidr) { this.podCidr = podCidr; }
 
+    public String getK3sVersion() { return k3sVersion; }
+    public void setK3sVersion(String k3sVersion) { this.k3sVersion = k3sVersion; }
+
+    public List<OidcIdentityProviderConfig> getIdentityProviderConfigs() { return identityProviderConfigs; }
+    public void setIdentityProviderConfigs(List<OidcIdentityProviderConfig> configs) {
+        this.identityProviderConfigs = configs == null || configs.isEmpty() ? null : List.copyOf(configs);
+    }
+
+    /** The Kubernetes version the cluster's k3s runs, which is not {@code version} once an update changed that. */
+    public String runningVersion() { return k3sVersion != null ? k3sVersion : version; }
+
     public boolean isExplicitVersion() { return explicitVersion; }
     public void setExplicitVersion(boolean explicitVersion) { this.explicitVersion = explicitVersion; }
 
@@ -376,6 +465,7 @@ public class Cluster {
         c.logging = this.logging;
         c.encryptionConfig = this.encryptionConfig;
         c.status = this.status;
+        c.health = this.health;
         c.certificateAuthority = this.certificateAuthority;
         c.identity = this.identity;
         c.platformVersion = this.platformVersion;
@@ -387,6 +477,8 @@ public class Cluster {
         c.podCidr = this.podCidr;
         c.finalizePending = this.finalizePending;
         c.explicitVersion = this.explicitVersion;
+        c.k3sVersion = this.k3sVersion;
+        c.identityProviderConfigs = this.identityProviderConfigs;
         c.dockerName = this.dockerName;
         c.dockerNameRegion = this.dockerNameRegion;
         c.nodeInstanceType = this.nodeInstanceType;
@@ -404,6 +496,12 @@ public class Cluster {
         c.storageConfig = this.storageConfig;
         c.upgradePolicy = this.upgradePolicy;
         c.deletionProtection = this.deletionProtection;
+        c.zonalShiftConfig = this.zonalShiftConfig;
+        c.remoteNetworkConfig = this.remoteNetworkConfig;
+        c.controlPlaneScalingConfig = this.controlPlaneScalingConfig;
+        c.kubeApiServerConfig = this.kubeApiServerConfig;
+        c.kubeSchedulerConfig = this.kubeSchedulerConfig;
+        c.kubeControllerManagerConfig = this.kubeControllerManagerConfig;
         return c;
     }
 }

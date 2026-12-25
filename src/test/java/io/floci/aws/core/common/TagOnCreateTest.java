@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.TagOnCreate.TagSet;
 import io.floci.aws.core.common.TagOnCreate.Tagging;
+import io.floci.aws.services.iam.StsSessionTags;
 import io.floci.aws.testing.MockQueryRequests;
 import io.floci.aws.testutil.UrlEncodedTagSets;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -16,10 +17,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -32,6 +35,18 @@ import static org.mockito.Mockito.when;
 
 /** How {@link TagOnCreate} reads the tags a request carries and the condition keys it checks them with. */
 class TagOnCreateTest {
+
+    @Test
+    void capacityReservationDateChangeQuoteChecksTagsOnItsOwnAction() {
+        Tagging tagging = TagOnCreate.of("ec2:CreateCapacityReservationDateChangeQuote",
+                form("Action=CreateCapacityReservationDateChangeQuote"
+                        + "&TagSpecification.1.ResourceType=capacity-reservation-modification-quote"
+                        + "&TagSpecification.1.Tag.1.Key=team&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+        assertEquals(List.of("ec2:CreateTags"), tagging.actions());
+    }
 
     @Test
     void cloudFrontDirectTagPayloadSuppliesRequestTagsAndKeys() {
@@ -117,6 +132,58 @@ class TagOnCreateTest {
                     TagOnCreate.requestTagContexts(tagging));
             assertFalse(TagOnCreate.of("controltower:" + operation, json("{\"tags\":{}}")).isPresent());
         }
+    }
+
+    @Test
+    void assumeRoleUsesOnlyConsumedSessionTagsAndRetainsGeneratedAuthorization() {
+        Tagging tags = TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
+                + "&Tags.member.3.Key=Project&Tags.member.3.Value=session"
+                + "&tags.member.1.Key=Other&tags.member.1.Value=unused")).orElseThrow();
+        assertEquals(List.of("sts:TagSession"), tags.actions());
+        assertEquals(List.of(set(Map.of("Project", "session"))), tags.checked());
+        assertEquals(List.of(Map.of("aws:RequestTag/Project", List.of("session"),
+                "aws:TagKeys", List.of("Project"))), TagOnCreate.requestTagContexts(tags));
+        assertEquals(Optional.empty(), TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
+                + "&tags.member.1.Key=Project&tags.member.1.Value=unused")));
+    }
+
+    /**
+     * What a trust policy and the caller's own policies read of an AssumeRole's tags is what the session is given: the
+     * same tags, in each spelling STS's reader takes, the bare {@code Tags.N} and one past a gap in the numbering
+     * included. A tag the session received and a policy did not read would pass a condition written to restrict it.
+     */
+    @Test
+    void assumeRoleChecksExactlyTheTagsTheSessionIsGiven() {
+        Map<String, Map<String, String>> sent = new LinkedHashMap<>();
+        sent.put("&Tags.member.1.Key=Project&Tags.member.1.Value=blue", Map.of("Project", "blue"));
+        sent.put("&Tags.1.Key=Project&Tags.1.Value=blue", Map.of("Project", "blue"));
+        sent.put("&Tags.member.2.Key=Project&Tags.member.2.Value=blue", Map.of("Project", "blue"));
+        sent.put("&Tags.1.Key=Project&Tags.1.Value=blue&Tags.2.Key=Team&Tags.2.Value=a",
+                Map.of("Project", "blue", "Team", "a"));
+        sent.put("&Tags.member.1.Key=Project&Tags.member.1.Value=blue&Tags.member.3.Key=Team&Tags.member.3.Value=a",
+                Map.of("Project", "blue", "Team", "a"));
+        sent.put("&Tags.member.1.Key=Project&Tags.member.1.Value=blue&Tags.3.Key=Team&Tags.3.Value=a",
+                Map.of("Project", "blue", "Team", "a"));
+        sent.forEach((tags, expected) -> {
+            MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+            for (String pair : ("Action=AssumeRole" + tags).split("&")) {
+                params.add(pair.substring(0, pair.indexOf('=')), pair.substring(pair.indexOf('=') + 1));
+            }
+            Map<String, String> given = StsSessionTags.read(params);
+            assertEquals(expected, given, tags);
+
+            Tagging checked = TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole" + tags)).orElseThrow();
+            assertEquals(List.of("sts:TagSession"), checked.actions(), tags);
+            assertEquals(List.of(set(given)), checked.checked(), tags);
+            Map<String, List<String>> context = TagOnCreate.requestTagContexts(checked).getFirst();
+            given.forEach((key, value) -> assertEquals(List.of(value), context.get("aws:RequestTag/" + key), tags));
+            assertEquals(given.keySet(), Set.copyOf(context.get("aws:TagKeys")), tags);
+        });
+        // A request passing none gives the session none and is checked with none.
+        MultivaluedMap<String, String> none = new MultivaluedHashMap<>();
+        none.add("Action", "AssumeRole");
+        assertEquals(Map.of(), StsSessionTags.read(none));
+        assertEquals(Optional.empty(), TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole")));
     }
 
     @Test
@@ -254,6 +321,7 @@ class TagOnCreateTest {
         assertEquals(json, TagOnCreate.of("sqs:CreateQueue",
                 form("Action=CreateQueue&QueueName=q&Tag.1.Key=team&Tag.1.Value=blue")).orElseThrow());
     }
+
 
     /**
      * Each resource type an EC2 request names gets its own specifications' tags, so one type's tags cannot stand in
@@ -439,6 +507,29 @@ class TagOnCreateTest {
                 "{\"QueueName\":\"q\",\"tags\":{\"env\":\"prod\",\"team\":\"a\"}}")));
         assertEquals(List.of(set(Map.of("env", "prod"))), sets("autoscaling:CreateOrUpdateTags", form(
                 groups.replace("Value=dev", "Value=prod"))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
+    void memoryDbChecksOnlyTheLastValueOfAnExactTagKey(String action) {
+        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
+                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"Team","Value":"open"},
+                         {"Key":"team","Value":"open"}]}
+                """)).orElseThrow();
+        assertEquals(List.of(set(Map.of("Team", "open", "team", "open"))), tagging.checked());
+        assertFalse(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
+                .anyMatch(values -> values.contains("protected")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
+    void memoryDbStillChecksDistinctCaseSpellingsOfATagKey(String action) {
+        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
+                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"team","Value":"open"}]}
+                """)).orElseThrow();
+        assertEquals(List.of(set(Map.of("Team", "protected", "team", "open"))), tagging.checked());
+        assertTrue(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
+                .anyMatch(values -> values.contains("protected")));
     }
 
     /** An Auto Scaling tag under the bare list's name, past a gap, is checked apart from the ones an SDK sends too. */
@@ -668,13 +759,62 @@ class TagOnCreateTest {
                                 List.of(volumeTags)),
                         new TagOnCreate.OwnCheck(List.of(image), List.of(instanceTags, volumeTags))),
                 TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
-                        List.of(image, instance), List.of(instance)));
+                        List.of(image, instance), List.of(instance), List.of()));
         // A request whose tags name no resource type is checked with each set on every resource.
         Tagging queue = TagOnCreate.of("sqs:TagQueue", form("Action=TagQueue&QueueUrl=u&Tag.1.Key=team"
                 + "&Tag.1.Value=blue")).orElseThrow();
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("q"), List.of(instanceTags))),
                 TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q"),
-                        List.of()));
+                        List.of(), List.of()));
+    }
+
+    /**
+     * A change set and an entity it makes have the tags the request gives each as their own, as the Marketplace guide
+     * compares {@code aws:ResourceTag} with both; an entity that is there already takes none from the request.
+     */
+    @Test
+    void whatAMarketplaceChangeSetMakesHasTheTagsItIsGivenAsItsOwn() {
+        String catalog = "arn:aws:aws-marketplace:us-east-1:123456789012:AWSMarketplace/";
+        String changeSet = catalog + "ChangeSet/*";
+        String product = catalog + "SaaSProduct/*";
+        String stored = catalog + "AmiProduct/prod-1";
+        String offer = catalog + "Offer/*";
+        List<Set<String>> entries = List.of(Set.of(product, changeSet), Set.of(stored, changeSet),
+                Set.of(offer, changeSet));
+        Tagging tagging = TagOnCreate.of("aws-marketplace:StartChangeSet", json("""
+                {"Catalog":"AWSMarketplace","ChangeSetTags":[{"Key":"team","Value":"set"}],"ChangeSet":[
+                 {"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0"},
+                  "EntityTags":[{"Key":"team","Value":"new"}]},
+                 {"ChangeType":"UpdateInformation","Entity":{"Type":"AmiProduct@1.0","Identifier":"prod-1"},
+                  "EntityTags":[{"Key":"team","Value":"old"}]},
+                 {"ChangeType":"CreateOffer","Entity":{"Type":"Offer@1.0"}}]}""")).orElseThrow();
+        Map<String, List<String>> setTags = Map.of("aws:RequestTag/team", List.of("set"), "aws:TagKeys", List.of("team"));
+        Map<String, List<String>> newTags = Map.of("aws:RequestTag/team", List.of("new"), "aws:TagKeys", List.of("team"));
+        Map<String, List<String>> oldTags = Map.of("aws:RequestTag/team", List.of("old"), "aws:TagKeys", List.of("team"));
+
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(product), List.of(own(newTags, "new"), own(setTags, "new"))),
+                        new TagOnCreate.OwnCheck(List.of(changeSet), List.of(own(setTags, "set"))),
+                        new TagOnCreate.OwnCheck(List.of(stored), List.of(oldTags, setTags)),
+                        new TagOnCreate.OwnCheck(List.of(offer), List.of(setTags))),
+                TagOnCreate.ownChecks(tagging, "aws-marketplace:StartChangeSet", "aws", "us-east-1", "123456789012",
+                        List.of(product, changeSet, stored, offer), List.of(changeSet), entries));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(changeSet), own(setTags, "set")),
+                        new TagOnCreate.TagCheck(List.of(product), own(newTags, "new")),
+                        new TagOnCreate.TagCheck(List.of(stored), oldTags)),
+                TagOnCreate.checks(tagging, "aws-marketplace:StartChangeSet", "aws-marketplace:TagResource",
+                        tagging.checked(), List.of(changeSet), List.of(product, changeSet, stored, offer), entries, "aws",
+                        "us-east-1", "123456789012"));
+        // An entity read as no entry's has none of the request's tags as its own.
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(product), List.of(setTags, newTags, oldTags))),
+                TagOnCreate.ownChecks(tagging, "aws-marketplace:StartChangeSet", "aws", "us-east-1", "123456789012",
+                        List.of(product), List.of(changeSet), List.of()));
+    }
+
+    /** {@code context} on a resource made with the tag {@code team} of the value. */
+    private static Map<String, List<String>> own(Map<String, List<String>> context, String team) {
+        Map<String, List<String>> made = new HashMap<>(context);
+        made.put("aws:ResourceTag/team", List.of(team));
+        return made;
     }
 
     /**
@@ -696,7 +836,7 @@ class TagOnCreateTest {
                         new TagOnCreate.OwnCheck(List.of(instance), List.of()),
                         new TagOnCreate.OwnCheck(List.of(subnet), List.of(fleetTags))),
                 TagOnCreate.ownChecks(tagging, "ec2:CreateFleet", "aws", "us-east-1", "123456789012",
-                        List.of(fleet, subnet, instance), List.of(fleet, instance)));
+                        List.of(fleet, subnet, instance), List.of(fleet, instance), List.of()));
     }
 
     /** A Logs create or tag call carries the tags it asks to attach, and an untag call the keys it asks to remove. */
@@ -1048,5 +1188,22 @@ class TagOnCreateTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
+    }
+
+    @Test
+    void cloudFrontReadsEveryTagTheXmlControllerAttaches() {
+        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
+                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
+                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
+                + "</CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
+        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
+                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
+                TagOnCreate.requestTagContexts(tagging));
     }
 }

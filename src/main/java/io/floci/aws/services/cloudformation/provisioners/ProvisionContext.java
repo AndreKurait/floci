@@ -2,8 +2,11 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.QueryConstraintCheck;
+import io.floci.aws.services.cloudformation.CloudFormationExecutionScope;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.StackEvent;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigInteger;
@@ -11,6 +14,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -29,16 +34,22 @@ import java.util.function.UnaryOperator;
  * context built without one uses {@code engine} there, which reads such a value as this update
  * resolves it.
  *
- * <p>{@code callerPrincipalArn} is the IAM user or role whose request started the stack's operation, null for another
- * caller: CloudFormation acts for it, as the user guide says ("By default, CloudFormation uses a temporary session
- * that it generates from your user credentials for stack operations"), so a resource that records who created it, an
- * EKS cluster, names it.
+ * <p>{@code updatePolicy} belongs to this operation; {@code priorUpdatePolicy} was resolved against
+ * the previous deployment before the update began. Both travel with a copied context.
+ *
+ * <p>{@code passedRoles} decides {@link #passRoles}, and {@code handlerWork} {@link #requireCall} and
+ * {@link #requireCreate}.
+ *
+ * <p>{@code updateReplacePolicy} is the {@code UpdateReplacePolicy} the template of this operation gives the
+ * resource, null when it gives none: the resource still holds the previous template's until the update is done.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
                                Consumer<StackEvent> progress, JsonNode priorProperties,
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
-                               CloudFormationTemplateEngine priorEngine, String callerPrincipalArn) {
+                               CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
+                               JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles,
+                               CfnHandlerWork handlerWork, String updateReplacePolicy) {
 
     public ProvisionContext {
         if (priorEngine == null) {
@@ -46,14 +57,47 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
-    /** The context for no caller CloudFormation acts for; see the record's description. */
+    /** The context for a resource whose template gives no {@code UpdateReplacePolicy}. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
+                            JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles,
+                            CfnHandlerWork handlerWork) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, passedRoles, handlerWork,
+                null);
+    }
+
+    /** The context without a check of what the resource needs, which the dispatcher's own always has. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
+                            JsonNode priorUpdatePolicy) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, null, null);
+    }
+
+    /** The context without update policies, as used by existing provisioners. */
     public ProvisionContext(CloudFormationTemplateEngine engine, String region,
                             String accountId, String stackName, String priorPhysicalId,
                             Consumer<StackEvent> progress, JsonNode priorProperties,
                             PropertyChanges changes, String delegatedRoleBoundaryArn,
                             CloudFormationTemplateEngine priorEngine) {
         this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, null);
+                delegatedRoleBoundaryArn, priorEngine, null, null);
+    }
+
+    /** Update policies without an explicit change list or previous deployment engine. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, null,
+                null, null, updatePolicy, priorUpdatePolicy);
     }
 
     /** The context without the previous deployment's engine; see the record's description. */
@@ -62,7 +106,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                             Consumer<StackEvent> progress, JsonNode priorProperties,
                             PropertyChanges changes, String delegatedRoleBoundaryArn) {
         this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, null);
+                delegatedRoleBoundaryArn, null, null, null);
     }
 
     /**
@@ -74,6 +118,115 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                             Consumer<StackEvent> progress, JsonNode priorProperties,
                             PropertyChanges changes) {
         this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes, null);
+    }
+
+    public boolean retainFailedResources() {
+        return engine != null && engine.retainFailedResources();
+    }
+
+    /**
+     * Requires {@code iam:PassRole} for the roles {@code resource} is given ({@link CfnPassedRoles}): those
+     * {@code requests} name, as its service needs it of the same requests made directly. It is called once for a
+     * resource, with all of them, before anything changes: by the dispatcher for the types {@link CfnRoleRequests}
+     * reads, and by the provisioner of any other.
+     */
+    void passRoles(StackResource resource, JsonNode props, List<RoleRequest> requests) {
+        if (!checksPassedRoles()) {
+            return;
+        }
+        passedRoles.require(resource, writes(resource.getResourceType(), props), requests, region);
+    }
+
+    /** Whether the resource is created or one of its properties changed, so CloudFormation makes a call for it. */
+    boolean writes(String resourceType, JsonNode props) {
+        return !isUpdate() || !changes(resourceType, props).written().isEmpty();
+    }
+
+    /**
+     * Whether the update is known to leave the property {@code name} as it was. CloudFormation changes only what the
+     * template changed, so what was changed outside the stack stays.
+     */
+    boolean leaves(String resourceType, JsonNode props, String name) {
+        return isUpdate() && priorProperties != null && !changes(resourceType, props).written().contains(name);
+    }
+
+    /** Whether the update is known to change the property {@code name} alone, or nothing. */
+    boolean leavesAllBut(String resourceType, JsonNode props, String name) {
+        return isUpdate() && priorProperties != null
+                && Set.of(name).containsAll(changes(resourceType, props).written());
+    }
+
+    /**
+     * Requires what a request the provisioner is about to make needs, where the check of the resource's handler takes
+     * any one of several actions ({@link CfnHandlerWork}): before it writes anything.
+     */
+    void requireCall(StackResource resource, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.requireCall(resource, operation, body, this);
+        }
+    }
+
+    /**
+     * Requires what creating the resource needs, right before the provisioner makes it: an update makes one that is
+     * gone, or that it finds it has to replace.
+     */
+    void requireCreate(StackResource resource, JsonNode props) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireCreate(resource, props, this);
+        }
+    }
+
+    /** Requires what changing the resource needs, for a create that then changes what it made. */
+    void requireUpdate(StackResource resource, JsonNode props) {
+        if (handlerWork != null) {
+            handlerWork.requireUpdate(resource, props, this);
+        }
+    }
+
+    /**
+     * As {@link #requireCall}, for a request only the update makes: the rollback that undoes it makes no such
+     * request, so it is not asked for again then.
+     */
+    void requireUpdateCall(StackResource resource, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.requireCall(resource, operation, body, this, false);
+        }
+    }
+
+    /**
+     * Has the rollback ask for the request {@code operation} that undoes one of {@link #requireUpdateCall}: one that
+     * takes something away names what is gone by then, so asking for that again would check it on nothing.
+     */
+    void undoneBy(StackResource resource, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.undoneBy(resource, operation, body, this);
+        }
+    }
+
+    /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
+    void requireDelete(StackResource resource) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireDelete(resource, this);
+        }
+    }
+
+    /**
+     * Whether a rollback puts the resource back on its previous properties through this provision. What the
+     * resource records of its last provision then describes the attempted properties, not the ones put back, and
+     * the values the update is told apart by (the other template's, or the recorded ones) cannot be relied on.
+     */
+    boolean restoresPrevious() {
+        return passedRoles != null && passedRoles.restores();
+    }
+
+    /** Whether {@link #passRoles} decides anything. */
+    boolean checksPassedRoles() {
+        return passedRoles != null && passedRoles.enforced();
+    }
+
+    /** Authenticated caller or validated execution role, available only during this operation. */
+    public Optional<ExecutionIdentity> executionIdentity() {
+        return CloudFormationExecutionScope.current();
     }
 
     public ProvisionContext(CloudFormationTemplateEngine engine, String region,
@@ -95,7 +248,15 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
-                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn);
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
+                passedRoles, handlerWork, updateReplacePolicy);
+    }
+
+    /** A copy of this context whose previous properties are {@code priorProperties}, read under other names. */
+    ProvisionContext withPriorProperties(JsonNode priorProperties) {
+        return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
+                passedRoles, handlerWork, updateReplacePolicy);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */
@@ -151,6 +312,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     public boolean previouslyDeclared(String name) {
         return isUpdate() && priorProperties != null && priorProperties.has(name)
                 && !priorProperties.get(name).isNull();
+    }
+
+    /** Legacy view of properties removed from the declared template. */
+    public Set<String> droppedProperties(JsonNode props) {
+        return PropertyChanges.between(null, isUpdate(), priorProperties, props).dropped();
     }
 
     /**
@@ -276,6 +442,26 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     public String resolveOptionalWritten(JsonNode props, String name) {
         String value = resolveOptional(props, name);
         return value == null || (value.isBlank() && !props.get(name).isString()) ? null : value;
+    }
+
+    /**
+     * Resolves an optional property that limits what a permission, role or user may do, or null where the template has
+     * none, {@code AWS::NoValue} included. One that is there but empty, such as a {@code Ref} to a parameter without a
+     * value, is refused: the resource would be made without the limit.
+     */
+    public String resolveOptionalLimit(JsonNode props, String name, String resourceType) {
+        if (props == null || !props.has(name)) {
+            return null;
+        }
+        JsonNode written = engine.omitNoValue(props.get(name));
+        if (written != null && written.isMissingNode()) {
+            return null;
+        }
+        String value = resolveOptional(props, name);
+        if (value == null || value.isBlank()) {
+            throw new AwsException("ValidationError", resourceType + " " + name + " must not be empty.", 400);
+        }
+        return value;
     }
 
     /**

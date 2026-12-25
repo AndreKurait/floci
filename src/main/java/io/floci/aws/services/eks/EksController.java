@@ -7,10 +7,14 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
+import io.floci.aws.services.eks.model.AssociateEncryptionConfigRequest;
+import io.floci.aws.services.eks.model.AssociateIdentityProviderConfigRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ClusterVersionInformation;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
 import io.floci.aws.services.eks.model.CreateAddonRequest;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
@@ -18,6 +22,8 @@ import io.floci.aws.services.eks.model.CreateFargateProfileRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
 import io.floci.aws.services.eks.model.FargateProfile;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest.IdentityProviderConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
@@ -25,11 +31,16 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupConfigRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -41,6 +52,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,22 +78,28 @@ public class EksController {
      * ARN after {@code access-policies} makes a DELETE a disassociate, so an entry whose IAM path holds an
      * {@code access-policies} segment can still be deleted.
      */
-    private static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
+    public static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
             + "aws(?::|%3[aA])cluster-access-policy(?:/|%2[fF])[^/]+";
 
 
     private static final List<String> UPDATE_CONFIG_FAMILIES =
-            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy", "deletionProtection");
+            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy", "deletionProtection",
+                    "zonalShiftConfig", "remoteNetworkConfig", "controlPlaneScalingConfig");
     /** The members that together make one EKS Auto Mode update. */
     private static final List<String> AUTO_MODE_MEMBERS = List.of("computeConfig", "storageConfig", "kubernetesNetworkConfig");
+    /** The members that together make one update of the Kubernetes control plane settings. */
+    private static final List<String> COMPONENT_MEMBERS =
+            List.of("kubeApiServerConfig", "kubeSchedulerConfig", "kubeControllerManagerConfig");
     private static final Set<String> UPDATE_CONFIG_MEMBERS = Set.of("name", "clientRequestToken", "resourcesVpcConfig",
             "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig",
-            "deletionProtection");
+            "deletionProtection", "zonalShiftConfig", "remoteNetworkConfig", "controlPlaneScalingConfig",
+            "kubeApiServerConfig", "kubeSchedulerConfig", "kubeControllerManagerConfig");
 
     private final EksService eksService;
     private final EksAccessEntryService accessEntries;
     private final EksPodIdentityAssociationService podIdentityAssociations;
     private final EksAddonService addons;
+    private final EksAddonInstaller addonInstaller;
     private final ObjectMapper objectMapper;
     private final EksClusterManager clusterManager;
     private final ClientVpcs clientVpcs;
@@ -95,6 +113,7 @@ public class EksController {
         this.accessEntries = accessEntries;
         this.podIdentityAssociations = podIdentityAssociations;
         this.addons = addons;
+        this.addonInstaller = new EksAddonInstaller(addons, clusterManager);
         this.objectMapper = objectMapper;
         this.clusterManager = clusterManager;
         this.clientVpcs = clientVpcs;
@@ -107,7 +126,7 @@ public class EksController {
      */
     @POST
     @Path("/clusters")
-    public Response createCluster(JsonNode body) {
+    public Response createCluster(@HeaderParam("Authorization") String authorization, JsonNode body) {
         CreateClusterRequest request = null;
         if (body != null) {
             EksRequestShapes.check("CreateCluster", body);
@@ -117,7 +136,7 @@ public class EksController {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
         }
-        Cluster cluster = eksService.createCluster(request, body);
+        Cluster cluster = eksService.createCluster(request, body, Caller.signer(authorization));
         return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
     }
 
@@ -204,19 +223,23 @@ public class EksController {
             cluster = cluster.copy();
             cluster.setEndpoint(reported);
         }
-        if (cluster == null || (!cluster.isExplicitVersion() && cluster.getNodeInstanceType() == null
+        if (cluster == null || (!cluster.isExplicitVersion() && cluster.getK3sVersion() == null
+                && cluster.getNodeInstanceType() == null
                 && cluster.getNodePrivateIp() == null && cluster.getNodeSubnetId() == null
                 && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
                 && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
-                && cluster.getCreatedWithAutoModeCompute() == null && cluster.getCreatorPrincipalArn() == null
+                && cluster.getCreatedWithAutoModeCompute() == null
+                && cluster.getIdentityProviderConfigs() == null && cluster.getCreatorPrincipalArn() == null
                 && cluster.getCreatorPrincipalId() == null)) {
             return cluster;
         }
         Cluster response = cluster.copy();
         response.setDockerNameRegion(null);
         response.setExplicitVersion(false);
+        response.setK3sVersion(null);
+        response.setIdentityProviderConfigs(null);
         response.setNodeInstanceType(null);
         response.setNodePrivateIp(null);
         response.setNodeSubnetId(null);
@@ -270,6 +293,36 @@ public class EksController {
         eksService.requireClusterInRequestRegion(name);
         Nodegroup nodeGroup = eksService.deleteNodeGroup(name, nodegroupName);
         return Response.ok(Map.of("nodegroup", toNodegroupResponse(nodeGroup))).build();
+    }
+
+    /** The body is checked against its botocore shape before it is bound, as {@link #createCluster} checks its own. */
+    @POST
+    @Path("/clusters/{name}/node-groups/{nodegroupName}/update-config")
+    public Response updateNodegroupConfig(@PathParam("name") String name,
+                                          @PathParam("nodegroupName") String nodegroupName, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.updateNodeGroupConfig(name, nodegroupName,
+                bound("UpdateNodegroupConfig", body, UpdateNodegroupConfigRequest.class)))).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/node-groups/{nodegroupName}/update-version")
+    public Response updateNodegroupVersion(@PathParam("name") String name,
+                                           @PathParam("nodegroupName") String nodegroupName, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.updateNodeGroupVersion(name, nodegroupName,
+                bound("UpdateNodegroupVersion", body, UpdateNodegroupVersionRequest.class)))).build();
+    }
+
+    /** {@code body} checked against the shape of {@code operation} and bound to {@code type}; null without one. */
+    private <T> T bound(String operation, JsonNode body, Class<T> type) {
+        if (body == null || body.isNull()) {
+            return null;
+        }
+        EksRequestShapes.check(operation, body);
+        try {
+            return objectMapper.treeToValue(body, type);
+        } catch (JacksonException e) {
+            throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
+        }
     }
 
     /**
@@ -352,9 +405,9 @@ public class EksController {
     @POST
     @Path("/clusters/{name}/access-entries/{principalArn: .+}")
     public Response updateAccessEntry(@PathParam("name") String name, @PathParam("principalArn") String principalArn,
-                                      UpdateAccessEntryRequest request) {
-        return Response.ok(Map.of("accessEntry",
-                accessEntries.update(eksService.requireClusterInRequestRegion(name), principalArn, request))).build();
+                                      JsonNode request) {
+        return Response.ok(Map.of("accessEntry", eksService.updateAccessEntryInRequestRegion(
+                name, principalArn, UpdateAccessEntryRequest.fromJson(request)))).build();
     }
 
     @DELETE
@@ -415,16 +468,7 @@ public class EksController {
     @Path("/clusters/{name}/addons")
     public Response createAddon(@PathParam("name") String name, CreateAddonRequest request) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Addon addon = addons.create(cluster, request);
-        // After the add-on is stored and outside the add-on service's lock: the node is changed by an exec.
-        if (isPodIdentityAgent(addon)) {
-            clusterManager.podIdentityAgentChanged(cluster);
-        }
-        if (isVpcCni(addon) && clusterManager.vpcCniChanged(cluster)) {
-            // As on AWS: CREATING until the node serves the ENIConfig kind; DescribeAddon, which clients poll, moves it
-            addon = addons.transition(cluster, addon.addonName(), "ACTIVE", "CREATING").orElse(addon);
-        }
-        return Response.ok(Map.of("addon", addon)).build();
+        return Response.ok(Map.of("addon", addonInstaller.create(cluster, request))).build();
     }
 
     @GET
@@ -445,11 +489,7 @@ public class EksController {
     public Response describeAddon(@PathParam("name") String name,
                                   @PathParam("addonName") String addonName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Addon addon = addons.describe(cluster, addonName);
-        if (isVpcCni(addon) && "CREATING".equals(addon.status()) && clusterManager.vpcCniKindServed(cluster)) {
-            addon = addons.transition(cluster, addon.addonName(), "CREATING", "ACTIVE").orElse(addon);
-        }
-        return Response.ok(Map.of("addon", addon)).build();
+        return Response.ok(Map.of("addon", addonInstaller.describe(cluster, addonName))).build();
     }
 
     @POST
@@ -498,7 +538,8 @@ public class EksController {
                 }
             }
             long families = UPDATE_CONFIG_FAMILIES.stream().filter(body::has).count()
-                    + (AUTO_MODE_MEMBERS.stream().anyMatch(body::has) ? 1 : 0);
+                    + (AUTO_MODE_MEMBERS.stream().anyMatch(body::has) ? 1 : 0)
+                    + (COMPONENT_MEMBERS.stream().anyMatch(body::has) ? 1 : 0);
             if (families > 1) {
                 throw new AwsException("InvalidParameterException", "Only one type of update can be allowed.", 400);
             }
@@ -530,6 +571,22 @@ public class EksController {
         };
     }
 
+    @POST
+    @Path("/clusters/{name}/encryption-config/associate")
+    public Response associateEncryptionConfig(@HeaderParam("Authorization") String authorization,
+                                              @PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.associateEncryptionConfig(name,
+                bound("AssociateEncryptionConfig", body, AssociateEncryptionConfigRequest.class),
+                Caller.signer(authorization)))).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/updates")
+    public Response updateClusterVersion(@PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.updateClusterVersion(name,
+                bound("UpdateClusterVersion", body, UpdateClusterVersionRequest.class)))).build();
+    }
+
     @GET
     @Path("/clusters/{name}/updates")
     public Response listUpdates(@PathParam("name") String name,
@@ -548,7 +605,7 @@ public class EksController {
                 || (addonNamed && !addons.hasAddon(cluster, addonName))) {
             throw new AwsException("ResourceNotFoundException", "The requested resource does not exist.", 404);
         }
-        PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupName,
+        PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupArn(name, nodegroupName),
                 Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
         return Response.ok(page.nextToken() == null
                 ? Map.of("updateIds", page.items())
@@ -562,8 +619,14 @@ public class EksController {
                                    @QueryParam("addonName") String addonName,
                                    @QueryParam("nodegroupName") String nodegroupName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Update update = addons.describeUpdate(cluster, updateId, addonName);
+        Update update = addons.describeUpdate(cluster, updateId, addonName, nodegroupArn(name, nodegroupName));
         return Response.ok(Map.of("update", update)).build();
+    }
+
+    /** The ARN of the node group a request names, which must exist; null when it names none. */
+    private String nodegroupArn(String clusterName, String nodegroupName) {
+        return nodegroupName == null || nodegroupName.isBlank() ? null
+                : eksService.describeNodeGroup(clusterName, nodegroupName).getNodegroupArn();
     }
 
     @DELETE
@@ -572,14 +635,7 @@ public class EksController {
                                 @PathParam("addonName") String addonName,
                                 @QueryParam("preserve") Boolean preserve) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Addon addon = addons.delete(cluster, addonName, Boolean.TRUE.equals(preserve));
-        // With preserve, EKS leaves the add-on's software running on the cluster, and so its answers.
-        if (isPodIdentityAgent(addon) && !Boolean.TRUE.equals(preserve)) {
-            clusterManager.podIdentityAgentChanged(cluster);
-        }
-        if (isVpcCni(addon) && !Boolean.TRUE.equals(preserve)) {
-            clusterManager.vpcCniChanged(cluster);
-        }
+        Addon addon = addonInstaller.delete(cluster, addonName, Boolean.TRUE.equals(preserve));
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -607,10 +663,57 @@ public class EksController {
     }
 
     @GET
+    @Path("/cluster-versions")
+    public Response describeClusterVersions(@QueryParam("clusterType") String clusterType,
+                                            @QueryParam("clusterVersions") List<String> clusterVersions,
+                                            @QueryParam("defaultOnly") boolean defaultOnly,
+                                            @QueryParam("includeAll") boolean includeAll,
+                                            @QueryParam("status") String status,
+                                            @QueryParam("versionStatus") String versionStatus,
+                                            @QueryParam("maxResults") String maxResults,
+                                            @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<ClusterVersionInformation> page = EksVersionCatalog.describe(
+                new EksVersionCatalog.Query(clusterType, clusterVersions, defaultOnly, includeAll, status,
+                        versionStatus),
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken, Instant.now());
+        return Response.ok(page.nextToken() == null ? Map.of("clusterVersions", page.items())
+                : Map.of("clusterVersions", page.items(), "nextToken", page.nextToken())).build();
+    }
+
+    @GET
     @Path("/clusters/{name}/identity-provider-configs")
-    public Response listIdentityProviderConfigs(@PathParam("name") String name) {
-        eksService.requireClusterInRequestRegion(name);
-        return Response.ok(Map.of("identityProviderConfigs", List.of())).build();
+    public Response listIdentityProviderConfigs(@PathParam("name") String name,
+                                                @QueryParam("maxResults") String maxResults,
+                                                @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<IdentityProviderConfig> page = eksService.listIdentityProviderConfigs(name,
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
+        return Response.ok(page.nextToken() == null ? Map.of("identityProviderConfigs", page.items())
+                : Map.of("identityProviderConfigs", page.items(), "nextToken", page.nextToken())).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/identity-provider-configs/associate")
+    public Response associateIdentityProviderConfig(@PathParam("name") String name, JsonNode body) {
+        AssociateIdentityProviderConfigRequest request = bound("AssociateIdentityProviderConfig", body,
+                AssociateIdentityProviderConfigRequest.class);
+        Update update = eksService.associateIdentityProviderConfig(name, request);
+        return Response.ok(Map.of("update", update,
+                "tags", request.tags() == null ? Map.of() : request.tags())).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/identity-provider-configs/describe")
+    public Response describeIdentityProviderConfig(@PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("identityProviderConfig", Map.of("oidc",
+                eksService.describeIdentityProviderConfig(name, bound("DescribeIdentityProviderConfig", body,
+                        IdentityProviderConfigRequest.class))))).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/identity-provider-configs/disassociate")
+    public Response disassociateIdentityProviderConfig(@PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.disassociateIdentityProviderConfig(name,
+                bound("DisassociateIdentityProviderConfig", body, IdentityProviderConfigRequest.class)))).build();
     }
 
     @POST
@@ -663,17 +766,5 @@ public class EksController {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         PodIdentityAssociation association = podIdentityAssociations.delete(cluster, associationId);
         return Response.ok(Map.of("association", association)).build();
-    }
-
-    private static boolean isVpcCni(Addon addon) {
-        return isAddon(addon, EksClusterManager.VPC_CNI_ADDON);
-    }
-
-    private static boolean isPodIdentityAgent(Addon addon) {
-        return isAddon(addon, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
-    }
-
-    private static boolean isAddon(Addon addon, String name) {
-        return name.equalsIgnoreCase(addon.addonName());
     }
 }

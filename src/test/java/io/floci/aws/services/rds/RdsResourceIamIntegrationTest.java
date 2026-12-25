@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.OlderBuildRecords;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -22,7 +23,9 @@ import software.amazon.awssdk.services.rds.model.CreateDbInstanceRequest;
 import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.rds.model.Tag;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -256,6 +259,50 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /** An engine is read in any letter case and compared as the one AWS lists, and one that is not given is refused. */
+    @ParameterizedTest
+    @CsvSource({"mysql, MySQL, postgres", "docdb, DocDB, postgres", "neptune, NEPTUNE, postgres"})
+    void anEngineIsComparedAsAwsListsIt(String engine, String spelled, String other) {
+        String name = "iam-engine-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-engine-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        String statements = """
+                [{"Effect":"Allow","Action":["rds:CreateDBInstance","rds:CreateDBCluster"],"Resource":"*"},
+                 {"Effect":"Deny","Action":["rds:CreateDBInstance","rds:CreateDBCluster"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"%s"}}}]
+                """;
+        CreateDbInstanceRequest instance = CreateDbInstanceRequest.builder().dbInstanceIdentifier(name)
+                .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                .masterUserPassword("Password12345").build();
+        try (RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                credentials.secretAccessKey(), Region.US_EAST_1)) {
+            policy(user, statements.formatted(engine));
+            for (String given : List.of(engine, spelled)) {
+                denied(() -> limited.createDBInstance(instance.toBuilder().engine(given).build()));
+                denied(() -> limited.createDBCluster(r -> r.dbClusterIdentifier(name).engine(given)));
+            }
+            policy(user, statements.formatted(other));
+            assertEquals("MissingParameter", assertThrows(RdsException.class,
+                    () -> limited.createDBInstance(instance)).awsErrorDetails().errorCode());
+            assertEquals("MissingParameter", assertThrows(RdsException.class,
+                    () -> limited.createDBCluster(r -> r.dbClusterIdentifier(name))).awsErrorDetails().errorCode());
+            if (!"mysql".equals(engine)) {
+                limited.createDBCluster(r -> r.dbClusterIdentifier(name).engine(spelled)
+                        .masterUsername("neptune".equals(engine) ? null : "admin")
+                        .masterUserPassword("neptune".equals(engine) ? null : "Password12345"));
+                deleteAfterwards(client -> delete(client, "cluster", name));
+                // What is made in the cluster has its engine, so another is refused and not made as that one.
+                for (String refused : Arrays.asList(null, "mysql")) {
+                    assertEquals(refused == null ? "MissingParameter" : "InvalidParameterValue",
+                            assertThrows(RdsException.class, () -> limited.createDBInstance(r -> r
+                                    .dbInstanceIdentifier(name).dbClusterIdentifier(name).engine(refused)
+                                    .dbInstanceClass("db.r5.large"))).awsErrorDetails().errorCode());
+                }
+            }
+        }
+    }
+
     /** An operation naming an instance is checked with the one stored, and with what a change asks for it to be. */
     @Test
     void aStoredInstanceGivesTheKeysARequestDoesNot() {
@@ -292,6 +339,43 @@ class RdsResourceIamIntegrationTest {
                         .applyImmediately(true));
             } finally {
                 delete(root, "db", name);
+            }
+        }
+    }
+
+    /** An instance DocumentDB or Neptune holds is checked with its class, its engine and its cluster's encryption. */
+    @ParameterizedTest
+    @ValueSource(strings = {"docdb", "neptune"})
+    void aStoredInstanceOfAnotherServiceGivesItsKeys(String engine) {
+        String name = "iam-held-" + UUID.randomUUID().toString().substring(0, 12);
+        String cluster = name + "-cluster";
+        String user = "rds-held-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        String statements = """
+                [{"Effect":"Allow","Action":["rds:AddTagsToResource","rds:ModifyDBInstance"],"Resource":"*"},
+                 {"Effect":"Deny","Action":["rds:AddTagsToResource","rds:ModifyDBInstance"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"%s","rds:DatabaseClass":"%s"},
+                   "Bool":{"rds:StorageEncrypted":%s}}}]
+                """;
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1)) {
+            root.createDBCluster(r -> r.dbClusterIdentifier(cluster).engine(engine).storageEncrypted(true)
+                    .masterUsername("neptune".equals(engine) ? null : "admin")
+                    .masterUserPassword("neptune".equals(engine) ? null : "Password12345"));
+            deleteAfterwards(client -> delete(client, "cluster", cluster));
+            String arn = root.createDBInstance(r -> r.dbInstanceIdentifier(name).engine(engine)
+                    .dbInstanceClass("db.r5.large").dbClusterIdentifier(cluster)).dbInstance().dbInstanceArn();
+            deleteAfterwards(client -> delete(client, "db", name));
+            policy(user, statements.formatted(engine, "db.r5.large", true));
+            denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a"))));
+            denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).promotionTier(2)));
+            for (String other : List.of(statements.formatted("postgres", "db.r5.large", true),
+                    statements.formatted(engine, "db.t3.medium", true),
+                    statements.formatted(engine, "db.r5.large", false))) {
+                policy(user, other);
+                limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a")));
             }
         }
     }
@@ -486,6 +570,145 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    @Test
+    void removingAGlobalMemberByItsNameAuthorizesTheClusterToo() {
+        String name = "iam-detach-" + UUID.randomUUID().toString().substring(0, 8);
+        String user = "detach-user-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String clusterArn = create(root, "cluster", name, "us-east-1", "team-a");
+            String globalArn = root.createGlobalCluster(r -> r.globalClusterIdentifier(name)
+                    .sourceDBClusterIdentifier(clusterArn)).globalCluster().globalClusterArn();
+            try {
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:RemoveFromGlobalCluster","Resource":"%s"}]
+                        """.formatted(globalArn));
+                denied(() -> limited.removeFromGlobalCluster(r -> r.globalClusterIdentifier(name)
+                        .dbClusterIdentifier(name)));
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:RemoveFromGlobalCluster","Resource":["%s","%s"]}]
+                        """.formatted(globalArn, clusterArn));
+                assertEquals(0, limited.removeFromGlobalCluster(r -> r.globalClusterIdentifier(name)
+                        .dbClusterIdentifier(name)).globalCluster().globalClusterMembers().size());
+            } finally {
+                delete(root, "cluster", name);
+                root.deleteGlobalCluster(r -> r.globalClusterIdentifier(name));
+            }
+        }
+    }
+
+    @Test
+    void makingAGlobalClusterOfAClusterAndPromotingAMemberAuthorizeBothOfThem() {
+        String name = "iam-promote-" + UUID.randomUUID().toString().substring(0, 8);
+        String globalArn = "arn:aws:rds::" + ACCOUNT + ":global-cluster:" + name;
+        String user = "promote-user-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String clusterArn = create(root, "cluster", name, "us-east-1", "team-a");
+            List<Runnable> promotions = List.of(
+                    () -> limited.failoverGlobalCluster(r -> r.globalClusterIdentifier(name)
+                            .targetDbClusterIdentifier(clusterArn).allowDataLoss(true)),
+                    () -> limited.switchoverGlobalCluster(r -> r.globalClusterIdentifier(name)
+                            .targetDbClusterIdentifier(name)));
+            Runnable create = () -> limited.createGlobalCluster(r -> r.globalClusterIdentifier(name)
+                    .sourceDBClusterIdentifier(clusterArn));
+            boolean created = false;
+            try {
+                for (String one : List.of(globalArn, clusterArn)) {
+                    onGlobalClusters(user, "\"" + one + "\"");
+                    denied(create);
+                    promotions.forEach(RdsResourceIamIntegrationTest::denied);
+                }
+                onGlobalClusters(user, "\"" + globalArn + "\",\"" + clusterArn + "\"");
+                create.run();
+                created = true;
+                // The grants reach the state check: the cluster is the only member, so none can take its place.
+                for (Runnable promotion : promotions) {
+                    assertEquals("InvalidGlobalClusterStateFault", assertThrows(RdsException.class, promotion::run)
+                            .awsErrorDetails().errorCode());
+                }
+            } finally {
+                delete(root, "cluster", name);
+                if (created) {
+                    root.deleteGlobalCluster(r -> r.globalClusterIdentifier(name));
+                }
+            }
+        }
+    }
+
+    /** A retained automated backup is deleted by its ARN or by the resource ID of what it is the backup of. */
+    @Test
+    void aBackupNamedByTheResourceIdOfItsSourceIsCheckedOnTheBackup() {
+        String name = "iam-backup-" + UUID.randomUUID().toString().substring(0, 8);
+        String user = "backup-user-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String instance = retainedInstanceBackup(root, name);
+            String otherInstance = retainedInstanceBackup(root, name + "-other");
+            String cluster = retainedClusterBackup(root, name);
+            String otherCluster = retainedClusterBackup(root, name + "-other");
+            try {
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:Delete*","Resource":"*"},
+                         {"Effect":"Deny","Action":"rds:Delete*","Resource":["%s","%s"]}]
+                        """.formatted(instanceBackupArn(root, otherInstance), clusterBackupArn(root, otherCluster)));
+                denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(otherInstance)));
+                denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(
+                        otherInstance.toLowerCase(Locale.ROOT))));
+                denied(() -> limited.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(otherCluster)));
+
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:Delete*","Resource":["%s","%s"]}]
+                        """.formatted(instanceBackupArn(root, instance), clusterBackupArn(root, cluster)));
+                denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(otherInstance)));
+                denied(() -> limited.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(otherCluster)));
+                limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(instance));
+                limited.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(cluster));
+            } finally {
+                root.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(otherInstance));
+                root.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(otherCluster));
+            }
+        }
+    }
+
+    private static String retainedInstanceBackup(RdsClient root, String name) {
+        create(root, "db", name, "us-east-1", "team-a");
+        return root.deleteDBInstance(r -> r.dbInstanceIdentifier(name).skipFinalSnapshot(true)
+                .deleteAutomatedBackups(false)).dbInstance().dbiResourceId();
+    }
+
+    private static String retainedClusterBackup(RdsClient root, String name) {
+        create(root, "cluster", name, "us-east-1", "team-a");
+        return root.deleteDBCluster(r -> r.dbClusterIdentifier(name).skipFinalSnapshot(true)
+                .deleteAutomatedBackups(false)).dbCluster().dbClusterResourceId();
+    }
+
+    private static String instanceBackupArn(RdsClient root, String dbiResourceId) {
+        return root.describeDBInstanceAutomatedBackups(r -> r.dbiResourceId(dbiResourceId))
+                .dbInstanceAutomatedBackups().getFirst().dbInstanceAutomatedBackupsArn();
+    }
+
+    private static String clusterBackupArn(RdsClient root, String clusterResourceId) {
+        return root.describeDBClusterAutomatedBackups(r -> r.dbClusterResourceId(clusterResourceId))
+                .dbClusterAutomatedBackups().getFirst().dbClusterAutomatedBackupsArn();
+    }
+
+    private void onGlobalClusters(String user, String resources) {
+        policy(user, """
+                [{"Effect":"Allow","Action":["rds:CreateGlobalCluster","rds:FailoverGlobalCluster",
+                  "rds:SwitchoverGlobalCluster"],"Resource":[%s]}]
+                """.formatted(resources));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void clusterSnapshotRestoresFindTheStoredSnapshotByNameOrArn(boolean useArn) {
@@ -607,6 +830,106 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    @Test
+    void aTagCallNamesItsResourceByTheWholeArnOnly() {
+        String name = "iam-forms-" + UUID.randomUUID().toString().substring(0, 8);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String instance = create(root, "db", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", name));
+            String cluster = create(root, "cluster", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "cluster", name));
+            String endpoint = root.createDBClusterEndpoint(r -> r.dbClusterIdentifier(name)
+                    .dbClusterEndpointIdentifier(name).endpointType("READER").tags(tag("Owner", "team-a")))
+                    .dbClusterEndpointArn();
+            deleteAfterwards(client -> client.deleteDBClusterEndpoint(r -> r.dbClusterEndpointIdentifier(name)));
+            String global = globalCluster(root, name);
+
+            try (RdsClient limited = deniedOn(instance, cluster, endpoint, global)) {
+                for (String own : List.of(instance, cluster, endpoint, global)) {
+                    tagCalls(limited, own).forEach(RdsResourceIamIntegrationTest::denied);
+                }
+                for (String form : List.of(name, name.toUpperCase(Locale.ROOT), "db:" + name, "cluster:" + name,
+                        "arn:aws:rds:us-east-1:" + ACCOUNT, instance.replaceFirst("^arn", "ARN"),
+                        instance.replaceFirst("^arn:aws:", "arn::"))) {
+                    tagCalls(limited, form).forEach(call -> refused("InvalidParameterValue", call));
+                }
+                tagCalls(limited, capitals(instance, name)).forEach(call -> refused("DBInstanceNotFound", call));
+                tagCalls(limited, capitals(cluster, name)).forEach(call -> refused("DBClusterNotFoundFault", call));
+                tagCalls(limited, capitals(endpoint, name))
+                        .forEach(call -> refused("DBClusterEndpointNotFoundFault", call));
+                tagCalls(limited, capitals(global, name)).forEach(call -> refused("GlobalClusterNotFoundFault", call));
+                tagCalls(limited, "arn:aws:rds:us-east-1:" + ACCOUNT + ":subgrp:DEFAULT")
+                        .forEach(call -> refused("DBSubnetGroupNotFoundFault", call));
+            }
+            for (String own : List.of(instance, cluster, endpoint, global)) {
+                assertEquals(List.of(tag("Owner", "team-a")),
+                        root.listTagsForResource(r -> r.resourceName(own)).tagList());
+            }
+        }
+    }
+
+    @Test
+    void aGlobalClusterIsCheckedAsTheOneItsNameFindsInAnyCase() {
+        String name = "iam-case-" + UUID.randomUUID().toString().substring(0, 8);
+        String capitals = name.toUpperCase(Locale.ROOT);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String arn = globalCluster(root, name);
+            for (String spelling : List.of(name, capitals)) {
+                try (RdsClient limited = deniedOn(arn)) {
+                    denied(() -> limited.describeGlobalClusters(r -> r.globalClusterIdentifier(spelling)));
+                    denied(() -> limited.modifyGlobalCluster(r -> r.globalClusterIdentifier(spelling)
+                            .deletionProtection(true)));
+                    denied(() -> limited.deleteGlobalCluster(r -> r.globalClusterIdentifier(spelling)));
+                }
+            }
+            String user = "global-case-" + UUID.randomUUID();
+            EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                    RestAssured.port, auth(ACCOUNT, "iam"), user);
+            policy(user, """
+                    [{"Effect":"Allow","Action":"rds:DescribeGlobalClusters","Resource":"%s"}]
+                    """.formatted(arn));
+            try (RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                    credentials.secretAccessKey(), Region.US_EAST_1)) {
+                assertEquals(arn, limited.describeGlobalClusters(r -> r.globalClusterIdentifier(capitals))
+                        .globalClusters().getFirst().globalClusterArn());
+            }
+        }
+    }
+
+    /** A client of a user who may do everything in RDS but on the resources {@code arns} name. */
+    private RdsClient deniedOn(String... arns) {
+        String user = "rds-denied-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":"rds:*","Resource":"*"},
+                 {"Effect":"Deny","Action":"rds:*","Resource":["%s"]}]
+                """.formatted(String.join("\",\"", arns)));
+        return AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(), credentials.secretAccessKey(),
+                Region.US_EAST_1);
+    }
+
+    private String globalCluster(RdsClient root, String name) {
+        String arn = root.createGlobalCluster(r -> r.globalClusterIdentifier(name).engine("aurora-postgresql")
+                .tags(tag("Owner", "team-a"))).globalCluster().globalClusterArn();
+        deleteAfterwards(client -> client.deleteGlobalCluster(r -> r.globalClusterIdentifier(name)));
+        return arn;
+    }
+
+    private static List<Runnable> tagCalls(RdsClient client, String resourceName) {
+        return List.of(() -> client.listTagsForResource(r -> r.resourceName(resourceName)),
+                () -> client.addTagsToResource(r -> r.resourceName(resourceName).tags(tag("Owner", "team-b"))),
+                () -> client.removeTagsFromResource(r -> r.resourceName(resourceName).tagKeys("Owner")));
+    }
+
+    private static String capitals(String arn, String name) {
+        return arn.replace(name, name.toUpperCase(Locale.ROOT));
+    }
+
+    private static void refused(String code, Runnable call) {
+        assertEquals(code, assertThrows(RdsException.class, call::run).awsErrorDetails().errorCode());
+    }
+
     /** Runs {@code removal} after the test, with a client of its own, the test's being closed by then. */
     private void deleteAfterwards(Consumer<RdsClient> removal) {
         cleanup.register(() -> {
@@ -645,6 +968,134 @@ class RdsResourceIamIntegrationTest {
         return request.when().post("/").then();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"db", "cluster", "docdb", "pg", "cluster-pg", "snapshot"})
+    void aNameWithCapitalsIsCheckedAsTheResourceStoredUnderIt(String type) {
+        String name = "Iam-Stored-" + UUID.randomUUID().toString().substring(0, 8);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            if ("snapshot".equals(type)) {
+                olderBuild("db", name);
+                deleteAfterwards(client -> delete(client, "db", name));
+            }
+            String arn = olderBuild(type, name);
+            deleteAfterwards(client -> delete(client, type, name));
+            // The same name in lower case is another resource, which the Deny does not cover.
+            String other = name.toLowerCase(Locale.ROOT);
+            if ("snapshot".equals(type)) {
+                create(root, "db", other, "us-east-1", "team-a");
+                deleteAfterwards(client -> delete(client, "db", other));
+            }
+            create(root, type, other, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, type, other));
+            try (RdsClient limited = deniedOn(arn)) {
+                denied(() -> modify(limited, type, name, "us-east-1"));
+                denied(() -> delete(limited, type, name));
+                modify(limited, type, other, "us-east-1");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aurora-postgresql", "docdb", "neptune"})
+    void aDbSnapshotIsCheckedAsItselfBesideAClusterSnapshotOfItsName(String engine) {
+        String name = "iam-snapshot-" + UUID.randomUUID().toString().substring(0, 8);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            create(root, "db", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", name));
+            String snapshot = create(root, "snapshot", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "snapshot", name));
+            String cluster = name + "-cluster";
+            root.createDBCluster(r -> r.dbClusterIdentifier(cluster).engine(engine)
+                    .masterUsername("neptune".equals(engine) ? null : "admin")
+                    .masterUserPassword("neptune".equals(engine) ? null : "Password12345"));
+            deleteAfterwards(client -> delete(client, "cluster", cluster));
+            String clusterSnapshot = root.createDBClusterSnapshot(r -> r.dbClusterIdentifier(cluster)
+                    .dbClusterSnapshotIdentifier(name)).dbClusterSnapshot().dbClusterSnapshotArn();
+            deleteAfterwards(client -> client.deleteDBClusterSnapshot(r -> r.dbClusterSnapshotIdentifier(name)));
+            try (RdsClient limited = deniedOn(snapshot)) {
+                denied(() -> modify(limited, "snapshot", name, "us-east-1"));
+                denied(() -> limited.copyDBSnapshot(r -> r.sourceDBSnapshotIdentifier(name)
+                        .targetDBSnapshotIdentifier(name + "-copy")));
+                denied(() -> limited.restoreDBInstanceFromDBSnapshot(r -> r.dbSnapshotIdentifier(name)
+                        .dbInstanceIdentifier(name + "-restored")));
+                denied(() -> delete(limited, "snapshot", name));
+            }
+            try (RdsClient limited = deniedOn(clusterSnapshot)) {
+                modify(limited, "snapshot", name, "us-east-1");
+            }
+        }
+    }
+
+    @Test
+    void aDescribeInAnotherLetterCaseIsCheckedAsTheResourceItFinds() {
+        String name = "Iam-Describe-" + UUID.randomUUID().toString().substring(0, 8);
+        String lowerCase = name.toLowerCase(Locale.ROOT);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String instance = olderBuild("db", name);
+            deleteAfterwards(client -> delete(client, "db", name));
+            String cluster = olderBuild("cluster", name);
+            deleteAfterwards(client -> delete(client, "cluster", name));
+            try (RdsClient limited = deniedOn(instance, cluster)) {
+                for (String given : List.of(name, lowerCase, name.toUpperCase(Locale.ROOT))) {
+                    assertEquals(instance, instanceFound(root, given));
+                    assertEquals(cluster, clusterFound(root, given));
+                    denied(() -> instanceFound(limited, given));
+                    denied(() -> clusterFound(limited, given));
+                }
+            }
+            // A create of the name in lower case makes another resource, and is checked as that one.
+            try (RdsClient limited = deniedOn(instance.replace(name, lowerCase), cluster.replace(name, lowerCase))) {
+                denied(() -> create(limited, "db", lowerCase, "us-east-1", "team-a"));
+                denied(() -> create(limited, "cluster", lowerCase, "us-east-1", "team-a"));
+            }
+            String lowerInstance = create(root, "db", lowerCase, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", lowerCase));
+            assertEquals(instance, instanceFound(root, name));
+            assertEquals(lowerInstance, instanceFound(root, name.toUpperCase(Locale.ROOT)));
+            try (RdsClient limited = deniedOn(lowerInstance)) {
+                assertEquals(instance, instanceFound(limited, name));
+                denied(() -> instanceFound(limited, name.toUpperCase(Locale.ROOT)));
+            }
+        }
+    }
+
+    /** Makes the resource as a build did that kept the letters of its name; gives its ARN. */
+    private static String olderBuild(String type, String name) {
+        String[] parameters = switch (type) {
+            case "db" -> new String[]{"DBInstanceIdentifier", name, "Engine", "postgres", "DBInstanceClass",
+                    "db.t3.micro", "AllocatedStorage", "20", "MasterUsername", "admin", "MasterUserPassword",
+                    "Password12345"};
+            case "cluster" -> new String[]{"DBClusterIdentifier", name, "Engine", "aurora-postgresql",
+                    "MasterUsername", "admin", "MasterUserPassword", "Password12345"};
+            case "docdb" -> new String[]{"DBClusterIdentifier", name, "Engine", "docdb", "MasterUsername", "admin",
+                    "MasterUserPassword", "Password12345"};
+            case "pg" -> new String[]{"DBParameterGroupName", name, "DBParameterGroupFamily", "postgres16",
+                    "Description", "IAM regression"};
+            case "cluster-pg" -> new String[]{"DBClusterParameterGroupName", name, "DBParameterGroupFamily",
+                    "aurora-postgresql16", "Description", "IAM regression"};
+            case "snapshot" -> new String[]{"DBSnapshotIdentifier", name, "DBInstanceIdentifier", name};
+            default -> throw new IllegalArgumentException(type);
+        };
+        String action = switch (type) {
+            case "db" -> "CreateDBInstance";
+            case "pg" -> "CreateDBParameterGroup";
+            case "cluster-pg" -> "CreateDBClusterParameterGroup";
+            case "snapshot" -> "CreateDBSnapshot";
+            default -> "CreateDBCluster";
+        };
+        OlderBuildRecords.create("docdb".equals(type) ? "docdb" : "rds", ACCOUNT, "us-east-1", action, parameters);
+        return "arn:aws:rds:us-east-1:" + ACCOUNT + ":" + ("docdb".equals(type) ? "cluster" : type) + ":" + name;
+    }
+
+    private static String instanceFound(RdsClient client, String identifier) {
+        return client.describeDBInstances(r -> r.dbInstanceIdentifier(identifier)).dbInstances().getFirst()
+                .dbInstanceArn();
+    }
+
+    private static String clusterFound(RdsClient client, String identifier) {
+        return client.describeDBClusters(r -> r.dbClusterIdentifier(identifier)).dbClusters().getFirst().dbClusterArn();
+    }
+
     private static String create(RdsClient client, String type, String name, String region, String owner) {
         Tag tag = tag("Owner", owner);
         return switch (type) {
@@ -663,6 +1114,10 @@ class RdsResourceIamIntegrationTest {
                     .masterUserPassword("Password12345").tags(tag)).dbInstance().dbInstanceArn();
             case "cluster" -> client.createDBCluster(r -> r.dbClusterIdentifier(name).engine("aurora-postgresql")
                     .masterUsername("admin").masterUserPassword("Password12345").tags(tag)).dbCluster().dbClusterArn();
+            case "docdb" -> client.createDBCluster(r -> r.dbClusterIdentifier(name).engine("docdb")
+                    .masterUsername("admin").masterUserPassword("Password12345").tags(tag)).dbCluster().dbClusterArn();
+            case "snapshot" -> client.createDBSnapshot(r -> r.dbSnapshotIdentifier(name).dbInstanceIdentifier(name)
+                    .tags(tag)).dbSnapshot().dbSnapshotArn();
             default -> throw new IllegalArgumentException(type);
         };
     }
@@ -677,7 +1132,9 @@ class RdsResourceIamIntegrationTest {
             case "subgrp" -> client.modifyDBSubnetGroup(r -> r.dbSubnetGroupName(name).dbSubnetGroupDescription("updated")
                     .subnetIds(Ec2Service.defaultSubnetId(region, "a", "000000000000"), Ec2Service.defaultSubnetId(region, "b", "000000000000")));
             case "db" -> client.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(2));
-            case "cluster" -> client.modifyDBCluster(r -> r.dbClusterIdentifier(name).backupRetentionPeriod(2));
+            case "snapshot" -> client.modifyDBSnapshotAttribute(r -> r.dbSnapshotIdentifier(name)
+                    .attributeName("restore").valuesToAdd("111122223333"));
+            case "cluster", "docdb" -> client.modifyDBCluster(r -> r.dbClusterIdentifier(name).backupRetentionPeriod(2));
             default -> throw new IllegalArgumentException(type);
         }
     }
@@ -688,7 +1145,8 @@ class RdsResourceIamIntegrationTest {
             case "cluster-pg" -> client.deleteDBClusterParameterGroup(r -> r.dbClusterParameterGroupName(name));
             case "subgrp" -> client.deleteDBSubnetGroup(r -> r.dbSubnetGroupName(name));
             case "db" -> client.deleteDBInstance(r -> r.dbInstanceIdentifier(name).skipFinalSnapshot(true));
-            case "cluster" -> client.deleteDBCluster(r -> r.dbClusterIdentifier(name).skipFinalSnapshot(true));
+            case "snapshot" -> client.deleteDBSnapshot(r -> r.dbSnapshotIdentifier(name));
+            case "cluster", "docdb" -> client.deleteDBCluster(r -> r.dbClusterIdentifier(name).skipFinalSnapshot(true));
             default -> throw new IllegalArgumentException(type);
         }
     }

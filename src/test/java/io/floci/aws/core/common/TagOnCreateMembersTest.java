@@ -18,12 +18,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -44,7 +46,7 @@ class TagOnCreateMembersTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
-    void theTableReadsTheOperationsOfEveryNamespaceItCoversOnce() {
+    void theTableReadsTheOperationsOfEveryNamespaceItCoversOnce() throws Exception {
         TagOnCreateMembers.Table table = TagOnCreateMembers.table();
         assertFalse(table.entries().isEmpty());
         for (String operation : table.entries().keySet()) {
@@ -52,7 +54,12 @@ class TagOnCreateMembersTest {
             assertTrue(table.namespaces().contains(operation.substring(0, operation.indexOf(':'))), operation);
         }
         assertTrue(table.otherNamespaces().stream().noneMatch(table.namespaces()::contains));
-        assertTrue(table.notCovered().stream().noneMatch(table.namespaces()::contains));
+        Set<String> partial;
+        try (InputStream input = getClass().getClassLoader().getResourceAsStream(TagOnCreateMembers.RESOURCE_NAME)) {
+            partial = MAPPER.readTree(input).path("partialNamespaces").propertyStream()
+                    .map(Map.Entry::getKey).collect(Collectors.toSet());
+        }
+        assertTrue(table.notCovered().stream().filter(table.namespaces()::contains).allMatch(partial::contains));
     }
 
     /**
@@ -297,7 +304,9 @@ class TagOnCreateMembersTest {
         for (String keys : List.of("\"requestTagKeys\":[\"a:ThingTag/\"]",
                 "\"requestTags\":true,\"requestTagKeys\":[\"a:ThingTag\"]",
                 "\"requestTags\":true,\"requestTagKeys\":[]",
-                "\"requestTags\":true,\"requestTagKeys\":\"a:ThingTag/\"")) {
+                "\"requestTags\":true,\"requestTagKeys\":\"a:ThingTag/\"",
+                "\"madeTagKeys\":[\"aws:ResourceTag/\"]",
+                "\"requestTags\":true,\"madeTagKeys\":[\"aws:ResourceTag\"]")) {
             assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
                     + keys + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keys);
         }
@@ -322,7 +331,7 @@ class TagOnCreateMembersTest {
                 .flatMap(operation -> operation.getValue().members().stream()
                         .filter(member -> member.header() == null)
                         .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.path(),
-                                () -> assertEquals(expected(operation.getValue(), member),
+                                () -> assertEquals(expected(operation.getKey(), operation.getValue(), member),
                                         TagOnCreate.of(operation.getKey(), requestBody(operation.getKey(), member),
                                                 operation.getKey().startsWith("cloudfront:"))))));
     }
@@ -344,20 +353,21 @@ class TagOnCreateMembersTest {
                                 assertEquals(Optional.empty(), TagOnCreate.of(operation.getKey(), ctx, true));
                                 when(ctx.getHeaderString(member.when().header())).thenReturn(member.when().value());
                             }
-                            assertEquals(expected(operation.getValue(), member),
+                            assertEquals(expected(operation.getKey(), operation.getValue(), member),
                                     TagOnCreate.of(operation.getKey(), ctx, true));
                         })));
     }
 
-    /** Each member a form can carry, as the SDK sends it. */
+    /** Each member a form can carry, as the SDK sends it; a form's entries are not read apart from each other. */
     @TestFactory
     Stream<DynamicTest> everyMemberOfTheTableAQueryRequestCanCarryIsReadFromItsForm() {
         return TagOnCreateMembers.table().entries().entrySet().stream()
                 .flatMap(operation -> operation.getValue().members().stream()
                         .filter(Member::inForm)
                         .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.path(),
-                                () -> assertEquals(expected(operation.getValue(), member),
-                                        TagOnCreate.of(operation.getKey(), form(formBody(operation.getKey(), member)))))));
+                                () -> assertEquals(expected(operation.getValue(), member, null),
+                                        TagOnCreate.of(operation.getKey(),
+                                                form(formBody(operation.getKey(), member)), false)))));
     }
 
     /** Each list of tag keys, as the SDK sends it: in a body or the query string, and in a Query form. */
@@ -371,7 +381,7 @@ class TagOnCreateMembersTest {
                                     actions(entry), List.of(), List.of(), entry.createAction(), entry.requestTags(),
                                     entry.requestTagKeys(), entry.ownTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env")), List.of(), entry.requestTagNames(),
-                                    entry.onOperation(), through(entry)));
+                                    entry.onOperation(), through(entry), entry.checkedAs()));
                             if (operation.getKey().startsWith("cloudfront:")) {
                                 XmlBuilder xml = new XmlBuilder().start("Request");
                                 List<Step> steps = PassedRoleMembers.steps(list.path());
@@ -438,15 +448,22 @@ class TagOnCreateMembersTest {
      * The tag {@code team=blue} at the member, among the sets every tagging action of the entry is checked for, or,
      * for a member AWS checks a tagging action of its own for, apart, for that action alone.
      */
-    private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member) {
+    private static Optional<TagOnCreate.Tagging> expected(String operation, Entry entry, Member member) {
+        // The tags of what one entry of the request makes are that entry's.
+        boolean ofEntry = member.steps().size() > 1
+                && member.steps().getFirst().name().equals(RequestConditionKeys.entryList(operation));
+        return expected(entry, member, ofEntry ? 0 : null);
+    }
+
+    private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member, Integer ofEntry) {
         List<TagOnCreate.TagSet> set = List.of(new TagOnCreate.TagSet(member.resourceType() == null ? null : "thing",
-                Map.of("team", "blue")));
+                Map.of("team", "blue"), ofEntry));
         List<TagOnCreate.Scoped> scoped = member.tagging().stream().map(action -> new TagOnCreate.Scoped(action, set))
                 .toList();
         return Optional.of(new TagOnCreate.Tagging(actions(entry), scoped.isEmpty() ? set : List.of(), List.of(),
                 entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.ownTagKeys(),
                 entry.anyResource(), entry.anyTagging(), List.of(), scoped, entry.requestTagNames(),
-                entry.onOperation(), through(entry)));
+                entry.onOperation(), through(entry), entry.checkedAs(), entry.madeTagKeys()));
     }
 
     /**

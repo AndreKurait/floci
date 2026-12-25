@@ -7,12 +7,16 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 /**
  * A stack is shared state: it lives in the service's {@code stacks} map and is handed to every
@@ -34,6 +38,8 @@ public class Stack {
     /** AWS account that owns this stack; absent only on legacy records. */
     private String accountId;
     private String region;
+    /** CloudFormation's execution role, retained for subsequent operations. */
+    private volatile String roleArn;
     /**
      * ExecuteChangeSet hands deployment to a background executor and returns without waiting for
      * it, so a caller (DescribeStacks) observes this field from a different thread than the one
@@ -75,14 +81,22 @@ public class Stack {
     private Map<String, String> exports = orderedMap();
     // Maps output key to its export name (when Export.Name is defined on an output)
     private Map<String, String> outputExportNames = orderedMap();
+    /**
+     * The names of the exports the stack's deployed template imports, as of its last committed operation. No
+     * stack can change or remove an export named here while this stack imports it. Empty on a stack stored
+     * before they were kept.
+     */
+    private volatile Set<String> importedExports = Set.of();
     private Map<String, StackResource> resources = orderedMap();
     private List<StackEvent> events = new CopyOnWriteArrayList<>();
     private Map<String, ChangeSet> changeSets = orderedMap();
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
-    private String stackPolicyBody;
+    private boolean disableRollback = false;
+    /** CreateStack asked with {@code OnFailure} for the stack to be deleted should its creation fail. */
+    private boolean deleteOnCreateFailure = false;
+    private volatile String stackPolicyBody;
     private volatile String delegatedRoleBoundaryArn;
-    private volatile String callerPrincipalArn;
     /**
      * Set when an update rollback fails, and kept until a rollback completes or the stack is
      * deleted: the state from before the failed update, and the logical ids whose rollback has not
@@ -105,8 +119,14 @@ public class Stack {
     public void setAccountId(String accountId) { this.accountId = accountId; }
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
+    public String getRoleArn() { return roleArn; }
+    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public boolean isDisableRollback() { return disableRollback; }
+    public void setDisableRollback(boolean disableRollback) { this.disableRollback = disableRollback; }
+    public boolean isDeleteOnCreateFailure() { return deleteOnCreateFailure; }
+    public void setDeleteOnCreateFailure(boolean deleteOnCreateFailure) { this.deleteOnCreateFailure = deleteOnCreateFailure; }
     public String getStatusReason() { return statusReason; }
     public void setStatusReason(String statusReason) { this.statusReason = statusReason; }
     public String getParentId() { return parentId; }
@@ -176,12 +196,30 @@ public class Stack {
     public void setOutputExportNames(Map<String, String> outputExportNames) { this.outputExportNames = orderedMap(outputExportNames); }
     @JsonProperty("outputExportNames")
     public Map<String, String> outputExportNamesSnapshot() { return snapshot(outputExportNames); }
+    public Set<String> getImportedExports() { return importedExports; }
+    public void setImportedExports(Set<String> importedExports) {
+        this.importedExports = importedExports == null
+                ? Set.of() : Collections.unmodifiableSet(new TreeSet<>(importedExports));
+    }
     @JsonIgnore
     public Map<String, StackResource> getResources() { return resources; }
     @JsonProperty("resources")
     public void setResources(Map<String, StackResource> resources) { this.resources = orderedMap(resources); }
     @JsonProperty("resources")
     public Map<String, StackResource> resourcesSnapshot() { return snapshot(resources); }
+
+    /**
+     * What {@code read} makes of the resources, in order, without the copy {@link #resourcesSnapshot} takes: for a
+     * lookup made once for each resource. The map's monitor is held throughout, so {@code read} must not call a
+     * service, nor return anything still backed by the collection it is given.
+     */
+    public <T> T readResources(Function<Collection<StackResource>, T> read) {
+        Map<String, StackResource> current = resources;
+        synchronized (current) {
+            return read.apply(current.values());
+        }
+    }
+
     @JsonIgnore
     public List<StackEvent> getEvents() { return events; }
     @JsonProperty("events")
@@ -257,15 +295,6 @@ public class Stack {
     public void setDelegatedRoleBoundaryArn(String delegatedRoleBoundaryArn) {
         this.delegatedRoleBoundaryArn = delegatedRoleBoundaryArn;
     }
-
-    /**
-     * The IAM user or role whose request started this stack's current or last operation, null for another caller:
-     * CloudFormation acts for it ("By default, CloudFormation uses a temporary session that it generates from your user
-     * credentials for stack operations"), and a resource that records who created it, an EKS cluster, names it. A
-     * nested stack's is its parent's. Provisioning runs after the request, so it travels with the stack.
-     */
-    public String getCallerPrincipalArn() { return callerPrincipalArn; }
-    public void setCallerPrincipalArn(String callerPrincipalArn) { this.callerPrincipalArn = callerPrincipalArn; }
     public StackUpdateSnapshot getUpdateRollbackSnapshot() { return updateRollbackSnapshot; }
     public void setUpdateRollbackSnapshot(StackUpdateSnapshot updateRollbackSnapshot) { this.updateRollbackSnapshot = updateRollbackSnapshot; }
     public List<String> getUpdateRollbackResourceIds() { return updateRollbackResourceIds; }

@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Which tagging actions each operation that tags what it creates needs, and where its request carries the
@@ -141,11 +142,24 @@ final class TagOnCreateMembers {
      * tags it removes, for one whose request carries no tags, and, for each tagging action the Service Reference gives
      * keys of the operation's own action, those keys ({@code sharedKeys}), which the request gives it as it gives the
      * operation's own action: {@code sts:TagSession} takes an AssumeRole's {@code sts:TransitiveTagKeys}.
+     * {@code checkedAs} gives the actions checked in place of the operation's own, null for most. {@code madeTagKeys}
+     * are the keys of a resource's own tags, as prefixes, that act on the tags in the request for a resource it makes
+     * ({@code aws:ResourceTag/} for a Marketplace change set and an entity it makes), none for most.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  List<String> ownTagKeys, RequestTagNames requestTagNames, boolean anyResource,
                  boolean anyTagging, boolean onOperation, List<Member> members,
-                 List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys) {
+                 List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys,
+                 CheckedAs checkedAs, List<String> madeTagKeys) {
+    }
+
+    /**
+     * The actions an operation that both adds and removes tags is checked as, its own granting nothing: {@code tags}
+     * for the tags it adds, {@code tagKeys} for the keys of those it removes. Elastic Beanstalk's
+     * UpdateTagsForResource "doesn't grant permission to update tags": {@code elasticbeanstalk:AddTags} and
+     * {@code elasticbeanstalk:RemoveTags} do.
+     */
+    record CheckedAs(String tags, String tagKeys) {
     }
 
     /**
@@ -231,6 +245,7 @@ final class TagOnCreateMembers {
         if (!operations.isObject() || operations.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
+        validatePartialNamespaces(document, operations);
         Map<String, List<String>> requestTagActions = requestTagActions(document.path("requestTagActions"));
         Map<String, Entry> entries = new LinkedHashMap<>();
         Set<String> notRead = new LinkedHashSet<>();
@@ -261,7 +276,9 @@ final class TagOnCreateMembers {
                         keyLists(operation.getKey(), entry, requestTags),
                         through(operation.getKey(), entry.path("taggedThrough"),
                                 JsonNodes.asBoolean(entry.path("anyTagging"), false)),
-                        sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
+                        sharedKeys(operation.getKey(), entry.path("sharedKeys")),
+                        checkedAs(operation.getKey(), entry, requestTags),
+                        requestTagKeys(operation.getKey(), entry.path("madeTagKeys"), requestTags)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
@@ -269,7 +286,8 @@ final class TagOnCreateMembers {
                         keysTakenBy(requestTagActions, operation.getKey()),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
-                        sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
+                        sharedKeys(operation.getKey(), entry.path("sharedKeys")),
+                        checkedAs(operation.getKey(), entry, true), List.of()));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -328,9 +346,60 @@ final class TagOnCreateMembers {
         return byAction.getOrDefault(action, List.of());
     }
 
+    /** Partial REST coverage is an exact operation set, never a namespace-wide fallback. */
+    private static void validatePartialNamespaces(JsonNode document, JsonNode operations) {
+        JsonNode partial = document.get("partialNamespaces");
+        if (partial == null) {
+            return;
+        }
+        if (!partial.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " partialNamespaces must be an object");
+        }
+        partial.properties().forEach(entry -> {
+            String namespace = entry.getKey();
+            JsonNode names = entry.getValue();
+            if (!document.path("namespaces").has(namespace) || !names.isArray() || names.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has invalid partial namespace " + namespace);
+            }
+            Set<String> selected = new LinkedHashSet<>();
+            for (JsonNode name : names) {
+                if (!name.isString() || !name.stringValue().matches("[A-Za-z][A-Za-z0-9]*")
+                        || !selected.add(namespace + ":" + name.stringValue())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has invalid partial operation names for " + namespace);
+                }
+            }
+            Set<String> present = new LinkedHashSet<>();
+            operations.properties().forEach(operation -> {
+                if (operation.getKey().startsWith(namespace + ":")) {
+                    present.add(operation.getKey());
+                }
+            });
+            if (!selected.equals(present)) {
+                throw new IllegalStateException(RESOURCE_NAME + " partial namespace does not match its operations: " + namespace);
+            }
+        });
+    }
+
+    private static CheckedAs checkedAs(String operation, JsonNode entry, boolean requestTags) {
+        JsonNode actions = entry.path("checkedAs");
+        if (actions.isMissingNode()) {
+            return null;
+        }
+        CheckedAs checkedAs = new CheckedAs(JsonNodes.asText(actions.path("tags"), ""),
+                JsonNodes.asText(actions.path("tagKeys"), ""));
+        String action = Pattern.quote(operation.substring(0, operation.indexOf(':') + 1)) + "[A-Za-z]+";
+        if (!requestTags || !entry.path("tags").isArray() || !entry.path("tagKeys").isArray()
+                || !checkedAs.tags().matches(action) || !checkedAs.tagKeys().matches(action)) {
+            throw new IllegalStateException(RESOURCE_NAME + " checks " + operation + " as " + actions
+                    + ", not as one action for the tags it adds and one for those it removes");
+        }
+        return checkedAs;
+    }
+
     /**
-     * The keys naming a resource type's tags that an operation's request tags go to as well, each a prefix ending in
-     * {@code /}; only for an operation whose own action takes the request's tags.
+     * The keys naming a resource type's tags that an operation's request tags go to as well ({@code requestTagKeys}),
+     * or those of what it makes ({@code madeTagKeys}), each a prefix ending in {@code /}; only for an operation whose
+     * own action takes the request's tags.
      */
     private static List<String> requestTagKeys(String operation, JsonNode keys, boolean requestTags) {
         if (keys.isMissingNode()) {
