@@ -441,6 +441,7 @@ return, and the stack then ends in `UPDATE_ROLLBACK_FAILED`.
 | `SignalResource` | - |
 | `DeleteStack` | Delete a stack and its resources, keeping those named in `RetainResources` once a delete has failed (see [Deletion Policies](#deletion-policies)) |
 | `ContinueUpdateRollback` | Retry the rollback of a stack in `UPDATE_ROLLBACK_FAILED`, optionally skipping resources or forcing past every failed one (see [Failed update rollbacks](#failed-update-rollbacks)) |
+| `RollbackStack` | Roll a stack in `UPDATE_FAILED` back to its last stable state, or delete one that never had any (see [Updates without a rollback](#updates-without-a-rollback)) |
 | `UpdateTerminationProtection` | - |
 | `CreateChangeSet` | Create a change set |
 | `DescribeChangeSet` | Get change set details with a computed Add/Modify/Remove or Import resource diff |
@@ -2688,7 +2689,7 @@ deployment reuse identical export names across its member accounts.
 `RoleARN` on `CreateStack`, `UpdateStack` or `CreateChangeSet` selects the stack's
 CloudFormation execution role. An executed change set retains that role for later
 operations; creating or deleting an unexecuted change set does not replace it.
-`DeleteStack` and `ContinueUpdateRollback` can select a replacement role.
+`DeleteStack`, `ContinueUpdateRollback` and `RollbackStack` can select a replacement role.
 `DescribeStacks` returns the associated `RoleARN`. Omitting it preserves the
 existing role, including on `UsePreviousTemplate` updates.
 
@@ -3465,7 +3466,20 @@ A stack in `UPDATE_FAILED`, or in `CREATE_FAILED` after a create with `DisableRo
 not reach or put back, which is also what a change set for it lists. A resource that cannot be deleted fails the update.
 `DeleteStack` deletes the stack from either state.
 
-Floci has no `RollbackStack`. An update to the last template that worked, with its parameters, has the same result.
+[`RollbackStack`](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_RollbackStack.html) takes a
+stack from either state back to its last stable one:
+
+- From `UPDATE_FAILED`, the stack goes back to its template, parameters and tags from before the first of the updates
+  that failed, through `UPDATE_ROLLBACK_IN_PROGRESS` to `UPDATE_ROLLBACK_COMPLETE`. It is an update from what is
+  deployed now, and needs what that update needs.
+- What was created since is deleted. A resource with the `DeletionPolicy` `Retain` stays, unless the request has
+  `RetainExceptOnCreate=true`. One that cannot be deleted is `DELETE_FAILED` and stays with the stack.
+- A resource that does not go back leaves the stack in `UPDATE_ROLLBACK_FAILED`. `ContinueUpdateRollback` goes on with
+  what is left, with `ResourcesToSkip` and `ForceRollback` as [below](#failed-update-rollbacks).
+- A stack whose create failed, and that no later update repaired, has no stable state and is deleted. Termination
+  protection prevents that.
+
+A nested stack goes back to what its earlier `TemplateURL` serves by then.
 
 ## Wait Conditions
 
@@ -3673,7 +3687,7 @@ that a request can leave again, with a stack event such as `Floci stopped before
 |---|---|
 | `DELETE_IN_PROGRESS` | The delete goes on, and ends in `DELETE_COMPLETE` or `DELETE_FAILED` |
 | `CREATE_IN_PROGRESS`, `ROLLBACK_IN_PROGRESS` | The create is rolled back, to `ROLLBACK_COMPLETE` or `ROLLBACK_FAILED`. With `OnFailure` set to `DELETE` the stack is deleted. With `DisableRollback` or `DO_NOTHING`, and for a nested stack, whose parent deletes it: `CREATE_FAILED` |
-| `UPDATE_IN_PROGRESS`, `UPDATE_ROLLBACK_IN_PROGRESS` | `UPDATE_ROLLBACK_FAILED`. The resources the update had started on are `UPDATE_FAILED`, and `ContinueUpdateRollback` rolls them back |
+| `UPDATE_IN_PROGRESS`, `UPDATE_ROLLBACK_IN_PROGRESS` | `UPDATE_ROLLBACK_FAILED`. The resources the update had started on are `UPDATE_FAILED`, and `ContinueUpdateRollback` rolls them back. Where the update followed one that was [left failed](#updates-without-a-rollback), the stack is `UPDATE_FAILED` again after that |
 | `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_COMPLETE`, as the update itself was done. The stack's next update or its delete removes the old resources that are left. A nested stack whose root was still updating is `UPDATE_ROLLBACK_FAILED` like that root, whose `ContinueUpdateRollback` rolls both back |
 | `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_ROLLBACK_COMPLETE` |
 | `IMPORT_IN_PROGRESS`, `IMPORT_ROLLBACK_IN_PROGRESS` | `IMPORT_ROLLBACK_COMPLETE`, as an import changes no resource |
@@ -3710,7 +3724,7 @@ A failure in a root's own resource with its nested stack healthy, and a delete t
 statuses CloudFormation documents from the same code; neither was read against AWS.
 
 The `client-request-token` is the `ClientRequestToken` of the operation that caused the status:
-`ExecuteChangeSet`, `CreateStack`, `UpdateStack`, `DeleteStack` or `ContinueUpdateRollback`, called
+`ExecuteChangeSet`, `CreateStack`, `UpdateStack`, `DeleteStack`, `ContinueUpdateRollback` or `RollbackStack`, called
 directly or from a state machine's `aws-sdk:cloudformation` task. A rollback's statuses carry the token
 of the create or update that failed. The key is absent, never empty, on
 a nested stack's events, on the `REVIEW_IN_PROGRESS` of a new stack, and on the events of an operation

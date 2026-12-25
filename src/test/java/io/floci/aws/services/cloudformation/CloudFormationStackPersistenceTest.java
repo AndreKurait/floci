@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.ResourceToImport;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -80,6 +81,8 @@ class CloudFormationStackPersistenceTest {
         stack.setDisableRollback(true);
         stack.setDeleteOnCreateFailure(true);
         stack.setTemplateBody("{\"Resources\":{}}");
+        stack.setLastStableState(new StackUpdateSnapshot("{}", "{ }", Map.of("Env", "dev"), Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), Map.of("stage", "one")));
         stack.setDeployedTemplateBody("{\"Resources\":{\"MyBucket\":{}}}");
         stack.getParameters().put("Env", "prod");
         stack.getOutputs().put("BucketArn", "arn:aws:s3:::my-bucket");
@@ -147,6 +150,8 @@ class CloudFormationStackPersistenceTest {
         assertTrue(loaded.isDisableRollback());
         assertTrue(loaded.isDeleteOnCreateFailure());
         assertEquals("{\"Resources\":{\"MyBucket\":{}}}", loaded.getDeployedTemplateBody());
+        assertEquals("{ }", loaded.getLastStableState().originalTemplateBody());
+        assertEquals(Map.of("stage", "one"), loaded.getLastStableState().tags());
         assertEquals("arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/abc123", loaded.getStackId());
         assertNotNull(loaded.getCreationTime(), "Instant fields must round-trip");
         assertEquals("prod", loaded.getParameters().get("Env"));

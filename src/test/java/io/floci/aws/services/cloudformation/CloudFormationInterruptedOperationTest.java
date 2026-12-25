@@ -61,19 +61,22 @@ class CloudFormationInterruptedOperationTest {
     Path directory;
 
     private final S3Service s3 = mock(S3Service.class);
+    private final List<String> provisioned = new CopyOnWriteArrayList<>();
     private final List<String> deleted = new CopyOnWriteArrayList<>();
     private final List<String> rolledBack = new CopyOnWriteArrayList<>();
     private final CountDownLatch held = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
     private final List<CloudFormationService> services = new ArrayList<>();
     private Future<?> killed;
+    private volatile String heldResource = "Held";
     private volatile boolean holdDeletes;
     private volatile boolean refuseDeletes;
     private final CfnResourceDispatcher dispatcher = mock(CfnResourceDispatcher.class, call -> {
         switch (call.getMethod().getName()) {
             case "provision" -> {
                 String logicalId = call.getArgument(0);
-                if ("Held".equals(logicalId)) {
+                provisioned.add(logicalId);
+                if (logicalId.equals(heldResource)) {
                     held.countDown();
                     release.await(20, TimeUnit.SECONDS);
                 }
@@ -254,6 +257,47 @@ class CloudFormationInterruptedOperationTest {
         assertEquals("UPDATE_FAILED", stack.getStatus());
         assertEquals(List.of("First"), rolledBack);
         assertTrue(stack.getDeployedTemplateBody().contains("\"DelaySeconds\":2"), stack.getDeployedTemplateBody());
+    }
+
+    @Test
+    void continueUpdateRollbackGoesOnWithAKilledRollbackStack() throws Exception {
+        CloudFormationService first = start(directory.resolve("stacks.json"));
+        String previous = """
+                Parameters: {Delay: {Type: String}}
+                Resources:
+                  First:
+                    Type: AWS::SQS::Queue
+                    Properties: {DelaySeconds: {Ref: Delay}}
+                  Second:
+                    Type: AWS::SQS::Queue
+                    DependsOn: First
+                    Properties: {DelaySeconds: {Ref: Delay}}
+                """;
+        first.createChangeSet(STACK, "create", "CREATE", previous, null, Map.of("Delay", "1"), List.of(), Map.of(),
+                REGION);
+        first.executeChangeSet(STACK, "create", REGION).get(10, TimeUnit.SECONDS);
+        String refused = "  Refused: {Type: AWS::SQS::Queue, DependsOn: Second}\n";
+        first.createChangeSet(STACK, "failing", "UPDATE", previous + refused, null, Map.of("Delay", "2"), List.of(),
+                Map.of(), REGION);
+        first.executeChangeSetForRequest(STACK, "failing", REGION, true, null).get(10, TimeUnit.SECONDS);
+        heldResource = "First";
+        first.rollbackStack(STACK, false, REGION, null, null, null);
+
+        CloudFormationService service = start(kill());
+        heldResource = null;
+        provisioned.clear();
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(service, STACK).getStatus());
+        service.continueUpdateRollback(STACK, List.of(), false, REGION).get(10, TimeUnit.SECONDS);
+
+        Stack stack = stack(service, STACK);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
+        assertEquals(previous, stack.getTemplateBody());
+        assertEquals(List.of("First", "Second"), provisioned);
+        assertEquals(List.of("First", "Second"), List.copyOf(stack.resourcesSnapshot().keySet()));
+        assertNull(stack.getLastStableState());
+        // The killed one writes its last before the directory goes.
+        release.countDown();
+        awaitStored(directory.resolve("stacks.json"), "UPDATE_ROLLBACK_COMPLETE");
     }
 
     @ParameterizedTest

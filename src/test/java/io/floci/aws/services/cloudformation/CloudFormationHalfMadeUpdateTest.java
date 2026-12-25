@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
@@ -86,6 +87,8 @@ class CloudFormationHalfMadeUpdateTest {
             "AWS::CloudWatch::", "|cwalarms", "AWS::ResourceExplorer2::", "|resourceexplorer2",
             "AWS::Scheduler::", "|scheduler-groups");
     private static final ServiceCalls CALLS = new ServiceCalls();
+    /** Numbers the stacks whose update is let through, as one that is protected stays for the next test. */
+    private static final AtomicInteger WATCHED = new AtomicInteger();
 
     private static JsonNode cases;
 
@@ -132,6 +135,44 @@ class CloudFormationHalfMadeUpdateTest {
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
     void anUpdateThatFailsHalfWayIsUndone(int part) throws Exception {
+        failEach(part, "half-made-updates.tsv", (client, name, one, first, second, calls, found) -> {
+            for (int number = 1; number < calls.size(); number++) {
+                String call = calls.get(number);
+                String stack = ("h" + name + number).toLowerCase();
+                try {
+                    refuse(client, name, one, first, second, stack, call, found);
+                } catch (Exception | AssertionError failed) {
+                    report(found, one.get("type").asString(), name, call, "failed", failed.toString());
+                }
+            }
+        });
+    }
+
+    /**
+     * With rollback disabled, and nothing undone as each call after the refused one is refused, too, the next operation
+     * that succeeds puts the resource right: an update back, or RollbackStack. What stays has its rows in
+     * {@code not-undone-updates.tsv}.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void whatWasNotUndoneIsPutRightByTheNextOperation(int part) throws Exception {
+        failEach(part, "not-undone-updates.tsv", (client, name, one, first, second, calls, found) -> {
+            // The last call leaves the most behind. One after the update is done does not fail it.
+            boolean failed = false;
+            for (int number = calls.size() - 1; number > 0 && !failed; number--) {
+                String stack = ("n" + name + number).toLowerCase();
+                failed = leave(client, name, one, first, second, stack, calls.get(number), found);
+            }
+        });
+    }
+
+    /** Fails an update of a case at the {@code calls} it makes. */
+    private interface Failure {
+        void of(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
+                List<String> calls, List<Left> found) throws IOException;
+    }
+
+    private void failEach(int part, String rows, Failure failure) throws Exception {
         List<Left> found = new ArrayList<>();
         Set<String> own = new TreeSet<>();
         services.storage = storage;
@@ -156,13 +197,13 @@ class CloudFormationHalfMadeUpdateTest {
                 if (!own.contains(one.get("type").asString())) {
                     continue;
                 }
-                fail(client, name, one, "ab", one.get("a"), one.get("b"), found);
+                fail(client, name + "ab", one, one.get("a"), one.get("b"), failure, found);
                 if (!one.has("oneWay")) {
-                    fail(client, name, one, "ba", one.get("b"), one.get("a"), found);
+                    fail(client, name + "ba", one, one.get("b"), one.get("a"), failure, found);
                 }
             }
         }
-        List<Left> known = Files.readAllLines(RESOURCES.resolve("half-made-updates.tsv")).stream()
+        List<Left> known = Files.readAllLines(RESOURCES.resolve(rows)).stream()
                 .map(Left::of).toList();
         assertEquals(List.of(), found.stream()
                         .filter(left -> known.stream().noneMatch(one -> one.covers(left))).toList(),
@@ -171,7 +212,7 @@ class CloudFormationHalfMadeUpdateTest {
         assertEquals(List.of(), known.stream()
                         .filter(one -> own.contains(one.type) && found.stream().noneMatch(one::covers)
                                 || !types.contains(one.type)).toList(),
-                "These differences are gone, so their rows in half-made-updates.tsv go, too");
+                "These differences are gone, so their rows in " + rows + " go, too");
     }
 
     /** The types in the order in which the parts take them. All cases of a type are in one part, as are its rows. */
@@ -179,11 +220,11 @@ class CloudFormationHalfMadeUpdateTest {
         return cases.valueStream().map(one -> one.get("type").asString()).distinct().sorted().toList();
     }
 
-    /** Refuses each changing call but the first of an update from {@code first} to {@code second}, one at a time. */
-    private void fail(CloudFormationClient client, String name, JsonNode one, String direction, JsonNode first,
-                      JsonNode second, List<Left> found) {
+    /** Fails an update from {@code first} to {@code second}, once it is known which calls it makes. */
+    private void fail(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
+                      Failure failure, List<Left> found) {
         String type = one.get("type").asString();
-        String stack = ("h" + name + direction).toLowerCase();
+        String stack = ("w" + name + WATCHED.incrementAndGet()).toLowerCase();
         List<String> calls = List.of();
         try {
             String id = create(client, stack, template(one, type, first, stack, false));
@@ -194,30 +235,28 @@ class CloudFormationHalfMadeUpdateTest {
                 calls = CALLS.changing();
                 delete(client, id);
             }
-        } catch (Exception | AssertionError failure) {
-            report(found, type, name + direction, "", "not updated", failure.toString());
+        } catch (Exception | AssertionError notUpdated) {
+            report(found, type, name, "", "not updated", notUpdated.toString());
             return;
         }
         if (calls.isEmpty()) {
-            report(found, type, name + direction, "", "no call seen", "");
+            report(found, type, name, "", "no call seen", "");
         }
-        LOG.info("CALLS\t" + type + "\t" + name + direction + "\t" + String.join(" ", calls));
-        for (int number = 1; number < calls.size(); number++) {
-            String call = calls.get(number);
-            try {
-                refuse(client, type, name + direction, one, first, second, stack + number, call, found);
-            } catch (Exception | AssertionError failure) {
-                report(found, type, name + direction, call, "failed", failure.toString());
-            }
+        LOG.info("CALLS\t" + type + "\t" + name + "\t" + String.join(" ", calls));
+        try {
+            failure.of(client, name, one, first, second, calls, found);
+        } catch (Exception | AssertionError failed) {
+            report(found, type, name, "", "failed", failed.toString());
         }
     }
 
-    private void refuse(CloudFormationClient client, String type, String name, JsonNode one, JsonNode first,
-                        JsonNode second, String stack, String call, List<Left> found) throws IOException {
+    private void refuse(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
+                        String stack, String call, List<Left> found) throws IOException {
+        String type = one.get("type").asString();
         String id = create(client, stack, template(one, type, first, stack, false));
         try {
             Map<String, String> before = services.stored(others(type));
-            CALLS.refuse(call);
+            CALLS.refuse(call, false);
             boolean refused;
             String status;
             try {
@@ -237,15 +276,59 @@ class CloudFormationHalfMadeUpdateTest {
             if (!"UPDATE_ROLLBACK_COMPLETE".equals(status)) {
                 report(found, type, name, call, "status", status);
             }
-            Map<String, String> after = services.stored(others(type));
-            Map<String, List<Held>> had = services.held(after, before, stack);
-            for (String difference : new TreeSet<>(CloudFormationUpdateAuditTest.differences(had,
-                    services.held(before, after, stack)))) {
-                String[] parts = difference.split("\t", 2);
-                report(found, type, name, call, parts[0], parts[1]);
-            }
+            compare(type, name, stack, call, before, found);
         } finally {
             delete(client, id);
+        }
+    }
+
+    /** @return whether the update failed, and the next operation was looked at */
+    private boolean leave(CloudFormationClient client, String name, JsonNode one, JsonNode first, JsonNode second,
+                          String stack, String call, List<Left> found) throws IOException {
+        String type = one.get("type").asString();
+        String original = template(one, type, first, stack, false);
+        String id = create(client, stack, original);
+        try {
+            Map<String, String> before = services.stored(others(type));
+            CALLS.refuse(call, true);
+            String status;
+            try {
+                String update = template(one, type, second, stack, true);
+                client.updateStack(request -> request.stackName(stack).templateBody(update).disableRollback(true));
+                status = CfnStackWaits.awaitTerminal(id).status();
+            } finally {
+                CALLS.refused();
+            }
+            if ("UPDATE_COMPLETE".equals(status)) {
+                return false;
+            }
+            assertEquals("UPDATE_FAILED", status);
+            boolean updates = name.endsWith("ab");
+            if (updates) {
+                client.updateStack(request -> request.stackName(stack).templateBody(original).disableRollback(true));
+            } else {
+                client.rollbackStack(request -> request.stackName(stack));
+            }
+            CfnStackWaits.StackState ended = CfnStackWaits.awaitTerminal(id);
+            if (!(updates ? "UPDATE_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE").equals(ended.status())) {
+                report(found, type, name, call, "status", ended.toString());
+            }
+            compare(type, name, stack, call, before, found);
+            return true;
+        } finally {
+            delete(client, id);
+        }
+    }
+
+    /** Reports what the services have of the stack's resources that is not what they had {@code before}. */
+    private void compare(String type, String name, String stack, String call, Map<String, String> before,
+                         List<Left> found) throws IOException {
+        Map<String, String> after = services.stored(others(type));
+        Map<String, List<Held>> had = services.held(after, before, stack);
+        for (String difference : new TreeSet<>(CloudFormationUpdateAuditTest.differences(had,
+                services.held(before, after, stack)))) {
+            String[] parts = difference.split("\t", 2);
+            report(found, type, name, call, parts[0], parts[1]);
         }
     }
 
@@ -306,6 +389,8 @@ class CloudFormationHalfMadeUpdateTest {
         private Pattern others;
         private List<String> changing;
         private String refused;
+        private boolean refusesAllAfter;
+        private boolean refusesAll;
 
         /** Puts a mock that passes every call on in the place of each service that a provisioner has, for one test. */
         void standBeforeTheServices(Path folder) throws ReflectiveOperationException {
@@ -378,8 +463,9 @@ class CloudFormationHalfMadeUpdateTest {
             synchronized (this) {
                 watched = changing != null;
                 name = method + "#" + made.merge(method, 1, Integer::sum);
-                if (name.equals(refused)) {
+                if (refusesAll || name.equals(refused)) {
                     refused = null;
+                    refusesAll = refusesAllAfter;
                     throw new AwsException("LimitExceededException", "Refused by the test", 400);
                 }
             }
@@ -417,15 +503,18 @@ class CloudFormationHalfMadeUpdateTest {
             return calls;
         }
 
-        synchronized void refuse(String call) {
+        /** Refuses {@code call}, and {@code allAfter} it too, until {@link #refused}. */
+        synchronized void refuse(String call, boolean allAfter) {
             made.clear();
             refused = call;
+            refusesAllAfter = allAfter;
         }
 
         /** Whether the call was made and refused. */
         synchronized boolean refused() {
             boolean done = refused == null;
             refused = null;
+            refusesAll = false;
             return done;
         }
 

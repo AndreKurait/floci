@@ -645,7 +645,7 @@ public class CfnResourceDispatcher {
         String resourceType = resource.getResourceType();
         CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
         if (owner != null) {
-            requireDelete(deleteRefusal(resource, region));
+            requireDelete(resource, region);
             if (peers == null) {
                 owner.delete(resource, region);
             } else {
@@ -708,6 +708,11 @@ public class CfnResourceDispatcher {
                         .or(() -> registry.forType(resource.getResourceType())
                                 .flatMap(owner -> owner.deleteRefusal(resource, region)))
                         .or(() -> deleteRequestRefusal(resource, region));
+    }
+
+    /** @throws AwsException {@code AccessDenied} with the {@link #deleteRefusal} where there is one */
+    public void requireDelete(StackResource resource, String region) {
+        requireDelete(deleteRefusal(resource, region));
     }
 
     /**

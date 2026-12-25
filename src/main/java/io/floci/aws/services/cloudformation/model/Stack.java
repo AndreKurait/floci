@@ -111,6 +111,11 @@ public class Stack {
      */
     private String deployedTemplateBody;
     /**
+     * What a RollbackStack goes back to: the state from before the first of the updates that failed and were not
+     * undone, kept as long as {@code deployedTemplateBody}. Absent where the stack's create failed, which has none.
+     */
+    private StackUpdateSnapshot lastStableState;
+    /**
      * The {@code RetainResources} of the last DeleteStack that started a delete. A DeleteStack
      * repeated while that delete runs must name the same list, in the same order.
      */
@@ -308,6 +313,8 @@ public class Stack {
     public void setDeployedTemplateBody(String deployedTemplateBody) {
         this.deployedTemplateBody = deployedTemplateBody;
     }
+    public StackUpdateSnapshot getLastStableState() { return lastStableState; }
+    public void setLastStableState(StackUpdateSnapshot lastStableState) { this.lastStableState = lastStableState; }
     public List<String> getRetainResources() { return retainResources; }
     public void setRetainResources(List<String> retainResources) { this.retainResources = retainResources; }
 }

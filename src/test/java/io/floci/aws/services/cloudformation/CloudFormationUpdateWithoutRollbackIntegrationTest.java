@@ -5,6 +5,8 @@ import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Capability;
 import software.amazon.awssdk.services.cloudformation.model.ChangeSetSummary;
@@ -16,10 +18,12 @@ import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.cloudformation.model.Tag;
 import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.Parameter;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
@@ -174,6 +178,60 @@ class CloudFormationUpdateWithoutRollbackIntegrationTest {
             assertEquals(Map.of("Good", "CREATE_COMPLETE", "Waiting", "CREATE_COMPLETE"), statuses());
         } finally {
             CfnStackWaits.deleteStack(stack.name());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollbackStackGoesBackToBeforeTheFirstUpdateThatFailed(boolean retainExceptOnCreate) {
+        String first = template(parameter("Good", "a"), parameter("Bad", "a", "Good"));
+        stack.create(first);
+        String failing = template(parameter("Good", "b"), parameter("New", "b", "Good"),
+                parameter("Kept", "b", "New").replace("'Type':'AWS", "'DeletionPolicy':'Retain','Type':'AWS"),
+                parameter("Bad", "b" + MISMATCH, "Kept"));
+        update(failing, "UPDATE_FAILED");
+        String created = resource("New").physicalResourceId();
+        String kept = resource("Kept").physicalResourceId();
+        update(failing.replace("\"b\"", "\"c\""), "UPDATE_FAILED");
+        assertEquals(List.of("c", "c", "a"), values("Good", "New", "Bad"));
+
+        assertEquals(describe().stackId(), cloudFormation().rollbackStack(request -> request.stackName(stack.name())
+                .retainExceptOnCreate(retainExceptOnCreate)).stackId());
+        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+
+        SsmClient ssm = stack.client(SsmClient.builder());
+        List<String> left = ssm.getParameters(request -> request.names(created, kept)).parameters().stream()
+                .map(Parameter::name).toList();
+        ssm.deleteParameters(request -> request.names(kept));
+        assertEquals(retainExceptOnCreate ? List.of() : List.of(kept), left);
+        assertEquals(List.of("a", "a"), values("Good", "Bad"));
+        assertEquals(Set.of("Good", "Bad"), statuses().keySet());
+        assertEquals(first, cloudFormation().getTemplate(request -> request.stackName(stack.name())).templateBody());
+        assertEquals(List.of("UPDATE_ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS",
+                "UPDATE_ROLLBACK_COMPLETE"), events(stack.name()).stream()
+                .filter(status -> status.startsWith("UPDATE_ROLLBACK")).toList());
+        stack.update(template(parameter("Good", "d")), "UPDATE_COMPLETE");
+    }
+
+    @Test
+    void rollbackStackGoesBackToTheParameterStoresValueOfThen() {
+        SsmClient ssm = stack.client(SsmClient.builder());
+        String stored = "/" + stack.name() + "/value";
+        ssm.putParameter(request -> request.name(stored).value("then").type("String"));
+        try {
+            String first = "{'Parameters':{'Stored':{'Type':'AWS::SSM::Parameter::Value<String>','Default':'" + stored
+                    + "'}},'Resources':{" + parameter("Good", "").replace("'Value':''", "'Value':{'Ref':'Stored'}");
+            stack.create((first + "}}").replace('\'', '"'));
+            ssm.putParameter(request -> request.name(stored).value("now").overwrite(true));
+            update((first + "," + parameter("Bad", "b" + MISMATCH, "Good") + "}}").replace('\'', '"'), "UPDATE_FAILED");
+            assertEquals(List.of("now"), values("Good"));
+
+            cloudFormation().rollbackStack(request -> request.stackName(stack.name()));
+            CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(List.of("then"), values("Good"));
+        } finally {
+            ssm.deleteParameter(request -> request.name(stored));
         }
     }
 

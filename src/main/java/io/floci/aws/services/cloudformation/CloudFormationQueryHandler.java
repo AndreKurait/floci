@@ -111,6 +111,7 @@ public class CloudFormationQueryHandler {
             case "SignalResource" -> signalResource(params, region);
             case "DeleteStack" -> deleteStack(params, region);
             case "ContinueUpdateRollback" -> continueUpdateRollback(params, region);
+            case "RollbackStack" -> rollbackStack(params, region);
             case "UpdateTerminationProtection" -> updateTerminationProtection(params, region);
             case "CreateChangeSet" -> createChangeSet(params, region);
             case "DescribeChangeSet" -> describeChangeSet(params, region);
@@ -288,6 +289,28 @@ public class CloudFormationQueryHandler {
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
+    }
+
+    // ── RollbackStack ─────────────────────────────────────────────────────────
+
+    private Response rollbackStack(MultivaluedMap<String, String> params, String region) {
+        String stackId;
+        try {
+            stackId = cfnService.rollbackStack(params.getFirst("StackName"),
+                    Boolean.parseBoolean(params.getFirst("RetainExceptOnCreate")), region, params.getFirst("RoleARN"),
+                    params.getFirst("ClientRequestToken"), delegatedRoleBoundary());
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+        String xml = new XmlBuilder()
+                .start("RollbackStackResponse", CF_NS)
+                .start("RollbackStackResult")
+                .elem("StackId", stackId)
+                .end("RollbackStackResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("RollbackStackResponse")
+                .build();
+        return Response.ok(xml).type("text/xml").build();
     }
 
     // ── ContinueUpdateRollback ───────────────────────────────────────────────

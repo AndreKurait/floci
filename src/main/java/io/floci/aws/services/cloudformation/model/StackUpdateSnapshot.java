@@ -61,6 +61,12 @@ public record StackUpdateSnapshot(
                 outputs, exports, outputExportNames, resources, tags, true, importedExports);
     }
 
+    /** This state of a stack whose resources are deployed from {@code deployedTemplate} instead of its template. */
+    public StackUpdateSnapshot deployedFrom(String deployedTemplate) {
+        return new StackUpdateSnapshot(deployedTemplate, deployedTemplate, parameters, resolvedParameters,
+                outputs, exports, outputExportNames, resources, tags, storedByFailedUpdate, importedExports);
+    }
+
     /** The parameter values the template was deployed with: the resolved ones, else the raw ones of an older stack. */
     public Map<String, String> deployedParameters() {
         return resolvedParameters.isEmpty() ? parameters : resolvedParameters;

@@ -8,6 +8,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -234,9 +235,10 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
-    /** With rollback disabled the half that is there stays too where it may not be undone, until an update may. */
-    @Test
-    void anUpdateThatFailedHalfWayAndWasNotUndoneIsWrittenWholeByTheNext() {
+    /** With rollback disabled the half that is there stays too where it may not be undone, until an operation may. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUpdateThatFailedHalfWayAndWasNotUndoneIsWrittenWholeByTheNext(boolean rollback) {
         String type = "AWS::S3Tables::TableBucket";
         String take = "s3tables:DeleteTableBucketEncryption";
         String name = "\"TableBucketName\": \"" + stack + "\"";
@@ -252,7 +254,12 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         updateWithoutRollback(mayNot, resource(type, name), "UPDATE_FAILED");
         assertEquals("aws:kms", encryption());
 
-        updateWithoutRollback(root, resource(type, name), "UPDATE_COMPLETE");
+        if (rollback) {
+            cfn("RollbackStack", root).when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        } else {
+            updateWithoutRollback(root, resource(type, name), "UPDATE_COMPLETE");
+        }
         assertEquals("AES256", encryption());
         deleteStack(root);
     }
