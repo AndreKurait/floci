@@ -14,7 +14,10 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.ec2.CallerRelay;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager.CallerTarget;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager.Namespace;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
@@ -59,8 +62,10 @@ import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
@@ -366,6 +371,90 @@ class ElbV2NetworkTlsListenerTest {
             plane.shutdown();
             target.close();
             vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * The relay in a target's namespace takes a caller's connection before the target's security groups decide on it.
+     * One that they refuse is not made again from the node, whose address they may admit.
+     */
+    @Test
+    @Timeout(40)
+    void aCallerThatTheTargetsGroupsRefuseIsNotConnectedFromTheNode() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        NetServer relay = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(CallerRelay.PORT))
+                .connectHandler(socket -> socket.handler(opening -> socket.close()));
+        relay.listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        try {
+            assertEquals("", answerOfATlsTarget(vertx, networks, false));
+            verify(networks, never()).startCallerRelay(any());
+        } finally {
+            relay.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Where no relay starts, the target sees the node, so its groups have to admit the caller before that. */
+    @ParameterizedTest
+    @CsvSource({"true, target got: ping", "false, ''"})
+    @Timeout(40)
+    void withoutARelayTheNodeConnectsForACallerThatTheTargetsGroupsAdmit(boolean admitted, String answer)
+            throws Exception {
+        Vertx vertx = Vertx.vertx();
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        doThrow(new IllegalStateException("no relay")).when(networks).startCallerRelay(any());
+        try {
+            assertEquals(answer, answerOfATlsTarget(vertx, networks, admitted));
+            verify(networks).startCallerRelay(any());
+        } finally {
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * What a client gets for "ping" from a TLS target that keeps its callers' addresses and that the node could reach.
+     * Without an answer, checks that nothing connected to the target.
+     */
+    private static String answerOfATlsTarget(Vertx vertx, ElbV2VpcNetworkManager networks, boolean admitsCaller)
+            throws Exception {
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        AtomicInteger connections = new AtomicInteger();
+        NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0).setSsl(true)
+                        .setKeyCertOptions(new PemKeyCertOptions()
+                                .addCertValue(Buffer.buffer(certificate.certificatePem()))
+                                .addKeyValue(Buffer.buffer(certificate.privateKeyPem()))))
+                .connectHandler(socket -> {
+                    connections.incrementAndGet();
+                    socket.handler(buffer -> socket.write(Buffer.buffer("target got: ").appendBuffer(buffer)));
+                });
+        target.listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        when(networks.callerTarget(eq(LB), any(), eq("192.0.2.1"), eq("192.0.2.2"), eq("127.0.0.1"), anyInt()))
+                .thenReturn(Optional.of(
+                        new CallerTarget(new Namespace("helper", "127.0.0.1"), true, false, admitsCaller)));
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        try {
+            plane.elbV2Service.getTargetGroup(REGION, TG).setProtocol("TLS");
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, certificate);
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), backend.capture());
+            try (SSLSocket client = open(trust(certificate), backend.getValue().port())) {
+                client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
+                String answer = new String(client.getInputStream().readNBytes("target got: ping".length()),
+                        StandardCharsets.US_ASCII);
+                assertEquals(answer.isEmpty() ? 0 : 1, connections.get());
+                return answer;
+            }
+        } finally {
+            plane.shutdown();
+            target.close();
         }
     }
 

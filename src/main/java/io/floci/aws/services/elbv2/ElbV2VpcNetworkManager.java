@@ -949,7 +949,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 || !VpcRoutes.isValidIpv4Address(caller) || !VpcRoutes.isValidIpv4Address(address)) {
             return Optional.empty();
         }
-        return frontends.nodeAt(loadBalancerArn, dialled).flatMap(node -> firewall.callerTarget(node, address, port));
+        return frontends.nodeAt(loadBalancerArn, dialled)
+                .flatMap(node -> firewall.callerTarget(node, caller, address, port));
     }
 
     /** Starts the relay that opens such connections, where the target's namespace has none yet. */
