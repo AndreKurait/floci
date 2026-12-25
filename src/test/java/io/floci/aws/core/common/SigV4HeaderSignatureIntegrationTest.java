@@ -450,6 +450,58 @@ class SigV4HeaderSignatureIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @Order(12)
+    @CsvSource({
+            "/tags/arn%3Aaws%3Ascheduler%3Aus-east-1%3A000000000000%3Aschedule-group%2Fdefault, scheduler, 200",
+            "/v1/tags/arn%3Aaws%3Akafka%3Aus-east-1%3A000000000000%3Acluster%2Fmissing%2Fid, kafka, 404"})
+    void tagRequestIsForTheServiceItsArnNames(String path, String service, int served) throws Exception {
+        URI uri = URI.create("http://localhost:" + RestAssured.port + path);
+        AwsRequestSigner own = AwsRequestSigner.signedAs("test", "test", service);
+        AwsRequestSigner other = AwsRequestSigner.signedAs("test", "test", "eks");
+        String refusal = "Credential should be scoped to correct service: '" + service + "'";
+
+        given().filter(own).urlEncodingEnabled(false).when().get(path).then().statusCode(served);
+        given().filter(other).urlEncodingEnabled(false).when().get(path).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("InvalidSignatureException")).body(containsString(refusal));
+
+        given().urlEncodingEnabled(false).when().get(own.presignedUri("GET", uri, Map.of(), new byte[0]))
+                .then().statusCode(served);
+        given().urlEncodingEnabled(false).when().get(other.presignedUri("GET", uri, Map.of(), new byte[0]))
+                .then().statusCode(403).body(containsString(refusal));
+    }
+
+    @Test
+    @Order(12)
+    void tagRequestThatNamesItsArnInTheBodyReachesTheHandlerWithIt() {
+        AwsRequestSigner iot = AwsRequestSigner.signedAs("test", "test", "iot");
+        String arn = given().filter(iot).contentType("application/json")
+                .body(Map.of("policyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[]}"))
+                .when().post("/policies/signed-tags").then().statusCode(200).extract().path("policyArn");
+        String body = "{\"resourceArn\":\"" + arn + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"core\"}]}";
+
+        given().filter(AwsRequestSigner.signedAs("test", "test", "eks")).contentType("application/json").body(body)
+                .when().post("/tags").then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("InvalidSignatureException"))
+                .body(containsString("Credential should be scoped to the service receiving the request."));
+        given().filter(iot).queryParam("resourceArn", arn).when().get("/tags").then().statusCode(200)
+                .body("tags.size()", equalTo(0));
+
+        given().filter(iot).contentType("application/json").body(body)
+                .when().post("/tags").then().statusCode(200);
+        given().filter(iot).queryParam("resourceArn", arn).when().get("/tags").then().statusCode(200)
+                .body("tags[0].Key", equalTo("team"));
+    }
+
+    @Test
+    @Order(12)
+    void tagRequestForAnArnThatNoHandlerTakesIsLeftToTheController() {
+        // Backup's clients pass the ARN of a recovery point, which is an EC2 snapshot's for a volume.
+        given().filter(AwsRequestSigner.signedAs("test", "test", "backup")).urlEncodingEnabled(false)
+                .when().get("/tags/arn%3Aaws%3Aec2%3Aus-east-1%3A%3Asnapshot%2Fsnap-0123456789abcdef0").then()
+                .statusCode(400).body("message", containsString("Invalid resource ARN"));
+    }
+
     @Test
     @Order(13)
     void s3ControlIsVerifiedAndAnswersInXml() {

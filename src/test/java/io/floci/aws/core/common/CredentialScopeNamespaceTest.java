@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.enterprise.inject.Any;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -33,6 +35,10 @@ class CredentialScopeNamespaceTest {
 
     @Inject
     IamActionRegistry actionRegistry;
+
+    @Inject
+    @Any
+    Instance<TagHandler> tagHandlers;
 
     @Test
     void theIotDataPlanesSigningNamesAreAuthorizedUnderTheirNamespaces() {
@@ -67,6 +73,17 @@ class CredentialScopeNamespaceTest {
     @Test
     void aNameTheReferenceDoesNotKnowIsLeftAlone() {
         assertEquals("no-such-service", catalog.canonicalCredentialScope("no-such-service"));
+    }
+
+    /** A tagging route compares the name a request is signed for with the service of the ARN it carries. */
+    @Test
+    void everyServiceWithATagHandlerIsSignedForByTheNameItsArnsCarry() {
+        assertTrue(tagHandlers.stream().count() > 30);
+        for (TagHandler handler : tagHandlers) {
+            ServiceDescriptor service = catalog.byCredentialScope(handler.serviceKey()).orElseThrow(
+                    () -> new AssertionError("No catalog entry for " + handler.serviceKey()));
+            assertTrue(catalog.signingNames(service).contains(handler.serviceKey()), handler.serviceKey());
+        }
     }
 
     @Test

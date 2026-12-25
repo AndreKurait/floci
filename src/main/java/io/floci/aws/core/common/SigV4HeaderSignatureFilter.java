@@ -27,6 +27,8 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Any;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -93,7 +95,10 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
  * {@code floci.services.s3.enforce-auth}, where S3 verifies the one an OAC {@code no-override} read is
  * passed on with. Without that setting it is still verified here, because that read takes its principal
  * from it. It may name any service: a viewer signs it for the origin, not for CloudFront.
- * Everything else is verified here, S3 Control included, whatever service its scope names.
+ * Everything else is verified here, S3 Control included, and refused when it is signed for another
+ * service than the one that receives it. On the routes for tags ({@link SharedTagsController},
+ * {@link V1TagsController}) that is the service the ARN names. On the other routes that several services
+ * share, it is the service the request is signed for.
  *
  * <p>As with S3, signature verification is authentication only, and an unsigned request is let
  * through: whether a caller may act is IAM enforcement's decision. A nonblank Authorization
@@ -163,6 +168,8 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     private final RequestContext verifiedRequest;
     private final ResolvedServiceCatalog catalog;
     private final CurrentVertxRequest currentVertxRequest;
+    private final RequestOperationResolver operations;
+    private final Instance<TagHandler> tagHandlers;
 
     @Context
     ResourceInfo resourceInfo;
@@ -170,18 +177,21 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     @Inject
     public SigV4HeaderSignatureFilter(jakarta.inject.Provider<EmulatorConfig> configProvider,
                                       IamService iamService, ResolvedServiceCatalog catalog,
-                                      CurrentVertxRequest currentVertxRequest, RequestContext verifiedRequest) {
+                                      CurrentVertxRequest currentVertxRequest, RequestContext verifiedRequest,
+                                      RequestOperationResolver operations, @Any Instance<TagHandler> tagHandlers) {
         this.config = new MemoizedSupplier<>(configProvider::get);
         this.iamService = iamService;
         this.verifiedRequest = verifiedRequest;
         this.catalog = catalog;
         this.currentVertxRequest = currentVertxRequest;
+        this.operations = operations;
+        this.tagHandlers = tagHandlers;
     }
 
     SigV4HeaderSignatureFilter(jakarta.inject.Provider<EmulatorConfig> configProvider,
                               IamService iamService, ResolvedServiceCatalog catalog,
                               CurrentVertxRequest currentVertxRequest) {
-        this(configProvider, iamService, catalog, currentVertxRequest, null);
+        this(configProvider, iamService, catalog, currentVertxRequest, null, null, null);
     }
 
     private EmulatorConfig config() {
@@ -522,6 +532,8 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             String target = action == null ? null : new AwsQueryServiceResolver(catalog)
                     .resolve(authorization, action, RequestBodyReader.formField(ctx, "Version"));
             descriptor = target == null ? null : catalog.byExternalKey(target).orElse(null);
+        } else if (resource == SharedTagsController.class || resource == V1TagsController.class) {
+            descriptor = taggedService(ctx);
         } else if (ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
                 && claim.service() != null) {
             descriptor = claim.service();
@@ -529,6 +541,16 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             descriptor = resource == null ? null : catalog.byResourceClass(resource).orElse(null);
         }
         return descriptor;
+    }
+
+    /**
+     * The service a shared tagging route hands the request to: the one its ARN names. None for an ARN of a service
+     * that has no handler there, which the controller refuses.
+     */
+    private ServiceDescriptor taggedService(ContainerRequestContext ctx) {
+        String service = operations.taggedArnService(ctx);
+        return tagHandlers.stream().anyMatch(handler -> handler.serviceKey().equals(service))
+                ? catalog.byCredentialScope(service).orElse(null) : null;
     }
 
     private static Instant parseAmzDate(String value) {

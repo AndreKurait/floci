@@ -187,12 +187,8 @@ public class RequestOperationResolver {
      * to the signing scope.
      */
     private ResolvedOperation taggedServiceOperation(ContainerRequestContext ctx, ResourceInfo resourceInfo) {
-        String arn = arnBuilder.taggedArn(ctx);
-        if (!AwsArnUtils.isArn(arn)) {
-            return null;
-        }
-        String service = AwsArnUtils.parse(arn).service();
-        return catalog.byCredentialScope(service)
+        String service = taggedArnService(ctx);
+        return service == null ? null : catalog.byCredentialScope(service)
                 .map(descriptor -> {
                     ResolvedOperation operation = restOperation(List.of(descriptor), ctx, resourceInfo, null);
                     return operation != null
@@ -200,6 +196,12 @@ public class RequestOperationResolver {
                             : new ResolvedOperation(catalog.canonicalCredentialScope(service), null);
                 })
                 .orElse(null);
+    }
+
+    /** The service the ARN of a request to a shared tagging route names, or null for a request with no ARN. */
+    String taggedArnService(ContainerRequestContext ctx) {
+        String arn = arnBuilder.taggedArn(ctx);
+        return AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).service() : null;
     }
 
     /**
