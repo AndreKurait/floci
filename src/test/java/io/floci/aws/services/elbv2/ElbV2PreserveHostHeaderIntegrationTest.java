@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
@@ -285,11 +286,11 @@ class ElbV2PreserveHostHeaderIntegrationTest {
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
             request.putHeader("Cookie", cookie);
-            HttpClientResponse response = request.send()
+            HttpClientResponse response = ClientAnswers.answer(request,
+                            answered -> answered.body().map(ignored -> answered))
                     .toCompletionStage()
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
-            response.body().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
 
             assertEquals(200, response.statusCode());
             assertEquals(String.valueOf(cookie.length()), response.getHeader("X-Received-Cookie-Length"));
