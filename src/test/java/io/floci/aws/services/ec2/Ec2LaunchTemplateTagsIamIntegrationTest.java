@@ -29,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The tags a launch template gives what a launch makes need {@code ec2:CreateTags}, as the EC2 User Guide says: "The
- * {@code ec2:CreateTags} action is also evaluated if tags are provided in a launch template."
+ * {@code ec2:CreateTags} action is also evaluated if tags are provided in a launch template." The launch is checked
+ * with them as with its own.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -110,6 +111,25 @@ class Ec2LaunchTemplateTagsIamIntegrationTest {
         assertEquals("UnauthorizedOperation", launch(red, "2", own("volume", "team", "red")));
     }
 
+    /**
+     * The launch itself is checked with them too, as the Auto Scaling User Guide's policy for launches from a template
+     * takes it: "The first statement allows users to launch instances in the specified Region only if a tag with
+     * {@code owner=dev} is used in the request."
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"instance", "volume", "network-interface"})
+    void aLaunchHasTheTagsOfItsTemplate(String type) throws Exception {
+        version(tagged(type, "blue"));
+        version(tagged(type, "red"));
+        String launches = tagsWanted(type);
+
+        assertEquals("UnauthorizedOperation", launchAs(launches, "1"));
+        assertEquals("DryRunOperation", launchAs(launches, "2"));
+        assertEquals("UnauthorizedOperation", launchAs(launches, "3"));
+        assertEquals("UnauthorizedOperation", launchAs(launches, "2", own(type, "team", "red")));
+        assertEquals("DryRunOperation", launchAs(launches, "3", own(type, "team", "blue")));
+    }
+
     /** What the template tags is checked for the right to tag it with the tags the fleet gives it. */
     @Test
     void aFleetsOwnTagsAreOverThoseOfItsTemplate() throws Exception {
@@ -176,6 +196,15 @@ class Ec2LaunchTemplateTagsIamIntegrationTest {
     private static String andLaunches(String statements) {
         return "{\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateFleet\"],\"Resource\":\"*\"}"
                 + (statements.isEmpty() ? "" : "," + statements);
+    }
+
+    /** A user may launch what is tagged team=blue where it is of {@code type}, and anything else. */
+    private static String tagsWanted(String type) {
+        String every = "\"" + PREFIX + type + "/*\"";
+        return "{\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateFleet\",\"ec2:CreateTags\"],\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"NotResource\":" + every + "},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":" + every
+                + ",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}";
     }
 
     /** The error code {@code call} gets of a user who may do what {@code statements} say. */

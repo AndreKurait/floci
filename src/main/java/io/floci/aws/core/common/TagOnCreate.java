@@ -233,9 +233,11 @@ final class TagOnCreate {
      * The tags a request gives what it creates with those it takes from a thing it names beside its own ({@code sent},
      * empty for none): a launch's with those of its launch template. The tagging action is needed for them, as the EC2
      * User Guide says ("The {@code ec2:CreateTags} action is also evaluated if tags are provided in a launch
-     * template"). {@code taken} is what it takes, as {@link StoredResourceArns#parameters} gives it, null for nothing.
-     * The tags of a resource type are the request's over the thing's, key by key, as the launch applies them, and the
-     * thing's alone where the request sends that type none.
+     * template"), and the operation's own action has them as the request's, as the Auto Scaling User Guide's policy
+     * for launches from a template takes it ("only if a tag with {@code owner=dev} is used in the request").
+     * {@code taken} is what it takes, as {@link StoredResourceArns#parameters} gives it, null for nothing. The tags of
+     * a resource type are the request's over the thing's, key by key, as the launch applies them, and the thing's
+     * alone where the request sends that type none.
      */
     static Optional<Tagging> withTaken(String operation, Optional<Tagging> sent, JsonNode taken) {
         // A launch applies each set its template holds, however the parameters spell it.

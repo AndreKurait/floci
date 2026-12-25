@@ -736,7 +736,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // action it also needs is (see TagOnCreate); keys the service's own resolver gives are kept.
         Optional<TagOnCreate.Tagging> tagOnCreate;
         try {
-            tagOnCreate = TagOnCreate.of(resolvedOperation.operation(), ctx, restXml);
+            // The tags a launch takes from its template are checked as its own are.
+            tagOnCreate = TagOnCreate.withTaken(resolvedOperation.operation(),
+                    TagOnCreate.of(resolvedOperation.operation(), ctx, restXml), conditionContextResolver
+                            .takenParameters(resolvedOperation.operation(), ctx, region, accountId));
         } catch (AwsException e) {
             if (!restXml || "s3".equals(credentialScope)) {
                 throw e;
@@ -888,13 +891,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 targetContexts, region, accountId, akid)) {
             return;
         }
-        // The tags a launch takes from its template need the tagging action as its own do.
-        Optional<TagOnCreate.Tagging> tagged = TagOnCreate.withTaken(resolvedOperation.operation(), tagOnCreate,
-                conditionContextResolver.takenParameters(resolvedOperation.operation(), ctx, region, accountId));
         // STS combines trust grants and caller ceilings before issuing tagged sessions.
-        if (tagged.isPresent() && !"sts:AssumeRole".equals(action)
+        if (tagOnCreate.isPresent() && !"sts:AssumeRole".equals(action)
                 && abortIfTagOnCreateDenied(ctx, caller, principal, callerArns.orElse(null),
-                action, resolvedOperation.operation(), tagged.get(), ownContext, credentialScope, checkedOn,
+                action, resolvedOperation.operation(), tagOnCreate.get(), ownContext, credentialScope, checkedOn,
                 region, accountId, akid)) {
             return;
         }

@@ -206,7 +206,10 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         deploy("CreateStack", taggedOn("volume/*"), onVolumes, "CREATE_COMPLETE");
     }
 
-    /** A stack's launch from a template that tags what it makes needs the right to tag it, as the direct one does. */
+    /**
+     * A stack's launch from a template that tags what it makes needs the right to tag it and is checked with those
+     * tags, as the direct one is.
+     */
     @Test
     void theTagsOfTheTemplateNeedTheRightToTag() {
         version(data(groups.getFirst()).tagSpecifications(LaunchTemplateTagSpecificationRequest.builder()
@@ -223,6 +226,15 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         Map<String, String> volumes = launcher(statement("Allow", "ec2:CreateTags", arn("volume/*")));
         assertEquals("DryRunOperation", direct(volumes, "4"));
         deploy("CreateStack", volumes, launch(named, "4", ""), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        // The launch itself has them too.
+        Map<String, String> tagged = taggedOn("volume/*");
+        assertEquals("UnauthorizedOperation", direct(tagged, "1"));
+        assertEquals("DryRunOperation", direct(tagged, "4"));
+        assertCreateRefused(tagged, launch(named, "1", ""), RUN, arn("volume/*"));
+        deleteStack(root);
+        deploy("CreateStack", tagged, launch(named, "4", ""), "CREATE_COMPLETE");
     }
 
     /** An update that replaces the instance launches another one, from the version the template names by then. */

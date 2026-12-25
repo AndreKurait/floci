@@ -78,7 +78,8 @@ request with the same client token returns the original instance.
 Requested launch tags also require `ec2:CreateTags`; `ec2:CreateAction=RunInstances`
 limits that permission to creation. So do the tags a launch template gives the
 instance, its volumes or the network interface the launch makes, for `RunInstances`
-and for each launch of a `CreateFleet`. `TerminateInstances` checks every instance
+and for each launch of a `CreateFleet`. A condition on `aws:RequestTag/<key>` of
+`ec2:RunInstances` reads them too. `TerminateInstances` checks every instance
 ARN with its own resource tags before changing any instance in the batch.
 These checks support the [EC2 launch and lifecycle policy examples](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html).
 They do not add the other EC2 launch condition keys, such as volume encryption

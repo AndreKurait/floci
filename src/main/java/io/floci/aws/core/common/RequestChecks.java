@@ -205,9 +205,12 @@ public final class RequestChecks {
         // A request naming none of its resources is checked on *, as the filter checks it.
         List<String> resources = named.isEmpty() ? List.of("*") : named;
         SentRequest sent = form == null ? SentRequest.json(body) : new SentRequest(null, form);
+        // The tags a launch takes from its template are checked as its own are.
         Optional<TagOnCreate.Tagging> tagging = form == null
                 ? TagOnCreate.ofBody(operation, body, S3ObjectActions.headersOfMembers(sent::value))
-                : TagOnCreate.ofForm(operation, form);
+                : TagOnCreate.withTaken(operation, TagOnCreate.ofForm(operation, form), RequestResources.inheritance(
+                        operation, form, partition, region, accountId, stored)
+                        .map(RequestResources.Inheritance::parameters).orElse(null));
         // The operation's own action takes the tags where the table says it does, once for each reading of them.
         List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).filter(found -> !found.isEmpty()).orElse(List.of(Map.of()));
@@ -269,14 +272,10 @@ public final class RequestChecks {
         }
         checks.addAll(form == null ? passedRoles(operation, body, partition, region, accountId, roles)
                 : passedRolesOfForm(operation, form, partition, region, accountId, roles));
-        // The tags a launch takes from its template need the tagging action as its own do.
-        Optional<TagOnCreate.Tagging> tagged = form == null ? tagging : TagOnCreate.withTaken(operation, tagging,
-                RequestResources.inheritance(operation, form, partition, region, accountId, stored)
-                        .map(RequestResources.Inheritance::parameters).orElse(null));
         // Where any one of the tagging actions will do, each one's checks say so, as the filter decides them.
-        boolean anyTagging = tagged.filter(TagOnCreate.Tagging::anyTagging).isPresent();
-        for (String tagAction : tagged.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
-            tagChecks(operation, body, form, tagged.get(), tagAction, tagged.get().checked(), resources, partition,
+        boolean anyTagging = tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent();
+        for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
+            tagChecks(operation, body, form, tagging.get(), tagAction, tagging.get().checked(), resources, partition,
                     region, accountId, stored).forEach(check -> checks.add(new Check(check.action(), check.resource(),
                     check.context(), check.part(), anyTagging ? TAGGING_ON_CREATE : null, null)));
         }

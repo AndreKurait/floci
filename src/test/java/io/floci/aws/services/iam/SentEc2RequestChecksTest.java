@@ -128,6 +128,11 @@ class SentEc2RequestChecksTest {
                 Optional.of(check.action() + " " + check.resource()).filter(tagging::equals)));
         assertFalse(checks("ec2:RunInstances", with(launch, "LaunchTemplate.Version", "1")).containsKey(tagging));
         assertFalse(checks("ec2:CreateFleet", with(fleet, config + "Version", "1")).containsKey(tagging));
+        // The launch itself has them too, and its own over them.
+        assertEquals(List.of("null", "[red]", "null"), launchTags(launch));
+        assertEquals(List.of("null", "[blue]", "null"), launchTags(with(with(with(launch,
+                "TagSpecification.1.ResourceType", "volume"), "TagSpecification.1.Tag.1.Key", "team"),
+                "TagSpecification.1.Tag.1.Value", "blue")));
     }
 
     /** The volumes and the network interface of a fleet's launch have the tags of its request and of its template. */
