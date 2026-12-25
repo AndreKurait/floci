@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -11,9 +12,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
@@ -44,11 +48,14 @@ public final class CfnRollback {
      */
     public static final String UPDATE_ROLLBACK_RESTORED_ATTR = "__FlociUpdateRollbackRestored";
 
+    /** The value of the marker above where no provisioner says so, but none keeps anything to restore from either. */
+    public static final String RESTORED_AS_FAR_AS_KNOWN = "unknown";
+
     /**
      * Carries the reason a provisioner's own restoration attempt did not complete after a failed
-     * update. {@code CloudFormationService} copies it onto the committed resource so the rollback
-     * walker reports UPDATE_ROLLBACK_FAILED with that reason instead of claiming the prior entity
-     * is live. Lives here for the same reason as the marker above.
+     * update, so the rollback walker of {@code CloudFormationService} reports UPDATE_ROLLBACK_FAILED
+     * with that reason instead of claiming the prior entity is live. Lives here for the same reason
+     * as the marker above.
      */
     public static final String UPDATE_ROLLBACK_FAILURE_ATTR = "__FlociUpdateRollbackFailure";
 
@@ -551,13 +558,9 @@ public final class CfnRollback {
     /** The API Gateway V2 stage, its tags included, as it was before an in-place update. */
     public static final String API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2StageUpdate";
 
-    /**
-     * Holds the connection type and id an API Gateway V2 integration carried before an update, and
-     * whether that update also changed another field, so a failed stack update can put the
-     * connection back. Written by {@code ApiGatewayV2CfnProvisioner} before its update call and
-     * spent by its {@code rollbackUpdate}.
-     */
-    public static final String INTEGRATION_CONNECTION_SNAPSHOT_ATTR = "__FlociIntegrationConnectionSnapshot";
+    /** The API Gateway V2 integration as it was before an in-place update. */
+    public static final String API_GATEWAY_V2_INTEGRATION_UPDATE_SNAPSHOT_ATTR =
+            "__FlociApiGatewayV2IntegrationUpdate";
 
     /**
      * Holds the certificate, security policy, endpoint type and tags an API Gateway v2 custom domain
@@ -789,9 +792,8 @@ public final class CfnRollback {
      * deleted again by {@code undoCreate}, a reused one is put back by {@code undoInPlace}, which
      * restores the provisioner's snapshot and is a no-op when there is none. The engine only removes
      * a failed create it can see, and on a failed update it restores the previous resource metadata
-     * and discards the attempted one, snapshot included, so the undo has to happen here. A
-     * provisioner whose snapshot a ContinueUpdateRollback still needs after an undo that failed
-     * carries it in {@link CfnResourceProvisioner#mergeFailedUpdateResourceTracking}.
+     * and discards the attempted one, so the undo has to happen here. Where that fails, the engine
+     * keeps the attempted one with its snapshot instead, for the next operation to undo.
      *
      * <p>A compensation that fails is reported, never hidden, and is attached to the failure as
      * suppressed unless it rethrows that same exception. A created entity carries
@@ -799,9 +801,8 @@ public final class CfnRollback {
      * (and reports that failing) if the undo here could not, and during an update the entity is
      * also listed in the cleanup record, which the engine carries onto the restored resource and
      * runs before the next committed update or the stack delete; a reused entity keeps its snapshot
-     * and the reason lands in {@link #UPDATE_ROLLBACK_FAILURE_ATTR}, which the engine copies onto
-     * the committed resource so the rollback walker reports UPDATE_ROLLBACK_FAILED instead of
-     * claiming the prior state is live.
+     * and the reason lands in {@link #UPDATE_ROLLBACK_FAILURE_ATTR}, so the rollback walker reports
+     * UPDATE_ROLLBACK_FAILED instead of claiming the prior state is live.
      *
      * <p>Putting a reused entity back takes what the rollback of the stack does ({@link ProvisionContext#mayUndo}).
      */
@@ -824,26 +825,13 @@ public final class CfnRollback {
             r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
         } catch (RuntimeException e) {
             if (created) {
-                try {
-                    undoCreate.run();
-                    r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
-                } catch (RuntimeException undo) {
-                    if (undo != e) {
-                        e.addSuppressed(undo);
-                    }
-                    String reason = "Could not remove " + r.getPhysicalId() + ", created for " + r.getLogicalId()
-                            + " by a failed update: " + undo.getMessage();
-                    LOG.warn(reason);
-                    r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-                    if (ctx.isUpdate()) {
-                        // The engine restores the previous resource and keeps only what the cleanup
-                        // record carries, so the replacement is listed there for the next cleanup.
-                        ReplacementCleanup.recordOrphan(r, r.getPhysicalId(), r.getResourceType(), ctx.region());
-                    }
-                }
+                removeCreated(r, ctx, r.getPhysicalId(), e, undoCreate);
             } else if (!isUnchanged(unchanged) && ctx.mayUndo(r)) {
                 try {
-                    undoInPlace.run();
+                    keepingRecords(r, () -> {
+                        undoInPlace.run();
+                        return true;
+                    });
                 } catch (RuntimeException undo) {
                     if (undo != e) {
                         e.addSuppressed(undo);
@@ -856,6 +844,88 @@ public final class CfnRollback {
             }
             throw e;
         }
+    }
+
+    /**
+     * Runs {@code undo}, and where it throws gives {@code r} back the records that it had taken from it: only they tell
+     * the next try what to put back. One that it wrote again stays as written.
+     */
+    static boolean keepingRecords(StackResource r, BooleanSupplier undo) {
+        String physicalId = r.getPhysicalId();
+        Map<String, String> records = new HashMap<>(r.getAttributes());
+        records.keySet().removeIf(key -> ReplacementCleanup.restoredOnRevert(key)
+                || REPLACEMENT_CLEANUP_ATTR.equals(key));
+        try {
+            return undo.getAsBoolean();
+        } catch (RuntimeException e) {
+            if (Objects.equals(physicalId, r.getPhysicalId())) {
+                records.forEach(r.getAttributes()::putIfAbsent);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Has {@code delete} take away {@code physicalId}, which this provision made before it failed with {@code failure},
+     * once it has asked for what that takes. A create that is refused it leaves the entity to the rollback of the stack,
+     * which asks again. For an update it stays then, reported {@code DELETE_FAILED} and owed to the next cleanup, and
+     * the resource is the one before it again, so that the rollback does not fail, as in
+     * {@link CfnResourceDispatcher#rollbackUpdate(StackResource, String, Consumer)}. An entity under the physical ID of
+     * that one is what the resource has, and it does fail the rollback when it stays, as a delete that fails does.
+     */
+    static void removeCreated(StackResource r, ProvisionContext ctx, String physicalId, RuntimeException failure,
+                              Runnable delete) {
+        Map<String, String> known = ctx.knownOf(r, physicalId);
+        RuntimeException undone;
+        try {
+            Optional<String> refusal = ctx.removalRefusal(r, physicalId, known);
+            if (refusal.isEmpty()) {
+                delete.run();
+                r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+                return;
+            }
+            undone = new CfnRequestRefusedException(refusal.get());
+        } catch (RuntimeException e) {
+            undone = e;
+        }
+        if (undone != failure) {
+            failure.addSuppressed(undone);
+        }
+        String reason = "Could not remove " + physicalId + ", created for " + r.getLogicalId()
+                + " by a failed update: " + undone.getMessage();
+        LOG.warn(reason);
+        if (!ctx.isUpdate()) {
+            // The create rollback deletes what the resource names and owns, so it tries again.
+            r.setPhysicalId(physicalId);
+            r.getAttributes().put(ROLLBACK_OWNED_ATTR, "true");
+            r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
+            return;
+        }
+        // The engine restores the previous resource and keeps only what the cleanup record carries, so the
+        // replacement is listed there for the next cleanup.
+        ReplacementCleanup.recordOrphan(r, physicalId, r.getResourceType(), ctx.region(), known);
+        if (undone instanceof CfnRequestRefusedException && !physicalId.equals(ctx.priorPhysicalId())) {
+            r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+            ProvisionContext.report(ctx.progress(), physicalId, "DELETE_FAILED", undone.getMessage());
+        } else {
+            r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
+            if (!physicalId.equals(ctx.priorPhysicalId())) {
+                ReplacementCleanup.retryOrphan(r, physicalId);
+            }
+        }
+    }
+
+    /**
+     * Leaves to the rollback of the stack what a provisioner could not undo of its own failed update: that asks the
+     * provisioner's {@code rollbackUpdate}, which has to find on the resource what is to be put back, and where that
+     * fails too, the stack ends in UPDATE_ROLLBACK_FAILED with its reason, for ContinueUpdateRollback to try again.
+     */
+    static void leaveUndo(StackResource r, RuntimeException failure, RuntimeException undoFailure) {
+        if (undoFailure != failure) {
+            failure.addSuppressed(undoFailure);
+        }
+        LOG.warnv("The failed update of {0} is not undone: {1}", r.getLogicalId(), undoFailure.getMessage());
+        CfnHandlerWork.oweUndo(r);
     }
 
     /** One that cannot be read, as it is gone, counts as changed. */
@@ -878,6 +948,7 @@ public final class CfnRollback {
         snapshot.put("createdId", r.getPhysicalId());
         snapshot.put("priorId", ctx.priorPhysicalId());
         r.getAttributes().put(snapshotAttr, snapshot.toString());
+        ctx.undoneByDelete(r);
     }
 
     /** The update snapshot held in {@code snapshotAttr}, or null when the resource carries none. */

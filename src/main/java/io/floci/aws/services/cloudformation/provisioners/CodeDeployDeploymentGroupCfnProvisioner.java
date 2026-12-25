@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -20,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -89,6 +91,12 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TYPE);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id ->
+                codeDeployService.getDeploymentGroup(region, id.getFirst(), id.getLast()) != null);
     }
 
     @Override

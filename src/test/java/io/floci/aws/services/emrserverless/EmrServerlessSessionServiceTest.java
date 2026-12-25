@@ -8,6 +8,7 @@ import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emrserverless.model.AutoStartConfiguration;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
@@ -412,11 +413,13 @@ class EmrServerlessSessionServiceTest {
         CreateApplicationRequest inVpc = applicationRequest("emr-7.13.0", "SPARK", true);
         NetworkConfiguration network = new NetworkConfiguration();
         network.setSubnetIds(List.of("subnet-1"));
+        network.setSecurityGroupIds(List.of("sg-1"));
         inVpc.setNetworkConfiguration(network);
         String placed = sessions.startSession(applications.createApplication(inVpc).getApplicationId(), request())
                 .getSessionId();
 
-        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1"))),
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1"),
+                        WorkloadGroups.of(ACCOUNT_ID, List.of("sg-1")))),
                 sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", placed, ACCOUNT_ID, REGION)));
         assertEquals(Optional.of(Told.NO_VPC),
                 sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", inNone, ACCOUNT_ID, REGION)));

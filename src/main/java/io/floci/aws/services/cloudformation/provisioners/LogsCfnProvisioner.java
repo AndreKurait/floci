@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -22,6 +23,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -74,6 +76,11 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of("AWS::Logs::LogGroup");
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> logsService.logGroupExists(id.getFirst(), region));
     }
 
     @Override
@@ -290,7 +297,10 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 reconcileResourcePolicy(name, resourcePolicy, false, ctx.region());
                 reconcileFieldIndexPolicy(name, fieldIndexPolicy, false, ctx.region());
             } catch (RuntimeException e) {
-                removeQuietly(name, ctx.region());
+                CfnRollback.removeCreated(r, ctx, name, e, () -> {
+                    logsService.putLogGroupDeletionProtection(name, false, ctx.region());
+                    logsService.deleteLogGroup(name, ctx.region());
+                });
                 throw e;
             }
             createdByUpdate = ctx.isUpdate() && priorPhysicalId != null && priorPhysicalId.equals(name);
@@ -541,16 +551,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             logsService.putLogGroupDeletionProtection(name, false, region);
             logsService.deleteLogGroup(name, region);
         }, "ResourceNotFoundException");
-    }
-
-    /** Best effort: the failure being reported is the policy's, not this clean-up's. */
-    private void removeQuietly(String name, String region) {
-        try {
-            logsService.putLogGroupDeletionProtection(name, false, region);
-            logsService.deleteLogGroup(name, region);
-        } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not remove log group {0} after a policy of it was refused", name);
-        }
     }
 
     private void reconcileLogGroup(String name, Integer retentionInDays, Map<String, String> tags,

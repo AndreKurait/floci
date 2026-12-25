@@ -27,6 +27,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -214,26 +215,56 @@ class BackupVaultCfnProvisionerTest {
     }
 
     @Test
-    void aRenameIsRefusedAsReplacementWorthy() {
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource("my-vault"), props("other-vault", null, null), ctx("my-vault")));
+    void anotherNameMakesAnotherVaultAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        ObjectNode before = props("my-vault", KMS, Map.of("env", "prod"));
+        when(backup.createBackupVault(eq("other-vault"), eq(KMS), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("other-vault", KMS, Map.of("env", "prod")));
 
-        assertEquals("ValidationError", e.getErrorCode());
-        assertTrue(e.getMessage().contains("BackupVaultName"), e.getMessage());
-        verify(backup, never()).describeBackupVault(any(), any());
-        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource("my-vault"),
+                withSettings(props("other-vault", KMS, Map.of("env", "prod"))),
+                ProvisionContexts.standalone("my-vault", before));
+
+        assertEquals("other-vault", updated.getPhysicalId());
+        verify(backup).createBackupVault(eq("other-vault"), eq(KMS), anyString(), eq(Map.of("env", "prod")),
+                eq(REGION));
+        verify(backup).putBackupVaultAccessPolicy(eq("other-vault"), eq(REGION), anyString());
+        verify(backup, never()).deleteBackupVault(any(), any());
+
+        provisioner.completeUpdate(updated);
+        verify(backup).deleteBackupVault("my-vault", REGION);
     }
 
     @Test
-    void aChangedEncryptionKeyIsRefusedAsReplacementWorthy() {
-        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", KMS, Map.of()));
+    void aRollbackDeletesTheVaultThatReplacedTheOldOne() {
+        when(backup.createBackupVault(eq("other-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("other-vault", null, Map.of()));
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource("my-vault"),
+                props("other-vault", null, null),
+                ProvisionContexts.standalone("my-vault", props("my-vault", null, null)));
 
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals("my-vault", updated.getPhysicalId());
+        verify(backup).deleteBackupVault("other-vault", REGION);
+        verify(backup, never()).deleteBackupVault("my-vault", REGION);
+    }
+
+    @Test
+    void anotherEncryptionKeyNeedsAnotherVault() {
+        String other = "arn:aws:kms:us-east-1:000000000000:key/other";
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource("my-vault"), props("my-vault", "arn:aws:kms:us-east-1:000000000000:key/other", null),
-                ctx("my-vault")));
+                resource("my-vault"), props("my-vault", other, null),
+                ProvisionContexts.standalone("my-vault", props("my-vault", KMS, null))));
+        assertTrue(e.getMessage().contains("my-vault"), e.getMessage());
+        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
 
-        assertTrue(e.getMessage().contains("EncryptionKeyArn"), e.getMessage());
-        verify(backup, never()).tagResource(any(), anyMap());
+        when(backup.createBackupVault(anyString(), eq(other), anyString(), anyMap(), eq(REGION)))
+                .thenAnswer(call -> vault(call.getArgument(0), other, Map.of()));
+        StackResource unnamed = resource("my-stack-MyVault-abc");
+        provisioner.provision(unnamed, props(null, other, null),
+                ProvisionContexts.standalone("my-stack-MyVault-abc", props(null, KMS, null)));
+        assertNotEquals("my-stack-MyVault-abc", unnamed.getPhysicalId());
+        assertTrue(unnamed.getPhysicalId().startsWith("my-stack-MyVault-"), unnamed.getPhysicalId());
     }
 
     @Test
@@ -566,7 +597,7 @@ class BackupVaultCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(r,
                 withSettings(props("my-vault", "arn:aws:kms:us-east-1:000000000000:key/other", null)),
-                ctx("my-vault")));
+                ctx("my-vault", props("my-vault", KMS, null))));
 
         assertFalse(provisioner.retainsFailedUpdateState(r));
         assertTrue(provisioner.rollbackUpdate(r));
@@ -638,7 +669,8 @@ class BackupVaultCfnProvisionerTest {
         provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx("my-vault"));
         assertTrue(provisioner.retainsFailedUpdateState(r));
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props("other", null, null), ctx("my-vault")));
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("my-vault", KMS, null),
+                ctx("my-vault", props("my-vault", null, null))));
 
         assertFalse(provisioner.retainsFailedUpdateState(r));
     }

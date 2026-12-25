@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.AutoScalingService;
@@ -631,13 +632,16 @@ class EksServiceTest {
         ResourcesVpcConfig vpc = new ResourcesVpcConfig();
         vpc.setVpcId("vpc-1");
         vpc.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        vpc.setClusterSecurityGroupId("sg-cluster");
         stored.setResourcesVpcConfig(vpc);
+        WorkloadGroups pods = WorkloadGroups.of("000000000000", List.of("sg-cluster"));
         Map<String, String> node = resourceIdentityLabels("eks", "placed", "000000000000", "us-east-1");
 
-        assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", "us-east-1", "vpc-1"))),
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", "us-east-1", "vpc-1"), pods)),
                 eksService.vpcOfContainer("node", node));
         vpc.setVpcId(null);
-        assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", "us-east-1", "of subnet-1+subnet-2"))),
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", "us-east-1", "of subnet-1+subnet-2"),
+                        pods)),
                 eksService.vpcOfContainer("node", node));
         vpc.setSubnetIds(List.of());
         assertEquals(Optional.of(Told.NO_VPC), eksService.vpcOfContainer("node", node));

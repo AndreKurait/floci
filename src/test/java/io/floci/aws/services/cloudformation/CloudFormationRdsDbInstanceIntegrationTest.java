@@ -1,11 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,6 +49,9 @@ class CloudFormationRdsDbInstanceIntegrationTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-rds-db");
+
+    @Inject
+    RdsService rdsService;
 
     @Test
     void securityGroupsFollowTheTemplateThroughChangeRollbackAndRemoval() {
@@ -137,7 +142,10 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshots.getFirst()));
     }
 
-    /** RDS cannot make a storage smaller, so a template that asks for it fails, and a rollback keeps the larger one. */
+    /**
+     * RDS cannot make a storage smaller, so a template that asks for it fails. A rollback keeps the larger one, and the
+     * engine version that it finds.
+     */
     @Test
     void anUpdateChangesTheClassStorageAndVersionAndAFailedOnePutsTheClassBack() {
         String id = output(stack.create(sized("db.t3.micro", 20, "16.3", false)), "DbId");
@@ -151,6 +159,28 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         stack.update(sized("db.t3.small", 25, "16.4", false), "UPDATE_ROLLBACK_COMPLETE");
         assertTrue(failedResourceReason(stack.name()).contains("Invalid storage size"));
         assertSize(id, "db.t3.small", 40, "16.4");
+
+        stack.update(sized("db.t3.medium", 40, "16.5", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSize(id, "db.t3.small", 40, "16.5");
+    }
+
+    /** As AWS's handler, which sends the update the other way round: what the first template leaves out stays. */
+    @Test
+    void aRollbackPutsBackWhatThePreviousTemplateDeclaresAndLeavesTheRest() {
+        String id = output(stack.create(withSettings(", \"CopyTagsToSnapshot\": false", false)), "DbId");
+        List<String> groups = vpcSecurityGroupIds(rds(), id);
+
+        stack.update(withSettings("""
+                , "CopyTagsToSnapshot": true, "EnableIAMDatabaseAuthentication": true, "BackupRetentionPeriod": 6,
+                "MultiAZ": true, "MaxAllocatedStorage": 200, "EnableCloudwatchLogsExports": ["postgresql"],
+                "VPCSecurityGroups": [{"Fn::GetAtt": ["Second", "GroupId"]}]""", true)
+                .replace("password123", "changed-Pw-2"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertSignIn(id, 6, "password123");
+        DBInstance instance = instance(id);
+        assertEquals(List.of(false, true, 100, List.of(), groups), List.of(instance.copyTagsToSnapshot(),
+                instance.multiAZ(), instance.maxAllocatedStorage(), instance.enabledCloudwatchLogsExports(),
+                vpcSecurityGroupIds(rds(), id)));
     }
 
     @Test
@@ -188,6 +218,78 @@ class CloudFormationRdsDbInstanceIntegrationTest {
                 request.dbiResourceId(created.dbiResourceId())).dbInstanceAutomatedBackups();
         assertEquals(List.of("retained"), kept.stream().map(DBInstanceAutomatedBackup::status).toList());
         rds().deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(created.dbiResourceId()));
+    }
+
+    @Test
+    void anUpdateThatDropsPublicAccessLeavesIt() {
+        String id = output(stack.create(withSettings(", \"PubliclyAccessible\": false", false)), "DbId");
+        assertFalse(instance(id).publiclyAccessible());
+
+        stack.update(withSettings(", \"PubliclyAccessible\": true", false), "UPDATE_COMPLETE");
+        assertTrue(instance(id).publiclyAccessible());
+
+        stack.update(withSettings("", false), "UPDATE_COMPLETE");
+        assertTrue(instance(id).publiclyAccessible());
+    }
+
+    @Test
+    void anUpdateChangesTheGroupsAndDeletionProtectionOnlyWhenItsTemplateDoes() {
+        String settings = ", \"BackupRetentionPeriod\": %d, \"DeletionProtection\": %s"
+                + ", \"VPCSecurityGroups\": [{\"Fn::GetAtt\": [\"%s\", \"GroupId\"]}]";
+        Stack created = stack.create(withSettings(settings.formatted(2, false, "First"), false));
+        String id = output(created, "DbId");
+        List<String> outside = List.of(output(created, "SecondId"));
+        rds().modifyDBInstance(request -> request.dbInstanceIdentifier(id).deletionProtection(true)
+                .vpcSecurityGroupIds(outside).applyImmediately(true));
+
+        stack.update(withSettings(settings.formatted(3, false, "First"), false), "UPDATE_COMPLETE");
+        assertProtectionAndGroups(id, 3, true, outside);
+        stack.update(withSettings(settings.formatted(4, false, "First"), true), "UPDATE_ROLLBACK_COMPLETE");
+        assertProtectionAndGroups(id, 3, true, outside);
+
+        // Changed to something else and back, both follow the template again.
+        stack.update(withSettings(settings.formatted(3, true, "Second"), false), "UPDATE_COMPLETE");
+        stack.update(withSettings(settings.formatted(3, false, "First"), false), "UPDATE_COMPLETE");
+        assertProtectionAndGroups(id, 3, false, List.of(output(created, "FirstId")));
+    }
+
+    private void assertProtectionAndGroups(String id, int retention, boolean protection, List<String> groups) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of(retention, protection, groups), List.of(instance.backupRetentionPeriod(),
+                instance.deletionProtection(), vpcSecurityGroupIds(rds(), id)));
+    }
+
+    @Test
+    void anUpdateChangesIamSignInOnlyWhenItsTemplateDoes() {
+        String iam = ", \"EnableIAMDatabaseAuthentication\": ";
+        String retention = ", \"BackupRetentionPeriod\": ";
+        String id = output(stack.create(withSettings(iam + true + retention + 2, false)), "DbId");
+        assertTrue(instance(id).iamDatabaseAuthenticationEnabled());
+
+        stack.update(withSettings(retention + 3, false), "UPDATE_COMPLETE");
+        assertEquals(3, instance(id).backupRetentionPeriod());
+        assertTrue(instance(id).iamDatabaseAuthenticationEnabled());
+
+        stack.update(withSettings(iam + false + retention + 3, false), "UPDATE_COMPLETE");
+        assertFalse(instance(id).iamDatabaseAuthenticationEnabled());
+
+        // Turned on outside the stack, it stays, too, and so does a password changed there.
+        rds().modifyDBInstance(request -> request.dbInstanceIdentifier(id).enableIAMDatabaseAuthentication(true)
+                .masterUserPassword("outside-Pw-1").applyImmediately(true));
+        stack.update(withSettings(iam + false + retention + 4, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSignIn(id, 3, "outside-Pw-1");
+        stack.update(withSettings(iam + false + retention + 4, false), "UPDATE_COMPLETE");
+        assertSignIn(id, 4, "outside-Pw-1");
+        stack.update(withSettings(iam + false + retention + 4, false).replace("password123", "changed-Pw-2"),
+                "UPDATE_COMPLETE");
+        assertSignIn(id, 4, "changed-Pw-2");
+    }
+
+    /** The instance has IAM database authentication on, and the retention period and master password given. */
+    private void assertSignIn(String id, int retention, String password) {
+        assertEquals(retention, instance(id).backupRetentionPeriod());
+        assertTrue(instance(id).iamDatabaseAuthenticationEnabled());
+        assertEquals(password, rdsService.getDbInstance(id).getMasterPassword());
     }
 
     @Test

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs.container;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.ecs.model.EcsTask;
@@ -30,11 +31,26 @@ public class EcsRoleTrust {
     }
 
     /**
-     * Whether {@code roleArn} can still be assumed for the task, asked before a renewal of the task's credentials mints
-     * a session: true when the role's trust still allows it, and always with IAM enforcement off.
+     * Whether {@code roleArn} can be assumed for the task, asked when the task is requested and before a renewal of its
+     * credentials mints a session: true when the role's trust still allows it, and always with IAM enforcement off.
      */
     boolean stillAssumable(String taskArn, String roleArn, String accountId) {
         return roles.refusal(roleArn, accountId, ECS_TASKS, taskArn, List.of()).isEmpty();
+    }
+
+    /**
+     * Refuses {@code task} as RunTask does, before it exists, when {@code roleArn}, its execution role or its task
+     * role, cannot be assumed for it.
+     *
+     * @throws AwsException {@code ClientException} with the text of Amazon ECS when the role cannot be assumed
+     */
+    void requireAssumable(EcsTask task, String roleArn) {
+        if (stillAssumable(task.getTaskArn(), roleArn, AwsArnUtils.parse(task.getTaskArn()).accountId())) {
+            return;
+        }
+        throw new AwsException("ClientException", "ECS was unable to assume the role '" + roleArn
+                + "' that was provided for this task. Please verify that the role being passed has the proper trust"
+                + " relationship and permissions and that your IAM user has permissions to pass this role.", 400);
     }
 
     /**

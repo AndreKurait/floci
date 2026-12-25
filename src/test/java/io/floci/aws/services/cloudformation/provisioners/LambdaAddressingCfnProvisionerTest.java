@@ -150,6 +150,30 @@ class LambdaAddressingCfnProvisionerTest {
     }
 
     @Test
+    void aStatementThatCannotBeReadIsNotTakenOff() {
+        AwsException failure = new AwsException("ServiceException", "try again", 500);
+        when(lambda.getPolicy(REGION, "app-fn", null)).thenThrow(failure);
+        StackResource r = resource();
+        r.setPhysicalId("app-fn|InvokePermission");
+
+        assertSame(failure, assertThrows(AwsException.class, () -> provisioner.provision(r, props("app-fn"), ctx())));
+
+        verify(lambda, never()).removePermission(anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void aFunctionThatLostItsPolicyGetsTheNewStatement() {
+        when(lambda.getPolicy(REGION, "app-fn", null))
+                .thenThrow(new AwsException("ResourceNotFoundException", "no policy", 404));
+        StackResource r = resource();
+        r.setPhysicalId("app-fn|InvokePermission");
+
+        provisioner.provision(r, props("app-fn"), ctx());
+
+        verify(lambda).addPermission(eq(REGION), eq("app-fn"), isNull(), anyMap());
+    }
+
+    @Test
     void aRollbackPutsTheRemovedStatementBackOnItsOwnFunction() {
         Map<String, Object> existing = existingStatement();
         when(lambda.getPolicy(REGION, "app-fn", null))

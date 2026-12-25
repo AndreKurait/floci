@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.Tag;
 
@@ -9,6 +10,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -74,6 +76,21 @@ final class SesTags {
             requireNoSystemKeys(tags, SYSTEM_TAG_MESSAGE);
         }
         requireLengthsAndDistinctKeys(tags);
+    }
+
+    /**
+     * The refusal SES's own checks give a reserved key of an operation, or empty where the handler refuses it at its own
+     * place: a template's key after the template's parts, a tag's after the count and the characters of the tags, an
+     * untag's after the resource is found. Any other request refuses with the system-tag words.
+     */
+    static Optional<AwsException> reservedKeyRefusal(String operation, String key) {
+        if (!ReservedTagKeys.isReserved(key)) {
+            return Optional.empty();
+        }
+        return switch (operation.substring(operation.indexOf(':') + 1)) {
+            case "CreateEmailTemplate", "TagResource", "UntagResource" -> Optional.empty();
+            default -> Optional.of(new AwsException("BadRequestException", SYSTEM_TAG_MESSAGE, 400));
+        };
     }
 
     /**

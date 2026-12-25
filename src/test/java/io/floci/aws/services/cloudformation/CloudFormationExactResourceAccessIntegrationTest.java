@@ -25,6 +25,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** A stack changes and deletes a resource only as a caller may who is allowed it on the ARN of that resource. */
@@ -277,23 +278,31 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                       "Action": "sqs:SendMessage", "Resource": "*"}]}}}}}""".formatted(suffix, queues, account);
     }
 
-    /** A stack's put of a rule writes over the one that has the name, whoever made it. */
+    /** PutConfigRule names no ARN: the rule that has the name is the one the permission is asked for. */
     @Test
-    void aConfigRuleIsWrittenOverAndChangedOnlyByWhoMayPutThatRule() {
+    void aConfigRuleIsPutOnlyByWhoMayPutTheRuleThatHasTheName() {
         String put = "config:PutConfigRule";
         try (ConfigClient config = AwsTestClients.create(ConfigClient.builder(), account, Region.US_EAST_1, baseUri)) {
             config.putConfigRule(request -> request.configRule(rule -> rule.configRuleName(suffix).description("mine")
                     .source(source -> source.owner(Owner.AWS).sourceIdentifier("S3_BUCKET_VERSIONING_ENABLED"))));
-            String arn = rule(config).configRuleArn();
-            String others = allow(put) + "," + statement("Deny", put, arn);
+            String mine = rule(config).configRuleArn();
 
-            assertCreateRefused(caller(STACKS_ONLY, others), configRule("one"), put, arn);
+            assertCreateRefused(caller(STACKS_ONLY, allow(put) + "," + statement("Deny", put, mine)),
+                    configRule("one"), put, mine);
             assertEquals("mine", rule(config).description());
             deleteStack(root);
-            deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", put, arn)), configRule("one"),
-                    "CREATE_COMPLETE");
+            deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", put, mine)), configRule("one"),
+                    "ROLLBACK_COMPLETE");
+            assertThat("the name is taken", stackEvents(), not(containsString("is not authorized to perform")));
+            assertEquals("mine", rule(config).description());
+            deleteStack(root);
+            assertEquals(mine, rule(config).configRuleArn());
+            config.deleteConfigRule(request -> request.configRuleName(suffix));
+            deploy("CreateStack", root, configRule("one"), "CREATE_COMPLETE");
+            String arn = rule(config).configRuleArn();
 
-            deploy("UpdateStack", caller(STACKS_ONLY, others), configRule("two"), "UPDATE_ROLLBACK_COMPLETE");
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(put) + "," + statement("Deny", put, arn)),
+                    configRule("two"), "UPDATE_ROLLBACK_COMPLETE");
             assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                     containsString("is not authorized to perform: " + put + " on resource: " + arn));
             assertEquals("one", rule(config).description());

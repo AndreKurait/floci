@@ -346,6 +346,36 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return handlerWork == null || handlerWork.mayUndo(resource, region);
     }
 
+    /** Has the rollback of this update ask for a delete of {@code resource}, which it made. */
+    void undoneByDelete(StackResource resource) {
+        if (handlerWork != null) {
+            handlerWork.undoneByDelete(resource);
+        }
+    }
+
+    /** What is known of {@code physicalId}, which this provision made ({@link CfnHandlerWork#known}). */
+    Map<String, String> knownOf(StackResource resource, String physicalId) {
+        return handlerWork == null ? Map.of() : handlerWork.known(resource, physicalId, this);
+    }
+
+    /** Why this provision may not delete {@code physicalId} again, which it made, or empty when it may. */
+    Optional<String> removalRefusal(StackResource resource, String physicalId, Map<String, String> known) {
+        return handlerWork == null ? Optional.empty()
+                : handlerWork.removalRefusal(resource, physicalId, known, region);
+    }
+
+    /**
+     * Runs {@code undo}, with which a provisioner finishes the rollback of an earlier update before it goes on with
+     * this one, once what that takes is required ({@link CfnHandlerWork#finishUndo}).
+     */
+    void finishUndo(StackResource resource, Runnable undo) {
+        if (handlerWork == null) {
+            undo.run();
+        } else {
+            handlerWork.finishUndo(resource, region, undo);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {
@@ -393,6 +423,15 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
                 passedRoles, handlerWork, updateReplacePolicy);
+    }
+
+    /**
+     * The update to {@code props} the other way round, as its rollback makes it: from {@code props} to the previous
+     * properties, which its {@link #engine} resolves as the previous deployment did.
+     */
+    ProvisionContext reversed(JsonNode props) {
+        return new ProvisionContext(priorEngine, region, accountId, stackName, priorPhysicalId, progress, props, null,
+                delegatedRoleBoundaryArn, engine);
     }
 
     /**

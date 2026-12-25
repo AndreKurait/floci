@@ -419,7 +419,9 @@ class AcmEdgeCaseTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("InvalidTagException"))
+            .body("message", equalTo("Invalid Tag Key: \"aws:reserved\". "
+                + "AWS internal tags cannot be changed with this API."));
     }
 
     @Test

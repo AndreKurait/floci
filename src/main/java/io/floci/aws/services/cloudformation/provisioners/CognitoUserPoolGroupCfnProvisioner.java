@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -13,6 +14,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -62,6 +64,11 @@ public class CognitoUserPoolGroupCfnProvisioner extends UntaggedCfnLifecycle {
     @Override
     public Set<String> resourceTypes() {
         return Set.of("AWS::Cognito::UserPoolGroup");
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> cognitoService.getGroup(id.getFirst(), id.getLast()) != null);
     }
 
     @Override

@@ -84,7 +84,7 @@ public class EcsImagePullService {
     }
 
     /** The role RunTask's {@code overrides.executionRoleArn} names, else the task definition's, null for neither. */
-    static String executionRoleArn(EcsTask task, TaskDefinition definition) {
+    public static String executionRoleArn(EcsTask task, TaskDefinition definition) {
         String override = task.getOverrides() == null ? null : task.getOverrides().getExecutionRoleArn();
         return override != null ? override : definition.getExecutionRoleArn();
     }

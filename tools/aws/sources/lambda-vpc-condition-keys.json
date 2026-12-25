@@ -1,0 +1,29 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html#vpc-conditions",
+    "fetcher": "tools/aws/fetch_lambda_vpc_conditions.py",
+    "retrieved": "2026-12-25",
+    "note": "lambda:VpcIds: the row of the guide's list of condition keys, the operations it names as supporting the keys, the sentence saying the VPC ID is retrieved from the subnet and security group parameters, and the tip on a request without a VPC configuration, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "lambda:VpcIds",
+      "row": "Allow or deny one or more VPCs.",
+      "operations": [
+        "CreateFunction",
+        "UpdateFunctionConfiguration"
+      ],
+      "vpcOf": {
+        "subnets": "VpcConfig.SubnetIds",
+        "absent": "VpcConfig",
+        "stored": [
+          "UpdateFunctionConfiguration"
+        ]
+      },
+      "sentences": {
+        "derived": "Lambda retrieves the VPC ID value based on the subnet and security group parameters.",
+        "tip": "If your function already includes a VPC configuration from a previous API request, you can send an UpdateFunctionConfiguration request without the VPC configuration."
+      }
+    }
+  ]
+}

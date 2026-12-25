@@ -49,7 +49,7 @@ class ContainerListenerAudienceTest {
                     throw new IllegalStateException("daemon down");
                 }
                 return List.copyOf(running);
-            }, Optional::empty, List.of(), RoutedVpcs.NONE).forContainers("relay"::equals);
+            }, Optional::empty, List.of(), RoutedVpcs.NONE, ResourceSecurityGroups.NONE).forContainers("relay"::equals);
 
     @Test
     void aRelayIsAdmittedFromEachOfItsAddresses() {

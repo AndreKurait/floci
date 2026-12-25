@@ -8,6 +8,7 @@ import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.services.ses.address.SesAddressLength;
 import io.floci.aws.services.ses.address.SesAddressSyntax;
 import io.floci.aws.services.ses.mime.SesContentScan;
@@ -1670,6 +1671,11 @@ public class SesService {
         }
     }
 
+    /** The refusal SES's own checks give a reserved tag key of an operation, for {@link ReservedTagKeys}. */
+    public static Optional<AwsException> reservedTagKeyRefusal(String operation, String key, String resourceType) {
+        return SesTags.reservedKeyRefusal(operation, key);
+    }
+
     public void tagResource(String arn, String region, List<Tag> newTags) {
         ResourceRef ref = parseSesArn(requireResourceArnMember(arn));
         requireCallerAccount(ref);
@@ -1722,6 +1728,10 @@ public class SesService {
         SesTaggable domain = taggableDomains.get(ref.type());
         domain.listTags(ref.name(), region);
         if (!ref.region().equals(region)) {
+            throw new AwsException("BadRequestException", "Failed to untag resource", 400);
+        }
+        // A key of AWS's own is not the caller's to remove, as it is not the caller's to set.
+        if (tagKeys.stream().anyMatch(ReservedTagKeys::isReserved)) {
             throw new AwsException("BadRequestException", "Failed to untag resource", 400);
         }
         domain.untag(ref.name(), region, tagKeys);

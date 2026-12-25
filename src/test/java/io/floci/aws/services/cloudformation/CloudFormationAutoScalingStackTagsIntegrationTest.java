@@ -11,6 +11,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
+import software.amazon.awssdk.services.autoscaling.model.AutoScalingException;
 import software.amazon.awssdk.services.autoscaling.model.TagDescription;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** The tags CloudFormation itself gives an Auto Scaling group, and through the group the instances it launches. */
 @QuarkusTest
@@ -66,11 +68,17 @@ class CloudFormationAutoScalingStackTagsIntegrationTest {
     void anUpdateOfTheGroupPutsBackTheStackTagsItLacks() {
         Map<String, String> stackTags = stackTags(stack.create(template(0, 1)).stackId());
         AutoScalingClient autoScaling = stack.client(AutoScalingClient.builder());
-        autoScaling.deleteTags(request -> request.tags(tag -> tag.resourceId(stack.name())
-                .resourceType("auto-scaling-group").key("aws:cloudformation:logical-id")));
-        autoScaling.createOrUpdateTags(request -> request.tags(tag -> tag.resourceId(stack.name())
-                .resourceType("auto-scaling-group").key("aws:cloudformation:stack-name").value("another")
-                .propagateAtLaunch(false)));
+        assertThrows(AutoScalingException.class, () -> autoScaling.deleteTags(request -> request.tags(tag -> tag
+                .resourceId(stack.name()).resourceType("auto-scaling-group").key("aws:cloudformation:logical-id"))));
+        assertThrows(AutoScalingException.class, () -> autoScaling.createOrUpdateTags(request -> request.tags(tag -> tag
+                .resourceId(stack.name()).resourceType("auto-scaling-group").key("aws:cloudformation:stack-name")
+                .value("another").propagateAtLaunch(false))));
+        assertEquals(stackTags, groupTags(true));
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            service.deleteTags(REGION, stack.name(), "auto-scaling-group", List.of("aws:cloudformation:logical-id"));
+            service.createOrUpdateTags(REGION, stack.name(), "auto-scaling-group",
+                    Map.of("aws:cloudformation:stack-name", "another"), Map.of());
+        });
 
         stack.update(template(0, 2), "UPDATE_COMPLETE");
 

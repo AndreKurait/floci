@@ -1,0 +1,18 @@
+AWS::AppSync::GraphQLApi	appsync-apis >>	rollback, continued rollback, next operation	the undo writes an empty list of additional authentication providers where there was none
+AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.capacityRebalance	rollback, continued rollback, next operation	the undo writes the default where the template had no value
+AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.desiredCapacityType	rollback, continued rollback, next operation	the undo writes the default where the template had no value
+AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.maxInstanceLifetime	rollback, continued rollback, next operation	the undo writes 0 where the template had no value
+AWS::Batch::ComputeEnvironment	batch-compute-environments.unmanagedvCpus = 4	continued rollback	the value of the update stays where the template had none
+AWS::DynamoDB::Table	dynamodb-tables.contributorInsights	rollback, continued rollback, next operation	the time of the last change stays where there never were contributor insights
+AWS::DynamoDB::Table	dynamodb-tables.onDemandMax	rollback, continued rollback, next operation	the undo writes -1 where there was no maximum
+AWS::EMR::Studio	emr-studios.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description
+AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	rollback, continued rollback, next operation	the setting of the update stays where the default was
+AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	rollback, continued rollback, next operation	the value of the update stays where the template had none
+AWS::IAM::Role	iam-roles.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description
+AWS::Lambda::NetworkConnector	lambda-network-connectors.stateReason	rollback, continued rollback, next operation	the reason of the state names an update where there was none
+AWS::Lightsail::Instance	lightsail-resources.path	rollback, continued rollback, next operation	a detached disk keeps the path of the update
+AWS::SNS::Subscription	sns-subscriptions.Attributes.DeliveryPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
+AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
+AWS::SNS::Subscription	sns-subscriptions.Attributes.RedrivePolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
+AWS::SNS::Topic	[sns-topics.Attributes.FifoThroughputScope = Topic]	rollback, continued rollback, next operation	the undo writes the default where the template had no value
+AWS::VerifiedPermissions::PolicyStore	verifiedpermissions-policy-stores.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description

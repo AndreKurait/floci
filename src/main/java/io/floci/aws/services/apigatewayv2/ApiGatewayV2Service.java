@@ -1461,13 +1461,6 @@ public class ApiGatewayV2Service {
      * given, null included. A timeout of 0 is the unset value. UpdateIntegration keeps a field the
      * request leaves out, so it cannot remove one that CloudFormation dropped.
      */
-    public void replaceIntegrationTlsConfig(String region, String apiId, String integrationId,
-                                            Integration.TlsConfig tlsConfig) {
-        Integration integration = getIntegration(region, apiId, integrationId);
-        integration.setTlsConfig(tlsConfig);
-        integrationStore.put(integrationKey(region, apiId, integrationId), integration);
-    }
-
     public Integration replaceIntegrationSettings(String region, String apiId, String integrationId,
                                                   String integrationMethod, String templateSelectionExpression,
                                                   int timeoutInMillis, Map<String, String> requestParameters,
@@ -1488,8 +1481,12 @@ public class ApiGatewayV2Service {
 
     public Stage createStage(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
+        String stageName = (String) request.getOrDefault("stageName", "$default");
+        if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
+            throw new AwsException("ConflictException", "Stage already exists", 409);
+        }
         Stage stage = new Stage();
-        stage.setStageName((String) request.getOrDefault("stageName", "$default"));
+        stage.setStageName(stageName);
         stage.setDeploymentId((String) request.get("deploymentId"));
         stage.setAutoDeploy(Boolean.parseBoolean(String.valueOf(request.getOrDefault("autoDeploy", "false"))));
         stage.setCreatedDate(System.currentTimeMillis());

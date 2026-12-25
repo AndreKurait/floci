@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
@@ -299,7 +300,10 @@ class EmrSessionsTest {
     void aClustersContainersAreInItsSubnetsVpcAndWithoutOneInTheDefaultVpc() {
         service.subnetVpcs = new NamedVpcs();
         EmrCluster spec = clusterSpec(RELEASE, SPARK, true);
-        spec.setEc2Attributes("{\"Ec2SubnetId\":\"subnet-1\"}");
+        spec.setEc2Attributes("""
+                {"Ec2SubnetId":"subnet-1","EmrManagedMasterSecurityGroup":"sg-1","EmrManagedSlaveSecurityGroup":"sg-2",
+                 "ServiceAccessSecurityGroup":"sg-3","AdditionalMasterSecurityGroups":["sg-4"],
+                 "AdditionalSlaveSecurityGroups":["sg-5","sg-1"]}""");
         spec.setSteps(new ArrayList<>(List.of(EmrServiceFixture.step("count"))));
         EmrCluster placed = service.runJobFlow(spec, REGION);
         EmrCluster unplaced = service.runJobFlow(clusterSpec(RELEASE, SPARK, true), REGION);
@@ -307,7 +311,8 @@ class EmrSessionsTest {
         String step = service.describeCluster(placed.getId()).getSteps().getFirst().getId();
 
         for (String work : List.of(placed.getId(), session, step)) {
-            assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", REGION, "of subnet-1"))),
+            assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", REGION, "of subnet-1"),
+                            WorkloadGroups.of("000000000000", List.of("sg-1", "sg-2", "sg-4", "sg-5")))),
                     service.vpcOfContainer("c", resourceIdentityLabels("emr", work, "000000000000", REGION)), work);
         }
         assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", REGION, NamedVpcs.DEFAULT))),

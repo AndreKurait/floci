@@ -26,7 +26,7 @@ AWS::ApiGateway::Resource	own
 AWS::ApiGateway::RestApi	own
 AWS::ApiGateway::Stage	own
 AWS::ApiGateway::UsagePlan	own
-AWS::ApiGateway::UsagePlanKey	none:no property is updated in place
+AWS::ApiGateway::UsagePlanKey	own
 AWS::ApiGateway::VpcLink	own
 AWS::ApiGatewayV2::Api	own
 AWS::ApiGatewayV2::ApiMapping	own

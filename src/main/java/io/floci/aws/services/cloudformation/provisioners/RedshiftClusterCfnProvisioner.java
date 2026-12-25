@@ -297,7 +297,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
                             null, parameterGroup, securityGroups);
                 } catch (RuntimeException failure) {
-                    cleanupFreshCluster(id, failure);
+                    CfnRollback.removeCreated(r, ctx, id, failure, () -> redshiftService.deleteCluster(id));
                     throw failure;
                 }
             }
@@ -320,7 +320,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             cluster = carryOutResourceAction(id, resourceAction, cluster);
         } catch (RuntimeException failure) {
             if (!ctx.reusesPriorEntity(id)) {
-                cleanupFreshCluster(id, failure);
+                CfnRollback.removeCreated(r, ctx, id, failure, () -> redshiftService.deleteCluster(id));
             }
             throw failure;
         }
@@ -359,15 +359,6 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().remove("MasterPasswordSecretArn");
         }
         r.getAttributes().put("ClusterNamespaceArn", namespaceArn(ctx, id));
-    }
-
-    private void cleanupFreshCluster(String id, RuntimeException failure) {
-        try {
-            redshiftService.deleteCluster(id);
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-            LOG.warnv(cleanupFailure, "Failed to clean up cluster {0}", id);
-        }
     }
 
     private static String blankToNull(String value) {

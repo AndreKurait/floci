@@ -14,6 +14,8 @@ import java.util.Set;
  * @param tags prior tags, or null when a legacy snapshot did not capture them
  * @param storedByFailedUpdate true when the failed update stored this snapshot for a retry, null for legacy JSON
  * @param importedExports the export names the stack imported, or null when a legacy snapshot did not capture them
+ * @param attemptedResources the resource definitions of the update as a JSON object, so that each rollback of it can
+ *                           take away what only the update gave; null when a legacy snapshot did not capture them
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -28,7 +30,8 @@ public record StackUpdateSnapshot(
         Map<String, StackResource> resources,
         Map<String, String> tags,
         Boolean storedByFailedUpdate,
-        Set<String> importedExports) {
+        Set<String> importedExports,
+        String attemptedResources) {
 
     public StackUpdateSnapshot(String templateBody, String originalTemplateBody,
                                Map<String, String> parameters, Map<String, String> resolvedParameters,
@@ -36,7 +39,7 @@ public record StackUpdateSnapshot(
                                Map<String, String> outputExportNames, Map<String, StackResource> resources,
                                Map<String, String> tags, Boolean storedByFailedUpdate) {
         this(templateBody, originalTemplateBody, parameters, resolvedParameters, outputs, exports,
-                outputExportNames, resources, tags, storedByFailedUpdate, null);
+                outputExportNames, resources, tags, storedByFailedUpdate, null, null);
     }
 
     public StackUpdateSnapshot(String templateBody, String originalTemplateBody,
@@ -58,7 +61,19 @@ public record StackUpdateSnapshot(
 
     public StackUpdateSnapshot storedByTheFailedUpdate() {
         return new StackUpdateSnapshot(templateBody, originalTemplateBody, parameters, resolvedParameters,
-                outputs, exports, outputExportNames, resources, tags, true, importedExports);
+                outputs, exports, outputExportNames, resources, tags, true, importedExports, attemptedResources);
+    }
+
+    /** This state of a stack whose resources are deployed from {@code deployedTemplate} instead of its template. */
+    public StackUpdateSnapshot deployedFrom(String deployedTemplate) {
+        return new StackUpdateSnapshot(deployedTemplate, deployedTemplate, parameters, resolvedParameters,
+                outputs, exports, outputExportNames, resources, tags, storedByFailedUpdate, importedExports,
+                attemptedResources);
+    }
+
+    public StackUpdateSnapshot withAttemptedResources(String attempted) {
+        return new StackUpdateSnapshot(templateBody, originalTemplateBody, parameters, resolvedParameters,
+                outputs, exports, outputExportNames, resources, tags, storedByFailedUpdate, importedExports, attempted);
     }
 
     /** The parameter values the template was deployed with: the resolved ones, else the raw ones of an older stack. */

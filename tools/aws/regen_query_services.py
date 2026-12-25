@@ -102,12 +102,24 @@ def _version_model(directory: Path) -> dict:
     return _cached_version_model(directory, (source.name, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
 
 
+class SourceModel(dict):
+    """An API version's model as botocore's file holds it. Its callers only read it, so what a generator reads from it
+    can be kept with it, in `readings`. A copy is a plain `dict`, which its maker may change."""
+
+    def __init__(self, model: dict):
+        super().__init__(model)
+        self.readings: dict[tuple, object] = {}
+
+    def __reduce__(self):
+        return dict, (dict(self),)
+
+
 @functools.lru_cache(maxsize=32)
 def _cached_version_model(directory: Path, source_stamp: tuple[str, int, int, int]) -> dict:
     """An API version's model, kept while a generator reads one namespace's operations in turn: the request resources
     read every model of a namespace's clients for each operation, EC2's eight API versions among them. Its callers
     only read it. A changed source file is parsed again even in the same generator process."""
-    return load_model(directory)
+    return SourceModel(load_model(directory))
 
 
 def client_of(key: str) -> str:

@@ -1227,29 +1227,38 @@ class EcsCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
-    @Test
-    void aClusterThatAlreadyExistedGetsItsSettingsBackAndIsNotDeleted() {
-        // The idempotent create hands back a cluster the stack did not create, without the settings.
-        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
-        EcsCluster existing = cluster("web");
-        existing.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(existing);
-        AwsException failure = new AwsException("ServerException", "write failed", 500);
-        when(ecs.updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enabled")), REGION))
-                .thenThrow(failure);
+    // Catches: a create or a rename that goes on with the cluster the idempotent CreateCluster returns.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aClusterSomebodyElseMadeIsNotTakenOver(boolean renamed) {
+        when(ecs.describeClusters(List.of("web"), REGION)).thenReturn(List.of(cluster("web")));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId(renamed ? "old" : null);
+        ProvisionContext ctx = renamed ? ctx("old", clusterWithInsights("enabled").put("ClusterName", "old")) : ctx();
 
-        AwsException thrown = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, clusterWithInsights("enabled"), ctx()));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, clusterWithInsights("enabled"), ctx));
 
-        assertSame(failure, thrown);
-        // The failed call may have changed them, and nothing else puts back a cluster the stack found.
-        verify(ecs).updateClusterSettings("web", priorSettings, REGION);
-        // Without an id, neither a create rollback nor an update that added this resource deletes it.
-        assertNull(r.getPhysicalId());
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::ECS::Cluster' with identifier 'web' already exists.",
+                refused.getMessage());
+        assertEquals(renamed ? "old" : null, r.getPhysicalId());
+        verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
+        verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
         verify(ecs, never()).deleteCluster(anyString(), anyString());
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+    }
+
+    // Catches: a new cluster left behind under its name, which the next create of the stack is then refused.
+    @Test
+    void aNewClusterWhoseMembersAreRefusedIsDeletedAgain() {
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        AwsException failure = new AwsException("InvalidParameterException", "no such provider", 400);
+        when(ecs.updateCluster(eq("web"), any(), any(), any(), eq(REGION))).thenThrow(failure);
+
+        assertSame(failure, assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Cluster", "Cluster"), clusterWithMembers(), ctx())));
+
+        verify(ecs).deleteCluster("web", REGION);
     }
 
     private EcsCluster created(InvocationOnMock inv) {

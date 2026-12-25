@@ -92,6 +92,28 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         verify(lambda, never()).deleteAlias(anyString(), anyString(), anyString());
     }
 
+    /** The rollback of the create deletes what the resource owns, so it tries again. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCreatedAliasIsLeftToTheRollbackOnlyWhereItCannotBeDeleted(boolean deleted) throws Exception {
+        alias();
+        when(pool.put(anyString(), anyString(), anyString(), eq(2), anyString()))
+                .thenReturn(status(2, 0, "FAILED", "runtime initialization failed"));
+        if (!deleted) {
+            doThrow(new AwsException("ServiceException", "cannot delete", 500)).when(lambda)
+                    .deleteAlias("us-east-1", "pc-function", "live");
+        }
+        StackResource resource = resource();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource, properties(), context()));
+
+        assertTrue(failure.getMessage().contains("runtime initialization failed"));
+        verify(lambda).deleteAlias("us-east-1", "pc-function", "live");
+        assertEquals(ARN, resource.getPhysicalId());
+        assertEquals(!deleted, resource.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
     @Test
     void failedInitializationDoesNotMarkAKeptAliasForDeletion() throws Exception {
         LambdaAlias alias = new LambdaAlias();

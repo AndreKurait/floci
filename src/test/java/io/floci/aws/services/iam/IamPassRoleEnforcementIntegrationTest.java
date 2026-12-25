@@ -784,8 +784,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void runningATaskNeedsPassRoleOnItsTaskDefinitionsRolesAndOnAnyOverride() {
-        String taskRole = role("ecs-run");
-        String override = role("ecs-override");
+        String taskRole = taskRole("ecs-run");
+        String override = taskRole("ecs-override");
         String family = registerTaskDefinition(taskRole);
         String cluster = cluster();
         User user = user("passrole-ecs-run");
@@ -2689,6 +2689,14 @@ class IamPassRoleEnforcementIntegrationTest {
                 IamTestPolicies.LAMBDA_TRUST_POLICY,
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
+    }
+
+    /** A role Amazon ECS may assume for a task. */
+    private String taskRole(String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                  "Action":"sts:AssumeRole"}]}""".formatted(ECS_TASKS),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
     }
 
     private String instanceProfile(String roleName) {

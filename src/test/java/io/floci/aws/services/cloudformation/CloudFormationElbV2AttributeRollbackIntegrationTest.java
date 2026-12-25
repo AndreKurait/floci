@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code LoadBalancerAttributes} and {@code TargetGroupAttributes} on the ELBv2 resources, read back
@@ -137,13 +138,17 @@ class CloudFormationElbV2AttributeRollbackIntegrationTest {
         String owned = template("true", "45").replace("\"Subnets\":", "\"Name\": \"" + name + "\", \"Subnets\":");
         Stack created = stack.create(owned);
         String lbArn = output(created, "LbArn");
+        Map<String, String> before = loadBalancerAttributes(lbArn);
 
         String otherName = stack.name() + "-other";
         CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
         try {
             CfnStackWaits.createStack(cloudFormation, otherName, singleLoadBalancerTemplate(name, "false"),
-                    "CREATE_COMPLETE");
-            assertEquals("true", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
+                    "ROLLBACK_COMPLETE");
+            assertTrue(CfnStackWaits.failedResourceReason(otherName).contains("name '" + name + "' "));
+            CfnStackWaits.deleteStack(otherName);
+            assertEquals("true", before.get("deletion_protection.enabled"));
+            assertEquals(before, loadBalancerAttributes(lbArn));
         } finally {
             protectedArn = lbArn;
             removeDeletionProtection();
@@ -214,7 +219,7 @@ class CloudFormationElbV2AttributeRollbackIntegrationTest {
 
     private static String templateWithoutAttributes() {
         return template("false", "300", false)
-                .replaceAll("\"LoadBalancerAttributes\": \\[[^\\]]*\\]", "\"Scheme\": \"internet-facing\"")
+                .replaceAll(",\\s*\"LoadBalancerAttributes\": \\[[^\\]]*\\]", "")
                 .replaceAll(",\\s*\"TargetGroupAttributes\": \\[[^\\]]*\\]", "");
     }
 

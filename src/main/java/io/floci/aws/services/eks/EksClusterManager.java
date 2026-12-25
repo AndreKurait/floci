@@ -48,6 +48,7 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.core.common.docker.UserDataPipeline;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.ClusterNodeInstanceProvider;
@@ -60,7 +61,9 @@ import io.floci.aws.services.ec2.Ec2MetadataProxy;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.VpcRouteTableListener;
+import io.floci.aws.services.ec2.WorkloadSecurityGroups;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -167,7 +170,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class EksClusterManager
         implements ClusterNodeInstanceProvider, VpcRouteTableListener, DnsClientVpcSource,
-        DnsRecordSource, DnsForwardingRuleSource, Ec2InstanceNetworkListener {
+        DnsRecordSource, DnsForwardingRuleSource, Ec2InstanceNetworkListener, WorkloadSecurityGroups {
 
     private static final Logger LOG = Logger.getLogger(EksClusterManager.class);
     private static final ObjectMapper NODE_MAPPER = JacksonConfig.jsonMapper();
@@ -734,7 +737,8 @@ public class EksClusterManager
         this.nodeRegistrationListeners.add(listener);
     }
 
-    record ClusterNodeRecord(String accountId, String region, Instance instance) {}
+    /** A cluster's node as an EC2 instance, and the cluster security group; none when EC2 holds none. */
+    record ClusterNodeRecord(String accountId, String region, Instance instance, Set<String> groupIds) {}
 
     /** Which cluster owns a Docker address its node container answers on, and where that cluster sits. */
     record ClusterNodeVpc(String clusterResourceName, ClientVpc clientVpc) {}
@@ -1033,6 +1037,43 @@ public class EksClusterManager
             }
         }
         return List.copyOf(rules);
+    }
+
+    private ClusterNodeRecord clusterNodeRecord(Cluster cluster, String accountId, String region, Instance node) {
+        return new ClusterNodeRecord(accountId, region, node, clusterSecurityGroup(cluster, region, accountId)
+                .map(group -> Set.of(group.getGroupId())).orElse(Set.of()));
+    }
+
+    /**
+     * A cluster's node, or a pod at an address of the node's prefixes. Both are in the cluster security group, as an
+     * EKS node's interfaces are, which its pods share; the node is so without an address in its subnet, too.
+     */
+    @Override
+    public Optional<SecurityGroupPolicy.Peer> peerAt(String address, VpcNetworkOwner vpc) {
+        if (address == null || vpc.vpcId() == null) {
+            return Optional.empty();
+        }
+        ClusterNodeVpc container = clusterNodeVpcs.get(address);
+        for (Map.Entry<String, ClusterNodeRecord> cluster : clusterNodeInstances.entrySet()) {
+            ClusterNodeRecord node = cluster.getValue();
+            if (!vpc.vpcId().equals(node.instance().getVpcId())) {
+                continue;
+            }
+            InstanceNetworkInterface eni = node.instance().getNetworkInterfaces().stream().findFirst().orElse(null);
+            String own = eni == null ? null : eni.getPrivateIpAddress();
+            boolean atNode = address.equals(own)
+                    || container != null && cluster.getKey().equals(container.clusterResourceName());
+            if (atNode || eni != null && eni.getIpv4Prefixes().stream().anyMatch(prefix -> holds(prefix, address))) {
+                return Optional.of(new SecurityGroupPolicy.Peer(atNode ? own : address, node.accountId(),
+                        vpc.vpcId(), node.groupIds()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static boolean holds(String prefix, String address) {
+        return Cidr4.parse(prefix).filter(range -> Cidr4.parse(address + "/32").filter(range::contains).isPresent())
+                .isPresent();
     }
 
     private void registerClusterNodeVpc(Cluster cluster, String accountId, String region,
@@ -5062,7 +5103,7 @@ public class EksClusterManager
                         accountId);
                 recordNodeContainer(nodeInstance, containerId, containerIps);
                 clusterNodeInstances.put(clusterResourceName(cluster),
-                        new ClusterNodeRecord(accountId, region, nodeInstance));
+                        clusterNodeRecord(cluster, accountId, region, nodeInstance));
             }
             registerClusterNodeVpc(cluster, accountId, region, containerIps.allIps());
             watchNodeContainer(cluster, containerId);
@@ -5378,7 +5419,8 @@ public class EksClusterManager
                 String region = clusterRegion(cluster);
                 nodeInstance = synthesizeClusterNodeInstance(cluster, containerIps.primaryIp(), region, accountId);
                 recordNodeContainer(nodeInstance, containerId, containerIps);
-                clusterNodeInstances.put(clusterResourceName(cluster), new ClusterNodeRecord(accountId, region, nodeInstance));
+                clusterNodeInstances.put(clusterResourceName(cluster),
+                        clusterNodeRecord(cluster, accountId, region, nodeInstance));
             } else if (nodeInstance.getDockerContainerId() == null) {
                 recordNodeContainer(nodeInstance, containerId, containerIps);
             }

@@ -163,7 +163,8 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             try {
                 cloudMapService.updateServiceAttributes(service.getId(), attributes, ctx.region());
             } catch (RuntimeException e) {
-                cloudMapService.deleteService(service.getId(), ctx.region());
+                CfnRollback.removeCreated(r, ctx, service.getId(), e,
+                        () -> cloudMapService.deleteService(service.getId(), ctx.region()));
                 throw e;
             }
         }
@@ -289,8 +290,14 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CREATE_ONLY_PRIOR_ATTR);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 

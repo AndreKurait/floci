@@ -17,10 +17,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -65,9 +67,13 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         }
         switch (r.getResourceType()) {
             case INTERFACE -> {
-                if (update) {
-                    updateInterface(r, props, ctx);
+                NetworkInterface held = update ? networkInterface(ctx.region(), ctx.priorPhysicalId()) : null;
+                if (held != null && !needsAnother(held, props, ctx)) {
+                    updateInterface(r, held, props, ctx);
                 } else {
+                    if (held != null) {
+                        ctx.requireCreate(r, props);
+                    }
                     createInterface(r, props, ctx);
                 }
             }
@@ -81,6 +87,48 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
         }
         SettledValues.record(r, digest);
+    }
+
+    /**
+     * Whether the update asks for what EC2 changes on no interface: another primary private address, or an end of the
+     * primary IPv6 address. PrivateIpAddresses and EnablePrimaryIpv6 are conditional create-only properties in the
+     * registry, and "the resource will be replaced if it cannot be updated"
+     * (https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html).
+     */
+    private static boolean needsAnother(NetworkInterface held, JsonNode props, ProvisionContext ctx) {
+        String primary = privateAddresses(props, ctx).primary();
+        return primary != null && !primary.equals(held.getPrivateIpAddress())
+                || held.isPrimaryIpv6() && !ctx.leaves(INTERFACE, props, "EnablePrimaryIpv6")
+                && Boolean.FALSE.equals(ctx.resolveOptionalBoolean(props, "EnablePrimaryIpv6"));
+    }
+
+    /** So a change set says of an interface that {@link #needsAnother} that it is made anew. */
+    @Override
+    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                               JsonNode properties) {
+        Map<String, CfnReplacement> replacements = new HashMap<>();
+        if (INTERFACE.equals(resourceType)) {
+            JsonNode before = declaredPrimary(priorProperties);
+            JsonNode after = declaredPrimary(properties);
+            if (!after.isMissingNode() && !after.equals(before)) {
+                replacements.put("PrivateIpAddresses", before.isString() && after.isString()
+                        ? CfnReplacement.ALWAYS : CfnReplacement.CONDITIONAL);
+            }
+            if (JsonNodes.asBoolean(priorProperties.path("EnablePrimaryIpv6"), false)
+                    && !JsonNodes.asBoolean(properties.path("EnablePrimaryIpv6"), true)) {
+                replacements.put("EnablePrimaryIpv6", CfnReplacement.ALWAYS);
+            }
+        }
+        return replacements;
+    }
+
+    private static JsonNode declaredPrimary(JsonNode properties) {
+        for (JsonNode entry : properties.path("PrivateIpAddresses")) {
+            if (JsonNodes.asBoolean(entry.path("Primary"), false)) {
+                return entry.path("PrivateIpAddress");
+            }
+        }
+        return MissingNode.getInstance();
     }
 
     private void createInterface(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -133,12 +181,10 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         });
     }
 
-    private void updateInterface(StackResource r, JsonNode props, ProvisionContext ctx) {
+    private void updateInterface(StackResource r, NetworkInterface held, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
-        NetworkInterface held = networkInterface(region, id);
         PrivateAddresses named = privateAddresses(props, ctx);
-        requireSamePrimaryAddress(named, held);
         Wanted ipv4 = new Wanted(named.secondaries(), ctx.resolveOptionalInt(props, "SecondaryPrivateIpAddressCount"));
         Ec2Service.requireSecondarySource(!ipv4.named().isEmpty(), ipv4.count());
         Wanted ipv6 = new Wanted(entries(props, "Ipv6Addresses", "Ipv6Address", ctx),
@@ -207,14 +253,6 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         if (move.gives()) {
             ctx.requireUpdateCall(r, "ec2:Assign" + addresses, request);
             ctx.undoneBy(r, "ec2:Unassign" + addresses, request);
-        }
-    }
-
-    /** An interface keeps its primary private address, so an update that names another one says so. */
-    private static void requireSamePrimaryAddress(PrivateAddresses named, NetworkInterface held) {
-        if (named.primary() != null && !named.primary().equals(held.getPrivateIpAddress())) {
-            throw new AwsException("UnsupportedOperation", "Floci cannot change the primary private IPv4 address of an "
-                    + INTERFACE + " in PrivateIpAddresses.", 400);
         }
     }
 

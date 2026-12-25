@@ -104,6 +104,13 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                         service.startNodes(ctx.region(), physicalName);
                         attributes(resource, service.requireLoadBalancer(ctx.region(), physicalName));
                     });
+        } catch (RuntimeException failure) {
+            if (created && prior != null
+                    && !resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+                // Nothing of the replacement is left, and the one before it is untouched.
+                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+            }
+            throw failure;
         } finally {
             service.releaseNodes(ctx.region(), physicalName);
         }

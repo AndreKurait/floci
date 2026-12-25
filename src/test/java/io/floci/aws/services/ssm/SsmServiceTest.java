@@ -2117,6 +2117,7 @@ class SsmServiceTest {
         assertEquals("2", updated.getAssociationVersion());
         assertEquals("Pending", updated.getStatus().getName());
         assertEquals("Pending", updated.getOverview().getStatus());
+        assertEquals("Creating", updated.getOverview().getDetailedStatus());
         assertTrue(updated.getStatus().getDate().isAfter(previousExecution));
         assertEquals(previousExecution, updated.getLastExecutionDate());
         assertEquals(created.getCreatedDate(), updated.getCreatedDate());

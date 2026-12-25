@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
@@ -10,6 +11,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -21,9 +24,13 @@ import java.util.Map;
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
 import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
+import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * A stack update that changes a custom resource and then fails on a later resource rolls the custom
@@ -188,6 +195,125 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
         assertEquals("probe-1", failures.get(0).get("PhysicalResourceId"));
         assertTrue(failures.get(0).get("ResourceStatusReason").contains("still in use"), failures.toString());
         assertEquals("probe-2", physicalIdUnauthenticated(stackName, "Probe"));
+    }
+
+    @Test
+    void aDeleteTheHandlerFailsLeavesTheResourceForAnotherDelete() {
+        failOn("Delete:1", "still in use");
+        String stackName = "cr-delete-failed-" + Long.toString(System.nanoTime(), 36);
+        String stackId = createStack(stackName, template("1", false));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        deleteStack(stackName);
+        awaitStatus(stackId, "DELETE_FAILED");
+        assertDeleteFailed(stackId, "still in use");
+
+        failOn("none", null);
+        deleteStack(stackName);
+        awaitStatus(stackId, "DELETE_COMPLETE");
+        assertEquals(List.of("Create:1", "Delete:1", "Delete:1"), requests());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDeleteWhoseFunctionIsGoneLeavesTheResource(boolean comesBack) {
+        String stackName = "cr-function-gone-" + Long.toString(System.nanoTime(), 36);
+        String stackId = createStack(stackName, template("1", false));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+        doThrow(new AwsException("ResourceNotFoundException", "Function not found: " + SERVICE_TOKEN, 404))
+                .when(lambdaService).invokeEvent(any(), eq(SERVICE_TOKEN), any());
+
+        deleteStack(stackName);
+        awaitStatus(stackId, "DELETE_FAILED");
+        assertDeleteFailed(stackId, "Function not found");
+
+        if (comesBack) {
+            stubHandler();
+            deleteStack(stackName);
+        } else {
+            postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName,
+                    "RetainResources.member.1", "Probe"));
+        }
+        awaitStatus(stackId, "DELETE_COMPLETE");
+        assertEquals(comesBack ? List.of("Delete:1") : List.of("Create:1"), requests());
+    }
+
+    @Test
+    void anUpdateThatTakesAResourceOutCompletesAndKeepsWhatItsHandlerDoesNotDelete() {
+        failOn("Delete:1", "still in use");
+        String stackName = "cr-taken-out-" + Long.toString(System.nanoTime(), 36);
+        String stackId = createStack(stackName, template("1", false));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        updateStack(stackName, "{\"Resources\": {\"Kept\": {\"Type\": \"AWS::SQS::Queue\"}}}");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
+
+        assertDeleteFailed(stackId, "still in use");
+        assertEquals("rollback-probe", physicalIdUnauthenticated(stackName, "Probe"));
+        assertEquals(List.of("Create:1", "Delete:1", "Delete:1"), requests());
+    }
+
+    @Test
+    void aNewNestedStackWhoseCustomResourceStaysDoesNotFailTheRollback() {
+        failOn("Delete:1", "still in use");
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String url = "/cr-nested-stays-" + suffix + "/child.json";
+        given().when().put("/cr-nested-stays-" + suffix).then().statusCode(200);
+        given().contentType("application/json").body(template("1", false)).when().put(url).then().statusCode(200);
+        String kept = "\"Kept\": {\"Type\": \"AWS::SQS::Queue\"}";
+        String stackName = "cr-nested-stays-" + suffix;
+        String stackId = createStack(stackName, "{\"Resources\": {" + kept + "}}");
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        updateStack(stackName, "{\"Resources\": {" + kept + ", \"Child\": {\"Type\": \"AWS::CloudFormation::Stack\", "
+                + "\"Properties\": {\"TemplateURL\": \"http://localhost" + url + "\"}}, "
+                + "\"Bad\": {\"Type\": \"AWS::S3::Bucket\", \"DependsOn\": \"Child\", "
+                + "\"Properties\": {\"BucketName\": \"bad/name\"}}}}");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+
+        Map<String, String> stays = deleteFailed(stackId, "Child");
+        assertTrue(stays.get("ResourceStatusReason").contains("[Probe]"), stays.toString());
+        String childId = stays.get("PhysicalResourceId");
+        assertDeleteFailed(childId, "still in use");
+        assertEquals(List.of("Create:1", "Delete:1"), requests());
+
+        failOn("none", null);
+        deleteStack(childId);
+        awaitStatus(childId, "DELETE_COMPLETE");
+    }
+
+    /** CloudFormation deletes what a failed update added or replaced once the stack is rolled back. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aNewResourceWhoseDeleteFailsDoesNotFailTheRollback(boolean added) {
+        probe.physicalId(event -> "probe-" + event.get("ResourceProperties").get("Revision").asString());
+        failOn("Delete:2", "still in use");
+        String stackName = "cr-new-stays-" + Long.toString(System.nanoTime(), 36);
+        String stackId = createStack(stackName, added
+                ? "{\"Resources\": {\"Kept\": {\"Type\": \"AWS::SQS::Queue\"}}}" : template("1", false));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        updateStack(stackName, template("2", true));
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(added ? List.of("Create:2", "Delete:2") : List.of("Create:1", "Update:2", "Delete:2"), requests());
+        assertDeleteFailed(stackId, "still in use");
+        if (!added) {
+            assertEquals("probe-1", physicalIdUnauthenticated(stackName, "Probe"));
+        }
+    }
+
+    private static void assertDeleteFailed(String stackId, String reason) {
+        Map<String, String> event = deleteFailed(stackId, "Probe");
+        assertTrue(event.get("ResourceStatusReason").contains(reason), event.toString());
+    }
+
+    private static Map<String, String> deleteFailed(String stackId, String logicalId) {
+        List<Map<String, String>> events = XmlParser.extractGroups(describeStackEvents(stackId), "member").stream()
+                .filter(e -> logicalId.equals(e.get("LogicalResourceId")))
+                .filter(e -> "DELETE_FAILED".equals(e.get("ResourceStatus"))).toList();
+        assertEquals(1, events.size(), events.toString());
+        return events.getFirst();
     }
 
     /** The Probe's stack events, oldest first, as their ResourceStatus and PhysicalResourceId. */

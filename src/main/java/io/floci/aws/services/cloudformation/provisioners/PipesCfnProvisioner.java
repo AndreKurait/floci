@@ -19,13 +19,19 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
-/** Provisions {@code AWS::Pipes::Pipe}. */
+/**
+ * Provisions {@code AWS::Pipes::Pipe}. Another {@code Name} or {@code Source}, or another of the source parameters
+ * that only a create takes, such as a starting position, makes another pipe, and the old one is deleted once the
+ * stack update is done.
+ */
 @ApplicationScoped
 public class PipesCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(PipesCfnProvisioner.class);
 
+    private static final String PIPE = "AWS::Pipes::Pipe";
     private static final int PIPE_NAME_MAX_LENGTH = 64;
 
     private final PipesService pipesService;
@@ -39,7 +45,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::Pipes::Pipe");
+        return Set.of(PIPE);
     }
 
     @Override
@@ -51,10 +57,16 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(CfnRollback.PIPE_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(CfnRollback.PIPE_RENAME_CLEANUP_ATTR);
         String priorPhysicalId = ctx.priorPhysicalId();
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "Name"),
-                r.getLogicalId(), PIPE_NAME_MAX_LENGTH, false);
-
         String source = ctx.resolveOptional(props, "Source");
+        // A Source that is absent, null or resolves blank is a missing required property, which the create path
+        // reports as such, not a changed one that would replace the pipe.
+        if (ctx.isUpdate() && (source == null || source.isBlank())) {
+            throw new AwsException("ValidationException", "Source is required", 400);
+        }
+        ProvisionContext.NamedChange change = ctx.changes(PIPE, props, ctx.resolveOptional(props, "Name"),
+                r.getLogicalId(), PIPE_NAME_MAX_LENGTH, false, UnaryOperator.identity());
+        String name = change.name();
+
         String target = ctx.resolveOptional(props, "Target");
         String roleArn = ctx.resolveOptional(props, "RoleArn");
         String description = ctx.resolveOptional(props, "Description");
@@ -71,12 +83,11 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         // provision is also the update path. createPipe throws ConflictException on an existing
-        // name, and stablePhysicalName keeps that name steady across updates, so a second
-        // UpdateStack must reconcile the pipe rather than recreate it. A replacing update derives a
-        // different name and still creates, which is why this asks reusesPriorEntity rather than
-        // isUpdate. Null here is a first create, a rename, or a pipe deleted out of band since the
+        // name, and the name stays steady across updates, so a second UpdateStack must reconcile the
+        // pipe rather than recreate it. A replacing update has a different name and still creates.
+        // Null here is a first create, a replacement, or a pipe deleted out of band since the
         // prior deploy, and all three create.
-        Pipe existingPipe = ctx.reusesPriorEntity(name) ? pipeOnFile(name, ctx.region()) : null;
+        Pipe existingPipe = ctx.isUpdate() && !change.replaces() ? pipeOnFile(name, ctx.region()) : null;
 
         if (existingPipe == null) {
             ctx.requireCreate(r, props);
@@ -108,21 +119,10 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                                     JsonNode sourceParameters, JsonNode targetParameters,
                                     JsonNode enrichmentParameters, PipeSettings settings,
                                     Map<String, String> tags, ProvisionContext ctx) {
-        // A Source that is absent, null or resolves blank is a missing required property, not a
-        // changed one. The create path reports it as such, so this path reports it identically
-        // instead of blaming a replacement the template never asked for.
-        if (source == null || source.isBlank()) {
-            throw new AwsException("ValidationException", "Source is required", 400);
-        }
-        // Source is a createOnly property. With the name reused there is no replacement to move to,
-        // which is the update CloudFormation refuses for a custom-named resource, so it is refused
-        // here rather than silently kept on the old source. The 13 create-only paths nested under
-        // SourceParameters (the StartingPosition, TopicName, QueueName, VirtualHost,
-        // ConsumerGroupID and AdditionalBootstrapServers entries) are reconciled in place, where
-        // AWS replaces the pipe. That gap is left to a later change.
+        // The stack may not know the template the pipe was made from. A pipe that reads another source is then
+        // refused rather than silently kept on the old one: UpdatePipe takes no Source.
         if (!source.equals(existingPipe.getSource())) {
-            throw new AwsException("ValidationError",
-                    "Updating Source requires resource replacement, which is not supported.", 400);
+            throw CfnExceptions.customNamedReplacement(name);
         }
         snapshotPipeBeforeUpdate(r, existingPipe, ctx.region());
         try {
@@ -202,7 +202,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Puts the pipe back to what it carried before this update, under either shape the update takes:
-     * a reconciliation in place, undone from the snapshot, or a rename, undone by pointing the
+     * a reconciliation in place, undone from the snapshot, or a replacement, undone by pointing the
      * resource at the prior pipe again. A run performs one or the other, so the two never meet on
      * the same resource.
      *

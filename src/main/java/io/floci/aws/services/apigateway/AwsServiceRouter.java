@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.services.acm.AcmJsonHandler;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
@@ -28,6 +29,8 @@ import tools.jackson.databind.JsonNode;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.regex.Matcher;
 
 /**
@@ -161,6 +164,7 @@ public class AwsServiceRouter {
         LOG.debugv("AWS integration dispatch: {0}:{1} in {2}", service, action, region);
 
         try {
+            refuseReservedTagKeys(service, action, requestBody);
             return switch (service) {
                 case "states" -> caller.roleArn() == null
                         ? stepFunctionsHandler.handle(action, requestBody, region, caller.authorization())
@@ -194,6 +198,29 @@ public class AwsServiceRouter {
         }
     }
 
+    /**
+     * Refuses a request whose tags name a key beginning with {@code aws:}, as the service refuses it made directly: the
+     * integration calls the handler in-process, so the request filter that refuses it on the wire never sees it.
+     */
+    private static void refuseReservedTagKeys(String service, String action, JsonNode requestBody) {
+        ReservedTagKeys.ofBody(namespaceOf(service) + ":" + action, requestBody).ifPresent(refusal -> {
+            throw refusal.toException();
+        });
+    }
+
+    private static void refuseReservedTagKeys(String service, MultivaluedMap<String, String> params, String action) {
+        Map<String, String> form = new LinkedHashMap<>();
+        params.forEach((name, values) -> form.put(name, values.isEmpty() ? "" : values.getFirst()));
+        ReservedTagKeys.ofForm(namespaceOf(service) + ":" + action, form).ifPresent(refusal -> {
+            throw refusal.toException();
+        });
+    }
+
+    /** The name the service's actions carry in a policy, where it is not the one its integration URI gives. */
+    private static String namespaceOf(String service) {
+        return "monitoring".equals(service) ? "cloudwatch" : service;
+    }
+
     /** Whether {@link #invokeQuery} can send {@code service} a query-protocol (form) request. */
     public static boolean speaksQuery(String service) {
         return "sqs".equals(service) || "sns".equals(service);
@@ -225,6 +252,7 @@ public class AwsServiceRouter {
         }
 
         try {
+            refuseReservedTagKeys(service, params, action);
             return switch (service) {
                 case "sqs" -> caller.roleArn() == null
                         ? sqsQueryHandler.handle(action, params, region, caller.authorization())

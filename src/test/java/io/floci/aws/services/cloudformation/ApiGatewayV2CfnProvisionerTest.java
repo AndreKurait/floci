@@ -52,6 +52,7 @@ class ApiGatewayV2CfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
     private static final String API_ID = "api-123";
+    private static final String INTEGRATION_SNAPSHOT = CfnRollback.API_GATEWAY_V2_INTEGRATION_UPDATE_SNAPSHOT_ATTR;
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private ApiGatewayV2Service apiGatewayV2Service;
     private CfnResourceDispatcher provisioner;
@@ -904,7 +905,7 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnIntegrationUpdateRestoresItsConnection() throws Exception {
+    void rollbackOfAnIntegrationUpdatePutsBackTheIntegrationItHad() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
         StackResource integration = provisionIntegration("""
                 {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
@@ -913,36 +914,39 @@ class ApiGatewayV2CfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(integration));
 
-        verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
-        assertFalse(integration.getAttributes().containsKey("__FlociIntegrationConnectionSnapshot"));
+        assertRestored(priorVpcLinkIntegration());
+        assertFalse(integration.getAttributes().containsKey(INTEGRATION_SNAPSHOT));
+        assertFalse(provisioner.rollbackUpdate(integration), "it is put back once");
     }
 
     @Test
-    void rollbackOfAnIntegrationUpdateWithOtherChangesRestoresConnectionButReportsFailure() throws Exception {
-        stubIntegrationUpdate(priorVpcLinkIntegration());
+    void rollbackPutsBackEveryMemberOfAnIntegration() throws Exception {
+        Integration prior = priorVpcLinkIntegration();
+        prior.setDescription("d");
+        prior.setPassthroughBehavior("NEVER");
+        prior.setContentHandlingStrategy("CONVERT_TO_TEXT");
+        prior.setIntegrationSubtype("SQS-SendMessage");
+        prior.setIntegrationMethod("GET");
+        prior.setTemplateSelectionExpression("${request.method}");
+        prior.setTimeoutInMillis(15000);
+        prior.setCredentialsArn("arn:aws:iam::000000000000:role/old");
+        prior.setTlsConfig(new Integration.TlsConfig("a.example"));
+        prior.setRequestParameters(Map.of("overwrite:header.x-example", "old"));
+        prior.setResponseParameters(Map.of("500", Map.of("overwrite:statuscode", "200")));
+        prior.setRequestTemplates(Map.of("application/json", "{}"));
+        stubIntegrationUpdate(prior);
         StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://other-backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2"}
+                {"ApiId":"api-123","IntegrationType":"AWS","IntegrationUri":"http://other-backend",
+                 "PayloadFormatVersion":"1.0","ConnectionType":"VPC_LINK","ConnectionId":"vl-1","Description":"new"}
                 """);
 
-        assertFalse(provisioner.rollbackUpdate(integration), "the IntegrationUri change has no rollback");
+        assertTrue(provisioner.rollbackUpdate(integration));
 
-        verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
+        assertRestored(prior);
     }
 
     @Test
-    void rollbackOfADescriptionOnlyIntegrationUpdateReportsFailure() throws Exception {
-        stubIntegrationUpdate(priorVpcLinkIntegration());
-        StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2","Description":"new"}
-                """);
-
-        assertFalse(provisioner.rollbackUpdate(integration), "the Description change has no rollback");
-    }
-
-    @Test
-    void failedIntegrationUpdateRestoresItsConnection() throws Exception {
+    void failedIntegrationUpdatePutsBackTheIntegrationItHad() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
         when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
                 .thenThrow(new AwsException("NotFoundException", "Integration not found", 404));
@@ -956,9 +960,31 @@ class ApiGatewayV2CfnProvisionerTest {
         InOrder order = inOrder(apiGatewayV2Service);
         order.verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-2");
         order.verify(apiGatewayV2Service).updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap());
-        order.verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
+        order.verify(apiGatewayV2Service).restoreIntegration(eq(REGION), eq(API_ID), any());
+        assertRestored(priorVpcLinkIntegration());
         assertFalse(integration.getAttributes().containsKey("__FlociUpdateRollbackFailure"));
-        assertFalse(integration.getAttributes().containsKey("__FlociIntegrationConnectionSnapshot"));
+        assertFalse(integration.getAttributes().containsKey(INTEGRATION_SNAPSHOT));
+    }
+
+    @Test
+    void anIntegrationThatCouldNotBePutBackIsTriedAgain() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
+                .thenThrow(new AwsException("BadRequestException", "half way", 400));
+        doThrow(new AwsException("NotFoundException", "no such API", 404)).doNothing()
+                .when(apiGatewayV2Service).restoreIntegration(eq(REGION), eq(API_ID), any());
+        StackResource attempted = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://other-backend"}
+                """);
+        assertTrue(attempted.getAttributes().get("__FlociUpdateRollbackFailure").contains("no such API"));
+
+        StackResource previous = new StackResource();
+        previous.setResourceType("AWS::ApiGatewayV2::Integration");
+        previous.setPhysicalId("int-1");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+        verify(apiGatewayV2Service, times(2)).restoreIntegration(eq(REGION), eq(API_ID), any());
     }
 
     @Test
@@ -974,11 +1000,10 @@ class ApiGatewayV2CfnProvisionerTest {
                 """);
 
         assertEquals("half way", integration.getStatusReason());
-        verify(apiGatewayV2Service, never())
-                .replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
+        verify(apiGatewayV2Service, never()).restoreIntegration(any(), any(), any());
         policy = ALLOW_ALL;
         assertTrue(provisioner.rollbackUpdate(integration, REGION, event -> { }));
-        verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
+        assertRestored(priorVpcLinkIntegration());
     }
 
     @Test
@@ -1095,16 +1120,9 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnIntegrationUpdateRestoresItsSettings() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setIntegrationMethod("GET");
-        prior.setTemplateSelectionExpression("${request.method}");
-        prior.setTimeoutInMillis(15000);
-        prior.setRequestParameters(Map.of("overwrite:header.x-example", "old"));
-        prior.setResponseParameters(Map.of("500", Map.of("overwrite:statuscode", "200")));
-        prior.setRequestTemplates(Map.of("application/json", "{}"));
-        stubIntegrationUpdate(prior);
-        StackResource integration = provisionIntegration("""
+    void anIntegrationUpdateReplacesItsSettings() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        provisionIntegration("""
                 {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
                  "ConnectionType":"VPC_LINK","ConnectionId":"vl-1","IntegrationMethod":"POST",
                  "TimeoutInMillis":"3000","RequestParameters":{"overwrite:header.x-example":"new"},
@@ -1112,34 +1130,9 @@ class ApiGatewayV2CfnProvisionerTest {
                    {"Destination":"overwrite:statuscode","Source":"200"}]}}}
                 """);
 
-        assertTrue(provisioner.rollbackUpdate(integration));
-
-        InOrder order = inOrder(apiGatewayV2Service);
-        order.verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "POST", null, 3000,
+        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "POST", null, 3000,
                 Map.of("overwrite:header.x-example", "new"), Map.of("404", Map.of("overwrite:statuscode", "200")),
                 null);
-        order.verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "GET",
-                "${request.method}", 15000, Map.of("overwrite:header.x-example", "old"),
-                Map.of("500", Map.of("overwrite:statuscode", "200")), Map.of("application/json", "{}"));
-    }
-
-    @Test
-    void failedIntegrationUpdateRestoresItsSettings() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setRequestParameters(Map.of("overwrite:header.x-example", "old"));
-        stubIntegrationUpdate(prior);
-        when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
-                .thenThrow(new AwsException("NotFoundException", "Integration not found", 404));
-
-        StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-1"}
-                """);
-
-        assertTrue(integration.getStatus().endsWith("_FAILED"), integration.getStatus());
-        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null, null);
-        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0,
-                Map.of("overwrite:header.x-example", "old"), null, null);
     }
 
     private static final String NO_VALUE_SETTINGS = """
@@ -1273,19 +1266,14 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void integrationCredentialsAreForwardedAndRestoredOnRollback() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setCredentialsArn("arn:aws:iam::000000000000:role/old");
-        stubIntegrationUpdate(prior);
-        StackResource integration = provisionIntegration("""
+    void integrationCredentialsAreForwarded() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        provisionIntegration("""
                 {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
                  "CredentialsArn":"arn:aws:iam::000000000000:role/new"}
                 """);
         verify(apiGatewayV2Service).updateIntegration(eq(REGION), eq(API_ID), eq("int-1"),
                 argThat(req -> "arn:aws:iam::000000000000:role/new".equals(req.get("credentialsArn"))));
-        assertTrue(provisioner.rollbackUpdate(integration));
-        verify(apiGatewayV2Service).replaceIntegrationCredentials(REGION, API_ID, "int-1",
-                "arn:aws:iam::000000000000:role/old");
     }
 
     @Test
@@ -1324,36 +1312,6 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnUpdateRemovingASavedMemberReportsFailure() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setDescription("d");
-        stubIntegrationUpdate(prior);
-        StackResource integration = provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration",
-                mapper.readTree("""
-                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1"}
-                        """), engine(), REGION, "000000000000", "test-stack", "int-1",
-                Map.of("IntegrationId", "int-1"), event -> { }, mapper.readTree("""
-                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1","Description":"d"}
-                        """));
-
-        assertFalse(provisioner.rollbackUpdate(integration), "the removed Description has no rollback");
-    }
-
-    @Test
-    void httpIntegrationIgnoredMembersDoNotBlockRollbackReporting() throws Exception {
-        stubIntegrationUpdate(priorVpcLinkIntegration());
-        stubApiProtocol("HTTP");
-        StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2",
-                 "PassthroughBehavior":"NEVER","ContentHandlingStrategy":"CONVERT_TO_BINARY"}
-                """);
-        assertTrue(provisioner.rollbackUpdate(integration));
-    }
-
-    @Test
     void removedAuthorizerCredentialsAndTtlAreClearedTogether() throws Exception {
         Authorizer auth = new Authorizer();
         auth.setAuthorizerId("auth-1");
@@ -1373,6 +1331,13 @@ class ApiGatewayV2CfnProvisionerTest {
         assertEquals("auth-1", resource.getAttributes().get("AuthorizerId"));
         verify(apiGatewayV2Service).replaceAuthorizerSettings(REGION, API_ID, "auth-1",
                 null, "2.0", null, null, null, null);
+    }
+
+    /** What was put back has every member of {@code expected}. */
+    private void assertRestored(Integration expected) {
+        ArgumentCaptor<Integration> restored = ArgumentCaptor.forClass(Integration.class);
+        verify(apiGatewayV2Service).restoreIntegration(eq(REGION), eq(API_ID), restored.capture());
+        assertEquals(mapper.<JsonNode>valueToTree(expected), mapper.<JsonNode>valueToTree(restored.getValue()));
     }
 
     private static Integration priorVpcLinkIntegration() {

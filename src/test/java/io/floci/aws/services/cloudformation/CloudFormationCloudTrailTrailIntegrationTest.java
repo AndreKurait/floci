@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -203,6 +204,44 @@ class CloudFormationCloudTrailTrailIntegrationTest {
         assertEquals(List.of(), trails.getInsightSelectors(REGION, name));
         assertEquals(List.of(), trails.getAggregationConfigurations(REGION, name));
         CfnStackWaits.deleteStack(name, CFN_AUTH);
+    }
+
+    @Test
+    void anotherTrailNameReplacesTheTrailAndAFailedUpdateKeepsTheFirst() {
+        String name = "cfn-trail-rename-" + Long.toString(System.nanoTime(), 36);
+        String other = name + "-b";
+        String first = named(trailTemplate(name, "bucket-a", ", \"IsLogging\": true"));
+        String renamed = first.replace(name, other);
+        deploy("CreateStack", name, first, "CREATE_COMPLETE");
+        assertNames(name, name);
+
+        deploy("UpdateStack", name, failing(renamed), "UPDATE_ROLLBACK_COMPLETE");
+        assertNames(name, name);
+        assertTrue(trails.getTrailStatus(REGION, name).logging());
+        assertEquals(List.of(), trails.describeTrails(REGION, List.of(other)));
+
+        deploy("UpdateStack", name, renamed, "UPDATE_COMPLETE");
+        assertNames(name, other);
+        assertTrue(trails.getTrailStatus(REGION, other).logging());
+        assertEquals(List.of(), trails.describeTrails(REGION, List.of(name)));
+
+        CfnStackWaits.deleteStack(name, CFN_AUTH);
+        assertEquals(List.of(), trails.describeTrails(REGION, List.of(other)));
+    }
+
+    /** The stack shows its trail by the name, and by the ARN only as an attribute. */
+    private static void assertNames(String stack, String trail) {
+        XmlPath described = CfnRequests.describe(stack, CFN_AUTH);
+        assertEquals(trail, CfnRequests.output(described, "Name"));
+        assertEquals("arn:aws:cloudtrail:us-east-1:000000000000:trail/" + trail,
+                CfnRequests.output(described, "Arn"));
+        assertEquals(trail, CfnRequests.physicalId(stack, "Trail", CFN_AUTH));
+    }
+
+    private static String named(String template) {
+        return template.replaceFirst("[{]", """
+                {"Outputs": {"Name": {"Value": {"Ref": "Trail"}},
+                  "Arn": {"Value": {"Fn::GetAtt": ["Trail", "Arn"]}}},""");
     }
 
     /** {@code template} with an instance made after its trail, which fails the stack. */

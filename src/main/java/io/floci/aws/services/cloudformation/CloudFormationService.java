@@ -20,12 +20,15 @@ import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine.AttributeValueResolver;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
+import io.floci.aws.services.cloudformation.model.OperationEvent;
 import io.floci.aws.services.cloudformation.model.ResourceToImport;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
+import io.floci.aws.services.cloudformation.model.StackOperation;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
+import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnReplacement;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -88,6 +91,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -97,6 +101,7 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation stack lifecycle management — Create, Update, Delete stacks via ChangeSets.
@@ -127,6 +132,14 @@ public class CloudFormationService implements ResourceProvider {
     // account; that one is Floci's own, for a skip the API reference only describes.
     private static final String USER_INITIATED = "User Initiated";
     private static final String UPDATE_REFUSED = "Stack:%s is in %s state and can not be updated.";
+    private static final String UPDATE_WITH_ROLLBACK_REFUSED = "This stack is currently in a non-terminal [%s] state."
+            + " To update the stack from this state, please use the disable-rollback parameter with update-stack API."
+            + " To rollback to the last known good state, use the rollback-stack API";
+    private static final String REPLACEMENT_REFUSED =
+            "Replacement type updates not supported on stack with disable-rollback.";
+    // Floci's own: no page or public record has CloudFormation's.
+    private static final String ROLLBACK_REFUSED = "Stack [%s] is in the state [%s], and only a stack in CREATE_FAILED"
+            + " or UPDATE_FAILED can be rolled back";
     private static final String CONTINUE_ROLLBACK_REFUSED =
             "RollbackUpdatedStack cannot be called from current stack status";
     private static final String SKIP_NOT_UPDATE_FAILED =
@@ -527,6 +540,23 @@ public class CloudFormationService implements ResourceProvider {
                 .toList();
     }
 
+    /**
+     * The id of the caller's stack, deleted ones included, that ran the operation or has the change set whose creation
+     * it was; empty when there is none. Reads only.
+     */
+    public Optional<String> operationStackArn(String operationId, String region) {
+        return Optional.ofNullable(findStackForOperation(operationId, region, currentAccount())).map(Stack::getStackId);
+    }
+
+    private Stack findStackForOperation(String operationId, String region, String accountId) {
+        Instant current = now();
+        return Stream.concat(stacks.values().stream(), deletedStacks.values().stream()
+                        .filter(deleted -> !deleted.isExpired(current)).map(DeletedStackEntry::stack))
+                .filter(stack -> accountId.equals(ownerAccount(stack)) && region.equals(stack.getRegion()))
+                .filter(stack -> StackOperations.find(stack, operationId) != null)
+                .findFirst().orElse(null);
+    }
+
     /** The caller's stack holding this exact change-set ARN, or empty for any other selector. Reads only. */
     public Optional<String> changeSetStackArn(String changeSetArn, String region) {
         if (!AwsArnUtils.looksLikeArn(changeSetArn)) {
@@ -710,7 +740,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             return createChangeSet(stackName, changeSetName, changeSetType, previousTemplateOf(stack), null,
                     parameters, capabilities, List.of(), tags, region, accountId, false, true,
-                    roleArn, resourcesToImport, false, stackPolicy);
+                    roleArn, resourcesToImport, false, false, stackPolicy);
         });
     }
 
@@ -805,7 +835,7 @@ public class CloudFormationService implements ResourceProvider {
                                                Map<String, String> parameters, List<String> capabilities,
                                                Map<String, String> tags, String region, String roleArn) {
         return createChangeSetForRequest(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, List.of(), tags, region, roleArn, List.of());
+                parameters, capabilities, List.of(), tags, region, roleArn, List.of(), false);
     }
 
     public ChangeSet createChangeSetForRequest(String stackName, String changeSetName, String changeSetType,
@@ -814,7 +844,7 @@ public class CloudFormationService implements ResourceProvider {
                                                Map<String, String> tags, String region, String roleArn,
                                                List<ResourceToImport> resourcesToImport) {
         return createChangeSetForRequest(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, List.of(), tags, region, roleArn, resourcesToImport);
+                parameters, capabilities, List.of(), tags, region, roleArn, resourcesToImport, false);
     }
 
     /**
@@ -968,7 +998,7 @@ public class CloudFormationService implements ResourceProvider {
                         stackName, changeSetName, parameters,
                         capabilities, resourceTypes, tags,
                         region, roleArn, "UPDATE",
-                        List.of(), false, stackPolicy);
+                        List.of(), false, false, stackPolicy);
     }
 
      ChangeSet createChangeSetForRequestUsingPreviousTemplate(
@@ -983,7 +1013,7 @@ public class CloudFormationService implements ResourceProvider {
                         stackName, changeSetName, parameters,
                         capabilities, resourceTypes, tags,
                         region, null, "UPDATE",
-                        List.of());
+                        List.of(), false);
     }
 
      ChangeSet createChangeSetForRequestUsingPreviousTemplate(
@@ -996,12 +1026,13 @@ public class CloudFormationService implements ResourceProvider {
             String region,
             String roleArn,
             String changeSetType,
-            List<ResourceToImport> resourcesToImport) {
+            List<ResourceToImport> resourcesToImport,
+            boolean disableValidation) {
         return createChangeSetFromPreviousTemplate(
                         stackName, changeSetName, parameters,
                         capabilities, resourceTypes, tags,
                         region, roleArn, changeSetType,
-                        resourcesToImport, true, null);
+                        resourcesToImport, true, disableValidation, null);
     }
 
     private ChangeSet createChangeSetFromPreviousTemplate(
@@ -1016,13 +1047,14 @@ public class CloudFormationService implements ResourceProvider {
             String changeSetType,
             List<ResourceToImport> resourcesToImport,
             boolean explicitChangeSet,
+            boolean disableValidation,
             String stackPolicy) {
         String accountId = currentAccount();
         return createChangeSetAgainstCurrentStack(stackName, () -> {
             String previousTemplate = previousTemplateOf(getStackOrThrow(stackName, region, accountId));
             return createChangeSet(stackName, changeSetName, changeSetType, previousTemplate, null,
                     parameters, capabilities, resourceTypes, tags, region, accountId, explicitChangeSet, true,
-                    roleArn, resourcesToImport, false, stackPolicy);
+                    roleArn, resourcesToImport, false, disableValidation, stackPolicy);
         });
     }
 
@@ -1064,7 +1096,7 @@ public class CloudFormationService implements ResourceProvider {
                         capabilities, resourceTypes, tags,
                         region, currentAccount(), false,
                         false, roleArn, List.of(),
-                        enableTerminationProtection, stackPolicy);
+                        enableTerminationProtection, false, stackPolicy);
     }
 
     public ChangeSet createChangeSetForUpdateStack(
@@ -1103,7 +1135,7 @@ public class CloudFormationService implements ResourceProvider {
                         capabilities, resourceTypes, tags,
                         region, currentAccount(), false,
                         false, roleArn, List.of(),
-                        false, stackPolicy);
+                        false, false, stackPolicy);
     }
 
     public ChangeSet createChangeSetForRequest(
@@ -1121,7 +1153,7 @@ public class CloudFormationService implements ResourceProvider {
                         stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters,
                         capabilities, resourceTypes, tags,
-                        region, null, List.of());
+                        region, null, List.of(), false);
     }
 
     public ChangeSet createChangeSetForRequest(
@@ -1136,11 +1168,12 @@ public class CloudFormationService implements ResourceProvider {
             Map<String, String> tags,
             String region,
             String roleArn,
-            List<ResourceToImport> resourcesToImport) {
+            List<ResourceToImport> resourcesToImport,
+            boolean disableValidation) {
         String accountId = currentAccount();
         return createChangeSetAgainstCurrentStack(stackName, () -> createChangeSet(stackName, changeSetName,
                 changeSetType, templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                accountId, true, false, roleArn, resourcesToImport, false, null));
+                accountId, true, false, roleArn, resourcesToImport, false, disableValidation, null));
     }
 
     static ChangeSet createChangeSetAgainstCurrentStack(String stackName, Supplier<ChangeSet> attempt) {
@@ -1163,7 +1196,7 @@ public class CloudFormationService implements ResourceProvider {
                                       boolean enableTerminationProtection, String stackPolicy) {
         return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
                 parameters, capabilities, List.of(), tags, region, accountId, attachToReviewInProgressStack,
-                fromPreviousTemplate, roleArn, resourcesToImport, enableTerminationProtection, stackPolicy);
+                fromPreviousTemplate, roleArn, resourcesToImport, enableTerminationProtection, false, stackPolicy);
     }
 
     private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
@@ -1172,11 +1205,14 @@ public class CloudFormationService implements ResourceProvider {
                                       Map<String, String> tags, String region, String accountId,
                                       boolean explicitChangeSet, boolean fromPreviousTemplate,
                                       String roleArn, List<ResourceToImport> resourcesToImport,
-                                      boolean enableTerminationProtection, String stackPolicy) {
+                                      boolean enableTerminationProtection, boolean disableValidation,
+                                      String stackPolicy) {
         String resolvedTemplate = resolveTemplate(templateBody, templateUrl, region);
         JsonNode submitted = requireValidTemplate(resolvedTemplate);
         boolean isCreateType = "CREATE".equalsIgnoreCase(changeSetType);
         boolean isImportType = "IMPORT".equalsIgnoreCase(changeSetType);
+        // The change sets of CreateStack and UpdateStack are validated as they run.
+        boolean validates = explicitChangeSet && !isImportType && !disableValidation;
         if (isImportType && resourcesToImport.isEmpty()) {
             throw importValidation("ResourcesToImport is required for an IMPORT change set");
         }
@@ -1333,6 +1369,9 @@ public class CloudFormationService implements ResourceProvider {
             cs.setStackName(canonicalStackName);
             cs.setStackId(target.getStackId());
             cs.setChangeSetType(changeSetType != null ? changeSetType : "UPDATE");
+            if (explicitChangeSet) {
+                cs.setCreation(StackOperation.begin(StackOperations.CREATE_CHANGESET, cs.getCreationTime()));
+            }
             cs.setResourcesToImport(resourcesToImport);
             cs.setTemplateBody(resolvedTemplate);
             cs.setProcessedTemplateBody(preparedTemplate.body());
@@ -1353,7 +1392,7 @@ public class CloudFormationService implements ResourceProvider {
                 cs.setStatus("FAILED");
                 cs.setExecutionStatus("UNAVAILABLE");
                 cs.setStatusReason(NO_CHANGES_REASON);
-            } else if (isImportType) {
+            } else if (isImportType || validates) {
                 cs.setStatus("CREATE_IN_PROGRESS");
                 cs.setExecutionStatus("UNAVAILABLE");
             } else {
@@ -1372,7 +1411,7 @@ public class CloudFormationService implements ResourceProvider {
             if (isImportType && !"FAILED".equals(created[0].getStatus())) {
                 try {
                     PreparedImport prepared = prepareImport(stack, created[0], region, accountId,
-                            importExecutionIdentity(stack, created[0], region, accountId));
+                            changeSetIdentity(stack, created[0], region, accountId));
                     created[0].setImportPhysicalIds(prepared.physicalIds());
                     created[0].setStatus("CREATE_COMPLETE");
                     created[0].setExecutionStatus("AVAILABLE");
@@ -1381,10 +1420,107 @@ public class CloudFormationService implements ResourceProvider {
                     created[0].setExecutionStatus("UNAVAILABLE");
                     created[0].setStatusReason(failure.getMessage());
                 }
+            } else if (validates && !"FAILED".equals(created[0].getStatus())) {
+                validateChangeSet(stack, created[0], region, accountId);
+            }
+            if (explicitChangeSet) {
+                created[0].getCreation().end(!"FAILED".equals(created[0].getStatus()), now());
             }
             persistStack(stack);
         }
         return created[0];
+    }
+
+    /** Settles a change set of the operation itself, whose execution does not validate again. */
+    private void validateChangeSet(Stack stack, ChangeSet cs, String region, String accountId) {
+        List<ValidationFinding> findings = List.of();
+        try {
+            Map<String, String> given = cs.getParameters() == null ? Map.of() : cs.getParameters();
+            JsonNode template = mergeAwsIncludes(readTemplate(changeSetExecutionTemplate(cs)), given, region,
+                    accountId, stack.getStackName(), stack.getStackId());
+            if (samTransformProcessor.hasSamTransform(template)) {
+                template = samTransformProcessor.expandSamTemplate(template,
+                        samTransformParameters(template, given, region), aliasIds(stack));
+            }
+            Map<String, String> parameters = resolveSsmParameters(template, resolveDefaultParameters(template, given),
+                    region);
+            findings = earlyFindings(stack, template, parameters,
+                    resolveConditions(template, parameters, stack, region, accountId),
+                    cs.getTags() == null ? stack.tagsSnapshot().keySet() : cs.getTags().keySet(), region, accountId,
+                    changeSetIdentity(stack, cs, region, accountId));
+        } catch (AwsException unreadable) {
+            // What keeps the template from being read fails its execution, as with the validation off.
+            LOG.debugv("Change set {0} is not validated: {1}", cs.getChangeSetId(), unreadable.getMessage());
+        }
+        if (findings.isEmpty()) {
+            cs.setStatus("CREATE_COMPLETE");
+            cs.setExecutionStatus("AVAILABLE");
+            return;
+        }
+        LOG.infov("Change set {0} failed validation: {1}", cs.getChangeSetId(), findings);
+        cs.getCreation().setFindings(findings);
+        cs.setStatusReason(CfnEarlyValidation.changeSetReason(findings));
+        cs.setStatus("FAILED");
+    }
+
+    /** What the validation before an operation finds wrong with the resources of {@code template}. */
+    private List<ValidationFinding> earlyFindings(Stack stack, JsonNode template, Map<String, String> parameters,
+                                                  Map<String, Boolean> conditions, Set<String> tagKeys, String region,
+                                                  String accountId, ExecutionIdentity identity) {
+        JsonNode resources = template.path("Resources");
+        Map<String, StackResource> held = stack.resourcesSnapshot();
+        Map<String, String> physicalIds = new LinkedHashMap<>();
+        Map<String, Map<String, String>> attributes = new LinkedHashMap<>();
+        collectResourceReferences(held, physicalIds, attributes);
+        CloudFormationTemplateEngine engine = deploymentEngine(stack, region, accountId, parameters, physicalIds,
+                attributes, conditions, templateMappings(template), parameterTypes(template), resources, identity,
+                false).withStackTagKeys(tagKeys);
+        UnaryOperator<JsonNode> known = value -> isKnownBeforeProvisioning(value, resources, conditions, parameters)
+                ? engine.resolveNode(value) : null;
+        CfnEarlyValidation.TakenNames taken = (logicalId, resourceType, definition) -> {
+            JsonNode properties = engine.omitNoValue(definition.path("Properties"));
+            if (held.containsKey(logicalId) || !properties.isObject()) {
+                return Optional.empty();
+            }
+            return dispatcher.existing(resourceType, new CfnKnownProperties(resourceType, properties, known),
+                    properties, engine, region);
+        };
+        return CloudFormationExecutionScope.call(identity, () ->
+                CfnEarlyValidation.findings(resources, conditions, parameters, taken, this::now));
+    }
+
+    /** The functions whose value neither the template nor its parameters say. */
+    private static final Set<String> VALUES_FROM_OUTSIDE =
+            Set.of("Fn::ImportValue", "Fn::GetStackOutput", "Fn::Transform");
+
+    /**
+     * Whether {@code value} is a literal, or put together from parameters and mappings only: not from a resource, an
+     * export, another stack's output or a dynamic reference.
+     */
+    private boolean isKnownBeforeProvisioning(JsonNode value, JsonNode resources, Map<String, Boolean> conditions,
+                                              Map<String, String> parameters) {
+        if (readsFromOutside(value)) {
+            return false;
+        }
+        boolean[] known = {true};
+        visitResourceReads(value, conditions, false, (name, getAtt, subAttribute) -> {
+            if (resources.has(name) || parameters.getOrDefault(name, "").contains("{{resolve:")) {
+                known[0] = false;
+            }
+        });
+        return known[0];
+    }
+
+    private static boolean readsFromOutside(JsonNode value) {
+        if (value.isString()) {
+            return JsonNodes.asText(value).contains("{{resolve:");
+        }
+        for (Map.Entry<String, JsonNode> member : value.properties()) {
+            if (VALUES_FROM_OUTSIDE.contains(member.getKey()) || readsFromOutside(member.getValue())) {
+                return true;
+            }
+        }
+        return value.isArray() && value.valueStream().anyMatch(CloudFormationService::readsFromOutside);
     }
 
     /** What {@link #submitsWhatTheStackHas} compares an update against. */
@@ -1419,7 +1555,7 @@ public class CloudFormationService implements ResourceProvider {
      */
     private boolean submitsWhatTheStackHas(Stack stack, String templateBody, Map<String, String> parameters,
                                            Map<String, String> tags, String region) {
-        if (stack.getTemplateBody() == null || templateBody == null) {
+        if (stack.getTemplateBody() == null || templateBody == null || isLeftFailed(stack)) {
             return false;
         }
         Map<String, String> given = parameters == null ? Map.of() : parameters;
@@ -1454,6 +1590,20 @@ public class CloudFormationService implements ResourceProvider {
             LOG.debugv("Treating an update as a change; its template did not process: {0}", e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Whether the stack's last operation failed and was not undone, so the next one has something to do though it
+     * brings the same template: "Resources that failed to create or update will be retried"
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
+     */
+    private static boolean isLeftFailed(Stack stack) {
+        return stack.getDeployedTemplateBody() != null || "CREATE_FAILED".equals(stack.getStatus());
+    }
+
+    /** The template the stack's resources are deployed from: {@code committed}, unless an update was left failed. */
+    private static String deployedTemplateBody(Stack stack, String committed) {
+        return stack.getDeployedTemplateBody() != null ? stack.getDeployedTemplateBody() : committed;
     }
 
     private JsonNode expandedUpdateTemplate(Stack stack, String templateBody, Map<String, String> parameters,
@@ -1609,13 +1759,17 @@ public class CloudFormationService implements ResourceProvider {
                                         String region, UnaryOperator<String> dynamicReferenceValue) {
         String accountId = ownerAccount(stack);
         Map<String, Boolean> conditions = resolveConditions(template, params, stack, region, accountId);
+        return ComparedTemplate.of(template, objectMapper, staticValues(template, params, stack, region, conditions),
+                conditions, dynamicReferenceValue);
+    }
+
+    /** Resolves what does not depend on a resource, and leaves each dynamic reference as written. */
+    private CloudFormationTemplateEngine staticValues(JsonNode template, Map<String, String> params, Stack stack,
+                                                      String region, Map<String, Boolean> conditions) {
         Map<String, JsonNode> mappings = new HashMap<>();
         template.path("Mappings").properties().iterator().forEachRemaining(e -> mappings.put(e.getKey(), e.getValue()));
-        // No dynamic reference resolver: ComparedTemplate hands each reference to dynamicReferenceValue.
-        CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine(accountId, region,
-                stack.getStackName(), stack.getStackId(), params, Map.of(), Map.of(), conditions, mappings,
-                objectMapper, name -> null);
-        return ComparedTemplate.of(template, objectMapper, engine, conditions, dynamicReferenceValue);
+        return new CloudFormationTemplateEngine(ownerAccount(stack), region, stack.getStackName(), stack.getStackId(),
+                params, Map.of(), Map.of(), conditions, mappings, objectMapper, name -> null);
     }
 
     private record PreparedChangeSetTemplate(String body, String failureReason) {}
@@ -1735,7 +1889,7 @@ public class CloudFormationService implements ResourceProvider {
                     || stack.getTemplateBody() == null;
             JsonNode oldTemplate = createType
                     ? null
-                    : parseTemplate(stack.getTemplateBody());
+                    : parseTemplate(deployedTemplateBody(stack, stack.getTemplateBody()));
             JsonNode oldResources = oldTemplate != null
                     ? oldTemplate.path("Resources")
                     : objectMapper.createObjectNode();
@@ -1760,7 +1914,7 @@ public class CloudFormationService implements ResourceProvider {
             // ValidationError when it actually resolves them.
             Map<String, String> ssmResolvedNewParams;
             try {
-                ssmResolvedNewParams = resolveSsmParameters(newTemplate, newParams, region);
+                ssmResolvedNewParams = resolvedUpdateParameters(stack, newTemplate, newParams, region);
             } catch (AwsException e) {
                 ssmResolvedNewParams = newParams;
             }
@@ -1803,7 +1957,10 @@ public class CloudFormationService implements ResourceProvider {
                     changedConditions.add(name);
                 }
             });
-            Set<String> deployedIds = stack.resourcesSnapshot().keySet();
+            // One whose create failed is deleted and created again.
+            Set<String> deployedIds = stack.resourcesSnapshot().values().stream()
+                    .filter(resource -> !"CREATE_FAILED".equals(resource.getStatus()))
+                    .map(StackResource::getLogicalId).collect(Collectors.toSet());
 
             // A resource is modified when what CloudFormation compares of it differs (see
             // ComparedTemplate): a DependsOn, or a literal rewritten as a function, is no change,
@@ -2787,13 +2944,13 @@ public class CloudFormationService implements ResourceProvider {
      * that failure surfaces on those paths, and floci must still expose it there.
      */
     public Future<?> executeChangeSetForRequest(String stackName, String changeSetName, String region) {
-        return executeChangeSetForRequest(stackName, changeSetName, region, null);
+        return executeChangeSetForRequest(stackName, changeSetName, region, false, null);
     }
 
     public Future<?> executeChangeSetForRequest(String stackName, String changeSetName, String region,
-                                                String clientRequestToken) {
+                                                boolean disableRollback, String clientRequestToken) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), true,
-                OnFailure.ROLLBACK, clientRequestToken);
+                disableRollback ? OnFailure.DO_NOTHING : OnFailure.ROLLBACK, clientRequestToken);
     }
 
     /**
@@ -2820,8 +2977,29 @@ public class CloudFormationService implements ResourceProvider {
 
     public Future<?> executeChangeSetWithToken(String stackName, String changeSetName, String region,
                                                String clientRequestToken) {
+        return executeChangeSetWithToken(stackName, changeSetName, region, false, clientRequestToken);
+    }
+
+    public Future<?> executeChangeSetWithToken(String stackName, String changeSetName, String region,
+                                               boolean disableRollback, String clientRequestToken) {
         return claimAndSubmitExecution(stackName, changeSetName, region, regionResolver.getAccountId(), false,
-                OnFailure.ROLLBACK, clientRequestToken);
+                disableRollback ? OnFailure.DO_NOTHING : OnFailure.ROLLBACK, clientRequestToken);
+    }
+
+    /**
+     * Refuses an update that does not disable rollback where the stack's last operation failed and was not undone:
+     * "When you update a stack that's in a FAILED state, you must select Preserve successfully provisioned resources"
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
+     */
+    void requireRollbackDisabledAfterFailure(String stackName, String region, boolean disableRollback) {
+        requireRollbackDisabledAfterFailure(resolveStack(stackName, region, currentAccount()), disableRollback);
+    }
+
+    private static void requireRollbackDisabledAfterFailure(Stack stack, boolean disableRollback) {
+        if (stack != null && !disableRollback
+                && ("CREATE_FAILED".equals(stack.getStatus()) || "UPDATE_FAILED".equals(stack.getStatus()))) {
+            throw new AwsException("ValidationError", UPDATE_WITH_ROLLBACK_REFUSED.formatted(stack.getStatus()), 400);
+        }
     }
 
     /**
@@ -2868,16 +3046,17 @@ public class CloudFormationService implements ResourceProvider {
     private record ChangeSetState(String status, String executionStatus) {}
 
     private record StackMutationSnapshot(String status, String statusReason, Instant lastUpdatedTime, boolean disableRollback,
-                                         boolean deleteOnCreateFailure, String roleArn,
+                                         boolean deleteOnCreateFailure, String roleArn, String roleBoundaryArn,
                                          String clientRequestToken,
                                          List<StackEvent> events,
+                                         List<StackOperation> operations,
                                          Map<String, ChangeSet> changeSets,
                                          Map<ChangeSet, ChangeSetState> changeSetStates,
                                          String stackPolicyBody, String originalTemplateBody) {}
 
     // compute() holds the stack's per-key lock for the whole claim, so only one racing execution can win.
     private Future<?> claimAndSubmitExecution(String stackNameOrArn, String changeSetName, String region,
-                                              String accountId, boolean requireAvailable, OnFailure onCreateFailure,
+                                              String accountId, boolean requireAvailable, OnFailure onFailure,
                                               String clientRequestToken) {
         String canonicalStackName = getStackForChangeSet(stackNameOrArn, changeSetName, region,
                 accountId).getStackName();
@@ -2908,12 +3087,29 @@ public class CloudFormationService implements ResourceProvider {
             String roleArn = cs.getRoleArn() != null ? cs.getRoleArn() : existing.getRoleArn();
             ExecutionIdentity identity = stackOutputRoles.executionIdentity(
                     roleArn, accountId, existing.getStackId(), partition, caller);
-            snapshot[0] = snapshot(existing);
             boolean isCreate = "CREATE".equalsIgnoreCase(cs.getChangeSetType()) ||
                     "CREATE_IN_PROGRESS".equals(existing.getStatus());
+            boolean isImport = "IMPORT".equalsIgnoreCase(cs.getChangeSetType());
+            if (!isCreate && !isImport) {
+                requireRollbackDisabledAfterFailure(existing, onFailure == OnFailure.DO_NOTHING);
+            }
+            snapshot[0] = snapshot(existing);
+            if (!isImport) {
+                existing.setDisableRollback(onFailure == OnFailure.DO_NOTHING);
+            }
+            if (!isCreate && !isImport && "CREATE_FAILED".equals(existing.getStatus())) {
+                // Without a last stable state, which tells this stack from one whose first update fails.
+                existing.setDeployedTemplateBody(Objects.requireNonNullElse(existing.getTemplateBody(), "{}"));
+            }
+            if (!isImport && existing.getDeployedTemplateBody() != null
+                    && "IMPORT_ROLLBACK_COMPLETE".equals(existing.getStatus())) {
+                // "A last known stable state includes any status in a *_COMPLETE", this one too
+                // (https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_RollbackStack.html).
+                existing.setLastStableState(snapshotForUpdate(existing)
+                        .deployedFrom(existing.getDeployedTemplateBody()));
+            }
             if (isCreate) {
-                existing.setDisableRollback(onCreateFailure == OnFailure.DO_NOTHING);
-                existing.setDeleteOnCreateFailure(onCreateFailure == OnFailure.DELETE);
+                existing.setDeleteOnCreateFailure(onFailure == OnFailure.DELETE);
             }
             cs.setExecutionStatus("EXECUTE_IN_PROGRESS");
             if (requireAvailable) {
@@ -2937,13 +3133,13 @@ public class CloudFormationService implements ResourceProvider {
                 // it on AWS, not only once its creation starts, which waits for a free operation thread.
                 existing.setOriginalTemplateBody(cs.getTemplateBody());
             }
-            String status = "IMPORT".equalsIgnoreCase(cs.getChangeSetType()) ? "IMPORT_IN_PROGRESS"
-                    : isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS";
+            String status = isImport ? "IMPORT_IN_PROGRESS" : isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS";
             existing.setClientRequestToken(clientRequestToken);
             existing.setStatus(status);
             existing.setLastUpdatedTime(now());
             recordEvent(existing, existing.getStackName(), existing.getStackId(),
                     STACK_TYPE, status, USER_INITIATED);
+            cs.setExecutionOperationId(existing.getOperations().getLast().getOperationId());
             CompletableFuture<Void> done = new CompletableFuture<>();
             runningExecutions.put(existing.getStackId(), done);
             claimed[0] = new ClaimedExecution(cs, isCreate, identity, done);
@@ -2989,7 +3185,8 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 } else {
                     executeTemplate(stack, cs.getTemplateBody(), changeSetExecutionTemplate(cs), params, cs.getTags(), claimed.isCreate(),
-                            region, accountId, claimed.identity(), cs.getStackPolicyBody(), cs.getResourceTypes(), false);
+                            region, accountId, claimed.identity(), cs.getStackPolicyBody(), cs.getResourceTypes(),
+                            false, cs.getCreation() == null && !cs.isDisableValidation(), RollbackSkips.NONE);
                 }
                 String status = stack.getStatus();
                 boolean deleted = "DELETE_COMPLETE".equals(status);
@@ -3176,12 +3373,7 @@ public class CloudFormationService implements ResourceProvider {
                 }
                 return existing;
             }
-            if (existing.isEnableTerminationProtection()) {
-                // Real AWS rejects deletion of a protected stack and leaves it unchanged.
-                throw new AwsException("ValidationError",
-                        "Stack [" + existing.getStackId()
-                                + "] cannot be deleted while TerminationProtection is enabled", 400);
-            }
+            requireNoTerminationProtection(existing);
             if (!retain.isEmpty()) {
                 if (!"DELETE_FAILED".equals(existing.getStatus())) {
                     throw new AwsException("ValidationError",
@@ -3236,6 +3428,14 @@ public class CloudFormationService implements ResourceProvider {
             return existing;
         });
         return submitted[0] != null ? submitted[0] : CompletableFuture.completedFuture(null);
+    }
+
+    /** Real AWS rejects deletion of a protected stack and leaves it unchanged. */
+    private static void requireNoTerminationProtection(Stack stack) {
+        if (stack.isEnableTerminationProtection()) {
+            throw new AwsException("ValidationError", "Stack [" + stack.getStackId()
+                    + "] cannot be deleted while TerminationProtection is enabled", 400);
+        }
     }
 
     /**
@@ -3493,33 +3693,96 @@ public class CloudFormationService implements ResourceProvider {
         if (forceRollback && !resourcesToSkip.isEmpty()) {
             throw new AwsException("ValidationError", FORCE_WITH_SKIPS, 400);
         }
+        List<String> skips = List.copyOf(resourcesToSkip);
+        return claimRollback(stackNameOrArn, region, roleArn, null, clientRequestToken, existing -> {
+            if (!"UPDATE_ROLLBACK_FAILED".equals(existing.getStatus())) {
+                throw new AwsException("ValidationError", CONTINUE_ROLLBACK_REFUSED, 400);
+            }
+            return "UPDATE_ROLLBACK_IN_PROGRESS";
+        }, CONTINUE_ROLLBACK_REFUSED, (stack, identity) ->
+                resumeUpdateRollback(stack, new Continuation(skips, forceRollback, identity), region)).done();
+    }
+
+    /**
+     * RollbackStack: "Rolls back the specified stack to the last known stable state from CREATE_FAILED or
+     * UPDATE_FAILED stack statuses. This operation will delete a stack if it doesn't contain a last known stable state"
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_RollbackStack.html). With
+     * {@code retainExceptOnCreate} the resources created since that state are deleted even where their
+     * {@code DeletionPolicy} is {@code Retain}.
+     *
+     * @param roleBoundaryArn the permissions boundary the caller's delegation registers, or {@code null}: the rollback
+     *                        may make a role again that is gone, so the stack keeps it as it does an update's
+     */
+    ClaimedRollback rollbackStack(String stackNameOrArn, boolean retainExceptOnCreate, String region, String roleArn,
+                                  String clientRequestToken, String roleBoundaryArn) {
+        validateStackName(stackNameOrArn);
+        return claimRollback(stackNameOrArn, region, roleArn, roleBoundaryArn, clientRequestToken, existing -> {
+            if (!Set.of("CREATE_FAILED", "UPDATE_FAILED").contains(existing.getStatus())) {
+                throw new AwsException("ValidationError",
+                        ROLLBACK_REFUSED.formatted(existing.getStackId(), reportedStackStatus(existing)), 400);
+            }
+            if (existing.getLastStableState() != null) {
+                return "UPDATE_ROLLBACK_IN_PROGRESS";
+            }
+            requireNoTerminationProtection(existing);
+            return "DELETE_IN_PROGRESS";
+        }, null, (stack, identity) -> {
+            if (retainExceptOnCreate) {
+                deleteCreatedResourcesToo(stack);
+            }
+            if (stack.getLastStableState() == null) {
+                deleteAsCreateRollback(stack, region);
+            } else {
+                rollBackToStableState(stack, RollbackSkips.NONE, identity, region);
+            }
+        });
+    }
+
+    record ClaimedRollback(String stackId, String operationId, Future<?> done) {}
+
+    /**
+     * Moves the stack to the status {@code claim} answers for it, unless that refuses, and runs {@code rollback} on the
+     * operation executor. A stack whose delete waits is refused, with {@code refusal} where the action has its own.
+     */
+    private ClaimedRollback claimRollback(String stackNameOrArn, String region, String roleArn, String roleBoundaryArn,
+                                          String clientRequestToken, Function<Stack, String> claim, String refusal,
+                                          BiConsumer<Stack, ExecutionIdentity> rollback) {
         String accountId = currentAccount();
         Stack found = resolveStack(stackNameOrArn, region, accountId);
         if (found == null) {
             throw new AwsException("ValidationError", CONTINUE_STACK_MISSING.formatted(stackNameOrArn), 400);
         }
         String stackName = found.getStackName();
-        List<String> skips = List.copyOf(resourcesToSkip);
         StackMutationSnapshot[] snapshot = new StackMutationSnapshot[1];
+        String[] claimed = new String[1];
+        String[] operationId = new String[1];
         CompletableFuture<Void> done = new CompletableFuture<>();
         Stack stack = stacks.compute(stackKey(accountId, stackName, region), (k, existing) -> {
             if (existing == null) {
                 throw new AwsException("ValidationError", CONTINUE_STACK_MISSING.formatted(stackNameOrArn), 400);
             }
-            if (!"UPDATE_ROLLBACK_FAILED".equals(existing.getStatus())
-                    || deferredDeletes.containsKey(existing.getStackId())) {
-                throw new AwsException("ValidationError", CONTINUE_ROLLBACK_REFUSED, 400);
+            String status = claim.apply(existing);
+            if (deferredDeletes.containsKey(existing.getStackId())) {
+                throw new AwsException("ValidationError", refusal != null ? refusal
+                        : ROLLBACK_REFUSED.formatted(existing.getStackId(), reportedStackStatus(existing)), 400);
             }
             String selectedRole = roleArn != null ? roleArn : existing.getRoleArn();
             stackOutputRoles.validateExecutionRole(
                     selectedRole, accountId, existing.getStackId(), AwsRegions.partitionFor(region));
             snapshot[0] = snapshot(existing);
             existing.setRoleArn(selectedRole);
+            if (roleBoundaryArn != null) {
+                existing.setDelegatedRoleBoundaryArn(roleBoundaryArn);
+            }
             existing.setClientRequestToken(clientRequestToken);
-            existing.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
+            existing.setStatus(status);
+            claimed[0] = status;
             runningExecutions.put(existing.getStackId(), done);
-            recordEvent(existing, existing.getStackName(), existing.getStackId(),
-                    STACK_TYPE, "UPDATE_ROLLBACK_IN_PROGRESS", USER_INITIATED);
+            if ("UPDATE_ROLLBACK_FAILED".equals(snapshot[0].status())) {
+                StackOperations.begin(existing, StackOperations.CONTINUE_ROLLBACK, now());
+            }
+            recordEvent(existing, existing.getStackName(), existing.getStackId(), STACK_TYPE, status, USER_INITIATED);
+            operationId[0] = existing.getOperations().getLast().getOperationId();
             return existing;
         });
         try {
@@ -3527,14 +3790,15 @@ public class CloudFormationService implements ResourceProvider {
             ExecutionIdentity identity = stackOutputRoles.executionIdentity(
                     stack.getRoleArn(), accountId, stack.getStackId(), AwsRegions.partitionFor(region),
                     operationCaller(accountId, region));
-            return submitOperation(identity, () -> RequestScopes.runAs(accountId, region, () -> {
-                try {
-                    publishStackStatus(stack, "UPDATE_ROLLBACK_IN_PROGRESS", USER_INITIATED);
-                    resumeUpdateRollback(stack, new Continuation(skips, forceRollback, identity), region);
-                } finally {
-                    endExecution(stack, done, region, accountId);
-                }
-            }));
+            return new ClaimedRollback(stack.getStackId(), operationId[0],
+                    submitOperation(identity, () -> RequestScopes.runAs(accountId, region, () -> {
+                        try {
+                            publishStackStatus(stack, claimed[0], USER_INITIATED);
+                            rollback.accept(stack, identity);
+                        } finally {
+                            endExecution(stack, done, region, accountId);
+                        }
+                    })));
         } catch (RuntimeException e) {
             try {
                 if (e instanceof AwsException aws && "LimitExceededException".equals(aws.getErrorCode())) {
@@ -3598,8 +3862,10 @@ public class CloudFormationService implements ResourceProvider {
             states.put(changeSet, new ChangeSetState(changeSet.getStatus(), changeSet.getExecutionStatus()));
         }
         return new StackMutationSnapshot(stack.getStatus(), stack.getStatusReason(), stack.getLastUpdatedTime(), stack.isDisableRollback(),
-                stack.isDeleteOnCreateFailure(), stack.getRoleArn(), stack.getClientRequestToken(),
-                stack.eventsSnapshot(), stack.changeSetsSnapshot(), states, stack.getStackPolicyBody(), stack.getOriginalTemplateBody());
+                stack.isDeleteOnCreateFailure(), stack.getRoleArn(), stack.getDelegatedRoleBoundaryArn(),
+                stack.getClientRequestToken(),
+                stack.eventsSnapshot(), stack.operationsSnapshot(), stack.changeSetsSnapshot(), states,
+                stack.getStackPolicyBody(), stack.getOriginalTemplateBody());
     }
 
     private void restore(Stack stack, StackMutationSnapshot snapshot) {
@@ -3609,6 +3875,7 @@ public class CloudFormationService implements ResourceProvider {
         stack.setDisableRollback(snapshot.disableRollback());
         stack.setDeleteOnCreateFailure(snapshot.deleteOnCreateFailure());
         stack.setRoleArn(snapshot.roleArn());
+        stack.setDelegatedRoleBoundaryArn(snapshot.roleBoundaryArn());
         stack.setClientRequestToken(snapshot.clientRequestToken());
         stack.setStatusReason(snapshot.statusReason());
         stack.setStatus(snapshot.status());
@@ -3616,6 +3883,7 @@ public class CloudFormationService implements ResourceProvider {
         stack.setStackPolicyBody(snapshot.stackPolicyBody());
         stack.setOriginalTemplateBody(snapshot.originalTemplateBody());
         stack.setEvents(new ArrayList<>(snapshot.events()));
+        stack.setOperations(snapshot.operations());
         stack.setChangeSets(new LinkedHashMap<>(snapshot.changeSets()));
         snapshot.changeSetStates().forEach((changeSet, state) -> {
             changeSet.setStatus(state.status());
@@ -3760,16 +4028,19 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private AttributeValueResolver resourceValueResolver(JsonNode definitions) {
+        return resourceValueResolver(logicalId -> definitions.path(logicalId).path("Type").asText());
+    }
+
+    private AttributeValueResolver resourceValueResolver(UnaryOperator<String> typeOf) {
         return new AttributeValueResolver() {
             @Override
             public JsonNode resolve(String logicalId, String attributeName, String value) {
-                return dispatcher.attributeValue(
-                        definitions.path(logicalId).path("Type").asText(), attributeName, value);
+                return dispatcher.attributeValue(typeOf.apply(logicalId), attributeName, value);
             }
 
             @Override
             public String referenceValue(String logicalId, String physicalId) {
-                return dispatcher.referenceValue(definitions.path(logicalId).path("Type").asText(), physicalId);
+                return dispatcher.referenceValue(typeOf.apply(logicalId), physicalId);
             }
         };
     }
@@ -3899,6 +4170,50 @@ public class CloudFormationService implements ResourceProvider {
         List<StackEvent> events = stack.eventsSnapshot();
         Collections.reverse(events);
         return events;
+    }
+
+    // ── DescribeEvents ────────────────────────────────────────────────────────
+
+    /**
+     * The events of a stack's operations, of one operation, or of the creation of one change set, newest first, a page
+     * at a time. Each of the three selectors is enough; an operation given with a stack must be that stack's.
+     */
+    StackOperations.Page describeEvents(String stackName, String changeSetName, String operationId, boolean failedOnly,
+                                        String nextToken, String region) {
+        String accountId = currentAccount();
+        List<StackOperation> operations;
+        Stack stack;
+        if (changeSetName != null) {
+            if (stackName == null && !AwsArnUtils.looksLikeArn(changeSetName)) {
+                throw new AwsException("ValidationError",
+                        "StackName must be specified if ChangeSetName is not specified as an ARN.", 400);
+            }
+            stack = getStackForChangeSet(stackName, changeSetName, region, accountId);
+            StackOperation creation = getChangeSetOrThrow(stack, changeSetName, region, accountId).getCreation();
+            operations = creation == null ? List.of() : List.of(creation);
+        } else if (stackName != null) {
+            stack = resolveStackForDescribe(stackName, region, accountId);
+            if (stack == null) {
+                throw new AwsException("ValidationError", "Stack: " + stackName + " does not exist", 400);
+            }
+            operations = stack.operationsSnapshot();
+        } else if (operationId != null) {
+            stack = findStackForOperation(operationId, region, accountId);
+            operations = List.of();
+        } else {
+            throw new AwsException("ValidationError",
+                    "One of ChangeSetName, OperationId or StackName must be specified.", 400);
+        }
+        if (operationId != null) {
+            StackOperation operation = stack == null ? null : StackOperations.find(stack, operationId);
+            if (operation == null || changeSetName != null && !operations.contains(operation)) {
+                throw new AwsException("ValidationError", "Operation ID does not exist for Stack.", 400);
+            }
+            operations = List.of(operation);
+        }
+        List<OperationEvent> events = StackOperations.events(stack, operations);
+        return StackOperations.page(stack, failedOnly
+                ? events.stream().filter(OperationEvent::failure).toList() : events, nextToken);
     }
 
     // ── DescribeStackResources ────────────────────────────────────────────────
@@ -4098,7 +4413,9 @@ public class CloudFormationService implements ResourceProvider {
     private void cancelDelete(Stack stack, String reason) {
         LOG.infov("The delete of stack {0} is canceled: {1}", stack.getStackName(), reason);
         stack.setStatusReason(reason);
-        recordEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, stack.getStatus(), reason);
+        StackEvent event = newEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, stack.getStatus(),
+                reason);
+        StackOperations.recordCanceledDelete(stack, event);
         persistStack(stack);
     }
 
@@ -4322,7 +4639,7 @@ public class CloudFormationService implements ResourceProvider {
                         && CloudFormationTemplateEngine.isListParameterType(type);
     }
 
-    private ExecutionIdentity importExecutionIdentity(Stack stack, ChangeSet changeSet, String region, String accountId) {
+    private ExecutionIdentity changeSetIdentity(Stack stack, ChangeSet changeSet, String region, String accountId) {
         String partition = AwsRegions.partitionFor(region);
         return stackOutputRoles.executionIdentity(
                 changeSet.getRoleArn() != null ? changeSet.getRoleArn() : stack.getRoleArn(),
@@ -4508,6 +4825,9 @@ public class CloudFormationService implements ResourceProvider {
             stack.replaceExports(prepared.exports());
             stack.replaceOutputExportNames(prepared.outputExportNames());
             stack.setImportedExports(prepared.importedExports());
+            // The import took only a template that has the other resources as they are deployed.
+            stack.setDeployedTemplateBody(null);
+            stack.setLastStableState(null);
             prepared.exports().forEach((name, value) -> {
                 String key = exportKey(region, name);
                 exports.put(accountExportKey(accountId, key), value);
@@ -4556,11 +4876,15 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
-    /** {@code nestedUpdate}: the update belongs to that of the parent, whose root commits or undoes both. */
+    /**
+     * {@code nestedUpdate}: the update belongs to that of the parent, whose root commits or undoes both.
+     * {@code validates}: whether the template is validated first; a change set that was at its creation is not again.
+     */
     private void executeTemplate(Stack stack, String originalTemplateBody, String templateBody, Map<String, String> params,
                                  Map<String, String> tags,
                                  boolean isCreate, String region, String accountId, ExecutionIdentity identity, String stackPolicy,
-                                 List<String> resourceTypes, boolean nestedUpdate) {
+                                 List<String> resourceTypes, boolean nestedUpdate, boolean validates,
+                                 RollbackSkips skips) {
         Map<String, String> previousTags = stack.tagsSnapshot();
         Map<String, String> operationTags = tags == null ? previousTags : new LinkedHashMap<>(tags);
         boolean stackTagsChanged = !operationTags.equals(previousTags);
@@ -4568,14 +4892,21 @@ public class CloudFormationService implements ResourceProvider {
         StackUpdateSnapshot previousState = snapshotForUpdate(stack);
         RollbackDeployment rollbackDeployment = null;
         boolean updateCommitted = false;
-        Set<String> attemptedResourceIds = new LinkedHashSet<>();
+        Set<String> attemptedResourceIds = new LinkedHashSet<>(skips.resourceIds());
         try {
             if (!isCreate) {
                 recoverResourceOwnership(stack, region, accountId, false, Set.of());
+                deleteFailedCreates(stack, region);
                 previousState = snapshotForUpdate(stack);
-                // Kept while the update runs, so ContinueUpdateRollback can undo one that a restart cut off.
-                stack.setUpdateRollbackSnapshot(previousState.storedByTheFailedUpdate());
-                stack.setUpdateRollbackResourceIds(List.of());
+                if (stack.isDisableRollback()) {
+                    // A failure undoes none of what the update set on the stack.
+                    stack.replaceTags(operationTags);
+                }
+                if (!isRollingBack(stack)) {
+                    // Kept while the update runs, so ContinueUpdateRollback can undo one that a restart cut off.
+                    stack.setUpdateRollbackSnapshot(previousState.storedByTheFailedUpdate());
+                    stack.setUpdateRollbackResourceIds(List.of());
+                }
             }
             Map<String, JsonNode[]> comparedProperties = new HashMap<>();
             Set<String> replacedResourceIds = new HashSet<>();
@@ -4586,7 +4917,8 @@ public class CloudFormationService implements ResourceProvider {
             // The state the update started from, so a resolved value can be compared with what the
             // previous template resolved to while the loop below changes ids and attributes.
             PreviousDeployment previous = isCreate
-                    ? new PreviousDeployment(objectMapper.missingNode(), null, objectMapper.missingNode())
+                    ? new PreviousDeployment(objectMapper.missingNode(), null, objectMapper.missingNode(),
+                            objectMapper.missingNode())
                     : previousDeployment(stack, previousState, region, accountId, identity);
             JsonNode previousResources = previous.resources();
             JsonNode template = parseTemplate(templateBody);
@@ -4624,12 +4956,15 @@ public class CloudFormationService implements ResourceProvider {
             // Merge default parameter values from the template with caller-supplied params
             Map<String, String> givenParams = resolveDefaultParameters(template, params);
             stack.replaceParameters(givenParams);
-            Map<String, String> resolvedParams = resolveSsmParameters(template, givenParams, region);
+            Map<String, String> resolvedParams = resolvedUpdateParameters(stack, template, givenParams, region);
             Map<String, String> parameterTypes = parameterTypes(template);
             stack.setResolvedParameters(new LinkedHashMap<>(resolvedParams));
 
             // Resolve conditions first
             Map<String, Boolean> conditions = resolveConditions(template, resolvedParams, stack, region, accountId);
+            if (!isCreate && !isRollingBack(stack)) {
+                noteAttempted(stack, resolvedDefinitions(template, resolvedParams, stack, region));
+            }
 
             // A resource of a type the request's ResourceTypes leaves out fails the stack before anything is
             // provisioned, as a failure that is no one resource's.
@@ -4639,12 +4974,14 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
-            // A property CloudFormation checks before it provisions anything fails the create as a whole: the stack
-            // fails with the count of issues, and its rollback finds nothing to undo.
-            List<String> earlyIssues = isCreate
-                    ? CfnEarlyValidation.issues(template.path("Resources"), conditions, resolvedParams) : List.of();
-            if (!earlyIssues.isEmpty()) {
-                failEarlyValidation(stack, region, earlyIssues, previousState, attemptedResourceIds);
+            // What CloudFormation checks before it provisions anything fails the operation as a whole: the stack
+            // fails with the count of findings, and its rollback finds nothing to undo.
+            List<ValidationFinding> earlyFindings = validates
+                    ? earlyFindings(stack, template, resolvedParams, conditions, operationTags.keySet(), region,
+                            accountId, identity)
+                    : List.of();
+            if (!earlyFindings.isEmpty()) {
+                failEarlyValidation(stack, region, isCreate, earlyFindings, previousState, attemptedResourceIds);
                 return;
             }
 
@@ -4680,6 +5017,7 @@ public class CloudFormationService implements ResourceProvider {
             CloudFormationTemplateEngine previousEngine = previous.engine();
             rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previous, resources,
                     comparedProperties, engineFor.apply(physicalIds, resourceAttrs), false);
+            RollbackDeployment ownRollback = rollbackDeployment;
 
             List<StackResource> failedResources = List.of();
             if (resources.isObject()) {
@@ -4690,7 +5028,8 @@ public class CloudFormationService implements ResourceProvider {
                 if (!isCreate) {
                     for (String logicalId : sortedLogicalIds) {
                         StackResource existing = stack.getResources().get(logicalId);
-                        if (existing != null && dispatcher.requiresUpdateRecovery(existing)) {
+                        if (existing != null && (dispatcher.requiresUpdateRecovery(existing)
+                                || "UPDATE_FAILED".equals(existing.getStatus()))) {
                             changedResourceIds.add(logicalId);
                         }
                     }
@@ -4702,7 +5041,7 @@ public class CloudFormationService implements ResourceProvider {
                     return dispatcher.isCustomResourceType(JsonNodes.asText(resource.path("Type")))
                             ? resource.path("Properties").path("ServiceToken").toString() : null;
                 };
-                ResourceCreation<StackResource> creation = new ResourceCreation<>(sortedLogicalIds,
+                ResourceCreation<StackResource> creation = new ResourceCreation<StackResource>(sortedLogicalIds,
                         creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
                         customFunction,
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
@@ -4710,7 +5049,8 @@ public class CloudFormationService implements ResourceProvider {
                         () -> waitConditionSignals.cancel(stack.getStackId()),
                         worker -> Thread.ofVirtual().name("cloudformation-resource").start(worker),
                         work -> CloudFormationExecutionScope.call(identity,
-                                () -> RequestScopes.callAs(accountId, region, work)));
+                                () -> RequestScopes.callAs(accountId, region, work)))
+                        .failingAlone(stack.isDisableRollback());
                 // Provisions one resource, and answers it when that failed. It does so for several at once, which share
                 // what is guarded by physicalIds.
                 Function<String, StackResource> provision = logicalId -> {
@@ -4760,7 +5100,7 @@ public class CloudFormationService implements ResourceProvider {
                             null);
                     synchronized (physicalIds) {
                         attemptedResourceIds.add(logicalId);
-                        if (!isCreate) {
+                        if (!isCreate && !isRollingBack(stack)) {
                             stack.setUpdateRollbackResourceIds(List.copyOf(attemptedResourceIds));
                         }
                     }
@@ -4784,9 +5124,19 @@ public class CloudFormationService implements ResourceProvider {
                                 engine, operationTags, region, accountId, isCreate, previousResource, identity);
                     } else {
                         JsonNode previousDefinition = previousResources.path(logicalId);
-                        JsonNode priorProps = type.equals(JsonNodes.asText(previousDefinition.path("Type")))
+                        JsonNode deployedProps = type.equals(JsonNodes.asText(previousDefinition.path("Type")))
                                 && previousDefinition.path("Properties").isObject()
                                 ? previousDefinition.path("Properties") : null;
+                        JsonNode left = previous.left().path(logicalId);
+                        String notUndone = null;
+                        try {
+                            if (!left.isMissingNode() && finishUndo(stack, resource, region, ownRollback)) {
+                                left = objectMapper.missingNode();
+                            }
+                        } catch (RuntimeException e) {
+                            notUndone = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+                        }
+                        JsonNode priorProps = DeployedTemplate.withLeft(deployedProps, left);
                         JsonNode provisionProps = props.isMissingNode() ? null : props;
                         JsonNode[] comparedForms = comparedProperties.get(logicalId);
                         boolean updating = ProvisionContext.isUpdate(resource.getPhysicalId());
@@ -4794,8 +5144,8 @@ public class CloudFormationService implements ResourceProvider {
                         // than it did when the stack was last updated: a resource this update changed
                         // after the preview was computed (a GetAtt of a resource whose attributes moved).
                         boolean replaces = replacedResourceIds.contains(logicalId)
-                                || (updating && resolvedCreateOnlyChanged(type, logicalId, priorProps, provisionProps, engine,
-                                        previousEngine));
+                                || (updating && resolvedCreateOnlyChanged(type, logicalId, deployedProps,
+                                        provisionProps, engine, previousEngine));
                         PropertyChanges changes = PropertyChanges.between(type,
                                 updating, priorProps,
                                 provisionProps,
@@ -4806,10 +5156,21 @@ public class CloudFormationService implements ResourceProvider {
                             changes = CfnResolvedChanges.withResolvedMoves(changes, logicalId, type,
                                     previousEngine, engine, resource);
                         }
+                        Map<String, String> attributes = resource.getAttributes();
+                        if (!left.isMissingNode()) {
+                            // A failed update may have changed any of them, so none is known to be as it was.
+                            changes = changes.withMoved(change -> true);
+                            StackResource owing = copyResource(resource);
+                            dispatcher.oweUndo(owing);
+                            attributes = owing.getAttributes();
+                        }
                         String lookupValues = CfnResolvedChanges.lookupValues(provisionProps, engine, resource);
-                        resource = dispatcher.provision(logicalId, type, provisionProps,
+                        String refused = notUndone != null ? notUndone
+                                : updating && replaces && stack.isDisableRollback() ? REPLACEMENT_REFUSED : null;
+                        resource = refused != null ? unappliedUpdate(previousResource, refused)
+                                : dispatcher.provision(logicalId, type, provisionProps,
                                 engine, region, accountId, stack.getStackName(),
-                                resource.getPhysicalId(), resource.getAttributes(),
+                                resource.getPhysicalId(), attributes,
                                 event -> {
                                     if (signals == null || !"CREATE_COMPLETE".equals(event.getResourceStatus())
                                             && !"UPDATE_COMPLETE".equals(event.getResourceStatus())) {
@@ -4899,7 +5260,7 @@ public class CloudFormationService implements ResourceProvider {
                         // its own rollback is not restored here; the rollback walker owns it.
                         if (!isCreate && previousResource != null
                                 && !creationSignalFailed
-                                && !dispatcher.retainsFailedUpdateState(resource)) {
+                                && !isLeftToRollback(previousResource, resource, ownRollback)) {
                             // Provisioners work on a copy of the stored resource metadata. Keep the
                             // last known-good identity and status when an update attempt fails so a
                             // later retry or stack deletion still manages the original resource.
@@ -4914,7 +5275,9 @@ public class CloudFormationService implements ResourceProvider {
                                 // unhandled mutation and incorrectly becomes ROLLBACK_FAILED.
                                 previousResource.getAttributes().put(
                                         CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR,
-                                        "true");
+                                        resource.getAttributes().getOrDefault(
+                                                CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR,
+                                                CfnRollback.RESTORED_AS_FAR_AS_KNOWN));
                             } else {
                                 // Restoration was attempted eagerly by the provisioner but did not
                                 // complete. Carry that failure onto the committed resource so the
@@ -4923,6 +5286,10 @@ public class CloudFormationService implements ResourceProvider {
                                 previousResource.getAttributes().put(
                                         CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
                                         rollbackFailure);
+                            }
+                            if (stack.isDisableRollback()) {
+                                previousResource.setStatus(resource.getStatus());
+                                previousResource.setStatusReason(resource.getStatusReason());
                             }
                             stack.getResources().put(logicalId, previousResource);
                         }
@@ -4935,7 +5302,7 @@ public class CloudFormationService implements ResourceProvider {
                 Function<String, StackResource> provisionChanged = logicalId -> {
                     boolean held;
                     synchronized (physicalIds) {
-                        if (!changedResourceIds.contains(logicalId)) {
+                        if (!changedResourceIds.contains(logicalId) || skips.resourceIds().contains(logicalId)) {
                             return null;
                         }
                         held = stack.getResources().containsKey(logicalId);
@@ -4956,14 +5323,21 @@ public class CloudFormationService implements ResourceProvider {
                             changed = failure == null;
                             return failure;
                         } finally {
-                            if (!changed) {
+                            if (!changed && !stack.isDisableRollback()) {
                                 changeFailed.set(true);
                             }
                         }
                     }
                 };
                 try {
-                    failedResources = creation.run(isCreate ? provision : provisionChanged);
+                    failedResources = creation.run(logicalId -> {
+                        try {
+                            return (isCreate ? provision : provisionChanged).apply(logicalId);
+                        } catch (RuntimeException e) {
+                            markBrokenOff(stack, logicalId, e);
+                            throw e;
+                        }
+                    });
                 } finally {
                     // The failure's own; a delete's lasts until this execution ends.
                     if (creation.anyFailed() && !deferredDeletes.containsKey(stack.getStackId())) {
@@ -5077,7 +5451,7 @@ public class CloudFormationService implements ResourceProvider {
                 }
                 stack.replaceTags(operationTags);
                 Runnable commit = () -> commitUpdate(stack, resources, conditions, physicalIds, recoveredAttributes,
-                        attemptedResourceIds, region);
+                        attemptedResourceIds, region, skips.completionReason());
                 if (nestedUpdate) {
                     // "CloudFormation doesn't start cleaning up nested stack resources until all nested stacks have
                     // been updated or have rolled back": the root's end commits this update or undoes it.
@@ -5121,6 +5495,9 @@ public class CloudFormationService implements ResourceProvider {
                         STACK_TYPE, "CREATE_FAILED", e.getMessage());
                 stack.setStatus("CREATE_FAILED");
                 persistStack(stack);
+            } else if (stack.isDisableRollback()) {
+                keepFailedUpdate(stack, region, previousState, attemptedResourceIds, e.getMessage(),
+                        rollbackDeployment);
             } else {
                 stack.replaceTags(previousTags);
                 rollbackFailedUpdate(
@@ -5137,7 +5514,7 @@ public class CloudFormationService implements ResourceProvider {
      */
     private void commitUpdate(Stack stack, JsonNode resources, Map<String, Boolean> conditions,
                               Map<String, String> physicalIds, Map<String, StackResource> recoveredAttributes,
-                              Set<String> attemptedResourceIds, String region) {
+                              Set<String> attemptedResourceIds, String region, String completionReason) {
         recoveredAttributes.forEach((logicalId, recovered) -> {
             if (!attemptedResourceIds.contains(logicalId)) {
                 stack.getResources().put(logicalId, recovered);
@@ -5145,13 +5522,19 @@ public class CloudFormationService implements ResourceProvider {
         });
         stack.setUpdateRollbackSnapshot(null);
         stack.setUpdateRollbackResourceIds(null);
-        commitCreates(stack, region);
+        stack.setDeployedTemplateBody(null);
+        stack.setLastStableState(null);
+        boolean rollingBack = isRollingBack(stack);
+        if (!rollingBack) {
+            commitCreates(stack, region);
+        }
         refreshTemplateUses(stack, resources, conditions, physicalIds);
         // The committed template and new physical IDs must be durable before old
         // resources are deleted during post-update cleanup.
         if ("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS".equals(stack.getStatus())) {
             persistStack(stack);
-        } else if (hasReplacementUpdates(stack) || hasRemovedOrConditionFalseResources(stack, resources, conditions)
+        } else if (rollingBack || hasReplacementUpdates(stack)
+                || hasRemovedOrConditionFalseResources(stack, resources, conditions)
                 || stack.resourcesSnapshot().values().stream().anyMatch(this::isUpdatedNestedStack)) {
             reportUpdateCleanup(stack, null);
         }
@@ -5174,7 +5557,15 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         cleanupFailures.addAll(displacedFailures);
-        finishCommittedStackUpdate(stack, cleanupFailures);
+        if (rollingBack) {
+            commitCreates(stack, region);
+        }
+        finishCommittedStackUpdate(stack, cleanupFailures, completionReason);
+    }
+
+    /** Whether the update being run goes back to the last stable state, as {@link #rollBackToStableState} has it do. */
+    private static boolean isRollingBack(Stack stack) {
+        return stack.getStatus() != null && stack.getStatus().startsWith("UPDATE_ROLLBACK_");
     }
 
     /** Forgets how to undo the creates of an operation that is done, those of the nested stacks it made included. */
@@ -5221,11 +5612,12 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private void reportUpdateCleanup(Stack stack, String reason) {
+        String status = isRollingBack(stack) ? "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS"
+                : "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS";
         stack.setStatusReason(reason);
-        stack.setStatus("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS");
+        stack.setStatus(status);
         stack.setLastUpdatedTime(now());
-        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE,
-                "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS", reason);
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, reason);
         persistStack(stack);
     }
 
@@ -5344,7 +5736,7 @@ public class CloudFormationService implements ResourceProvider {
      *
      * <p>On a <b>create</b>, deletes resources created by the failed execution unless rollback is disabled, and the
      * stack with them when {@code OnFailure} was DELETE. On an <b>update</b>, restores the prior resource, template,
-     * output, and export state.
+     * output, and export state, or, with rollback disabled, only the resources that failed.
      */
     void rollbackFailedExecution(Stack stack, String region, boolean isCreate, StackResource failedResource,
                                  StackUpdateSnapshot previousState, Set<String> attemptedResourceIds) {
@@ -5381,21 +5773,24 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Fails a create {@link CfnEarlyValidation} finds issues in, before anything is provisioned: the stack is
-     * CREATE_FAILED with the count of issues, then rolls back with the reason that points at it, as measured on AWS;
-     * the issues are logged. A create that does not roll back, or a nested stack's, ends CREATE_FAILED with the count
-     * as its reason, as a failure that is no one resource's does.
+     * Fails a create or an update {@link CfnEarlyValidation} finds something wrong with, before anything is
+     * provisioned: the stack is CREATE_FAILED with the count of findings, then rolls back with the reason that points
+     * at it, as measured on AWS; an update likewise, UPDATE_FAILED. DescribeEvents gives the findings. An operation
+     * that does not roll back, or a nested stack's, fails with the count as its reason, as a failure that is no one
+     * resource's does.
      */
-    private void failEarlyValidation(Stack stack, String region, List<String> issues, StackUpdateSnapshot previousState,
-                                     Set<String> attemptedResourceIds) {
-        LOG.infov("Stack {0} failed validation before provisioning: {1}", stack.getStackName(), issues);
-        String failed = CfnEarlyValidation.failedReason(issues.size());
+    private void failEarlyValidation(Stack stack, String region, boolean isCreate, List<ValidationFinding> findings,
+                                     StackUpdateSnapshot previousState, Set<String> attemptedResourceIds) {
+        LOG.infov("Stack {0} failed validation before provisioning: {1}", stack.getStackName(), findings);
+        stack.getOperations().getLast().setFindings(findings);
+        String failed = CfnEarlyValidation.failedReason(findings.size());
         if (stack.isDisableRollback() || stack.getParentId() != null) {
-            rollbackFailedExecution(stack, region, true, failed, previousState, attemptedResourceIds, null);
+            rollbackFailedExecution(stack, region, isCreate, failed, previousState, attemptedResourceIds, null);
             return;
         }
-        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, "CREATE_FAILED", failed);
-        rollbackFailedExecution(stack, region, true, CfnEarlyValidation.ROLLBACK_REASON, previousState,
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE,
+                isCreate ? "CREATE_FAILED" : "UPDATE_FAILED", failed);
+        rollbackFailedExecution(stack, region, isCreate, CfnEarlyValidation.ROLLBACK_REASON, previousState,
                 attemptedResourceIds, null);
     }
 
@@ -5435,6 +5830,11 @@ public class CloudFormationService implements ResourceProvider {
                     "AWS::CloudFormation::Stack", "CREATE_FAILED", reason);
             stack.setStatus("CREATE_FAILED");
             persistStack(stack);
+            return;
+        }
+
+        if (!isCreate && stack.isDisableRollback()) {
+            keepFailedUpdate(stack, region, previousState, attemptedResourceIds, reason, deployment);
             return;
         }
 
@@ -5489,6 +5889,10 @@ public class CloudFormationService implements ResourceProvider {
         stack.setLastUpdatedTime(now());
         stack.setStatus("DELETE_IN_PROGRESS");
         persistStack(stack);
+        deleteAsCreateRollback(stack, region);
+    }
+
+    private void deleteAsCreateRollback(Stack stack, String region) {
         try {
             deleteStackResources(stack, List.of(), region, ownerAccount(stack), true, true);
         } catch (RuntimeException e) {
@@ -5502,7 +5906,8 @@ public class CloudFormationService implements ResourceProvider {
      * says its rollback, or its delete, was requested, the default OnFailure counting as the request.
      */
     private static String rollbackReason(Stack stack, boolean isCreate, List<StackResource> failedResources) {
-        String operation = "UPDATE_FAILED".equals(failedResources.getFirst().getStatus()) ? "update" : "create";
+        String operation = isRollingBack(stack) ? "roll back"
+                : "UPDATE_FAILED".equals(failedResources.getFirst().getStatus()) ? "update" : "create";
         String summary = "The following resource(s) failed to " + operation + ": ["
                 + failedResources.stream().map(StackResource::getLogicalId).collect(Collectors.joining(", ")) + "].";
         if (!isCreate || stack.getParentId() != null || stack.isDisableRollback()) {
@@ -5667,8 +6072,8 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private void finishCommittedStackUpdate(
-            Stack stack, List<UpdateCleanupFailure> cleanupFailures) {
-        String statusReason = null;
+            Stack stack, List<UpdateCleanupFailure> cleanupFailures, String completionReason) {
+        String statusReason = completionReason;
         if (!cleanupFailures.isEmpty()) {
             statusReason = "The following resource(s) could not be deleted during update cleanup: ["
                     + cleanupFailures.stream()
@@ -5677,13 +6082,13 @@ public class CloudFormationService implements ResourceProvider {
                             .collect(java.util.stream.Collectors.joining(", "))
                     + "].";
         }
-        addEvent(stack, stack.getStackName(), stack.getStackId(),
-                STACK_TYPE, "UPDATE_COMPLETE", statusReason);
+        String status = isRollingBack(stack) ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE";
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, statusReason);
         stack.setStatusReason(statusReason);
         stack.setLastUpdatedTime(now());
-        stack.setStatus("UPDATE_COMPLETE");
+        stack.setStatus(status);
         persistStack(stack);
-        LOG.infov("Stack {0} execution complete: UPDATE_COMPLETE", stack.getStackName());
+        LOG.infov("Stack {0} execution complete: {1}", stack.getStackName(), status);
     }
 
     private boolean hasReplacementUpdates(Stack stack) {
@@ -5719,11 +6124,7 @@ public class CloudFormationService implements ResourceProvider {
             if (child == null) {
                 return;
             }
-            if (child.isEnableTerminationProtection()) {
-                throw new AwsException("ValidationError",
-                        "Stack [" + child.getStackId()
-                                + "] cannot be deleted while TerminationProtection is enabled", 400);
-            }
+            requireNoTerminationProtection(child);
             // A child in CREATE_FAILED is deleted as the rollback of its create, so what
             // RetainExceptOnCreate marks goes with it, as it does when a root rolls back.
             boolean createRollback = "CREATE_FAILED".equals(child.getStatus());
@@ -5802,6 +6203,12 @@ public class CloudFormationService implements ResourceProvider {
                 LOG.warnv("Stack {0} update rollback not continued: {1}", stack.getStackName(), invalidSkip);
                 return;
             }
+            String completionReason = forceRollback && !failed.isEmpty() ? FORCED_ROLLBACK_COMPLETE_REASON : null;
+            if (stack.getUpdateRollbackSnapshot() == null && stack.getLastStableState() != null) {
+                skips.forEach(logicalId -> skipRollback(stack, logicalId));
+                rollBackToStableState(stack, new RollbackSkips(Set.copyOf(skips), completionReason), identity, region);
+                return;
+            }
             StackUpdateSnapshot previousState = stack.getUpdateRollbackSnapshot();
             List<String> owedResourceIds = stack.getUpdateRollbackResourceIds();
             boolean hasStoredSnapshot = previousState != null && owedResourceIds != null;
@@ -5820,11 +6227,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             Set<String> owed = new LinkedHashSet<>(owedResourceIds);
             for (String logicalId : skips) {
-                StackResource resource = stack.getResources().get(logicalId);
-                resource.setStatus("UPDATE_COMPLETE");
-                resource.setStatusReason(SKIPPED_RESOURCE_REASON);
-                addEvent(stack, logicalId, resource.getPhysicalId(), resource.getResourceType(),
-                        "UPDATE_COMPLETE", SKIPPED_RESOURCE_REASON);
+                skipRollback(stack, logicalId);
                 owed.remove(logicalId);
             }
             // Recorded before and after the walker, so an unexpected failure never re-runs a skip or a done rollback.
@@ -5843,7 +6246,9 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     PreviousDeployment previous = previousDeployment(stack, previousState, region, ownerAccount(stack), identity);
                     if (previous.engine() != null) {
-                        deployment = new RollbackDeployment(previous, null, Map.of(), null, true);
+                        JsonNode attempted = attemptedResources(stack, region);
+                        deployment = new RollbackDeployment(previous, attempted, Map.of(),
+                                attempted == null ? null : previous.engine(), true);
                     } else {
                         failureReason = replayFailureReason("Could not rebuild the previous deployment: "
                                 + "the previous template or its conditions did not resolve");
@@ -5862,8 +6267,7 @@ public class CloudFormationService implements ResourceProvider {
             List<String> rollbackFailures = rollbackUpdatedResources(
                     stack, previousState.resources(), owed, region, deployment, failureReason, continuation);
             stack.setUpdateRollbackResourceIds(List.copyOf(rollbackFailures));
-            finishUpdateRollback(stack, region, previousState, rollbackFailures,
-                    forceRollback && !failed.isEmpty() ? FORCED_ROLLBACK_COMPLETE_REASON : null, false);
+            finishUpdateRollback(stack, region, previousState, rollbackFailures, completionReason, false);
         } catch (Exception e) {
             // Nobody reads this worker's future: a stack left UPDATE_ROLLBACK_IN_PROGRESS here could
             // never be continued. The snapshot and the resources still owed a rollback are kept.
@@ -5874,6 +6278,53 @@ public class CloudFormationService implements ResourceProvider {
                     STACK_TYPE, "UPDATE_ROLLBACK_FAILED", e.getMessage());
             stack.setStatus("UPDATE_ROLLBACK_FAILED");
             persistStack(stack);
+        }
+    }
+
+    private void skipRollback(Stack stack, String logicalId) {
+        StackResource resource = stack.getResources().get(logicalId);
+        resource.setStatus("UPDATE_COMPLETE");
+        resource.setStatusReason(SKIPPED_RESOURCE_REASON);
+        addEvent(stack, logicalId, resource.getPhysicalId(), resource.getResourceType(),
+                "UPDATE_COMPLETE", SKIPPED_RESOURCE_REASON);
+    }
+
+    /** The resources a rollback to the last stable state leaves as they are, and what the stack says of that. */
+    private record RollbackSkips(Set<String> resourceIds, String completionReason) {
+
+        static final RollbackSkips NONE = new RollbackSkips(Set.of(), null);
+    }
+
+    /**
+     * Rolls a stack whose updates were left failed back to what it was before the first of them. It runs as an update
+     * from the definitions deployed now to those of then, so a resource sees the values of the failed update as its old
+     * ones, and what fails leaves the rest rolled back for ContinueUpdateRollback to go on from.
+     */
+    private void rollBackToStableState(Stack stack, RollbackSkips skips, ExecutionIdentity identity, String region) {
+        StackUpdateSnapshot stable = stack.getLastStableState();
+        executeTemplate(stack, stable.originalTemplateBody(), stable.templateBody(), stable.parameters(), stable.tags(),
+                false, region, ownerAccount(stack), identity, null, List.of(), false, false, skips);
+    }
+
+    /**
+     * The values {@code given} has with those of a parameter store. A rollback goes back to the values of then, not to
+     * what the store has by now.
+     */
+    private Map<String, String> resolvedUpdateParameters(Stack stack, JsonNode template, Map<String, String> given,
+                                                         String region) {
+        StackUpdateSnapshot stable = isRollingBack(stack) ? stack.getLastStableState() : null;
+        return stable == null || stable.resolvedParameters().isEmpty()
+                ? resolveSsmParameters(template, given, region) : new LinkedHashMap<>(stable.resolvedParameters());
+    }
+
+    /** RollbackStack's {@code RetainExceptOnCreate}, for what was created since the last stable state. */
+    private static void deleteCreatedResourcesToo(Stack stack) {
+        Set<String> stable = stack.getLastStableState() == null ? Set.of()
+                : stack.getLastStableState().resources().keySet();
+        for (StackResource resource : stack.resourcesSnapshot().values()) {
+            if ("Retain".equals(resource.getDeletionPolicy()) && !stable.contains(resource.getLogicalId())) {
+                resource.setDeletionPolicy("RetainExceptOnCreate");
+            }
         }
     }
 
@@ -5945,6 +6396,8 @@ public class CloudFormationService implements ResourceProvider {
             StackUpdateSnapshot previousState,
             Set<String> attemptedResourceIds,
             String failureReason, RollbackDeployment deployment) {
+        // A retry asks for the values of resources that this rollback deletes.
+        noteAttempted(stack, attemptedResources(stack, region));
         stack.setStatusReason(failureReason);
         addEvent(stack, stack.getStackName(), stack.getStackId(),
                 STACK_TYPE, "UPDATE_ROLLBACK_IN_PROGRESS", failureReason);
@@ -6009,16 +6462,18 @@ public class CloudFormationService implements ResourceProvider {
             }
             // Reason and event before the status, which is the volatile publishing write.
             stack.setStatusReason(completionReason);
-            addEvent(stack, stack.getStackName(), stack.getStackId(),
-                    STACK_TYPE, "UPDATE_ROLLBACK_COMPLETE", completionReason);
-            stack.setStatus("UPDATE_ROLLBACK_COMPLETE");
-            LOG.infov("Stack {0} update rolled back (UPDATE_ROLLBACK_COMPLETE)",
-                    stack.getStackName());
+            // The update before the undone one is still left failed, and only its retry or rollback settles that.
+            String settled = stack.getDeployedTemplateBody() == null ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_FAILED";
+            addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, settled, completionReason);
+            stack.setStatus(settled);
+            LOG.infov("Stack {0} update rolled back ({1})", stack.getStackName(), settled);
         } else {
             String reason = "The following resource(s) failed to roll back: ["
                     + String.join(", ", rollbackFailures) + "].";
             if (reportsCleanup) {
-                stack.setUpdateRollbackSnapshot(previousState.storedByTheFailedUpdate());
+                StackUpdateSnapshot noted = stack.getUpdateRollbackSnapshot();
+                stack.setUpdateRollbackSnapshot(previousState.storedByTheFailedUpdate()
+                        .withAttemptedResources(noted == null ? null : noted.attemptedResources()));
             }
             stack.setUpdateRollbackResourceIds(owedResourceIds);
             stack.setStatusReason(reason);
@@ -6030,12 +6485,228 @@ public class CloudFormationService implements ResourceProvider {
         persistStack(stack);
     }
 
+    /**
+     * Keeps what the update declares with the state its rollback goes back to. A resource whose rollback failed may
+     * have what only the update gave it, and once the stack has its parameters from before the update, nothing else
+     * tells what that is.
+     */
+    private static void noteAttempted(Stack stack, JsonNode definitions) {
+        StackUpdateSnapshot snapshot = stack.getUpdateRollbackSnapshot();
+        if (snapshot != null && definitions != null) {
+            stack.setUpdateRollbackSnapshot(snapshot.withAttemptedResources(definitions.toString()));
+        }
+    }
+
+    /** What {@link #noteAttempted} kept, with the values the stack's resources have now; null where it kept nothing. */
+    private JsonNode attemptedResources(Stack stack, String region) {
+        StackUpdateSnapshot snapshot = stack.getUpdateRollbackSnapshot();
+        return snapshot == null || snapshot.attemptedResources() == null ? null
+                : DeployedTemplate.withValues(objectMapper.readTree(snapshot.attemptedResources()),
+                        resourceValues(stack, stack.resourcesSnapshot(), region));
+    }
+
+    /**
+     * Ends an update that failed with {@code DisableRollback}, which "preserves the state of successful resources while
+     * rolling back failed resources to their last known stable state. Failed resources will be in an UPDATE_FAILED
+     * state" (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html). One the
+     * update was to create has no such state, and stays CREATE_FAILED until the next operation deletes it.
+     * {@link #rollBackToStableState} that fails ends the same way, in UPDATE_ROLLBACK_FAILED.
+     */
+    private void keepFailedUpdate(Stack stack, String region, StackUpdateSnapshot previousState,
+                                  Set<String> attemptedResourceIds, String reason, RollbackDeployment deployment) {
+        List<StackResource> updated = new ArrayList<>();
+        // The failed ones that may have some of the update still, each with whether that is known.
+        Map<String, Boolean> notUndone = new HashMap<>();
+        for (StackResource resource : resourcesInCreationOrder(stack, region)) {
+            StackResource previous = previousState.resources().get(resource.getLogicalId());
+            if (previous == null || !attemptedResourceIds.contains(resource.getLogicalId())) {
+                continue;
+            }
+            if ("UPDATE_FAILED".equals(resource.getStatus())) {
+                boolean unknown = CfnRollback.RESTORED_AS_FAR_AS_KNOWN.equals(
+                        resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+                if (!putFailedBack(stack, resource, previous, region, deployment)) {
+                    // Where only a replacement is left, the resource itself is as it was.
+                    if (!CfnResourceDispatcher.leaveToCleanup(resource)) {
+                        notUndone.put(resource.getLogicalId(), true);
+                    }
+                } else if (unknown) {
+                    notUndone.put(resource.getLogicalId(), false);
+                }
+            } else {
+                updated.add(resource);
+            }
+        }
+        putDependentsFirst(updated);
+        finishCommittedResourceCleanup(stack, updated, resource -> false);
+        if (stack.getDeployedTemplateBody() == null) {
+            stack.setLastStableState(previousState);
+        }
+        Set<String> reached = attemptedResourceIds.stream()
+                .filter(id -> !isFailed(stack.getResources().get(id))).collect(Collectors.toSet());
+        recordDeployed(stack, previousState, reached, notUndone, region);
+        stack.setUpdateRollbackSnapshot(null);
+        stack.setUpdateRollbackResourceIds(null);
+        stack.setStatusReason(reason);
+        stack.setLastUpdatedTime(now());
+        String status = isRollingBack(stack) ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_FAILED";
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, reason);
+        stack.setStatus(status);
+        persistStack(stack);
+    }
+
+    private static boolean isFailed(StackResource resource) {
+        return resource == null || "CREATE_FAILED".equals(resource.getStatus())
+                || "UPDATE_FAILED".equals(resource.getStatus());
+    }
+
+    /** @return whether nothing of the update is known to be left with the resource */
+    private boolean putFailedBack(Stack stack, StackResource resource, StackResource previous, String region,
+                                  RollbackDeployment deployment) {
+        String reason = resource.getStatusReason();
+        String failure = resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+        try {
+            if (failure == null && !putBack(stack, resource, previous, region, deployment, null)) {
+                failure = unsupportedRollbackReason(resource);
+            }
+        } catch (RuntimeException e) {
+            LOG.errorv("Could not roll back resource {0}: {1}", resource.getLogicalId(), e.getMessage());
+            failure = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+        }
+        resource.setStatus("UPDATE_FAILED");
+        resource.setStatusReason(failure == null ? reason : failure);
+        if (failure != null) {
+            addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(), resource.getResourceType(),
+                    "UPDATE_FAILED", failure);
+        }
+        return failure == null;
+    }
+
+    /**
+     * Has a resource whose work ended in an exception count as failed where nothing is undone, as the next update would
+     * take it as done.
+     */
+    private void markBrokenOff(Stack stack, String logicalId, RuntimeException failure) {
+        StackResource resource = stack.getResources().get(logicalId);
+        if (resource == null || !stack.isDisableRollback()) {
+            return;
+        }
+        resource.setStatus("CREATE_IN_PROGRESS".equals(resource.getStatus()) ? "CREATE_FAILED" : "UPDATE_FAILED");
+        resource.setStatusReason(failure.getMessage());
+        addEvent(stack, logicalId, resource.getPhysicalId(), resource.getResourceType(), resource.getStatus(),
+                resource.getStatusReason());
+    }
+
+    /**
+     * Keeps the {@link DeployedTemplate} of the stack after an update that got through the resources {@code reached}.
+     * For what a dynamic reference in these resolved to there is no record, so they differ from any next update.
+     * What it changed of a resource that is {@code notUndone} may be there still, so an update that gets through that
+     * one writes all of it, and takes away what only the failed ones gave it. Where the undo is known to have failed,
+     * the resource owes it, too.
+     */
+    private void recordDeployed(Stack stack, StackUpdateSnapshot previousState, Set<String> reached,
+                                Map<String, Boolean> notUndone, String region) {
+        JsonNode attempted = parsePreviousTemplate(stack, stack.getTemplateBody());
+        JsonNode previous = parsePreviousTemplate(stack, deployedTemplateBody(stack, previousState.templateBody()));
+        Map<String, Boolean> deployed = new LinkedHashMap<>();
+        for (StackResource resource : stack.resourcesSnapshot().values()) {
+            if (!"CREATE_FAILED".equals(resource.getStatus())) {
+                deployed.put(resource.getLogicalId(), reached.contains(resource.getLogicalId()));
+            }
+        }
+        JsonNode updated = resolvedDefinitions(attempted, deployedParameters(stack), stack, region);
+        ObjectNode template = DeployedTemplate.of(attempted, updated,
+                resolvedDefinitions(previous, previousState.deployedParameters(), stack, region), deployed,
+                resourceValues(stack, previousState.resources(), region),
+                resourceValues(stack, stack.resourcesSnapshot(), region));
+        for (StackResource resource : stack.resourcesSnapshot().values()) {
+            String logicalId = resource.getLogicalId();
+            JsonNode left = DeployedTemplate.left(previous).path(logicalId);
+            if (notUndone.containsKey(logicalId)) {
+                JsonNode properties = updated.path(logicalId).path("Properties");
+                left = DeployedTemplate.withLeft(left,
+                        properties.isMissingNode() ? objectMapper.createObjectNode() : properties);
+            }
+            if (!left.isMissingNode() && !reached.contains(logicalId)) {
+                DeployedTemplate.leave(template, logicalId, left);
+                if (notUndone.getOrDefault(logicalId, false)) {
+                    dispatcher.oweUndo(stack.getResources().get(logicalId));
+                }
+            }
+        }
+        stack.setDeployedTemplateBody(template.toString());
+        Map<String, String> digests = stack.dynamicReferenceDigestsSnapshot();
+        digests.keySet().removeIf(value -> reached.stream().anyMatch(logicalId ->
+                updated.path(logicalId).toString().contains(StringNode.valueOf(value).toString())));
+        stack.replaceDynamicReferenceDigests(digests);
+    }
+
+    private JsonNode resolvedDefinitions(JsonNode template, Map<String, String> params, Stack stack, String region) {
+        try {
+            Map<String, Boolean> conditions = resolveConditions(template, params, stack, region, ownerAccount(stack));
+            return ComparedTemplate.definitions(template, objectMapper,
+                    staticValues(template, params, stack, region, conditions), conditions);
+        } catch (RuntimeException e) {
+            LOG.warnv("Stack {0} keeps the definitions of an update as written; they did not resolve: {1}",
+                    stack.getStackName(), e.getMessage());
+            return template.path("Resources");
+        }
+    }
+
+    /** Resolves what a definition reads of other resources, and nothing else. */
+    private CloudFormationTemplateEngine resourceValues(Stack stack, Map<String, StackResource> resources,
+                                                        String region) {
+        Map<String, String> physicalIds = new HashMap<>();
+        Map<String, Map<String, String>> attributes = new HashMap<>();
+        collectResourceReferences(resources, physicalIds, attributes);
+        return new CloudFormationTemplateEngine(ownerAccount(stack), region, stack.getStackName(), stack.getStackId(),
+                Map.of(), physicalIds, attributes, Map.of(), Map.of(), objectMapper, name -> null, null,
+                null, Map.of(), resourceValueResolver(logicalId -> resources.get(logicalId).getResourceType()));
+    }
+
+    /**
+     * Deletes what a failed create left: "Resources without a last known stable state will be deleted upon the next
+     * stack operation" (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
+     */
+    private void deleteFailedCreates(Stack stack, String region) {
+        List<StackResource> failed = resourcesInCreationOrder(stack, region);
+        failed.removeIf(resource -> !"CREATE_FAILED".equals(resource.getStatus()));
+        putDependentsFirst(failed);
+        for (StackResource resource : failed) {
+            if (resource.getPhysicalId() != null && isDeletableOnStackDelete(resource)) {
+                // Asked before a takeover is undone, too: the caller need not be the one whose create failed.
+                Optional<String> refused = retainsResource(resource, true) ? Optional.empty()
+                        : dispatcher.deleteRefusal(resource, region);
+                String failure = refused.isPresent() ? refused.get() : undoCreate(stack, resource, region);
+                if (failure != null) {
+                    addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(), resource.getResourceType(),
+                            "DELETE_FAILED", failure);
+                    // A rollback leaves behind what it may not delete, like that of an update that was not kept.
+                    if (!isRollingBack(stack)) {
+                        throw new IllegalStateException(failure);
+                    }
+                }
+            }
+            stack.getResources().remove(resource.getLogicalId());
+        }
+    }
+
     /** What commits the update of a nested stack, and what its rollback needs. */
     private record NestedUpdate(StackUpdateSnapshot previousState, Set<String> attemptedResourceIds,
                                 RollbackDeployment deployment, Runnable commit) {}
 
     record RollbackDeployment(PreviousDeployment previous, JsonNode attemptedResources, Map<String, JsonNode[]> comparedProperties,
                               CloudFormationTemplateEngine attemptedEngine, boolean retry) {}
+
+    /**
+     * Whether the rollback goes over a resource whose own update failed. One that takes its previous properties to be
+     * put back is left as its provisioner left it where they cannot be written again: nothing says whether the failed
+     * update changed it, and most fail before they do.
+     */
+    private boolean isLeftToRollback(StackResource previous, StackResource resource, RollbackDeployment deployment) {
+        return dispatcher.retainsFailedUpdateState(resource) && (!dispatcher.owesReplay(resource)
+                || canRestorePreviousProperties(previous, resource, deployment));
+    }
 
     /**
      * Replay resolves the previous properties again, so anything read live at that point could target another
@@ -6053,8 +6724,9 @@ public class CloudFormationService implements ResourceProvider {
             return false;
         }
         JsonNode previousProperties = deployment.previous().resources().path(resource.getLogicalId()).path("Properties");
-        boolean retryingFailedResource = deployment.retry() && "UPDATE_FAILED".equals(resource.getStatus());
-        if (!("UPDATE_COMPLETE".equals(resource.getStatus()) || retryingFailedResource)
+        boolean ownUpdateFailed = "UPDATE_FAILED".equals(resource.getStatus())
+                && (deployment.retry() || dispatcher.retainsFailedUpdateState(resource));
+        if (!("UPDATE_COMPLETE".equals(resource.getStatus()) || ownUpdateFailed)
                 || !resource.getResourceType().equals(previous.getResourceType()) || !dispatcher.rollsBackByPreviousProperties(previous)
                 || !ProvisionContext.isUpdate(previous.getPhysicalId()) || !previous.getPhysicalId().equals(resource.getPhysicalId())
                 || CfnResolvedChanges.containsExternalLookup(previousProperties)
@@ -6108,13 +6780,15 @@ public class CloudFormationService implements ResourceProvider {
         String type = resource.getResourceType();
         PreviousDeployment prior = deployment.previous();
         JsonNode props = prior.engine().omitNoValue(prior.resources().path(id).path("Properties"));
-        JsonNode attempted = deployment.retry() ? null
+        JsonNode attempted = deployment.attemptedResources() == null ? null
                 : deployment.attemptedEngine().omitNoValue(deployment.attemptedResources().path(id).path("Properties"));
         JsonNode[] compared = deployment.comparedProperties().get(id);
-        PropertyChanges changes = CfnResolvedChanges.withResolvedMoves(
-                PropertyChanges.between(type, true, attempted, props,
-                        compared == null ? null : compared[1], compared == null ? null : compared[0], false),
-                id, type, deployment.attemptedEngine(), prior.engine(), resource);
+        PropertyChanges declared = PropertyChanges.between(type, true, attempted, props,
+                compared == null ? null : compared[1], compared == null ? null : compared[0], false);
+        // The rollback that failed may have put back some of the properties, so for a retry none is known to be right.
+        PropertyChanges changes = deployment.retry() ? declared.withMoved(change -> true)
+                : CfnResolvedChanges.withResolvedMoves(declared, id, type, deployment.attemptedEngine(), prior.engine(),
+                        resource);
         StackResource result = dispatcher.provisionPreviousProperties(previous, props.isMissingNode() ? null : props,
                 prior.engine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
@@ -6165,25 +6839,19 @@ public class CloudFormationService implements ResourceProvider {
             }
             try {
                 StackResource previous = previousResources.get(resource.getLogicalId());
-                boolean restoredByPreviousProperties = false;
                 if (previous == null) {
                     boolean rollbackOwned = "true".equals(resource.getAttributes().get(
                             CfnRollback.ROLLBACK_OWNED_ATTR));
-                    String refused = null;
+                    String kept = null;
                     if (resource.getPhysicalId() != null || rollbackOwned) {
                         addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                                 resource.getResourceType(), "DELETE_IN_PROGRESS",
                                 "Resource creation cancelled during update rollback");
-                        refused = dispatcher.deleteRefusal(resource, region).orElse(null);
-                        if (refused == null) {
-                            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
-                        }
+                        kept = deleteAdded(stack, resource, region);
                     }
-                    // CloudFormation deletes new resources in UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the
-                    // stack already rolled back, so one that is not allowed to go stays behind and fails nothing.
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                            resource.getResourceType(), refused == null ? "DELETE_COMPLETE" : "DELETE_FAILED",
-                            refused == null ? "Resource creation cancelled during update rollback" : refused);
+                            resource.getResourceType(), kept == null ? "DELETE_COMPLETE" : "DELETE_FAILED",
+                            kept == null ? "Resource creation cancelled during update rollback" : kept);
                     stack.getResources().remove(attemptedId);
                     rolledBack(stack, attemptedId);
                 } else if (resource.getAttributes().containsKey(
@@ -6195,19 +6863,7 @@ public class CloudFormationService implements ResourceProvider {
                     resource.setStatusReason(reason);
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "UPDATE_FAILED", reason);
-                } else if ("true".equals(resource.getAttributes().remove(
-                        CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR))
-                        || rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
-                        || rollbackUpdate(stack, resource, region)
-                        || (restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region))) {
-                    boolean recoveredPendingUpdate = dispatcher.requiresUpdateRecovery(previous);
-                    resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE" : previous.getStatus());
-                    resource.setStatusReason(recoveredPendingUpdate ? null : previous.getStatusReason());
-                    resource.setDeletionPolicy(previous.getDeletionPolicy());
-                    resource.setDeletionPolicyByDefault(previous.isDeletionPolicyByDefault());
-                    resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
-                    restoreTemplateUses(resource, previous);
-                    CfnResolvedChanges.restore(resource, previous);
+                } else if (putBack(stack, resource, previous, region, deployment, continuation)) {
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "UPDATE_COMPLETE",
                             "Resource update rolled back");
@@ -6236,9 +6892,93 @@ public class CloudFormationService implements ResourceProvider {
         return failures;
     }
 
-    private boolean rollbackUpdate(Stack stack, StackResource resource, String region) {
+    /**
+     * Deletes a resource that the failed update had added. CloudFormation deletes these in
+     * UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the stack already rolled back, so one that is not allowed to
+     * go stays behind and fails nothing, and neither does a custom resource whose handler does not delete it.
+     *
+     * @return why the resource stays, or null when it is gone
+     */
+    private String deleteAdded(Stack stack, StackResource resource, String region) throws Exception {
+        Optional<String> refused = dispatcher.deleteRefusal(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
+        try {
+            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
+            return null;
+        } catch (AwsException | IllegalStateException failure) {
+            if (staysByItsHandler(resource, region, ownerAccount(stack))) {
+                return failure.getMessage();
+            }
+            throw failure;
+        }
+    }
+
+    /** Whether handlers of custom resources, its own or those of stacks nested in it, are all that kept a resource. */
+    private boolean staysByItsHandler(StackResource resource, String region, String accountId) {
+        if (!STACK_TYPE.equals(resource.getResourceType())) {
+            return dispatcher.isCustomResourceType(resource.getResourceType());
+        }
+        Stack child = resolveStack(resource.getPhysicalId(), region, accountId);
+        List<StackResource> kept = child == null ? List.of() : child.resourcesSnapshot().values().stream()
+                .filter(each -> "DELETE_FAILED".equals(each.getStatus())).toList();
+        return !kept.isEmpty() && kept.stream().allMatch(each -> staysByItsHandler(each, region, accountId));
+    }
+
+    /** Undoes what the update did to the resource, and answers false where nothing can. */
+    private boolean putBack(Stack stack, StackResource resource, StackResource previous, String region,
+                            RollbackDeployment deployment, Continuation continuation) {
+        boolean restoredByPreviousProperties = false;
+        if (resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR) == null
+                && !rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
+                && !rollbackUpdate(stack, resource, region, deployment)) {
+            restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region);
+            if (!restoredByPreviousProperties) {
+                return false;
+            }
+        }
+        boolean recoveredPendingUpdate = dispatcher.requiresUpdateRecovery(previous);
+        resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE"
+                : previous.getStatus());
+        resource.setStatusReason(recoveredPendingUpdate ? null : previous.getStatusReason());
+        resource.setDeletionPolicy(previous.getDeletionPolicy());
+        resource.setDeletionPolicyByDefault(previous.isDeletionPolicyByDefault());
+        resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
+        restoreTemplateUses(resource, previous);
+        CfnResolvedChanges.restore(resource, previous);
+        return true;
+    }
+
+    /**
+     * Undoes the failed update of a resource that was not undone, before the next one: only what that one recorded
+     * says what the resource had, as also a setting given outside the stack.
+     *
+     * @return false where it recorded nothing, so that the next update takes away what its properties gave
+     */
+    private boolean finishUndo(Stack stack, StackResource resource, String region, RollbackDeployment deployment) {
+        if (!rollbackUpdate(stack, resource, region, deployment)) {
+            return false;
+        }
+        synchronized (stack) {
+            JsonNode template = parsePreviousTemplate(stack, stack.getDeployedTemplateBody());
+            DeployedTemplate.forgetLeft(template, resource.getLogicalId());
+            stack.setDeployedTemplateBody(template.toString());
+        }
+        persistProgress(stack);
+        return true;
+    }
+
+    private boolean rollbackUpdate(Stack stack, StackResource resource, String region, RollbackDeployment deployment) {
         Consumer<StackEvent> progress = event -> addEvent(stack, resource.getLogicalId(), event.getPhysicalResourceId(),
                 resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason());
+        if (deployment != null && dispatcher.undoTakesPreviousProperties(resource)) {
+            PreviousDeployment prior = deployment.previous();
+            return dispatcher.rollbackUpdate(resource, progress,
+                    prior.engine().omitNoValue(prior.resources().path(resource.getLogicalId()).path("Properties")),
+                    new ProvisionContext(prior.engine(), region, ownerAccount(stack), stack.getStackName(),
+                            resource.getPhysicalId()));
+        }
         List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
         return peers.isEmpty() ? dispatcher.rollbackUpdate(resource, region, progress)
                 : dispatcher.rollbackUpdate(resource, region, progress, peers);
@@ -6338,18 +7078,21 @@ public class CloudFormationService implements ResourceProvider {
         return existing;
     }
 
-    private record PreviousDeployment(JsonNode resources, CloudFormationTemplateEngine engine, JsonNode mappings) {}
+    /** @param left what {@link DeployedTemplate#left} has of the resources */
+    private record PreviousDeployment(JsonNode resources, CloudFormationTemplateEngine engine, JsonNode mappings,
+                                      JsonNode left) {}
 
     private PreviousDeployment previousDeployment(Stack stack, StackUpdateSnapshot previousState,
                                                   String region, String accountId, ExecutionIdentity identity) {
         // The previous deployment: its template, parameters (as the change-set preview takes
         // them: raw ones for a stack persisted before resolvedParameters existed) and conditions.
-        JsonNode template = parsePreviousTemplate(stack, previousState.templateBody());
+        JsonNode template = parsePreviousTemplate(stack, deployedTemplateBody(stack, previousState.templateBody()));
         Map<String, String> params = previousState.deployedParameters();
         Map<String, Boolean> conditions = template.isMissingNode() ? null
                 : previousConditions(stack, template, params, region, accountId);
         if (conditions == null) {
-            return new PreviousDeployment(objectMapper.missingNode(), null, objectMapper.missingNode());
+            return new PreviousDeployment(objectMapper.missingNode(), null, objectMapper.missingNode(),
+                    objectMapper.missingNode());
         }
         Map<String, String> physicalIds = new LinkedHashMap<>();
         Map<String, Map<String, String>> attributes = new LinkedHashMap<>();
@@ -6359,7 +7102,7 @@ public class CloudFormationService implements ResourceProvider {
                 conditions, templateMappings(template), parameterTypes(template), template.path("Resources"), identity,
                 false);
         return new PreviousDeployment(previousResources(template, conditions, engine), engine,
-                template.path("Mappings"));
+                template.path("Mappings"), DeployedTemplate.left(template));
     }
 
     private static void collectResourceReferences(Map<String, StackResource> resources, Map<String, String> physicalIds,
@@ -6599,7 +7342,8 @@ public class CloudFormationService implements ResourceProvider {
                 copyResources(stack.resourcesSnapshot()),
                 stack.tagsSnapshot(),
                 false,
-                stack.getImportedExports());
+                stack.getImportedExports(),
+                null);
     }
 
     private Map<String, StackResource> copyResources(
@@ -6661,36 +7405,44 @@ public class CloudFormationService implements ResourceProvider {
             if (resource.getPhysicalId() == null || (!completed && !ownedFailedResource)) {
                 continue;
             }
-            if (skipRetainedResource(stack, resource, true)) {
-                continue;
-            }
-            addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                    resource.getResourceType(), "DELETE_IN_PROGRESS", null);
-            try {
-                if (skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
-                    continue;
-                }
-                deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
-                completeResourceDeletion(stack, resource);
-            } catch (Exception e) {
-                if (isAlreadyDeleted(e)) {
-                    completeResourceDeletion(stack, resource);
-                    LOG.debugv("Resource {0} ({1}) was already deleted while rolling back stack {2}",
-                            resource.getResourceType(), resource.getPhysicalId(), stack.getStackName());
-                    continue;
-                }
+            String failure = undoCreate(stack, resource, region);
+            if (failure != null) {
                 failedResources.add(resource.getLogicalId());
                 resource.setStatus("DELETE_FAILED");
-                resource.setStatusReason(e.getMessage());
+                resource.setStatusReason(failure);
                 dispatcher.recordIdentity(resource, region, ownerAccount(stack));
                 addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                        resource.getResourceType(), "DELETE_FAILED", e.getMessage());
+                        resource.getResourceType(), "DELETE_FAILED", failure);
                 LOG.warnv("Failed to roll back {0} ({1}) in stack {2}: {3}",
                         resource.getResourceType(), resource.getPhysicalId(),
-                        stack.getStackName(), e.getMessage());
+                        stack.getStackName(), failure);
             }
         }
         return failedResources;
+    }
+
+    /** Deletes what the create of a resource made, unless its policy keeps that, and answers why it could not. */
+    private String undoCreate(Stack stack, StackResource resource, String region) {
+        if (skipRetainedResource(stack, resource, true)) {
+            return null;
+        }
+        addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
+                resource.getResourceType(), "DELETE_IN_PROGRESS", null);
+        try {
+            if (!skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
+                deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
+                completeResourceDeletion(stack, resource);
+            }
+            return null;
+        } catch (Exception e) {
+            if (isAlreadyDeleted(e)) {
+                completeResourceDeletion(stack, resource);
+                LOG.debugv("Resource {0} ({1}) was already deleted while rolling back stack {2}",
+                        resource.getResourceType(), resource.getPhysicalId(), stack.getStackName());
+                return null;
+            }
+            return Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -6716,7 +7468,7 @@ public class CloudFormationService implements ResourceProvider {
 
         List<StackResource> failed = new ArrayList<>();
         for (StackResource resource : removedOrConditionFalseResources(stack, resources, conditions, region)) {
-            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)
+            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, isRollingBack(stack))
                     || skipTakenOverResource(stack, resource)) {
                 stack.getResources().remove(resource.getLogicalId());
                 continue;
@@ -6764,7 +7516,11 @@ public class CloudFormationService implements ResourceProvider {
                 stack.getResources().remove(resource.getLogicalId());
                 return null;
             }
-            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), false);
+            boolean undoesCreate = isRollingBack(stack);
+            if (undoesCreate) {
+                dispatcher.requireDelete(resource, region);
+            }
+            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), undoesCreate);
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_COMPLETE", null);
             stack.getResources().remove(resource.getLogicalId());
@@ -7264,6 +8020,10 @@ public class CloudFormationService implements ResourceProvider {
                     if (skipReplacedResource(stack, resource, region, accountId)) {
                         continue;
                     }
+                    if (undoesCreates) {
+                        // Asked before a takeover is undone, too: RollbackStack is not always the creator's.
+                        dispatcher.requireDelete(resource, region);
+                    }
                     deleteResourcePhysically(stack, resource, region, accountId, undoesCreates);
                     completeResourceDeletion(stack, resource);
                 } catch (Exception e) {
@@ -7300,6 +8060,8 @@ public class CloudFormationService implements ResourceProvider {
 
             stack.setUpdateRollbackSnapshot(null);
             stack.setUpdateRollbackResourceIds(null);
+            stack.setDeployedTemplateBody(null);
+            stack.setLastStableState(null);
             // Before the status, never after. Status is the volatile publishing write, so a reader
             // that observes DELETE_COMPLETE is guaranteed to observe every write that preceded it.
             // Assigned afterwards, a concurrent DescribeStacks can report the terminal status with
@@ -8016,7 +8778,7 @@ public class CloudFormationService implements ResourceProvider {
             childTemplate = fetchTemplateFromS3(templateUrl, region);
         } catch (RuntimeException e) {
             if (!childCreate) {
-                return unappliedNestedUpdate(previousResource, e);
+                return unappliedUpdate(previousResource, e.getMessage());
             }
             // As for the refusals below: the resource fails, so the parent rolls back what it made before.
             resource.setStatus("CREATE_FAILED");
@@ -8047,7 +8809,7 @@ public class CloudFormationService implements ResourceProvider {
             try {
                 claimNestedUpdate(childStack, accountId, region);
             } catch (AwsException e) {
-                return unappliedNestedUpdate(previousResource, e);
+                return unappliedUpdate(previousResource, e.getMessage());
             }
         }
         if (!childCreate) {
@@ -8060,7 +8822,8 @@ public class CloudFormationService implements ResourceProvider {
         waitConditionSignals.nestedStackStarted(childStack.getStackId(), parentStack.getStackId());
         try {
             executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
-                    childCreate, region, accountId, identity, null, List.of(), !childCreate);
+                    childCreate, region, accountId, identity, null, List.of(), !childCreate, true,
+                    RollbackSkips.NONE);
         } finally {
             waitConditionSignals.nestedStackEnded(childStack.getStackId());
         }
@@ -8102,17 +8865,18 @@ public class CloudFormationService implements ResourceProvider {
             if (deletionPreventsUpdate(status)) {
                 throw cannotBeUpdated(child.getStackId(), status);
             }
+            current.setDisableRollback(false);
             current.setStatus("UPDATE_IN_PROGRESS");
             return current;
         });
     }
 
-    /** The parent still owns the previous child, whose deployment needs no undo. */
-    private StackResource unappliedNestedUpdate(StackResource previousResource, RuntimeException failure) {
+    /** The stack still has the resource as it was, so the failed update needs no undo. */
+    private StackResource unappliedUpdate(StackResource previousResource, String reason) {
         StackResource resource = copyResource(previousResource);
         resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
         resource.setStatus("CREATE_FAILED");
-        resource.setStatusReason(failure.getMessage());
+        resource.setStatusReason(reason);
         return resource;
     }
 
@@ -8202,10 +8966,14 @@ public class CloudFormationService implements ResourceProvider {
     private void addEvent(Stack stack, String logicalId, String physicalId,
                           String resourceType, String status, String reason) {
         recordEvent(stack, logicalId, physicalId, resourceType, status, reason);
-        // A stack's own record: a parent's record of a nested stack has the resource's logical id.
-        if (stack.getStackName().equals(logicalId) && stack.getStackId().equals(physicalId)) {
+        if (ofTheStackItself(stack, logicalId, physicalId)) {
             publishStackStatus(stack, status, reason);
         }
+    }
+
+    /** Whether a record is a stack's own: a parent's record of a nested stack has the resource's logical id. */
+    private static boolean ofTheStackItself(Stack stack, String logicalId, String physicalId) {
+        return stack.getStackName().equals(logicalId) && stack.getStackId().equals(physicalId);
     }
 
     /**
@@ -8216,6 +8984,12 @@ public class CloudFormationService implements ResourceProvider {
      */
     private void recordEvent(Stack stack, String logicalId, String physicalId,
                              String resourceType, String status, String reason) {
+        StackOperations.record(stack, newEvent(stack, logicalId, physicalId, resourceType, status, reason),
+                ofTheStackItself(stack, logicalId, physicalId));
+    }
+
+    private StackEvent newEvent(Stack stack, String logicalId, String physicalId,
+                                String resourceType, String status, String reason) {
         StackEvent event = new StackEvent();
         event.setTimestamp(now());
         event.setStackId(stack.getStackId());
@@ -8226,7 +9000,7 @@ public class CloudFormationService implements ResourceProvider {
         event.setResourceType(resourceType);
         event.setResourceStatus(status);
         event.setResourceStatusReason(reason);
-        stack.getEvents().add(event);
+        return event;
     }
 
     private void publishStackStatus(Stack stack, String status, String reason) {

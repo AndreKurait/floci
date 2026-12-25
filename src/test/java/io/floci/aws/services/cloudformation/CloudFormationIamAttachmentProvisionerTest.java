@@ -55,6 +55,7 @@ class CloudFormationIamAttachmentProvisionerTest {
     void setUp() {
         iamService = mock(IamService.class);
         IamInlinePolicyMock.configure(iamService);
+        IamInlinePolicyMock.runVerifiedRoleChanges(iamService);
         when(iamService.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
         CfnIam iam = CfnResourceAccesses.uncheckedIam(iamService);
         provisioner = CfnProvisionerFixture.builder()
@@ -70,6 +71,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         IamRole role = role("new-role");
         when(iamService.createRole("new-role", "/", emptyTrustPolicy(), null, 3600, null, Map.of(), null))
                 .thenReturn(role);
+        when(iamService.getRole("new-role")).thenReturn(role);
         doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
                 .when(iamService).attachRolePolicy("new-role", MISSING_POLICY);
 
@@ -231,16 +233,20 @@ class CloudFormationIamAttachmentProvisionerTest {
     }
 
     @Test
-    void roleNameChangeFailsBeforeCreatingReplacement() {
+    void anotherRoleNameMakesANewRoleAndLeavesTheOldOne() {
+        IamRole role = role("new-role");
+        when(iamService.createRole("new-role", "/", emptyTrustPolicy(), null, 3600, null, Map.of(), null))
+                .thenReturn(role);
+
         StackResource result = provision(
                 "Role", "AWS::IAM::Role", "{\"RoleName\":\"new-role\"}",
-                "old-role", Map.of());
+                "old-role", Map.of("RoleId", "AROAOLD", "__FlociInlinePolicyNames", "old-policy"));
 
-        assertEquals("CREATE_FAILED", result.getStatus());
-        assertEquals("Updating RoleName requires resource replacement, which is not supported.",
-                result.getStatusReason());
-        verify(iamService, never()).createRole(
-                "new-role", "/", emptyTrustPolicy(), null, 3600, null, Map.of(), null);
+        assertEquals("CREATE_COMPLETE", result.getStatus());
+        assertEquals("new-role", result.getPhysicalId());
+        assertEquals(role.getRoleId(), result.getAttributes().get("RoleId"));
+        assertNull(result.getAttributes().get("__FlociInlinePolicyNames"));
+        verify(iamService, never()).deleteRole("old-role");
     }
 
     @Test
@@ -307,6 +313,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         IamRole role = role("cleanup-role");
         when(iamService.createRole("cleanup-role", "/", emptyTrustPolicy(), null, 3600, null, Map.of(), null))
                 .thenReturn(role);
+        when(iamService.getRole("cleanup-role")).thenReturn(role);
         doThrow(new AwsException("NoSuchEntity", "primary failure", 404))
                 .when(iamService).attachRolePolicy("cleanup-role", MISSING_POLICY);
         doThrow(new AwsException("ServiceFailure", "cleanup failure", 500))
@@ -540,6 +547,31 @@ class CloudFormationIamAttachmentProvisionerTest {
         rollback.verify(iamService).deletePolicy(legacyPolicyArn);
         rollback.verify(iamService).attachRolePolicy("old-role", legacyPolicyArn);
         rollback.verify(iamService).deleteRolePolicy(eq("new-role"), anyString());
+        assertNull(result.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void legacyMigrationReportsARoleThatItCouldNotAttachAgain() {
+        String legacyPolicyArn = "arn:aws:iam::" + ACCOUNT_ID + ":policy/legacy-policy";
+        IamRole oldRole = role("old-role");
+        oldRole.getAttachedPolicyArns().add(legacyPolicyArn);
+        when(iamService.listRoles("/")).thenReturn(List.of(oldRole));
+        doThrow(new AwsException("ServiceFailure", "delete failed", 500))
+                .when(iamService).deletePolicy(legacyPolicyArn);
+        doThrow(new AwsException("NoSuchEntity", "missing role", 404))
+                .when(iamService).attachRolePolicy("old-role", legacyPolicyArn);
+
+        StackResource result = provision("InlinePolicy", "AWS::IAM::Policy", """
+                {
+                  "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                  "Roles": ["new-role"]
+                }
+                """, legacyPolicyArn, Map.of("Arn", legacyPolicyArn));
+
+        assertEquals("CREATE_FAILED", result.getStatus());
+        assertEquals("Could not reattach legacy policy " + legacyPolicyArn
+                        + " to role old-role after a failed update: missing role",
+                result.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
 
     @Test

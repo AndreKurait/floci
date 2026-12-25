@@ -244,6 +244,21 @@ class ApiGatewayIntegrationTest {
                 .body("deploymentId", equalTo(deploymentId));
     }
 
+    // Catches: a second CreateStage of the name replacing the stage and its settings.
+    @Test @Order(20)
+    void createStageOfATakenNameIsRefused() {
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"stageName\":\"prod\",\"deploymentId\":\"" + deploymentId
+                        + "\",\"description\":\"second\"}")
+                .when().post("/restapis/" + apiId + "/stages")
+                .then()
+                .statusCode(409)
+                .body("message", equalTo("Stage already exists"));
+        given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                .body("description", nullValue());
+    }
+
     @Test @Order(20)
     void getStage() {
         given()

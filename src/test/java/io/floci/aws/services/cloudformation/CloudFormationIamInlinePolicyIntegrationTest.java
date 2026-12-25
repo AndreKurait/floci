@@ -525,7 +525,14 @@ class CloudFormationIamInlinePolicyIntegrationTest {
                 }
                 """.formatted(roleName);
 
-        createStack(stackName, template);
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", template)
+            .formParam("DisableValidation", "true")
+        .when().post("/").then().statusCode(200);
 
         assertFailedResource(stackName, "Role", roleName, "already exists");
         given()

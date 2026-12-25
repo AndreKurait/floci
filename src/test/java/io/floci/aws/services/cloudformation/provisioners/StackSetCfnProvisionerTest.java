@@ -33,10 +33,12 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::CloudFormation::StackSet} in isolation, with only the StackSets and CloudFormation services mocked. */
@@ -191,6 +193,18 @@ class StackSetCfnProvisionerTest {
 
         verify(stackSets).createStackSet(eq("set"), eq(TEMPLATE), any(), any(), any(), any(), eq("SELF_MANAGED"),
                 eq(false), eq(false), eq(false), isNull(), isNull());
+    }
+
+    @Test
+    void aPendingRollbackIsFinishedOnlyByWhoMay() {
+        StackResource resource = provisioned();
+        resource.getAttributes().put(CfnRollback.STACK_SET_UPDATE_SNAPSHOT_ATTR, "{}");
+        clearInvocations(stackSets);
+
+        ProvisionContexts.assertEarlierUndoIsAskedFor(provisioner, resource, properties(),
+                ctx(resource.getPhysicalId()));
+
+        verifyNoInteractions(stackSets);
     }
 
     @Test

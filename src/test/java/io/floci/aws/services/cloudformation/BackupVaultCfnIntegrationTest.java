@@ -46,6 +46,7 @@ class BackupVaultCfnIntegrationTest {
     private static final String KEPT_VAULT = "backup-vault-kept-cfn-it-vault";
     private static final String ROLLBACK_STACK = "backup-vault-rollback-cfn-it";
     private static final String ROLLBACK_VAULT = "backup-vault-rollback-cfn-it-vault";
+    private static final String REPLACED_STACK = "backup-vault-replaced-cfn-it";
     private static final String KMS = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
 
     private static final String TEMPLATE = """
@@ -213,6 +214,45 @@ class BackupVaultCfnIntegrationTest {
 
         cloudFormation(ROLLBACK_STACK, rollbackTemplate("Before", ""), "DeleteStack", Map.of());
         CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
+    }
+
+    @Test
+    void anotherNameReplacesTheVaultAndAFailedUpdateKeepsTheOldOne() {
+        cloudFormation(REPLACED_STACK, replacedTemplate("one", "", ""), "CreateStack", Map.of());
+        describeStack(REPLACED_STACK, "CREATE_COMPLETE");
+
+        cloudFormation(REPLACED_STACK, replacedTemplate("two", "", ""), "UpdateStack", Map.of());
+        describeStack(REPLACED_STACK, "UPDATE_COMPLETE");
+        describeVault(REPLACED_STACK + "-one").statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        describeVault(REPLACED_STACK + "-two").statusCode(200).body("MinRetentionDays", equalTo(7));
+        vaultSetting(REPLACED_STACK + "-two", "access-policy").statusCode(200).body("Policy", containsString("two"));
+
+        cloudFormation(REPLACED_STACK, replacedTemplate("three", "", CfnStackWaits.failingResourceAfter("Vault")),
+            "UpdateStack", Map.of());
+        describeStack(REPLACED_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        describeVault(REPLACED_STACK + "-three").statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        vaultSetting(REPLACED_STACK + "-two", "access-policy").statusCode(200).body("Policy", containsString("two"));
+
+        cloudFormation(REPLACED_STACK, replacedTemplate("four", "\"UpdateReplacePolicy\": \"Retain\",", ""),
+            "UpdateStack", Map.of());
+        describeStack(REPLACED_STACK, "UPDATE_COMPLETE");
+        cloudFormation(REPLACED_STACK, "", "DeleteStack", Map.of());
+        CfnStackWaits.awaitStackDeleted(REPLACED_STACK);
+        describeVault(REPLACED_STACK + "-four").statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        describeVault(REPLACED_STACK + "-two").statusCode(200);
+        given().header("Authorization", BACKUP_AUTH)
+        .when().delete("/backup-vaults/" + REPLACED_STACK + "-two").then().statusCode(204);
+    }
+
+    private static String replacedTemplate(String name, String attributes, String more) {
+        return """
+            {"Resources": {"Vault": {"Type": "AWS::Backup::BackupVault", %s "Properties": {
+              "BackupVaultName": "%s-%s",
+              "LockConfiguration": {"MinRetentionDays": 7},
+              "AccessPolicy": {"Version": "2012-10-17", "Statement": [{"Sid": "%s", "Effect": "Deny",
+                "Principal": "*", "Action": "backup:DeleteRecoveryPoint", "Resource": "*"}]}
+            }}%s}}
+            """.formatted(attributes, REPLACED_STACK, name, name, more);
     }
 
     @Test

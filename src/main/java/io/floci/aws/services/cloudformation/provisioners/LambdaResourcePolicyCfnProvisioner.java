@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
@@ -15,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -31,8 +33,8 @@ import java.util.Set;
  * <p>{@code PolicyDocument} updates in place by replacing the target's full resource-based policy.
  * Creating a resource policy on a function that already carries statements (such as retained
  * {@code AWS::Lambda::Permission} statements during a migration) overwrites those statements, as
- * AWS's handler does. AWS's pre-deployment validation refuses some of these creates before any
- * resource starts; Floci runs no such validation and behaves as AWS with {@code DisableValidation}
+ * AWS's handler does. The validation before a stack operation refuses such a create where it knows the
+ * target ({@link #existing}), so this is for {@code DisableValidation} and a target another resource gives
  * (measured on AWS: V1, V2, V4). What a write overwrote is kept so a rollback puts it back rather than deleting it:
  * an in-place update (measured on AWS: B6) or a replacement keeps it for {@link #rollbackUpdate}, and a
  * create keeps it in {@link CfnRollback#CREATE_UNDO_SNAPSHOT_ATTR} until the stack operation commits, so deleting
@@ -78,6 +80,11 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TYPE);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> readCurrentPolicy(region, id.getFirst()) != null);
     }
 
     @Override

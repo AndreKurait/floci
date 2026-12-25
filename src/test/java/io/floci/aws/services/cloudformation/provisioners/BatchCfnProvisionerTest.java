@@ -231,6 +231,45 @@ class BatchCfnProvisionerTest {
         assertEquals(JQ_ARN, r.getPhysicalId());
     }
 
+    @Test
+    void anotherTypeReplacesAJobQueueThatCloudFormationNamed() {
+        when(batch.createJobQueue(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobQueueArn", JQ_ARN + "-new"));
+        StackResource r = resource("AWS::Batch::JobQueue", "Queue");
+        r.getAttributes().put("JobQueueName", "queue");
+
+        provisioner.provision(r, queueOfType(null, "EKS"), updateCtx(JQ_ARN, queueOfType(null, "ECS")));
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).createJobQueue(request.capture(), anyString());
+        assertNotEquals("queue", JsonNodes.asText(request.getValue().path("jobQueueName")));
+        assertEquals("EKS", JsonNodes.asText(request.getValue().path("jobQueueType")));
+        verify(batch, never()).updateJobQueue(any());
+        assertEquals(JQ_ARN, provisioner.updateCleanupPhysicalId(r), "the displaced queue is owed a delete");
+    }
+
+    @Test
+    void anotherTypeIsRefusedForAJobQueueThatKeepsItsOwnName() {
+        StackResource r = resource("AWS::Batch::JobQueue", "Queue");
+        r.getAttributes().put("JobQueueName", "queue");
+        ProvisionContext ctx = updateCtx(JQ_ARN, queueOfType("queue", "ECS"));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, queueOfType("queue", "EKS"), ctx));
+
+        assertTrue(refused.getMessage().contains("custom-named resource requires replacing"), refused.getMessage());
+        verify(batch, never()).createJobQueue(any(), anyString());
+        verify(batch, never()).updateJobQueue(any());
+    }
+
+    private ObjectNode queueOfType(String name, String type) {
+        ObjectNode props = mapper.createObjectNode().put("Priority", "1").put("JobQueueType", type);
+        if (name != null) {
+            props.put("JobQueueName", name);
+        }
+        return props;
+    }
+
     private ObjectNode queueSettingsProps() {
         ObjectNode props = mapper.createObjectNode();
         props.put("JobQueueName", "queue");

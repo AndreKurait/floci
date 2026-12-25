@@ -4,6 +4,9 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * A digest of the values a resource's last create or update gave it. The value of another resource, a nested stack or
  * another stack can change under a template that stays the same, where {@link ProvisionContext#writes} sees nothing:
@@ -29,6 +32,13 @@ final class SettledValues {
 
     static void record(StackResource resource, String digest) {
         resource.getAttributes().put(ATTR, digest);
+    }
+
+    /** The attributes but for the digest, which an undo drops also where it had nothing to put back. */
+    static Map<String, String> without(StackResource resource) {
+        Map<String, String> attributes = new HashMap<>(resource.getAttributes());
+        attributes.remove(ATTR);
+        return attributes;
     }
 
     /** After a rollback the resource has other values than the last ones recorded. */

@@ -1405,6 +1405,14 @@ resource type in the Service Authorization Reference (`ListClusters`, `ListServi
 service's on `service/<cluster>/<service>`, in the default cluster for a request naming none. Those of a container
 instance are checked on the cluster it registers in.
 
+### Task roles
+
+With IAM enforcement on, `RunTask` and `StartTask` refuse, with `ClientException`, a task whose execution role or task
+role `ecs-tasks.amazonaws.com` may not assume: one that does not exist in the task's account, or whose trust policy does
+not allow it. Its conditions read the task's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`. A role in the
+request's `overrides` is asked in place of the definition's. A service starts no task with such a role, and a stack's
+`AWS::ECS::Service` fails with that reason.
+
 ### Container secrets
 
 With IAM enforcement on, the `secrets` of a container and the `secretOptions` of its `awsfirelens` log configuration
@@ -1584,7 +1592,8 @@ for reasons that have nothing to do with the role's policy.
 
 - **The role does not resolve.** It does not exist in the account, the ARN is malformed, or it
   names a different account: Floci looks the role up in the account the request authenticated as
-  and requires an exact ARN match, so a cross-account `taskRoleArn` never resolves.
+  and requires an exact ARN match, so a cross-account `taskRoleArn` never resolves. With IAM enforcement on,
+  such a task does not start at all (see [Task roles](#task-roles)).
 - **No user-defined Docker network is configured.** The endpoint has nowhere to listen.
 
 Each of these logs a warning naming the task and the role it asked for.

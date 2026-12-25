@@ -282,24 +282,12 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             finish.run();
         } catch (RuntimeException failure) {
             if (ctx.isUpdate()) {
-                unwindReplacement(r, ctx.region(), failure);
+                CfnRollback.removeCreated(r, ctx, r.getPhysicalId(), failure,
+                        () -> delete(r.getResourceType(), r.getPhysicalId(), ctx.region()));
             }
             throw failure;
         }
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-    }
-
-    private void unwindReplacement(StackResource r, String region, RuntimeException failure) {
-        try {
-            delete(r.getResourceType(), r.getPhysicalId(), region);
-            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-            String reason = "Could not remove " + r.getPhysicalId() + ", the replacement created for "
-                    + r.getLogicalId() + " by a failed update: " + cleanupFailure.getMessage();
-            LOG.warn(reason);
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-        }
     }
 
     private void applyTags(String arn, Map<String, String> tags) {

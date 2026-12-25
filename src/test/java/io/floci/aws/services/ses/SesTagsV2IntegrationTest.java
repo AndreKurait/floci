@@ -584,6 +584,22 @@ class SesTagsV2IntegrationTest {
     }
 
     @Test
+    @Order(21)
+    void untagResource_reservedAwsPrefixKey_returns400() {
+        String arn = "arn:aws:ses:us-east-1:000000000000:configuration-set/tag-cs-1";
+        given()
+            .header("Authorization", AUTH)
+            .queryParam("ResourceArn", arn)
+            .queryParam("TagKeys", "AWS:foo")
+        .when()
+            .delete("/v2/email/tags")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo("Failed to untag resource"));
+    }
+
+    @Test
     @Order(22)
     void createEmailIdentity_invalidInlineTags_isAtomic_identityNotPersisted() {
         // A semantic tag error must fail CreateEmailIdentity before the identity is persisted, so a

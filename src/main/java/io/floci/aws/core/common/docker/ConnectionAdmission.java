@@ -68,6 +68,14 @@ public interface ConnectionAdmission {
     }
 
     /**
+     * {@link #admits(InetAddress, int, InetAddress)} for {@code connection}, the same object for each request on one
+     * connection, for an admission that lets a connection stay once it let it in.
+     */
+    default boolean admits(InetAddress local, int localPort, InetAddress peer, Object connection) {
+        return admits(local, localPort, peer);
+    }
+
+    /**
      * For {@link Verdict#AWAIT}: completes once the verdict can have changed, true to ask {@link #verdict} again, false
      * to refuse the connection now, as when too many already wait. An admission that never says AWAIT refuses.
      */
@@ -109,6 +117,12 @@ public interface ConnectionAdmission {
             @Override
             public boolean admits(InetAddress local, int localPort, InetAddress peer) {
                 return first.admits(local, localPort, peer) && second.admits(local, localPort, peer);
+            }
+
+            @Override
+            public boolean admits(InetAddress local, int localPort, InetAddress peer, Object connection) {
+                return first.admits(local, localPort, peer, connection)
+                        && second.admits(local, localPort, peer, connection);
             }
 
             @Override
@@ -356,7 +370,8 @@ public interface ConnectionAdmission {
                     if (!paused) {
                         pause.run();
                     }
-                    vertx.<Boolean>executeBlocking(() -> admission.admits(local, localPort, peer), false).onComplete(result -> {
+                    vertx.<Boolean>executeBlocking(() -> admission.admits(local, localPort, peer,
+                            connectionOf(connection)), false).onComplete(result -> {
                         Log.WAITING.decrementAndGet();
                         boolean go = result.succeeded() && Boolean.TRUE.equals(result.result());
                         if (!go) {
@@ -378,6 +393,15 @@ public interface ConnectionAdmission {
                 }
             }
         }
+    }
+
+    /** The connection a request came on; anything else that is gated is a connection itself. */
+    private static Object connectionOf(Object gated) {
+        return switch (gated) {
+            case HttpServerRequest request -> request.connection();
+            case RoutingContext ctx -> ctx.request().connection();
+            default -> gated;
+        };
     }
 
     /** An IP literal's address, parsed without a lookup; null for anything else, such as a domain socket. */

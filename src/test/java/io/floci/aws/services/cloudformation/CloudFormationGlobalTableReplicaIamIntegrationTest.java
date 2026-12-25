@@ -168,6 +168,25 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deleteStack(root);
     }
 
+    /** The table of the new name is asked for as a new one, and the former as a delete asks. */
+    @Test
+    void aGlobalTableGetsAnotherNameOnlyByWhoMayMakeItWithItsReplicas() {
+        String template = globalTable("", HOME, WEST);
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        String other = table + "-2";
+        String make = String.join(",", home(CREATE), home(UPDATE)).replace(table, other);
+        String renamed = template.replace(table, other);
+
+        assertUpdateRefused(renamed, ADD_REPLICA, arn(WEST) + "-2", make);
+        assertEquals(List.of(table), dynamoDb.listTables().tableNames());
+        assertEquals(Set.of(WEST), replicas());
+
+        deploy("UpdateStack", caller(STACKS_ONLY, make, replica(WEST).replace(table, other), home(DELETE),
+                statement("Allow", DELETE, arn(WEST))), renamed, "UPDATE_COMPLETE");
+        assertEquals(List.of(other), dynamoDb.listTables().tableNames());
+        deleteStack(root);
+    }
+
     /** The table's setting is applied to each replica that is added. */
     @Test
     void aReplicaIsAddedToATableWithTimeToLiveOnlyByWhoMaySetItThere() {

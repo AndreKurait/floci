@@ -7,6 +7,7 @@ import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.BackupVaultNotifications;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -28,15 +29,16 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::Backup::BackupVault}, backed by {@link BackupService}.
  * {@code Ref} and {@code Fn::GetAtt BackupVaultName} are the vault name and
  * {@code Fn::GetAtt BackupVaultArn} its ARN, matching AWS.
  *
- * <p>The name is the physical id and createOnly, so an unnamed vault keeps its generated name across
- * updates instead of getting a second vault, and a rename is refused as a replacement. EncryptionKeyArn
- * is createOnly too. BackupVaultTags update in place.
+ * <p>The name is the physical id. Another BackupVaultName or EncryptionKeyArn, which are createOnly, makes
+ * another vault, and the old one is deleted once the stack update is done. A vault that still holds recovery
+ * points refuses that and stays. BackupVaultTags update in place.
  *
  * <p>AccessPolicy, Notifications and LockConfiguration go to the vault's own sub-resource calls on
  * create and update. An update that removes one the previous template declared deletes what the vault
@@ -85,17 +87,18 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         r.getAttributes().remove(SNAPSHOT);
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "BackupVaultName"),
-                r.getLogicalId(), VAULT_NAME_MAX, false);
+        boolean stub = ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "BackupVaultName"),
+                r.getLogicalId(), VAULT_NAME_MAX, false, UnaryOperator.identity(), stub);
+        String name = change.name();
+        boolean keepsVault = ctx.isUpdate() && !change.replaces();
         String encryptionKeyArn = blankToNull(ctx.resolveOptional(props, "EncryptionKeyArn"));
         Map<String, String> tags = vaultTags(props, ctx);
         Settings settings = Settings.read(props, ctx);
 
-        if (ctx.isUpdate()) {
-            if (!ctx.reusesPriorEntity(name)) {
-                throw replacementNotSupported("BackupVaultName");
-            }
+        if (keepsVault) {
             BackupVault existing = findVault(name, ctx.region());
             if (existing != null) {
                 // What the update does not change stays as the vault has it.
@@ -103,7 +106,6 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 if (ctx.leaves(TYPE, props, "BackupVaultTags")) {
                     tags = existing.getTags() == null ? Map.of() : Map.copyOf(existing.getTags());
                 }
-                rejectIfChanged("EncryptionKeyArn", existing.getEncryptionKeyArn(), encryptionKeyArn);
                 PropertyChanges changes = ctx.changes(TYPE, props);
                 if (carriesLock(existing, settings, changes.changed().contains(LOCK))) {
                     settings = settings.without(LOCK::equals);
@@ -140,8 +142,8 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             throw e;
         }
         record(r, created);
-        if (ctx.isUpdate()) {
-            // The vault the update started from is gone, so this one is the update's to undo.
+        if (keepsVault) {
+            // The vault the update started from is gone, so this one of the same name is the update's to undo.
             CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT);
         }
     }
@@ -420,17 +422,6 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("BackupVaultArn", vault.getBackupVaultArn());
     }
 
-    private static void rejectIfChanged(String property, String existing, String requested) {
-        if (!Objects.equals(blankToNull(existing), blankToNull(requested))) {
-            throw replacementNotSupported(property);
-        }
-    }
-
-    private static AwsException replacementNotSupported(String property) {
-        return new AwsException("ValidationError",
-                "Updating " + property + " requires resource replacement, which is not supported.", 400);
-    }
-
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
     }
@@ -445,13 +436,17 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back what the update's snapshot holds: the policy first, since it decides who may act on the
-     * vault, then the lock, the notification target and the tags. An update that recorded nothing changed
-     * nothing in place. A vault the update created again is deleted instead, and one that is already gone
-     * is taken as deleted; any other refusal, such as recovery points in it, fails the rollback.
+     * Deletes the vault that replaced the prior one, or puts back what the update's snapshot holds: the
+     * policy first, since it decides who may act on the vault, then the lock, the notification target and
+     * the tags. An update that recorded nothing changed nothing in place. A vault the update created again
+     * is deleted instead, and one that is already gone is taken as deleted; any other refusal, such as
+     * recovery points in it, fails the rollback.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
         if (snapshot == null) {
             return true;

@@ -242,6 +242,28 @@ present with default settings. A settings deletion failure stops parent deletion
 lifetimes and stale-writer checks prevent old settings from returning after name reuse.
 
 
+### VPC condition keys under IAM enforcement
+
+With [IAM enforcement](iam.md#resource-based-policies) on, `CreateFunction` and `UpdateFunctionConfiguration` take
+`lambda:VpcIds`, `lambda:SubnetIds` and `lambda:SecurityGroupIds` from the request's `VpcConfig`:
+
+- `lambda:SubnetIds` and `lambda:SecurityGroupIds` are the subnets and security groups the request names. A request
+  naming no VPC configuration, or one naming none of either, has no such key.
+- `lambda:VpcIds` holds the VPC of each subnet the request names, as the caller sees them: a subnet another account
+  shares with the caller counts, and subnets in two VPCs hold both. The Lambda guide's
+  [VPC condition keys](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html#vpc-conditions) says the
+  VPC ID is retrieved from those subnets and security groups.
+- A subnet that does not exist counts as one in no VPC; the call is refused for it in any case. Its ID is the value
+  beside the known VPCs: a deny on a known subnet's VPC refuses the create, and an allow that names VPCs with
+  `ForAllValues` refuses it. A deny on another VPC, an allow with `StringNotEquals` and a deny with `Null` `"true"`
+  still pass IAM, and the handler then answers with a 400, so nothing is made. The guide does not describe this; it is
+  Floci's choice.
+- The guide does not describe two cases, and Floci's reading of them is this. An `UpdateFunctionConfiguration` that
+  names no VPC configuration carries the VPC the function is stored in, for a function already in a VPC; the guide's
+  tip allows such an update. A VPC configuration that names no subnet (a detach) carries no `lambda:VpcIds`, so a
+  deny that requires one refuses it.
+- A stack reads these keys from its function's `VpcConfig` as a direct request does.
+
 ### Function policies under IAM enforcement
 
 With [IAM enforcement](iam.md#resource-based-policies) on, the statements `AddPermission` adds take
@@ -2325,6 +2347,7 @@ The actions are those the managed policy allows on the source, and the policy is
 - `CreateEventSourceMapping` refuses a role that lacks one of them with an `InvalidParameterValueException`, whether the mapping is enabled or not. For a queue it names the first action the role lacks, in the order above: `The function execution role does not have permissions to call ReceiveMessage on SQS`. For a stream the text starts `Cannot access stream <ARN>` and names the same actions whichever is missing, as AWS answers for a [DynamoDB](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/dynamodb__lambda/check_stream_mapping_is_rejected_for_a_role_without_stream_read.py) and a [Kinesis](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/cloudwatch__kinesis__lambda/check_obs_lambda_2_kinesis_esm_role_without_stream_read_rejected.py) stream; for a stream consumer the text has not been measured. A role Lambda cannot assume is refused first, with the text `CreateFunction` answers for it; that order has not been measured.
 - A mapping is made in the request's Region, of a function of the request's account and an event source, both in that Region. `CreateEventSourceMapping` and `UpdateEventSourceMapping` answer `ResourceNotFoundException` for a function name or ARN that gives another account, as neither is among the operations a function's policy [can grant another account](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html). A function ARN of another Region is refused with an `InvalidParameterValueException`, and so is an event source of another Region. None of these answers has been measured.
 - A function has one mapping of a queue. `CreateEventSourceMapping` refuses a second one, after the checks above, with a `ResourceConflictException` (409) that names the first, as [AWS answers](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda/check_create_event_source_mapping_duplicate_conflict.py): `An event source mapping with SQS arn (" <ARN> ") and function (" <name> ") already exists. Please update or delete the existing mapping with UUID <UUID>`. A mapping [outlives its function](https://docs.aws.amazon.com/lambda/latest/api/API_DeleteFunction.html), so it also stands in the way after the function was deleted and created again. The function and each of its versions and aliases count apart, which is Floci's reading of the recorded answer. A stack update that gives the mapping another logical ID fails for the same reason, because the new resource is created before the old one is deleted. Two mappings stored by an earlier version of Floci keep working, and each can be updated and deleted.
+- A stack update that gives an `AWS::Lambda::EventSourceMapping` another `EventSourceArn`, `SelfManagedEventSource`, `StartingPosition` or `StartingPositionTimestamp` replaces the mapping, as on AWS. Both exist until the update is done, so another starting position alone is refused for a self-managed Kafka topic that the new mapping reads in no consumer group of its own, as the function has a mapping of it already.
 - `UpdateEventSourceMapping` does not check the role. Whether AWS does is not known: AWS's evaluation suite records no update made while the role lacks an action.
 - `UpdateEventSourceMapping` does not look for another mapping of the same source either: an update that gives a mapping the function of another one, or its self-managed Kafka topic, is not refused. What AWS answers is not recorded.
 - Each poll checks the role again. While it may not read the source, Floci reads nothing, invokes nothing and tries again at the next poll. It logs the reason once, and again only when the reason changes, or when the source has been read or the mapping disabled in between. The mapping stays enabled, and so it does when the check itself fails.

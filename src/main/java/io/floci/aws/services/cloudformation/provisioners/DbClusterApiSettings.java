@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import tools.jackson.databind.JsonNode;
@@ -32,8 +33,50 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
     static final DbClusterApiSettings NONE = new DbClusterApiSettings(
             null, null, null, null, null, null, DbClusterEngineSettings.NONE, null, null, null);
 
+    private static final int DEFAULT_BACKUP_RETENTION_PERIOD = 1;
+
     /** Not {@code settings}: an instance's rollback record keeps its stored settings under that name. */
     private static final String KEY = "clusterSettings";
+
+    /**
+     * What the rollback of an update with these settings changes on {@code cluster} although the previous template does
+     * not declare it. AWS's handler sends the default retention period whenever a template leaves it out, and turns off
+     * the log types that only the failed update declared. For every other setting it sends nothing, so the update's
+     * value stays:
+     * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+     */
+    DbClusterApiSettings undeclaredBefore(DbCluster cluster) {
+        return retentionAndLogs(DEFAULT_BACKUP_RETENTION_PERIOD,
+                logExports == null ? null : List.copyOf(cluster.getEnabledCloudwatchLogsExports()));
+    }
+
+    /**
+     * What an update sends for settings its template leaves out, these being the ones of the previous template, by the
+     * same source: the default retention period, and {@code cluster}'s log types without the ones that the previous
+     * template named. The other settings are not sent, so the cluster keeps them.
+     */
+    DbClusterApiSettings leftOut(DbCluster cluster) {
+        List<String> others = null;
+        if (logExports != null) {
+            others = new ArrayList<>(cluster.getEnabledCloudwatchLogsExports());
+            others.removeAll(logExports);
+        }
+        return retentionAndLogs(DEFAULT_BACKUP_RETENTION_PERIOD, others);
+    }
+
+    private static DbClusterApiSettings retentionAndLogs(int backupRetentionPeriod, List<String> logExports) {
+        return new DbClusterApiSettings(backupRetentionPeriod, null, logExports, null, null, null,
+                DbClusterEngineSettings.NONE, null, null, null);
+    }
+
+    /** These settings, with the retention period and log types of {@code other} where these declare none. */
+    DbClusterApiSettings orElse(DbClusterApiSettings other) {
+        return new DbClusterApiSettings(
+                backupRetentionPeriod != null ? backupRetentionPeriod : other.backupRetentionPeriod(),
+                copyTagsToSnapshot, logExports != null ? logExports : other.logExports(), performanceInsightsEnabled,
+                performanceInsightsRetentionPeriod, databaseInsightsMode, engineSettings, monitoringInterval,
+                monitoringRoleArn, performanceInsightsKmsKeyId);
+    }
 
     DbClusterMonitoringSettings monitoring() {
         return new DbClusterMonitoringSettings(monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,

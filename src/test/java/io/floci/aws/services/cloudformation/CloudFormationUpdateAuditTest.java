@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,10 +16,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
+import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.organizations.OrganizationsClient;
+import software.amazon.awssdk.services.organizations.model.PolicyType;
+import software.amazon.awssdk.services.s3.S3Client;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -46,6 +57,7 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,14 +70,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <p>Each case in {@code update-audit/cases.json} has a type and two property sets that AWS changes into each other in
  * place. The test goes both ways, so it also sees a property the update drops, except for a {@code oneWay} case, which
  * cannot be changed back. It reads what the services hold from their persistent storage, and so knows nothing about any
- * type. {@code @{Name}} in a case is an output of {@code common-stack.json}, and {@code {S}} the name of the case's own
- * stack.
+ * type. {@code @{Name}} in a case is an output of {@code common-stack.json} or one of the few things a stack cannot
+ * make, {@code {S}} the name of the case's own stack, and {@code {KEY}} a multi-Region key in us-east-1 of that stack.
+ * A case may have an {@code account} and a {@code region} of its own. An account has one resource of a {@code single}
+ * type, so each stack of such a case goes before the next one comes.
  *
  * <p>The same cases show that an update which fails is undone: a resource whose stack rolls back after its own update
  * was done has what it had before. A rollback is an update the other way round, so what an update of the case leaves
  * may stay, and {@code known-rollback-differences.tsv} has what stays besides.
  *
- * <p>A new resource type needs a case. {@code types-without-a-case.txt} names the ones that have none yet.
+ * <p>A new resource type needs a case. {@code types-without-a-case.txt} names the ones that have none yet, with the
+ * reason where this test cannot make one.
  * {@code known-differences.tsv} has the differences that stay: a case, {@code ab}, {@code ba} or {@code both}, the start
  * of a field, and the reason. AWS has most of them, too. A reason that begins with "gap:" is still to be repaired, and
  * one with "open:" needs a look at real AWS first. All three files only shrink.
@@ -85,14 +100,16 @@ class CloudFormationUpdateAuditTest {
     private static final String KNOWN_ROLLBACK_DIFFERENCES = "known-rollback-differences.tsv";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
+    private static final String EMPTY_CRL = "-----BEGIN X509 CRL-----\nMAA=\n-----END X509 CRL-----\n";
     /** How many tests the cases are shared among. */
     private static final int PARTS = 6;
 
     /** Files that describe a stack, a point in time or a whole account, not the resource. */
-    static final Pattern OTHER_FILES = Pattern.compile("cloudformation|cloudtrail-event|resourceexplorer2|"
-            + "cloudwatch-metric|(?<!app)config-|tagging|billing|health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|"
-            + "cloudmap-operations|eks-updates|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs|"
-            + "iam-sessions|lightsail-operations");
+    static final Pattern OTHER_FILES = Pattern.compile("cloudformation(?!-stackset(s|-instances)$)|"
+            + "cloudtrail-event|resourceexplorer2|cloudwatch-metric|(?<![a-z-])config-|tagging|billing|"
+            + "(?<!route53-)health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|cloudmap-operations|"
+            + "eks-updates|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs|iam-sessions|"
+            + "lightsail-operations");
     /** Fields that differ between any two resources, or tell only when and how often one was changed. */
     private static final Pattern OTHER_FIELDS = Pattern.compile("(?i)associationid|iam-policies\\.attachmentcount|"
             + "ssm-parameters\\.version|revision|lastmodified|lastupdate|updated|modified|created|createdat|creationdate|"
@@ -105,8 +122,11 @@ class CloudFormationUpdateAuditTest {
             + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
             + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
-            + "proxyport|rds-instances\\.endpoint\\.port|neptune-(clusters|instances)\\.port|"
-            + "(amazonmq-brokers|msk-clusters)\\.(volumeid|dockervolumename)|msk-clusters\\.currentversion");
+            + "proxyport|(rds|memorydb|elasticache)-[\\w-]+\\.\\w*endpoint\\.port|secretstring\\.port|"
+            + "neptune-(clusters|instances)\\.port|"
+            + "hostkeyfingerprint|instancegroups\\[]\\.id|profileversion|workloadidentityarn|agentcore-identities\\.name|"
+            + "(amazonmq-brokers|msk-clusters|opensearch-domains)\\.(volumeid|dockervolumename)|"
+            + "msk-clusters\\.currentversion");
     /** Generated values, replaced one after the other. */
     private static final Map<Pattern, String> GENERATED = new LinkedHashMap<>();
 
@@ -125,13 +145,14 @@ class CloudFormationUpdateAuditTest {
         GENERATED.put(Pattern.compile("(?<=/)a-[0-9a-z]{17}\\b"), "<association id>");
         // Before <hex>, which an id that happens to be all digits would be taken for.
         GENERATED.put(Pattern.compile("\\b(db|cluster)-[0-9A-F]{24}\\b"), "<id>");
-        GENERATED.put(Pattern.compile("\\bd[0-9a-z]{13}(?=\\.cloudfront\\.net\\b)"), "<distribution>");
+        GENERATED.put(Pattern.compile("\\b[de][0-9a-z]{13}(?=\\.cloudfront\\.net\\b)"), "<distribution>");
         GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
         GENERATED.put(Pattern.compile("\\b(AROA|AIDA|AGPA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
         GENERATED.put(Pattern.compile("\\bcar-[a-z0-9]{8}\\b"), "<id>");
         GENERATED.put(Pattern.compile("(?<=:domainconfiguration/[\\w:<>-]{1,128}/)[0-9a-f]{5}\\b"), "<id>");
         // The secret of an access key.
         GENERATED.put(Pattern.compile("(?<![\\w+/])[A-Za-z0-9+/]{40}(?![\\w+/=])"), "<secret>");
+        GENERATED.put(Pattern.compile("(?<=-)[0-9a-z]{26}(?=\\.[a-z0-9-]+\\.es\\.)"), "<random>");
         // Before a time, which one of digits alone looks like.
         GENERATED.put(Pattern.compile("(?<=-)[0-9a-f]{8,13}\\b"), "<random>");
         GENERATED.put(Pattern.compile("\\b1[6-9]\\d{8}(\\d{3})?(\\.\\d+)?\\b"), "<time>");
@@ -158,10 +179,11 @@ class CloudFormationUpdateAuditTest {
             return new Known(parts[0], parts[1], parts[2], parts[3]);
         }
 
+        /** A field with its value is for this value alone, and one without for each that starts with it. */
         boolean covers(String difference) {
-            String[] parts = difference.split("\t");
+            String[] parts = difference.split("\n")[0].split("\t");
             return name.equals(parts[0]) && ("both".equals(direction) || direction.equals(parts[1]))
-                    && parts[2].startsWith(field);
+                    && (field.contains(" =") ? difference.strip().endsWith(field) : parts[2].startsWith(field));
         }
     }
 
@@ -170,6 +192,8 @@ class CloudFormationUpdateAuditTest {
 
     /** What was read of each file of the storage, which the parts run one after the other and so share. */
     private static final Map<Path, StoredFile> FILES = new HashMap<>();
+    /** The multi-Region key of each stack that has a {@code {KEY}}: a key has one replica in a Region, deleted or not. */
+    private static final Map<String, String> PRIMARY_KEYS = new HashMap<>();
     /** {@code cases.json} with the outputs of the common stack filled in. */
     private static String deployableCases;
 
@@ -193,17 +217,62 @@ class CloudFormationUpdateAuditTest {
         if (deployableCases != null) {
             return;
         }
-        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
-            String cases = Files.readString(RESOURCES.resolve("cases.json"));
-            for (Output output : deployTheCommonStack(client)) {
-                cases = cases.replace("@{" + output.outputKey() + "}", output.outputValue());
+        deployableCases = filled("update-audit/cases.json", deployTheCommonStack());
+        MAPPER.readTree(deployableCases).forEach(CloudFormationUpdateAuditTest::useItsAccountOnce);
+    }
+
+    /** Makes the default VPC and event bus of a case's own account and Region, which their first use makes. */
+    private static void useItsAccountOnce(JsonNode one) {
+        if (one.has("account") || one.has("region")) {
+            try (Ec2Client ec2 = client(Ec2Client.builder(), one);
+                    EventBridgeClient events = client(EventBridgeClient.builder(), one)) {
+                ec2.describeVpcs();
+                events.listEventBuses(request -> { });
             }
-            deployableCases = cases;
         }
     }
 
-    /** Deploys what the cases share, and returns its outputs. */
-    static List<Output> deployTheCommonStack(CloudFormationClient client) throws IOException {
+    /** The text of {@code file} with the {@code outputs} in the places of their names. */
+    static String filled(String file, Map<String, String> outputs) throws IOException {
+        String cases = Files.readString(RESOURCES.resolveSibling(file));
+        for (Map.Entry<String, String> output : outputs.entrySet()) {
+            String quoted = MAPPER.writeValueAsString(output.getValue());
+            cases = cases.replace("@{" + output.getKey() + "}", quoted.substring(1, quoted.length() - 1));
+        }
+        return cases;
+    }
+
+    /** Makes what the cases share, and returns what the names in the cases stand for. */
+    static Map<String, String> deployTheCommonStack() throws IOException {
+        Map<String, String> outputs = new LinkedHashMap<>();
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            deployTheCommonStack(client).forEach(output -> outputs.put(output.outputKey(), output.outputValue()));
+        }
+        CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
+                .generateSelfSignedCertificate("tags.example.com", List.of(), KeyAlgorithm.RSA_2048);
+        outputs.put("CertificateBody", certificate.certificatePem());
+        outputs.put("PrivateKey", certificate.privateKeyPem());
+        outputs.put("Crl", EMPTY_CRL);
+        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1)) {
+            for (String key : List.of("ca.pem", "a.zip", "dags/dag.py")) {
+                s3.putObject(request -> request.bucket(outputs.get("BucketA")).key(key),
+                        RequestBody.fromString(certificate.certificatePem()));
+            }
+        }
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1)) {
+            // The first list makes the account's keys for the services of AWS.
+            kms.listAliases();
+        }
+        try (OrganizationsClient organizations = AwsTestClients.create(OrganizationsClient.builder(), "test",
+                Region.US_EAST_1)) {
+            String root = organizations.listRoots(request -> { }).roots().getFirst().id();
+            organizations.enablePolicyType(request -> request.rootId(root)
+                    .policyType(PolicyType.SERVICE_CONTROL_POLICY));
+        }
+        return outputs;
+    }
+
+    private static List<Output> deployTheCommonStack(CloudFormationClient client) throws IOException {
         // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
         // Its permission set stores the account's Identity Center instance, which Floci makes when it is first used.
         // Its rule groups start Cortex where Docker is there, whose image takes longer to pull than a case waits.
@@ -216,6 +285,7 @@ class CloudFormationUpdateAuditTest {
     @AfterAll
     static void forgetTheFiles() {
         FILES.clear();
+        PRIMARY_KEYS.clear();
         deployableCases = null;
     }
 
@@ -270,27 +340,26 @@ class CloudFormationUpdateAuditTest {
     private void audit(int part, String knownDifferences, List<Known> allowed, Audit audit, String message)
             throws IOException {
         deployTheCommonStackOnce();
-        Set<String> found = new TreeSet<>();
         List<String> report = new ArrayList<>();
         JsonNode cases = MAPPER.readTree(deployableCases);
         List<String> own = casesOfPart(namesOf(cases), part);
-        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
-            cloudFormation = client;
-            for (String name : own) {
-                JsonNode one = cases.get(name);
-                compare(audit, name, one, "ab", one.get("a"), one.get("b"), found, report);
+        for (String name : own) {
+            JsonNode one = cases.get(name);
+            try (CloudFormationClient client = client(one)) {
+                cloudFormation = client;
+                compare(audit, name, one, "ab", one.get("a"), one.get("b"), report);
                 if (!one.has("oneWay")) {
-                    compare(audit, name, one, "ba", one.get("b"), one.get("a"), found, report);
+                    compare(audit, name, one, "ba", one.get("b"), one.get("a"), report);
                 }
             }
         }
         List<Known> known = known(knownDifferences);
         assertEquals(List.of(), report.stream()
-                        .filter(line -> allowed.stream().noneMatch(one -> one.covers(line.split("\n")[0])))
-                        .filter(line -> known.stream().noneMatch(one -> one.covers(line.split("\n")[0]))).toList(),
+                        .filter(line -> allowed.stream().noneMatch(one -> one.covers(line)))
+                        .filter(line -> known.stream().noneMatch(one -> one.covers(line))).toList(),
                 message);
         assertEquals(List.of(), known.stream().filter(one -> own.contains(one.name()))
-                        .filter(one -> found.stream().noneMatch(one::covers)).toList(),
+                        .filter(one -> report.stream().noneMatch(one::covers)).toList(),
                 "These differences are gone, so their rows in " + knownDifferences + " go, too");
     }
 
@@ -323,8 +392,20 @@ class CloudFormationUpdateAuditTest {
         }
         MAPPER.readTree(Files.readString(RESOURCES.resolve("cases.json")))
                 .forEach(one -> types.remove(one.get("type").asString()));
-        assertEquals(new TreeSet<>(Files.readAllLines(RESOURCES.resolve("types-without-a-case.txt"))), types,
+        assertEquals(Files.readAllLines(RESOURCES.resolve("types-without-a-case.txt")).stream()
+                        .map(line -> line.split("\t")[0]).collect(Collectors.toCollection(TreeSet::new)), types,
                 "A new resource type needs a case in update-audit/cases.json; one that got a case leaves the list");
+    }
+
+    /** For the account and the Region of {@code one}, which each have one of some resources only. */
+    static CloudFormationClient client(JsonNode one) {
+        return client(CloudFormationClient.builder(), one);
+    }
+
+    private static <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C client(B builder,
+            JsonNode one) {
+        return AwsTestClients.create(builder, one.path("account").asString(ACCOUNT),
+                Region.of(one.path("region").asString("us-east-1")));
     }
 
     /** Compares a resource created from {@code second} with one created from {@code first} and updated to it. */
@@ -336,9 +417,17 @@ class CloudFormationUpdateAuditTest {
         CfnStackWaits.createStack(cloudFormation, created, template(one, second, created), "CREATE_COMPLETE");
         Map<String, String> between = stored();
         Map<String, List<Held>> wanted = held(before, between, created);
+        if (one.has("single")) {
+            CfnStackWaits.deleteStack(cloudFormation, created);
+            between = stored();
+        }
         CfnStackWaits.createStack(cloudFormation, updated, template(one, first, updated), "CREATE_COMPLETE");
         CfnStackWaits.updateStack(cloudFormation, updated, template(one, second, updated), "UPDATE_COMPLETE");
-        return differences(wanted, held(between, stored(), updated));
+        Map<String, List<Held>> has = held(between, stored(), updated);
+        if (one.has("single")) {
+            CfnStackWaits.deleteStack(cloudFormation, updated);
+        }
+        return differences(wanted, has);
     }
 
     /** Compares a resource before an update to {@code second} that a later resource fails with it after the rollback. */
@@ -358,12 +447,12 @@ class CloudFormationUpdateAuditTest {
         } finally {
             // An account has only so many of some resources. One that is protected from its deletion may stay.
             cloudFormation.deleteStack(request -> request.stackName(id));
-            CfnStackWaits.awaitTerminal(id);
+            CfnStackWaits.awaitTerminal(cloudFormation, id);
         }
     }
 
     private static void compare(Audit audit, String name, JsonNode one, String direction, JsonNode first,
-                                JsonNode second, Set<String> found, List<String> report) throws IOException {
+                                JsonNode second, List<String> report) throws IOException {
         List<String> differences = new ArrayList<>();
         try {
             differences.addAll(audit.differences(one, (name + direction).toLowerCase(), first, second));
@@ -372,9 +461,7 @@ class CloudFormationUpdateAuditTest {
         }
         for (String difference : new TreeSet<>(differences)) {
             String[] parts = difference.split("\t", 2);
-            String key = String.join("\t", name, direction, parts[0]);
-            found.add(key);
-            report.add(key + "\n    " + parts[1]);
+            report.add(String.join("\t", name, direction, parts[0]) + "\n    " + parts[1]);
         }
     }
 
@@ -383,10 +470,25 @@ class CloudFormationUpdateAuditTest {
         ObjectNode resources = template.putObject("Resources");
         one.path("extra").properties().forEach(extra -> resources.set(extra.getKey(), extra.getValue()));
         ObjectNode resource = resources.putObject("R").put("Type", one.get("type").asString());
+        if (one.has("dependsOn")) {
+            resource.set("DependsOn", one.get("dependsOn"));
+        }
         ObjectNode all = resource.putObject("Properties");
         one.path("fixed").properties().forEach(fixed -> all.set(fixed.getKey(), fixed.getValue()));
         properties.properties().forEach(property -> all.set(property.getKey(), property.getValue()));
-        return template.toString().replace("{S}", stack);
+        return withPrimaryKey(template.toString().replace("{S}", stack).replace("{N}", stack), stack);
+    }
+
+    /** {@code template} with a KMS key of the stack's own for {@code {KEY}}: a key has one replica a Region. */
+    static String withPrimaryKey(String template, String stack) {
+        return !template.contains("{KEY}") ? template
+                : template.replace("{KEY}", PRIMARY_KEYS.computeIfAbsent(stack, ignored -> createPrimaryKey()));
+    }
+
+    private static String createPrimaryKey() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1)) {
+            return kms.createKey(request -> request.multiRegion(true)).keyMetadata().arn();
+        }
     }
 
     /** Everything the services hold: "file key" to the record's JSON. */

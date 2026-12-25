@@ -134,7 +134,8 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         if (CfnResourceProvisioner.super.rollbackUpdate(resource)) {
             return true;
         }
-        String rawSnapshot = resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
+        // Spent once all of it is put back, so that a rollback that fails here can be continued.
+        String rawSnapshot = resource.getAttributes().get(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
         if (rawSnapshot != null) {
             try {
                 LaunchTemplateSnapshot snapshot = MAPPER.readValue(rawSnapshot, LaunchTemplateSnapshot.class);
@@ -150,12 +151,11 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                 }
                 resource.getAttributes().put("LatestVersionNumber", snapshot.priorLatestVersion());
                 resource.getAttributes().put("DefaultVersionNumber", snapshot.priorDefaultVersion());
+                resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
                 return true;
-            } catch (Exception e) {
+            } catch (JacksonException e) {
                 LOG.errorv("Could not restore Launch Template update snapshot for {0}: {1}",
                         resource.getLogicalId(), e.getMessage());
-                // Kept for the walker's retry; every step of the undo tolerates running twice.
-                resource.getAttributes().put(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR, rawSnapshot);
                 return false;
             }
         }

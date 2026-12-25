@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -72,16 +73,42 @@ class CloudFormationImportEndTest {
                 "The rule does not exist"), endOfAnImport());
     }
 
+    /** Its template has every resource as it is, so no older one is compared with the next update. */
+    @Test
+    void anImportIntoAStackLeftFailedLeavesNothingOfTheFailedUpdate() throws Exception {
+        doAnswer(invocation -> {
+            invocation.<StackResource>getArgument(0).setPhysicalId("sgr-1");
+            return null;
+        }).when(dispatcher).importResource(any(), any(), any(), any());
+        WatchedStack stack = stackWithAnImport("UPDATE_FAILED");
+        stack.setDeployedTemplateBody("{\"Resources\":{}}");
+
+        importInto(stack);
+
+        assertEquals("IMPORT_COMPLETE", stack.getStatus());
+        assertNull(stack.getDeployedTemplateBody());
+    }
+
     private Read endOfAnImport() throws Exception {
-        when(dispatcher.importIdentifiers(RULE)).thenReturn(Set.of("Id"));
+        WatchedStack stack = stackWithAnImport("CREATE_COMPLETE");
+        importInto(stack);
+        return stack.reads.getLast();
+    }
+
+    private static WatchedStack stackWithAnImport(String status) {
         WatchedStack stack = new WatchedStack();
         stack.setStackName("adopting");
         stack.setStackId("arn:aws:cloudformation:us-east-1:000000000000:stack/adopting/id");
         stack.setAccountId(ACCOUNT);
         stack.setRegion(REGION);
-        stack.setStatus("CREATE_COMPLETE");
+        stack.setStatus(status);
         stack.setTemplateBody("{\"Resources\":{}}");
         stack.getChangeSets().put("adopt", importOfARule(stack));
+        return stack;
+    }
+
+    private void importInto(Stack stack) throws Exception {
+        when(dispatcher.importIdentifiers(RULE)).thenReturn(Set.of("Id"));
         InMemoryStorage<String, Stack> stacks = new InMemoryStorage<>();
         stacks.put(stack.getStackName() + ":" + REGION, stack);
         CloudFormationService service = CloudFormationServiceFixture.create(dispatcher, mock(S3Service.class),
@@ -92,7 +119,6 @@ class CloudFormationImportEndTest {
         } finally {
             service.stop();
         }
-        return stack.reads.getLast();
     }
 
     private static ChangeSet importOfARule(Stack stack) {

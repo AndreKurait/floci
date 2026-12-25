@@ -559,6 +559,25 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
     }
 
+    /** Puts a bus's description back, exactly: unlike {@link #updateEventBus} a null removes it. */
+    public void restoreEventBusDescription(String name, String description, String region) {
+        String key = busKey(region, name);
+        synchronized (busLock(region, name)) {
+            EventBus bus = busStore.get(key).orElseThrow(() -> EventBridgeErrors.busNotFound(name));
+            bus.setDescription(description);
+            busStore.put(key, bus);
+        }
+    }
+
+    /** Puts back the policy a bus had before a CloudFormation update that failed, none for null. */
+    public void restoreEventBusPolicy(String name, String policy, String region) {
+        String key = busKey(region, name);
+        synchronized (busLock(region, name)) {
+            storePolicy(key, busStore.get(key).orElseThrow(() -> EventBridgeErrors.busNotFound(name)), policy);
+        }
+        LOG.infov("Restored the policy of event bus {0} in region {1}", name, region);
+    }
+
     private void validateCustomEventBusName(String name) {
         if (name == null || name.isBlank()) {
             throw new AwsException("ValidationException", "EventBus name is required.", 400);

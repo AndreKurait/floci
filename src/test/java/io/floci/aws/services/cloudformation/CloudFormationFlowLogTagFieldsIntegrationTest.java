@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 @QuarkusTest
 class CloudFormationFlowLogTagFieldsIntegrationTest {
@@ -23,30 +23,46 @@ class CloudFormationFlowLogTagFieldsIntegrationTest {
     private static final String ROLE = "arn:aws:iam::111122223333:role/flow-delivery";
 
     @Test
-    void theCrossAccountRoleAndTagFieldsAreStoredAndAChangeIsNotApplied() {
+    void theCrossAccountRoleAndTagFieldsAreStoredAndAChangeReplacesTheFlowLog() {
         String stackName = "flow-tag-fields-" + UUID.randomUUID();
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
              Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
             try {
-                Stack created = CfnStackWaits.createStack(cfn, stackName, template(ROLE, "Env"), "CREATE_COMPLETE");
+                Stack created = CfnStackWaits.createStack(cfn, stackName, template(ROLE, "Env", ""), "CREATE_COMPLETE");
                 String flowId = CfnStackWaits.output(created, "FlowId");
                 assertStored(ec2, flowId, ROLE, "Env");
 
                 // A tag-only update keeps the flow log and both values.
-                cfn.updateStack(request -> request.stackName(stackName).templateBody(template(ROLE, "Env"))
+                cfn.updateStack(request -> request.stackName(stackName).templateBody(template(ROLE, "Env", ""))
                         .parameters(parameter -> parameter.parameterKey("Marker").parameterValue("updated")));
                 Stack reapplied = CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
                 assertEquals(flowId, CfnStackWaits.output(reapplied, "FlowId"));
                 assertStored(ec2, flowId, ROLE, "Env");
 
-                // Neither value can change in place, and the stack says so instead of reporting success.
-                CfnStackWaits.updateStack(cfn, stackName, template(ROLE, "Team"), "UPDATE_ROLLBACK_COMPLETE");
-                assertTrue(CfnStackWaits.failedResourceReason(stackName).contains("TagFieldSpecifications"));
+                // A rollback deletes the log that would have replaced it.
+                Stack rolledBack = CfnStackWaits.updateStack(cfn, stackName, template(ROLE, "Team",
+                        CfnStackWaits.failingResourceAfter("Flow")), "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(flowId, CfnStackWaits.output(rolledBack, "FlowId"));
+                assertEquals(List.of(flowId), logsBesideIt(ec2, flowId));
                 assertStored(ec2, flowId, ROLE, "Env");
+
+                Stack replaced = CfnStackWaits.updateStack(cfn, stackName, template(ROLE, "Team", ""),
+                        "UPDATE_COMPLETE");
+                String newId = CfnStackWaits.output(replaced, "FlowId");
+                assertNotEquals(flowId, newId);
+                assertEquals(List.of(newId), logsBesideIt(ec2, newId));
+                assertStored(ec2, newId, ROLE, "Team");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }
         }
+    }
+
+    /** The flow logs of the VPC that the log {@code flowId} watches. */
+    private static List<String> logsBesideIt(Ec2Client ec2, String flowId) {
+        String vpcId = ec2.describeFlowLogs(request -> request.flowLogIds(flowId)).flowLogs().getFirst().resourceId();
+        return ec2.describeFlowLogs(request -> request.filter(filter -> filter.name("resource-id").values(vpcId)))
+                .flowLogs().stream().map(FlowLog::flowLogId).toList();
     }
 
     private static void assertStored(Ec2Client ec2, String flowId, String role, String tagKey) {
@@ -58,7 +74,7 @@ class CloudFormationFlowLogTagFieldsIntegrationTest {
         assertEquals(List.of(tagKey), specifications.getFirst().tagKeys());
     }
 
-    private static String template(String role, String tagKey) {
+    private static String template(String role, String tagKey, String moreResources) {
         return """
                 {
                   "Parameters": {"Marker": {"Type": "String", "Default": "initial"}},
@@ -78,10 +94,10 @@ class CloudFormationFlowLogTagFieldsIntegrationTest {
                         ],
                         "Tags": [{"Key": "marker", "Value": {"Ref": "Marker"}}]
                       }
-                    }
+                    }%s
                   },
                   "Outputs": {"FlowId": {"Value": {"Ref": "Flow"}}}
                 }
-                """.formatted(role, tagKey);
+                """.formatted(role, tagKey, moreResources);
     }
 }

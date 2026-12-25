@@ -265,6 +265,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             restoreOnUpdateFailure(failure, r, policyArn, changes, inPlaceUpdate);
             if (change.replaces() && r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
                 ReplacementCleanup.recordOrphan(r, policyArn, TYPE, ctx.region());
+                ReplacementCleanup.retryOrphan(r, policyArn);
             }
             throw failure;
         }

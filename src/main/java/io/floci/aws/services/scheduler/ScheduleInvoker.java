@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.TagDispatcher;
@@ -627,6 +628,10 @@ public class ScheduleInvoker {
         if (refusal.isPresent()) {
             throw UniversalTargetServices.accessDenied(service, refusal.get());
         }
+        // The call is made in-process, past the filter that refuses a key beginning with aws: on the wire.
+        ReservedTagKeys.ofBody(operation, request).ifPresent(reserved -> {
+            throw reserved.toException();
+        });
     }
 
     /**

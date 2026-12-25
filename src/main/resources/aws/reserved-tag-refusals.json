@@ -1,0 +1,513 @@
+{
+  "_source": "https://github.com/aws/aws-emulator-evaluation-suite (CC0), behavioral checks under behavioral/<service>/, named per entry in \"checks\". An entry with \"checks\" gives the code, status and message AWS answered those checks with. An entry with \"own\" gives the code, status and message of that service's own check, copied here; the services ec2, s3vectors and ses are asked their own check first (ReservedTagKeys.OwnCheck): ec2 and s3vectors refuse with the entry or the answer of their check, and ses defers a template, a tag and an untag to its handler, which refuses at its own place. An entry with \"services\" gives the answer of a service that shares the namespace, by its external key. A message neither records is left out, and the generic one below stands in for it.",
+  "_rule": "A tag key starting with 'aws:' in any letter case is reserved. A request that adds or removes one is refused whole and applies nothing, as AWS refuses it; 'team-aws:owner' and 'aws-x' are not reserved. {key} stands for the first reserved key of the request, {index} for its 1-based position in the request's tags. 'create', 'tag' and 'untag' override an entry for a request that creates what it tags, tags it, or removes tags; 'operations' override it for one operation, 'otherCaseMessage' for a key whose prefix is not lower case, 'services' for a service that shares the namespace.",
+  "notResourceTags": {
+    "_why": "The tags these operations carry are not tags on a resource: STS's are session tags, which are checked as the role's trust policy says.",
+    "namespaces": [
+      "sts"
+    ]
+  },
+  "generic": {
+    "_why": "AWS's rule is general. Where the checks record no answer for a service, a reserved key is refused with this one, in a code of the protocol the request is in. These words are not AWS's.",
+    "code": {
+      "json": "ValidationException",
+      "xml": "InvalidParameterValue"
+    },
+    "status": 400,
+    "message": "Tag keys starting with 'aws:' are reserved for AWS use."
+  },
+  "namespaces": {
+    "access-analyzer": {
+      "code": "ValidationException",
+      "message": "tags contain an invalid key or value.",
+      "own": "AccessAnalyzerService"
+    },
+    "acm": {
+      "code": "InvalidTagException",
+      "message": "Invalid Tag Key: \"{key}\". AWS internal tags cannot be changed with this API.",
+      "checks": [
+        "acm/check_add_tags_reserved_prefix_fails.py"
+      ]
+    },
+    "acm-pca": {
+      "code": "InvalidTagException",
+      "message": "Tags starting with 'aws' are categorized as AWS internal tags and cannot be used for tagging in ACM Private CA service.",
+      "checks": [
+        "acm-pca/check_create_certificate_authority_reserved_tag_fails.py",
+        "acm-pca/check_tag_certificate_authority_reserved_prefix_fails.py"
+      ]
+    },
+    "apigateway": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Tag keys cannot start with 'aws:' (case insensitive)",
+      "checks": [
+        "apigateway/check_tag_resource_reserved_prefix_rejected.py",
+        "apigateway__cloudformation/check_deploy_untag_cloudformation_system_tag_from_client_certificate_rejected.py"
+      ]
+    },
+    "appconfig": {
+      "code": "BadRequestException",
+      "message": "Internal error",
+      "checks": [
+        "appconfig/check_tag_resource_aws_prefixed_key_rejected.py"
+      ]
+    },
+    "application-autoscaling": {
+      "code": "ValidationException",
+      "message": "Caller is an end user and not allowed to mutate system tags",
+      "checks": [
+        "application-autoscaling/check_aws_prefixed_tag_key_rejected_on_scalable_target.py"
+      ]
+    },
+    "appsync": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "appsync/check_tag_resource_channel_namespace_reserved_key_rejected.py",
+        "appsync/check_tag_resource_reserved_prefix_rejected.py"
+      ]
+    },
+    "aps": {
+      "code": "ValidationException",
+      "message": "Tag keys must not begin with aws:. Offending key: {key}",
+      "own": "ApsService"
+    },
+    "athena": {
+      "code": "InvalidRequestException",
+      "message": "System Tags (such as those with the prefix 'aws:') are not allowed to be modified.",
+      "checks": [
+        "athena/check_tag_resource_reserved_aws_prefix_fails.py"
+      ]
+    },
+    "autoscaling": {
+      "code": "ValidationError",
+      "message": "Your account is not allowed to create tag {key}",
+      "untag": {
+        "message": "Your account is not allowed to delete tag {key}"
+      },
+      "checks": [
+        "autoscaling/check_group_tag_key_with_reserved_aws_prefix_rejected.py",
+        "autoscaling/check_delete_tags_aws_reserved_prefix_key_rejected.py"
+      ]
+    },
+    "batch": {
+      "code": "ClientException",
+      "message": "tag keys must not start with aws:",
+      "own": "BatchService"
+    },
+    "bcm-pricing-calculator": {
+      "code": "ValidationException",
+      "message": "System tags cannot be added/updated by requester",
+      "checks": [
+        "bcm-pricing-calculator/check_tag_resource_reserved_prefix_key_rejected.py"
+      ]
+    },
+    "bedrock-agentcore": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "bedrock-agentcore-control/check_tag_resource_aws_prefixed_key_rejected.py"
+      ]
+    },
+    "budgets": {
+      "code": "InvalidParameterException",
+      "message": "ResourceTags contains an invalid tag.",
+      "own": "BudgetsService"
+    },
+    "ce": {
+      "code": "ValidationException",
+      "message": "System tags cannot be added/updated by requester",
+      "checks": [
+        "ce/check_create_anomaly_subscription_reserved_tag_key_rejected.py"
+      ]
+    },
+    "cloudfront": {
+      "code": "InvalidTagging",
+      "message": "Tag key cannot start with 'aws:'.",
+      "checks": [
+        "cloudfront/check_tag_resource_rejects_reserved_aws_prefix_key.py"
+      ]
+    },
+    "cloudwatch": {
+      "code": "AccessDenied",
+      "status": 403,
+      "message": "The provided tag keys must not start with any case of \"aws:\"",
+      "checks": [
+        "cloudwatch/check_tag_resource_invalid_tag_key_prefix_aws_rejected.py"
+      ]
+    },
+    "codeartifact": {
+      "code": "ValidationException",
+      "message": "Tag key '{key}' is invalid.",
+      "own": "CodeArtifactService"
+    },
+    "cognito-identity": {
+      "code": "InvalidParameterException",
+      "message": "Caller is an end user and not allowed to mutate system tags",
+      "checks": [
+        "cognito-identity/check_tag_resource_rejects_reserved_aws_key.py",
+        "cognito-identity/check_tag_resource_reserved_prefix_rejected.py"
+      ]
+    },
+    "cognito-idp": {
+      "code": "InvalidParameterException",
+      "message": "Caller is an end user and not allowed to mutate system tags",
+      "checks": [
+        "cognito-idp/check_tag_resource_rejects_aws_prefixed_tag_key.py",
+        "cognito-idp/check_tag_untag_resource_reject_aws_reserved_key_prefix.py"
+      ]
+    },
+    "config": {
+      "code": "ValidationException",
+      "message": "One or more parameter value is invalid",
+      "checks": [
+        "config/check_tag_key_and_value_contract_limits_rejected.py"
+      ]
+    },
+    "connect": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "connect/check_instance_tag_reserved_aws_prefix_rejected_whole_request.py"
+      ]
+    },
+    "detective": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "detective/check_tag_resource_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "dlm": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "dlm/check_tag_resource_reserved_aws_prefix_key_rejected.py"
+      ]
+    },
+    "dms": {
+      "code": "InvalidParameterValueException",
+      "message": "Tag keys must be 1-128 characters and must not start with \"aws:\" or \"dms:\".",
+      "own": "DmsService"
+    },
+    "dynamodb": {
+      "code": "ValidationException",
+      "message": "Tag Key cannot be prefixed with aws:, Key: {key}",
+      "own": "DynamoDbTags"
+    },
+    "ec2": {
+      "code": "InvalidParameterValue",
+      "message": "Tag keys starting with 'aws:' are reserved for internal use",
+      "own": "Ec2Service"
+    },
+    "eks": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "ec2__eks/check_create_cluster_with_aws_prefixed_tag_key_rejected.py"
+      ]
+    },
+    "ecr": {
+      "code": "InvalidTagParameterException",
+      "message": "Caller is an end user and not allowed to mutate system tags",
+      "checks": [
+        "ecr/check_tag_resource_reserved_prefix_rejected.py"
+      ]
+    },
+    "ecs": {
+      "code": "InvalidParameterException",
+      "message": "Tag key must not start with aws:",
+      "checks": [
+        "ecs/check_tag_resource_invalid_tag_key_format_rejected.py",
+        "ecs/check_tag_resource_reserved_aws_prefix_key_rejected.py"
+      ]
+    },
+    "elasticache": {
+      "code": "InvalidParameterValue",
+      "message": "Tag keys cannot start with the reserved prefix \"aws:\".",
+      "checks": [
+        "elasticache/check_tag_key_reserved_prefix_and_length_rejected.py"
+      ]
+    },
+    "emr-serverless": {
+      "code": "ValidationException",
+      "message": "Tag keys may not begin with the reserved prefix aws: ({key})",
+      "own": "EmrServerlessService"
+    },
+    "events": {
+      "code": "ValidationException",
+      "message": "Add/Remove system tags is not allowed.",
+      "checks": [
+        "events/check_system_tag_keys_rejected_on_event_bus_and_tags_unchanged.py"
+      ],
+      "services": {
+        "eventsv2": {
+          "code": "AccessDeniedException",
+          "status": 403,
+          "message": "Not authorized to set or remove tag keys with the reserved 'aws:' prefix",
+          "own": "EventBridgeV2Service"
+        }
+      }
+    },
+    "firehose": {
+      "code": "ValidationException",
+      "message": "1 validation error detected: Value at 'tags.{index}.member.key' failed to satisfy constraint: Member must satisfy regular expression pattern: ^(?!aws:)[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@%]*$",
+      "create": {
+        "code": "InvalidArgumentException",
+        "message": "Some tag keys in the request started with 'aws:'. System tags cannot be modified."
+      },
+      "checks": [
+        "firehose/check_create_stream_tag_reserved_aws_prefix_rejected.py",
+        "firehose/check_tag_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "fis": {
+      "code": "ValidationException",
+      "message": "Tag keys must not use the reserved aws: prefix.",
+      "own": "FisService"
+    },
+    "iam": {
+      "code": "InvalidInput",
+      "message": "Tag keys beginning with aws: are reserved for system use.",
+      "checks": [
+        "iam/check_tag_instance_profile_reserved_prefix_rejected.py",
+        "iam/check_tag_mfa_device_reserved_prefix_rejected.py",
+        "iam/check_tag_open_id_connect_provider_reserved_prefix_rejected.py",
+        "iam/check_tag_policy_reserved_prefix_rejected.py",
+        "iam/check_tag_user_reserved_prefix_rejected.py"
+      ]
+    },
+    "kafka": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "kafka/check_tag_resource_reserved_key_rejected.py"
+      ]
+    },
+    "kinesis": {
+      "code": "InvalidArgumentException",
+      "message": "Some tag keys in the request started with 'aws:'. System tags cannot be modified.",
+      "checks": [
+        "kinesis/check_add_tags_to_stream_reserved_aws_prefix_rejected.py",
+        "kinesis/check_tag_resource_invalid_key_fails.py",
+        "kinesis/check_tag_resource_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "kms": {
+      "code": "TagException",
+      "message": "Tags beginning with aws: are reserved",
+      "checks": [
+        "kms/check_reserved_tag_prefix_rejected.py",
+        "kms/check_tag_reserved_prefix_fails.py"
+      ]
+    },
+    "lambda": {
+      "code": "InvalidParameterValueException",
+      "message": "One or more of your tags had a problem, please ensure none of your tag names start with \"aws:\", none are empty, and there are no duplicate tags",
+      "checks": [
+        "lambda/check_blueprint_tag_create_function_system_tag_rejected.py",
+        "lambda/check_blueprint_tag_tag_resource_system_key_rejected.py"
+      ]
+    },
+    "logs": {
+      "code": "InvalidParameterException",
+      "message": "Tags starting with 'AWS:' are reserved for AWS use.",
+      "checks": [
+        "logs/check_log_class_and_reserved_name_refusals_rejected.py",
+        "logs/check_tag_log_group_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "memorydb": {
+      "code": "InvalidParameterValueException",
+      "message": "Tag keys must contain 1-128 characters and cannot start with aws:.",
+      "own": "MemoryDbParameterGroupService"
+    },
+    "oam": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "untag": {
+        "message": "Invalid tag key. Customers cannot remove tag keys starting with aws: (case insensitive)"
+      },
+      "checks": [
+        "oam/check_tag_resource_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "pipes": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "pipes/check_tag_resource_with_aws_reserved_prefix_rejected.py"
+      ]
+    },
+    "rds": {
+      "code": "InvalidParameterValue",
+      "message": "Tag keys cannot start with the reserved prefix \"aws:\".",
+      "checks": [
+        "rds/check_point_in_time_cluster_restore_reserved_tag_key_rejected.py",
+        "rds/check_tag_key_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "redshift": {
+      "code": "InvalidParameterValue",
+      "own": "RedshiftEventService",
+      "operations": {
+        "redshift:CreateEventSubscription": {
+          "code": "InvalidTagFault",
+          "message": "Invalid event subscription tag."
+        }
+      }
+    },
+    "rekognition": {
+      "code": "InvalidParameterException",
+      "message": "1 validation error detected: Value '{key}' at 'tags.key' failed to satisfy constraint: Member must satisfy regular expression pattern: ^(?!aws:)[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$",
+      "untag": {
+        "message": "1 validation error detected: Value '{key}' at 'tagKeys' failed to satisfy constraint: Member must satisfy regular expression pattern: ^(?!aws:)[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$"
+      },
+      "model": "TagKey pattern of the Rekognition service model"
+    },
+    "resource-groups": {
+      "code": "BadRequestException",
+      "message": "Tag keys must not start with 'aws:'",
+      "checks": [
+        "resource-groups/check_untag_reserved_aws_prefix_key_rejected.py"
+      ]
+    },
+    "rum": {
+      "code": "BadRequestException",
+      "message": "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+      "checks": [
+        "rum/check_tag_resource_invalid_key_rejected.py"
+      ]
+    },
+    "s3": {
+      "code": "InvalidTag",
+      "operations": {
+        "s3:CreateBucket": {
+          "message": "User-defined tag keys can't start with \"aws:\". This prefix is reserved for system tags. Remove \"aws:\" from your tag keys and try again."
+        },
+        "s3:PutBucketTagging": {
+          "message": "System tags cannot be added/updated by requester",
+          "otherCaseMessage": "Invalid Tag. Tags cannot start with \"aws:\"(case insensitive) unless they are System Tags that start with \"aws:\"(case sensitive)"
+        }
+      },
+      "checks": [
+        "s3/check_bucket_tagging_reserved_aws_prefix_rejected_and_tag_set_kept.py",
+        "s3/check_create_bucket_with_reserved_aws_prefixed_tag_rejected_and_not_created.py"
+      ]
+    },
+    "s3tables": {
+      "code": "BadRequestException",
+      "message": "Tags beginning with 'aws:' are reserved for system use.",
+      "checks": [
+        "s3tables/check_tag_resource_invalid_key_rejected.py",
+        "s3tables/check_tag_resource_reserved_prefix_denied.py"
+      ]
+    },
+    "s3vectors": {
+      "code": "ValidationException",
+      "message": "Tag keys starting with 'aws:' are reserved for AWS use.",
+      "own": "S3VectorsService"
+    },
+    "sagemaker": {
+      "code": "ValidationException",
+      "message": "System prefix 'aws:' reserved for AWS usage in tag key: {key}",
+      "checks": [
+        "sagemaker/check_add_tags_aws_prefixed_key_denied.py"
+      ]
+    },
+    "scheduler": {
+      "code": "ValidationException",
+      "message": "Caller is an end user and not allowed to modify system tags.",
+      "checks": [
+        "scheduler/check_tag_resource_reserved_aws_prefix_forbidden.py"
+      ]
+    },
+    "secretsmanager": {
+      "code": "InvalidParameterException",
+      "message": "You can't modify system tags. Tag key: '{key}'.",
+      "checks": [
+        "secretsmanager/check_create_secret_with_an_aws_prefixed_tag_key_rejected_and_creates_nothing.py",
+        "secretsmanager/check_tag_resource_invalid_key_format_rejected.py",
+        "secretsmanager/check_tag_resource_reserved_prefix_fails.py"
+      ]
+    },
+    "securityhub": {
+      "code": "InvalidInputException",
+      "message": "Tags contain an invalid key or value.",
+      "own": "SecurityHubService"
+    },
+    "ses": {
+      "code": "BadRequestException",
+      "message": "Caller is an end user and not allowed to mutate system tags",
+      "own": "SesService"
+    },
+    "signer": {
+      "code": "ValidationException",
+      "message": "Tag key {key} must be 1 to 128 characters and must not use the aws: prefix.",
+      "own": "SignerService"
+    },
+    "sns": {
+      "code": "InvalidParameter",
+      "message": "Invalid parameter: Tags Reason: Caller is an end user and not allowed to mutate system tags",
+      "checks": [
+        "sns/check_tag_resource_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "sqs": {
+      "code": "InvalidParameterValue",
+      "message": "Caller is an end user and not allowed to mutate system tags",
+      "checks": [
+        "sqs/check_tag_queue_system_prefix_and_length_boundaries_rejected.py"
+      ]
+    },
+    "sso": {
+      "code": "ValidationException",
+      "message": "Tag key or value is invalid.",
+      "own": "SsoAdminService"
+    },
+    "transcribe": {
+      "code": "BadRequestException",
+      "message": "Tag keys can't begin with the reserved prefix 'aws:'.",
+      "own": "TranscribeService"
+    },
+    "wafv2": {
+      "code": "WAFTagOperationException",
+      "message": "You tried to tag your resources with system tag keys. These tags have an aws: prefix and are reserved by AWS. Change your tag keys, and try again.",
+      "checks": [
+        "wafv2/check_create_rule_group_reserved_tag_key_refused.py",
+        "wafv2/check_tag_reserved_prefix_rejected.py",
+        "wafv2/check_tag_resource_reserved_aws_prefix_rejected.py"
+      ]
+    },
+    "xray": {
+      "code": "InvalidRequestException",
+      "message": "Caller is an end user and not allowed to mutate system tags",
+      "checks": [
+        "xray/check_create_group_reserved_aws_tag_key_rejected.py",
+        "xray/check_sampling_rule_aws_prefixed_tag_key_rejected.py",
+        "xray/check_tag_resource_aws_prefixed_key_rejected.py",
+        "xray/check_tag_sampling_rule_reserved_aws_key_rejected.py",
+        "xray/check_untag_group_reserved_aws_key_rejected.py"
+      ]
+    },
+    "cloudformation": {
+      "code": "ValidationError",
+      "message": "aws: prefixed tag key names are not allowed for external use.",
+      "checks": [
+        "cloudformation__sns__sqs/check_aws_prefixed_stack_tag_rejected_on_create_and_update.py"
+      ]
+    },
+    "tag": {
+      "code": "InvalidParameterException",
+      "message": "The caller isn't allowed to modify system tags.",
+      "checks": [
+        "resourcegroupstaggingapi/check_tag_resources_system_tag_prefix_rejected.py",
+        "resourcegroupstaggingapi/check_untag_resources_system_tag_key_rejected.py",
+        "resourcegroupstaggingapi__sqs/check_tag_resources_aws_prefixed_key_on_queue_rejected.py",
+        "resourcegroupstaggingapi__sqs/check_untag_resources_aws_prefixed_key_on_queue_rejected.py",
+        "lambda__resourcegroupstaggingapi/check_blueprint_tag_tagging_api_system_key_rejected.py",
+        "ec2__resourcegroupstaggingapi/check_tag_resources_aws_prefixed_key_on_security_group_rejected.py"
+      ]
+    }
+  }
+}

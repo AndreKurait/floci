@@ -26,6 +26,7 @@ import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -550,10 +551,9 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
     }
 
     /**
-     * Floci runs no CloudFormation pre-deployment validation, so it behaves as AWS with
-     * {@code DisableValidation=True}: a literal {@code ResourceArn} whose target already has a policy overwrites it,
-     * and deleting the stack leaves no policy (measured on AWS: V1, V4). With validation on, AWS refuses this
-     * create as {@code NAME_CONFLICT_VALIDATION} before provisioning (measured on AWS: B4, B5, V3, V6).
+     * With {@code DisableValidation=True}, a literal {@code ResourceArn} whose target already has a policy overwrites
+     * it, and deleting the stack leaves no policy (measured on AWS: V1, V4). With validation on, this create is
+     * refused as {@code NAME_CONFLICT_VALIDATION} before provisioning (measured on AWS: B4, B5, V3, V6).
      */
     @Test
     void aLiteralResourceArnOverwritesAnExistingPolicyAsAwsDoesWithValidationOff() throws Exception {
@@ -566,8 +566,12 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         try {
             addPreExistingGrant(fnName);
-            deploy("CreateStack", policyStack, "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + "}}",
-                    "CREATE_COMPLETE");
+            String template = "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + "}}";
+            deploy("CreateStack", policyStack, template, "ROLLBACK_COMPLETE");
+            assertEquals(List.of("PreExisting"), policySids(fnName, null));
+            CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
+
+            deployUnvalidated("CreateStack", policyStack, template, "CREATE_COMPLETE");
             assertEquals(List.of("TakenOver"), policySids(fnName, null));
 
             CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
@@ -594,8 +598,8 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         try {
             addPreExistingGrant(fnName);
-            deploy("CreateStack", policyStack, "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + ", " + broken + "}}",
-                    "ROLLBACK_COMPLETE");
+            deployUnvalidated("CreateStack", policyStack, "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + ", "
+                    + broken + "}}", "ROLLBACK_COMPLETE");
             assertEquals(List.of("PreExisting"), policySids(fnName, null));
         } finally {
             CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
@@ -618,8 +622,11 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
 
         deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         given().when().put("/" + bucket).then().statusCode(200);
-        given().contentType("application/json").body("{\"Resources\": {" + takeOver(
-                        "\"arn:aws:lambda:us-east-1:000000000000:function:" + fnName + "\"") + "}}")
+        // The nested stack is validated as well, so its template gives the ARN through a resource.
+        given().contentType("application/json").body("{\"Resources\": {\"Source\": {"
+                        + "\"Type\": \"AWS::SSM::Parameter\", \"Properties\": {\"Type\": \"String\", \"Value\":"
+                        + " \"arn:aws:lambda:us-east-1:000000000000:function:" + fnName + "\"}}, "
+                        + takeOver("{\"Fn::GetAtt\": [\"Source\", \"Value\"]}") + "}}")
                 .when().put("/" + bucket + "/nested.json").then().statusCode(200);
         try {
             addPreExistingGrant(fnName);
@@ -658,8 +665,13 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         deploy("CreateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + ", " + GRANT + "}}",
                 "CREATE_COMPLETE");
         try {
-            deploy("UpdateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + ", " + GRANT + ", "
-                    + takeOver("\"" + fnArn + "\"") + "}}", "UPDATE_COMPLETE");
+            String template = "{\"Resources\": {" + roleAndFunction(fnName) + ", " + GRANT + ", "
+                    + takeOver("\"" + fnArn + "\"") + "}}";
+            deploy("UpdateStack", stackName, template, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(1, policySids(fnName, null).size());
+            assertNotEquals(List.of("TakenOver"), policySids(fnName, null));
+
+            deployUnvalidated("UpdateStack", stackName, template, "UPDATE_COMPLETE");
             assertEquals(List.of("TakenOver"), policySids(fnName, null));
         } finally {
             CfnStackWaits.deleteStack(stackName, CFN_AUTH);
@@ -1084,7 +1096,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
      * from reading the target's current policy first. Deviation from AWS (docs/services/cloudformation.md): AWS refuses
      * both earlier, in property validation against the registry schema's pattern: before provisioning, creating
      * nothing ({@code check_deploy_lambda_resource_policy_dotted_resource_arn_rejected}; measured on AWS: REP6), and,
-     * with {@code DisableValidation}, as the resource's failure (REP6+DV). Floci runs no such validation, so Lambda's
+     * with {@code DisableValidation}, as the resource's failure (REP6+DV). Floci does not check patterns, so Lambda's
      * refusal is the resource's reason. All end {@code ROLLBACK_COMPLETE}.
      */
     @Test
@@ -1245,6 +1257,10 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
 
     private static void deploy(String action, String stackName, String template, String expectedStatus) {
         CfnRequests.deploy(action, stackName, template, CFN_AUTH, expectedStatus, "CAPABILITY_IAM");
+    }
+
+    private static void deployUnvalidated(String action, String stackName, String template, String expectedStatus) {
+        CfnRequests.deployUnvalidated(action, stackName, template, CFN_AUTH, expectedStatus, "CAPABILITY_IAM");
     }
 
     private static List<String> policyServices(String fnName) throws Exception {

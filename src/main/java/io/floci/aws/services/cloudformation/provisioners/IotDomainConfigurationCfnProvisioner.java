@@ -103,7 +103,11 @@ public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
             }
         } catch (RuntimeException failure) {
             if (prior != null) {
-                unwindReplacement(r, prior, name, region, failure);
+                CfnRollback.removeCreated(r, ctx, r.getPhysicalId(), failure, () -> {
+                    delete(r.getResourceType(), r.getPhysicalId(), region);
+                    record(r, prior.getDomainConfigurationName(), prior);
+                    r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+                });
             }
             throw failure;
         }
@@ -147,30 +151,6 @@ public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
         r.getAttributes().put("Arn", configuration.getDomainConfigurationArn());
         r.getAttributes().put("DomainType", configuration.getDomainType());
         r.getAttributes().put("ServerCertificates", serverCertificatesJson(configuration));
-    }
-
-    /**
-     * A replacement failed after its new configuration existed. CloudFormationService restores the
-     * previous StackResource and never learns the new name, so the configuration created here is
-     * removed again, and the resource is pointed back at the prior configuration, which nothing has
-     * changed. The stack must report the original failure, so a cleanup failure is attached to it and
-     * recorded as a rollback failure, which makes the stack end in UPDATE_ROLLBACK_FAILED rather than
-     * claim that nothing is left of the replacement.
-     */
-    private void unwindReplacement(StackResource r, IotDomainConfiguration prior, String name, String region,
-                                   RuntimeException failure) {
-        try {
-            delete(r.getResourceType(), name, region);
-            record(r, prior.getDomainConfigurationName(), prior);
-            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-            String reason = "Could not roll back the replacement of domain configuration "
-                    + prior.getDomainConfigurationName() + " by " + name + ": " + cleanupFailure.getMessage();
-            LOG.warn(reason);
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-        }
     }
 
     private IotDomainConfiguration findExisting(String name, String region) {

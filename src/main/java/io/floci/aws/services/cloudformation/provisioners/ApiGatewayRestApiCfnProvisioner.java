@@ -309,6 +309,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(MODEL_SNAPSHOT_ATTR)
+                || resource.getAttributes().containsKey(STAGE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT_ATTR);
@@ -1222,8 +1228,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("identityValidationExpression", live.getIdentityValidationExpression());
         snapshot.put("authType", live.getAuthType());
         snapshot.put("authorizerResultTtlInSeconds", live.getAuthorizerResultTtlInSeconds());
-        ArrayNode providers = snapshot.putArray("providerARNs");
-        providerArns(live).forEach(providers::add);
+        if (live.getProviderARNs() != null) {
+            ArrayNode providers = snapshot.putArray("providerARNs");
+            live.getProviderARNs().forEach(providers::add);
+        }
         r.getAttributes().put(AUTHORIZER_SNAPSHOT_ATTR, snapshot.toString());
 
         Set<String> dropped = ctx.changes(AUTHORIZER, props).dropped();
@@ -1321,8 +1329,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = JsonNodes.asText(snapshot.path("region"));
         String apiId = JsonNodes.asText(snapshot.path("apiId"));
-        List<String> arns = new ArrayList<>();
-        snapshot.path("providerARNs").forEach(arn -> arns.add(JsonNodes.asText(arn)));
         Authorizer prior = new Authorizer();
         prior.setId(JsonNodes.asText(snapshot.path("authorizerId")));
         prior.setName(CfnRollback.snapshotText(snapshot, "name"));
@@ -1333,7 +1339,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         prior.setIdentityValidationExpression(CfnRollback.snapshotText(snapshot, "identityValidationExpression"));
         prior.setAuthType(CfnRollback.snapshotText(snapshot, "authType"));
         prior.setAuthorizerResultTtlInSeconds(CfnRollback.snapshotText(snapshot, "authorizerResultTtlInSeconds"));
-        prior.setProviderARNs(arns);
+        if (snapshot.has("providerARNs")) {
+            List<String> arns = new ArrayList<>();
+            snapshot.path("providerARNs").forEach(arn -> arns.add(JsonNodes.asText(arn)));
+            prior.setProviderARNs(arns);
+        }
         apiGatewayService.restoreAuthorizer(region, apiId, prior);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT_ATTR);
         return true;
@@ -1501,8 +1511,15 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // The method is put before its responses and its integration, which can be refused. A create, or a move,
         // that fails there takes the method it made away again, or the corrected template would find it taken.
         String made = methodPhysicalId(apiId, resourceId, httpMethod);
-        CfnRollback.guarded(r, ctx, true, () -> deleteMethodPut(r, made, ctx.region(), apiId, resourceId, httpMethod),
-                () -> { }, () -> applyMethod(r, props, ctx, apiId, resourceId, httpMethod));
+        try {
+            applyMethod(r, props, ctx, apiId, resourceId, httpMethod);
+        } catch (RuntimeException failure) {
+            if (made.equalsIgnoreCase(r.getPhysicalId())) {
+                CfnRollback.removeCreated(r, ctx, r.getPhysicalId(), failure,
+                        () -> deleteMethod(made, ctx.region(), apiId, resourceId, httpMethod));
+            }
+            throw failure;
+        }
     }
 
     /** What {@code live} has of the properties that condition keys read, where {@link #applyMethod} gives it another. */
@@ -1518,13 +1535,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return held;
     }
 
-    /** Deletes the method {@code r} put under {@code physicalId}; nothing, when the put did not happen. */
-    private void deleteMethodPut(StackResource r, String physicalId, String region, String apiId, String resourceId,
-                                 String httpMethod) {
-        if (physicalId.equalsIgnoreCase(r.getPhysicalId())) {
-            CfnDeletes.safeDelete("API method", physicalId,
-                    () -> apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod), "NotFoundException");
-        }
+    private void deleteMethod(String physicalId, String region, String apiId, String resourceId, String httpMethod) {
+        CfnDeletes.safeDelete("API method", physicalId,
+                () -> apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod), "NotFoundException");
     }
 
     private boolean methodExists(String region, String apiId, String resourceId, String httpMethod) {
@@ -1542,8 +1555,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private void applyMethod(StackResource r, JsonNode props, ProvisionContext ctx, String apiId,
                              String resourceId, String httpMethod) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        // The marker of a create that is being undone is not an attribute the resource had before.
-        attributesBefore.remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         String region = ctx.region();
         CloudFormationTemplateEngine engine = ctx.engine();
 
@@ -1697,9 +1708,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (stageDescription != null && stageDescription.has("Description")) {
                 stageReq.put("description", ctx.resolveOptional(stageDescription, "Description"));
             }
-            Stage live = ctx.isUpdate()
-                    ? findPrior("API stage", stageName, () -> apiGatewayService.getStage(region, apiId, stageName))
-                    : null;
+            // CreateDeployment moves a stage the API has already, and leaves its settings.
+            Stage live = findPrior("API stage", stageName,
+                    () -> apiGatewayService.getStage(region, apiId, stageName));
             if (live != null) {
                 // A stage the name already has keeps its own settings, so a rollback has only to point it back.
                 Map<String, String> changes = new HashMap<>();
@@ -1707,8 +1718,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 if (stageReq.containsKey("description")) {
                     changes.put("/description", (String) stageReq.get("description"));
                 }
-                recordInlineStage(r, region, apiId, stageName, deployment.id(),
-                        apiGatewayService.updateStageForStack(region, apiId, stageName, changes, Map.of()));
+                Map<String, String> before =
+                        apiGatewayService.updateStageForStack(region, apiId, stageName, changes, Map.of());
+                if (ctx.isUpdate()) {
+                    recordInlineStage(r, region, apiId, stageName, deployment.id(), before);
+                }
             } else {
                 apiGatewayService.createStage(region, apiId, stageReq);
                 if (ctx.isUpdate()) {
@@ -1764,9 +1778,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         Location prior = ctx.isUpdate() ? locations(r).get(ctx.priorPhysicalId()) : null;
-        if (ctx.isUpdate()) {
-            requireStageNameFree(region, apiId, stageName);
-        }
+        requireStageNameFree(region, apiId, stageName);
         Map<String, Object> req = new HashMap<>();
         req.put("stageName", stageName);
         req.put("deploymentId", ctx.resolveOptional(props, "DeploymentId"));
@@ -2068,14 +2080,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return fields;
     }
 
-    /**
-     * CreateStage here overwrites a stage of the same name, which would make a rollback delete one
-     * the update did not create, so an update refuses a name already on the API.
-     */
+    /** Refuses the name of a stage the API has already, in the words of the AWS resource type. */
     private void requireStageNameFree(String region, String apiId, String stageName) {
         if (stageName != null && findPrior("API stage", stageName,
                 () -> apiGatewayService.getStage(region, apiId, stageName)) != null) {
-            throw new AwsException("ConflictException", "Stage already exists", 409);
+            throw CfnExceptions.alreadyExists(STAGE, "RestApiId: " + apiId + " StageName: " + stageName);
         }
     }
 

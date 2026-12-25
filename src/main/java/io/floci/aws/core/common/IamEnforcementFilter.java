@@ -2254,7 +2254,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         Map<String, List<String>> entryContext = targetContext == null
                                 ? new HashMap<>() : new HashMap<>(targetContext);
                         entryContext.remove(DynamoDbConditionKeys.leadingKeysKey());
-                        entryContext.remove("dynamodb:Attributes");
+                        entryContext.remove(DynamoDbConditionKeys.attributesKey());
                         entryContext.remove(DynamoDbConditionKeys.selectKey());
                         entryContext.putAll(batchContext);
                         resourceContexts.add(entryContext);
@@ -4670,7 +4670,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * denied access to the requested resource") and the one SDKs raise as {@code AuthorizationErrorException},
      * and {@code AccessDenied} for every other service.
      */
-    private static String queryAccessDeniedCode(String credentialScope) {
+    public static String queryAccessDeniedCode(String credentialScope) {
         return "sns".equals(credentialScope) ? "AuthorizationError" : "AccessDenied";
     }
 

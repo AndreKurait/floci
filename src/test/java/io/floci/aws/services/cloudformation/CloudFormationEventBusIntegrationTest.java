@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -24,6 +25,9 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies CloudFormation provisions {@code AWS::Events::EventBus} as a real custom EventBridge bus.
@@ -198,6 +202,10 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     private static String eventBusWithPolicyTemplate(String busName, String statementId) {
+        return eventBusWithPolicyTemplate(busName, statementId, "");
+    }
+
+    private static String eventBusWithPolicyTemplate(String busName, String statementId, String moreResources) {
         return """
                 {
                   "Resources": {
@@ -216,10 +224,10 @@ class CloudFormationEventBusIntegrationTest {
                           }]
                         }
                       }
-                    }
+                    }%s
                   }
                 }
-                """.formatted(busName, statementId);
+                """.formatted(busName, statementId, moreResources);
     }
 
     private JsonPath callEventBridge(String target, String body, int expectedStatus) {
@@ -405,8 +413,8 @@ class CloudFormationEventBusIntegrationTest {
         assertStackStatus(stackA, "CREATE_COMPLETE");
 
         // A second stack must not adopt a bus owned by the first stack.
-        createStack(stackB, eventBusAndRuleTemplate(busName));
-        assertStackStatus(stackB, "ROLLBACK_COMPLETE");
+        CfnRequests.deployUnvalidated("CreateStack", stackB, eventBusAndRuleTemplate(busName), CFN_AUTH,
+                "ROLLBACK_COMPLETE");
         String resources = describeStackResources(stackB);
         if (!resources.contains("<ResourceStatus>CREATE_FAILED</ResourceStatus>")) {
             throw new AssertionError("collision failure was not preserved: " + resources);
@@ -436,8 +444,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
-    void sameStackNoOpUpdateReusesOwnedBusAndMutableDescriptionIsRejected()
-            {
+    void anUpdateOfTheSameStackKeepsTheBusAndChangesItsDescription() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String busName = "update-bus-" + suffix;
         String stackName = "eventbus-update-" + suffix;
@@ -449,24 +456,13 @@ class CloudFormationEventBusIntegrationTest {
         updateStack(stackName, CfnUpdates.forceUpdate(originalTemplate));
         assertStackStatus(stackName, "UPDATE_COMPLETE");
 
+        Map<String, Object> before = describeBus(busName);
+
         updateStack(stackName, eventBusAndNamedRuleTemplate(busName, "after"));
-        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-
-        given()
-            .contentType("application/x-amz-json-1.1")
-            .header("Authorization", EVENTS_AUTH)
-            .header("X-Amz-Target", "AWSEvents.DescribeEventBus")
-            .body("{\"Name\":\"" + busName + "\"}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("\"Description\":\"before\""));
-
-        String activeTemplate = getTemplate(stackName);
-        if (!activeTemplate.contains("before") || activeTemplate.contains("after")) {
-            throw new AssertionError("failed update replaced the active template: " + activeTemplate);
-        }
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+        Map<String, Object> after = describeBus(busName);
+        assertEquals("after", after.get("Description"));
+        assertEquals(before.get("CreationTime"), after.get("CreationTime"));
 
         deleteStack(stackName);
         CfnStackWaits.awaitStackDeleted(stackName);
@@ -484,7 +480,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
-    void explicitBusNameChangeFailsWithoutReplacingOwnedBus() {
+    void anotherBusNameReplacesTheBusAndAMissingOneIsRefused() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String originalName = "original-bus-" + suffix;
         String replacementName = "replacement-bus-" + suffix;
@@ -493,23 +489,22 @@ class CloudFormationEventBusIntegrationTest {
         createStack(stackName, eventBusOnlyTemplate(originalName, "original"));
         assertStackStatus(stackName, "CREATE_COMPLETE");
 
-        updateStack(stackName, eventBusOnlyTemplate(replacementName, "replacement"));
-        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 200);
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + replacementName + "\"}", 400);
-        String activeTemplate = getTemplate(stackName);
-        if (!activeTemplate.contains(originalName) || activeTemplate.contains(replacementName)) {
-            throw new AssertionError("failed update replaced the active template: " + activeTemplate);
-        }
-
         updateStack(stackName, eventBusOnlyTemplate(null, "missing"));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
         callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 200);
+        String activeTemplate = getTemplate(stackName);
+        if (!activeTemplate.contains(originalName) || activeTemplate.contains("missing")) {
+            throw new AssertionError("failed update replaced the active template: " + activeTemplate);
+        }
+
+        updateStack(stackName, eventBusOnlyTemplate(replacementName, "replacement"));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 400);
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + replacementName + "\"}", 200);
 
         deleteStack(stackName);
         CfnStackWaits.awaitStackDeleted(stackName);
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + originalName + "\"}", 400);
+        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + replacementName + "\"}", 400);
     }
 
     @Test
@@ -844,6 +839,68 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
+    void anotherPolicyAndDescriptionAreAppliedAndPutBackWhenALaterResourceFails() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "policy-bus-" + suffix;
+        String stackName = "eventbus-policy-" + suffix;
+        String first = "\"Description\":\"first\"," + policyFor("111122223333");
+        createStack(stackName, eventBusWithSettingsTemplate(busName, first, ""));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        Map<String, Object> created = describeBus(busName);
+
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, policyFor("444455556666"), ""));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+        Map<String, Object> updated = describeBus(busName);
+        assertEquals("settings bus", updated.get("Description"));
+        assertEquals(String.valueOf(created.get("Policy")).replace("111122223333", "444455556666"),
+                updated.get("Policy"));
+
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, first.replace("first", "second"), """
+                ,"Bad": {"Type": "AWS::Events::EventBus", "DependsOn": "Bus",
+                         "Properties": {"Description": "no name"}}
+                """));
+        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(updated, describeBus(busName));
+
+        // The stack still knows the policy it gave the bus, so the one the template drops is taken off.
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, "", ""));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+        assertNull(describeBus(busName).get("Policy"));
+
+        deleteStack(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName);
+    }
+
+    @Test
+    void droppingTheBusPolicyKeepsTheStatementOfAnEventBusPolicy() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String busName = "policies-bus-" + suffix;
+        String stackName = "eventbus-policies-" + suffix;
+        String statement = """
+                ,"Partner": {"Type": "AWS::Events::EventBusPolicy", "Properties": {"EventBusName": {"Ref": "Bus"},
+                    "StatementId": "partner", "Action": "events:PutEvents", "Principal": "444455556666"}}
+                """;
+        createStack(stackName, eventBusWithSettingsTemplate(busName, policyFor("111122223333"), statement));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, "", statement));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+
+        String policy = String.valueOf(describeBus(busName).get("Policy"));
+        assertTrue(policy.contains("444455556666"), policy);
+        assertFalse(policy.contains("111122223333"), policy);
+
+        deleteStack(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName);
+    }
+
+    private static String policyFor(String account) {
+        return """
+                "Policy": {"Version": "2012-10-17", "Statement": [{"Sid": "own", "Effect": "Allow",
+                    "Principal": {"AWS": "%s"}, "Action": "events:PutEvents", "Resource": "*"}]}""".formatted(account);
+    }
+
+    @Test
     void invalidEventBusSettingsFailValidation() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String[][] cases = {
@@ -1004,7 +1061,7 @@ class CloudFormationEventBusIntegrationTest {
         updateStack(stackName, CfnUpdates.forceUpdate(originalTemplate));
         assertStackStatus(stackName, "UPDATE_COMPLETE");
 
-        updateStack(stackName, eventBusWithPolicyTemplate(busName, "After"));
+        updateStack(stackName, eventBusWithPolicyTemplate(busName, "After", CfnStackWaits.failingResourceAfter("Bus")));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         given()

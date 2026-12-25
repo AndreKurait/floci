@@ -16,6 +16,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The settings a global table's template gives the table in the stack's Region, on create, update and rollback. */
@@ -168,10 +169,82 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
         assertEquals(List.of(), scaling());
     }
 
-    /** Each scalable target of the table and its index, with its limits and the target value of its policy. */
+    /** Another table starts with the capacity of the template. The former and its items go once the update is done. */
+    @Test
+    void anotherNameReplacesTheTableWithItsScalingAndAFailedUpdateKeepsIt() {
+        String write = "dynamodb:table:WriteCapacityUnits 2-10 at 70.0";
+        String other = stack.name() + "-2";
+        String settings = SCALED.formatted(2, 10, 7);
+        stack.create(template(settings, ""));
+        dynamoDb().updateTable(request -> request.tableName(stack.name())
+                .provisionedThroughput(units -> units.readCapacityUnits(7L).writeCapacityUnits(9L)));
+
+        stack.update(named(other, template(settings, FAILURE)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(stack.name()), tables());
+        assertCapacity(7, 9);
+        assertEquals(List.of(write), scaling());
+        assertEquals(List.of(), scaling(other));
+
+        stack.update(named(other, template(settings, "")), "UPDATE_COMPLETE");
+        assertEquals(List.of(other), tables());
+        assertEquals(2, table(other).provisionedThroughput().writeCapacityUnits());
+        assertEquals(List.of(), scaling());
+        assertEquals(List.of(write), scaling(other));
+    }
+
+    @Test
+    void changedKeysReplaceATableWithoutANameAndFailForANamedOne() {
+        String template = template(ON_DEMAND.formatted(INDEX), "");
+        String unnamed = template.replace("\"TableName\":\"" + stack.name() + "\",", "");
+        stack.create(unnamed);
+        String former = tables().getFirst();
+
+        stack.update(unnamed.replace("\"id\"", "\"key\""), "UPDATE_COMPLETE");
+        assertEquals(1, tables().size(), tables().toString());
+        TableDescription changed = table(tables().getFirst());
+        assertNotEquals(former, changed.tableName());
+        assertEquals("key", changed.keySchema().getFirst().attributeName());
+        assertEquals(List.of("us-east-1", "us-west-2"), replicas(changed));
+
+        stack.update(template, "UPDATE_COMPLETE");
+        assertEquals(List.of(stack.name()), tables());
+        stack.update(template.replace("\"id\"", "\"key\""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("id", table().keySchema().getFirst().attributeName());
+        assertEquals(List.of(stack.name()), tables());
+    }
+
+    /** AWS lists no replacement for the type alone, so the table and its items stay. */
+    @Test
+    void theTypeOfAnAttributeAloneDoesNotReplaceTheTable() {
+        String template = template(ON_DEMAND.formatted(INDEX), "")
+                .replace("\"TableName\":\"" + stack.name() + "\",", "");
+        stack.create(template);
+        List<String> before = tables();
+
+        stack.update(template.replace("\"id\",\"AttributeType\":\"S\"", "\"id\",\"AttributeType\":\"N\""),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, tables());
+    }
+
+    /** {@code template} with another name for its table. */
+    private String named(String name, String template) {
+        return template.replace("\"TableName\":\"" + stack.name() + "\"", "\"TableName\":\"" + name + "\"");
+    }
+
+    /** The names of the stack's tables. */
+    private List<String> tables() {
+        return dynamoDb().listTables().tableNames().stream().filter(name -> name.startsWith(stack.name())).toList();
+    }
+
     private List<String> scaling() {
+        return scaling(stack.name());
+    }
+
+    /** Each scalable target of the table and its index, with its limits and the target value of its policy. */
+    private List<String> scaling(String tableName) {
         ApplicationAutoScalingClient scaling = stack.client(ApplicationAutoScalingClient.builder());
-        String table = "table/" + stack.name();
+        String table = "table/" + tableName;
         return scaling.describeScalableTargets(request -> request.serviceNamespace("dynamodb")
                         .resourceIds(table, table + "/index/byDate")).scalableTargets().stream()
                 .map(target -> target.scalableDimensionAsString() + " " + target.minCapacity() + "-"
@@ -224,7 +297,11 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
     }
 
     private TableDescription table() {
-        return dynamoDb().describeTable(request -> request.tableName(stack.name())).table();
+        return table(stack.name());
+    }
+
+    private TableDescription table(String name) {
+        return dynamoDb().describeTable(request -> request.tableName(name)).table();
     }
 
     private DynamoDbClient dynamoDb() {

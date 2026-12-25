@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
@@ -41,8 +42,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 /**
  * Provisions AWS::ElastiCache::CacheCluster, ReplicationGroup, SubnetGroup, User and UserGroup. A cache cluster needs
@@ -101,6 +105,20 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(CACHE_CLUSTER, REPLICATION_GROUP, SUBNET_GROUP, USER, USER_GROUP);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return switch (resourceType) {
+            case CACHE_CLUSTER -> properties.identifying(id -> findCluster(id.getFirst()) != null);
+            case REPLICATION_GROUP -> properties.identifying(id ->
+                    elastiCacheService.getReplicationGroup(id.getFirst()) != null);
+            case SUBNET_GROUP -> properties.identifying(id ->
+                    !elastiCacheService.describeCacheSubnetGroups(id.getFirst()).isEmpty());
+            case USER -> properties.identifying(id -> elastiCacheService.getUser(id.getFirst()) != null);
+            case USER_GROUP -> properties.identifying(id -> elastiCacheService.getUserGroup(id.getFirst()) != null);
+            default -> Optional.empty();
+        };
     }
 
     @Override
@@ -221,6 +239,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return Stream.of(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR, USER_UPDATE_SNAPSHOT_ATTR,
+                USER_GROUP_UPDATE_SNAPSHOT_ATTR).anyMatch(resource.getAttributes()::containsKey);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
@@ -232,56 +256,34 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         boolean retagged = MovedTags.restore(resource, this::tagCalls);
-        if (REPLICATION_GROUP.equals(resource.getResourceType())) {
-            if (undoReplicationGroupChange(resource)) {
-                return true;
-            }
-        }
-        if (SUBNET_GROUP.equals(resource.getResourceType())) {
-            String rawSnapshot = resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
-            if (rawSnapshot != null) {
-                try {
-                    SubnetGroupSnapshot snapshot = MAPPER.readValue(rawSnapshot, SubnetGroupSnapshot.class);
-                    elastiCacheService.modifyCacheSubnetGroup(snapshot.name(), snapshot.description(),
-                            snapshot.subnetIds(), snapshot.tags());
-                    return true;
-                } catch (Exception e) {
-                    LOG.errorv("Could not restore subnet group {0} after failed update: {1}",
-                            resource.getPhysicalId(), e.getMessage());
-                }
-            }
-        }
-        if (USER.equals(resource.getResourceType())) {
-            String rawSnapshot = resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
-            if (rawSnapshot != null) {
-                try {
-                    UserSnapshot snapshot = MAPPER.readValue(rawSnapshot, UserSnapshot.class);
-                    elastiCacheService.modifyUser(snapshot.userId(), snapshot.authMode(),
-                            snapshot.passwords(), snapshot.accessString(), null, snapshot.engine());
-                    return true;
-                } catch (Exception e) {
-                    LOG.errorv("Could not restore user {0} after failed update: {1}",
-                            resource.getPhysicalId(), e.getMessage());
-                }
-            }
-        }
-        if (USER_GROUP.equals(resource.getResourceType())) {
-            String rawSnapshot = resource.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
-            if (rawSnapshot != null) {
-                try {
-                    UserGroupSnapshot snapshot = MAPPER.readValue(rawSnapshot, UserGroupSnapshot.class);
-                    elastiCacheService.setUserGroupMembers(snapshot.userGroupId(), snapshot.userIds(), snapshot.engine());
-                    return true;
-                } catch (Exception e) {
-                    LOG.errorv("Could not restore user group {0} after failed update: {1}",
-                            resource.getPhysicalId(), e.getMessage());
-                }
-            }
-        }
+        boolean restored = switch (resource.getResourceType()) {
+            case REPLICATION_GROUP -> undoReplicationGroupChange(resource);
+            case SUBNET_GROUP -> restore(resource, SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, SubnetGroupSnapshot.class,
+                    snapshot -> elastiCacheService.modifyCacheSubnetGroup(snapshot.name(), snapshot.description(),
+                            snapshot.subnetIds(), snapshot.tags()));
+            case USER -> restore(resource, USER_UPDATE_SNAPSHOT_ATTR, UserSnapshot.class,
+                    snapshot -> elastiCacheService.modifyUser(snapshot.userId(), snapshot.authMode(),
+                            snapshot.passwords(), snapshot.accessString(), null, snapshot.engine()));
+            case USER_GROUP -> restore(resource, USER_GROUP_UPDATE_SNAPSHOT_ATTR, UserGroupSnapshot.class,
+                    snapshot -> elastiCacheService.setUserGroupMembers(snapshot.userGroupId(), snapshot.userIds(),
+                            snapshot.engine()));
+            default -> false;
+        };
         // An update in place records all that it changes of a cache, so one that recorded nothing has nothing to undo.
-        return ReplacementCleanup.rollback(resource, this::delete) || retagged
+        return restored || ReplacementCleanup.rollback(resource, this::delete) || retagged
                 || CACHE_CLUSTER.equals(resource.getResourceType())
                 || REPLICATION_GROUP.equals(resource.getResourceType());
+    }
+
+    /** Puts back what the update kept under {@code attribute}, which stays there where that fails, for a retry. */
+    private static <T> boolean restore(StackResource resource, String attribute, Class<T> type, Consumer<T> restore) {
+        String snapshot = resource.getAttributes().get(attribute);
+        if (snapshot == null) {
+            return false;
+        }
+        restore.accept(MAPPER.readValue(snapshot, type));
+        resource.getAttributes().remove(attribute);
+        return true;
     }
 
     private MovedTags.Calls tagCalls(String arn, String region) {
@@ -899,11 +901,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                         prior.getDescription(),
                         new ArrayList<>(prior.getSubnetAvailabilityZones().keySet()),
                         prior.getTags());
-                try {
-                    r.getAttributes().put(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-                } catch (JacksonException e) {
-                    LOG.errorv("Could not snapshot subnet group {0} before update: {1}", id, e.getMessage());
-                }
+                r.getAttributes().put(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             }
             // What the update leaves is not written again: it may have been changed outside the stack since.
             group = elastiCacheService.modifyCacheSubnetGroup(id,
@@ -945,11 +943,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     existing.getPasswords(),
                     existing.getAccessString(),
                     existing.getEngine());
-            try {
-                r.getAttributes().put(USER_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JacksonException e) {
-                LOG.errorv("Could not snapshot user {0} before update: {1}", userId, e.getMessage());
-            }
+            r.getAttributes().put(USER_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             // What the update leaves is not written again: it may have been changed outside the stack since.
             boolean authenticates = auth != null
                     && !ctx.leaves(USER, props, "AuthenticationMode", "Passwords", "NoPasswordRequired");
@@ -996,11 +990,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     existing.getUserGroupId(),
                     existing.getEngine(),
                     new ArrayList<>(existing.getUserIds()));
-            try {
-                r.getAttributes().put(USER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JacksonException e) {
-                LOG.errorv("Could not snapshot user group {0} before update: {1}", groupId, e.getMessage());
-            }
+            r.getAttributes().put(USER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             // What the update leaves keeps the value the group has: it may have been changed outside the stack since.
             group = elastiCacheService.setUserGroupMembers(groupId,
                     ctx.leaves(USER_GROUP, props, "UserIds") ? List.copyOf(existing.getUserIds()) : userIds,

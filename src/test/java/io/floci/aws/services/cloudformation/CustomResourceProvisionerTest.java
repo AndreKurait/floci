@@ -13,6 +13,8 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -26,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -63,13 +66,16 @@ class CustomResourceProvisionerTest {
     @BeforeEach
     void setUp() {
         lambdaService = mock(LambdaService.class);
+        snsService = mock(SnsService.class);
         store = new CustomResourceResponseStore(new ProviderFrameworkDetector(lambdaService));
+        provisioner = provisionerWithStore();
+    }
+
+    private CfnResourceDispatcher provisionerWithStore() {
         ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
         when(endpoint.baseUrl()).thenReturn("http://floci:4566");
         when(endpoint.customResourceResponseBaseUrl(any())).thenReturn("https://floci:4566");
-
-        snsService = mock(SnsService.class);
-        provisioner = CfnProvisionerFixture.builder()
+        return CfnProvisionerFixture.builder()
                 .lambda(lambdaService)
                 .sns(snsService)
                 .objectMapper(mapper)
@@ -405,6 +411,50 @@ class CustomResourceProvisionerTest {
         assertEquals(STACK_ID, deleteEvent.get("StackId").asString());
         assertEquals("phys-123", deleteEvent.get("PhysicalResourceId").asString());
         assertEquals("hi", deleteEvent.get("ResourceProperties").get("Message").asString());
+    }
+
+    /** "If a FAILED response or no response is returned, the operation fails". A function that is gone sends none. */
+    @ParameterizedTest
+    @CsvSource({"FAILED, still in use", "SILENT, ServiceTimeout of 1 seconds", "GONE, Function not found"})
+    void aDeleteThatTheHandlerDoesNotDoFails(String handler, String reason) {
+        StackResource r = created();
+        r.getAttributes().put("__FlociServiceTimeoutSeconds", "1");
+        switch (handler) {
+            case "FAILED" -> respond(event -> failed("still in use"));
+            case "SILENT" -> when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any())).thenReturn(
+                    CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1")));
+            default -> when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
+                    .thenThrow(new AwsException("ResourceNotFoundException", "Function not found", 404));
+        }
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(r, "us-east-1"));
+
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+        assertEquals(400, failure.getHttpStatus(), "a stack takes a resource whose delete answers 404 as gone");
+    }
+
+    /** The wait of a Delete is that of a Create: seconds after the function returned, and not the default hour. */
+    @Test
+    void aDeleteWithoutAServiceTimeoutDoesNotWaitForAnHour() {
+        AtomicLong clock = new AtomicLong();
+        store = new CustomResourceResponseStore(new ProviderFrameworkDetector(lambdaService),
+                () -> clock.getAndAdd(Duration.ofSeconds(11).toNanos()), CompletableFuture::new);
+        provisioner = provisionerWithStore();
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any())).thenReturn(
+                CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1")));
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(created(), "us-east-1"));
+
+        assertTrue(failure.getMessage().contains("No custom-resource activity for PT10S"), failure.getMessage());
+    }
+
+    private static StackResource created() {
+        StackResource r = new StackResource();
+        r.setLogicalId("MyCr");
+        r.setResourceType("Custom::Test");
+        r.setPhysicalId("phys-123");
+        r.getAttributes().put("__FlociServiceToken", SERVICE_TOKEN);
+        return r;
     }
 
     @Test
